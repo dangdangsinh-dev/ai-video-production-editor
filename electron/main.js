@@ -40,9 +40,7 @@ const localAi = require('./local-ai');
 const { isTrustedStudioUrl, isTrustedIpcSender } = require('./ipc-security');
 const { resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
-const { createProjectJsonStore } = require('./project-json-store');
 const { parseProjectJson } = require('./project-json-validation');
-const { writeProjectAssetsBatch } = require('./project-asset-batch-store');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
 const { runProjectOperation } = require('./project-operation-queue');
@@ -129,35 +127,7 @@ const ensureProjectFolders = async (rootPath) => {
 
 const PROJECT_FILE_NAME = 'project.json';
 const PROJECT_FILE_BACKUP_NAME = 'project.backup.json';
-const PROJECT_FILE_TEMP_NAME = 'project.json.tmp';
 
-const projectFilePath = (rootPath) => path.join(rootPath, PROJECT_FILE_NAME);
-const projectBackupFilePath = (rootPath) => path.join(rootPath, PROJECT_FILE_BACKUP_NAME);
-const projectTempFilePath = (rootPath) => path.join(rootPath, PROJECT_FILE_TEMP_NAME);
-
-
-
-const safeUnlink = async (targetPath) => {
-  try {
-    await fs.unlink(targetPath);
-  } catch (error) {
-    if (!error || error.code !== 'ENOENT') {
-      throw error;
-    }
-  }
-};
-
-const writeProjectJsonAtomic = async (rootPath, project) => createProjectJsonStore({
-  fs,
-  primaryPath: projectFilePath(rootPath),
-  backupPath: projectBackupFilePath(rootPath),
-}).write(project);
-
-const writeProjectJsonPayloadAtomic = async (rootPath, payload) => createProjectJsonStore({
-  fs,
-  primaryPath: projectFilePath(rootPath),
-  backupPath: projectBackupFilePath(rootPath),
-}).writeSerialized(payload);
 
 const writeProjectTransaction = async (rootPath, assets) => createProjectTransactionJournal({
   fs,
