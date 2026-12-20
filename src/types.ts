@@ -875,6 +875,7 @@ export type ProjectSyncConfig = {
   remoteFolderId?: string;
   remoteFileId?: string;
   remoteRev?: string;
+  remoteDriveVersion?: string;
   remoteModifiedAt?: string;
 };
 

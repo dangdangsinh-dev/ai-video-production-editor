@@ -1,5 +1,5 @@
-type ManifestIdentity = { remoteRev?: string; remoteModifiedAt?: string };
-type Observation = { rev?: string; modifiedAt?: string };
+type ManifestIdentity = { remoteRev?: string; remoteDriveVersion?: string; remoteModifiedAt?: string };
+type Observation = { rev?: string; driveVersion?: string; modifiedAt?: string };
 
 /**
  * An observation is not a successful sync. Never promote remote metadata
@@ -14,8 +14,7 @@ export function hasIncomingCloudManifest(
     // Includes first contact with an existing manifest, and older timestamps.
     return !baseline.remoteRev || !observation.rev || baseline.remoteRev !== observation.rev;
   }
-  // Drive currently supplies modification times, not an atomic write token.
-  const localTime = Date.parse(baseline.remoteModifiedAt ?? '');
-  const remoteTime = Date.parse(observation.modifiedAt ?? '');
-  return !Number.isFinite(localTime) || !Number.isFinite(remoteTime) || localTime !== remoteTime;
+  // Older timestamp-only baselines require a pull before they can be used.
+  return !baseline.remoteDriveVersion || !observation.driveVersion ||
+    baseline.remoteDriveVersion !== observation.driveVersion;
 }

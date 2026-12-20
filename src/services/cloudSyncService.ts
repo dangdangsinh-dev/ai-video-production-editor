@@ -1,11 +1,13 @@
 import { ProjectSyncConfig, ProjectSyncProvider } from '../types';
 import { getValidCloudAuth } from './cloudAuthService';
 import { downloadDropboxProjectManifest, parseDropboxManifestMetadata, uploadDropboxProjectManifest } from './dropboxProjectManifest.ts';
+import { downloadDriveProjectManifest, getDriveManifestMetadata, selectUniqueDriveFileId, uploadDriveProjectManifest } from './driveProjectManifest.ts';
 
 type CloudSyncResult = {
   sync: ProjectSyncConfig;
   modifiedAt?: string;
   rev?: string;
+  driveVersion?: string;
 };
 
 type CloudSyncDownload = {
@@ -13,6 +15,7 @@ type CloudSyncDownload = {
   sync: ProjectSyncConfig;
   modifiedAt?: string;
   rev?: string;
+  driveVersion?: string;
 };
 
 const DROPBOX_ROOT = '/AI Video Production Editor';
@@ -112,38 +115,13 @@ const findDriveFile = async (name: string, parentId: string, accessToken: string
   const typeFilter = mimeType ? ` and mimeType='${mimeType}'` : '';
   const query = `name='${escapedName}' and '${parentId}' in parents and trashed=false${typeFilter}`;
   const result = await driveRequest('files', accessToken, {
-    query: { q: query, fields: 'files(id,name)' },
+    query: { q: query, fields: 'nextPageToken,incompleteSearch,files(id,name)', pageSize: '2' },
   });
-  return result.files?.[0]?.id || null;
+  return selectUniqueDriveFileId(result, name);
 };
 
-const ensureDriveFile = async (
-  sync: ProjectSyncConfig,
-  folderId: string,
-  accessToken: string,
-  createIfMissing: boolean
-) => {
-  if (sync.remoteFileId) return { sync, fileId: sync.remoteFileId };
-  const existingId = await findDriveFile('project.json', folderId, accessToken);
-  if (existingId) {
-    return { sync: { ...sync, remoteFileId: existingId }, fileId: existingId };
-  }
-  if (!createIfMissing) {
-    throw new Error('Cloud file not found. Push first.');
-  }
-  const payload = await driveRequest('files', accessToken, {
-    method: 'POST',
-    body: {
-      name: 'project.json',
-      parents: [folderId],
-      mimeType: 'application/json',
-    },
-  });
-  return {
-    sync: { ...sync, remoteFileId: payload.id },
-    fileId: payload.id,
-  };
-};
+const resolveDriveManifestId = async (sync: ProjectSyncConfig, folderId: string, accessToken: string) =>
+  sync.remoteFileId || await findDriveFile('project.json', folderId, accessToken);
 
 const ensureDriveFolderPath = async (
   rootId: string,
@@ -182,41 +160,6 @@ const ensureDriveFolderPath = async (
   return currentId;
 };
 
-const uploadDriveFile = async (fileId: string, accessToken: string, content: string) => {
-  const response = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media&fields=modifiedTime`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/json',
-    },
-    body: content,
-  });
-  if (!response.ok) {
-    const msg = await response.text().catch(() => '');
-    throw new Error(`Google Drive upload failed: ${msg || response.statusText}`);
-  }
-  return response.json();
-};
-
-const downloadDriveFile = async (fileId: string, accessToken: string) => {
-  const response = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-  if (!response.ok) {
-    const msg = await response.text().catch(() => '');
-    throw new Error(`Google Drive download failed: ${msg || response.statusText}`);
-  }
-  return response.text();
-};
-
-const getDriveMetadata = async (fileId: string, accessToken: string) => {
-  return driveRequest(`files/${fileId}`, accessToken, {
-    query: { fields: 'id,modifiedTime,version' },
-  });
-};
-
 export const uploadProjectJsonToCloud = async (
   provider: ProjectSyncProvider,
   sync: ProjectSyncConfig,
@@ -245,15 +188,18 @@ export const uploadProjectJsonToCloud = async (
   }
 
   const folderResult = await ensureDriveFolder(sync, projectName, auth.accessToken, true);
-  const fileResult = await ensureDriveFile(folderResult.sync, folderResult.folderId, auth.accessToken, true);
-  const payload = await uploadDriveFile(fileResult.fileId, auth.accessToken, content);
+  const fileId = await resolveDriveManifestId(folderResult.sync, folderResult.folderId, auth.accessToken);
+  const payload = await uploadDriveProjectManifest(folderResult.folderId, fileId, folderResult.sync, auth.accessToken, content);
   return {
     sync: {
-      ...fileResult.sync,
+      ...folderResult.sync,
+      remoteFileId: payload.id,
+      remoteDriveVersion: payload.version,
       remoteModifiedAt: payload.modifiedTime,
       lastSyncAt: new Date().toISOString(),
     },
     modifiedAt: payload.modifiedTime,
+    driveVersion: payload.version,
   };
 };
 
@@ -278,11 +224,13 @@ export const fetchCloudProjectMeta = async (
   }
 
   const folderResult = await ensureDriveFolder(sync, projectName, auth.accessToken, false);
-  const fileResult = await ensureDriveFile(folderResult.sync, folderResult.folderId, auth.accessToken, false);
-  const meta = await getDriveMetadata(fileResult.fileId, auth.accessToken);
+  const fileId = await resolveDriveManifestId(folderResult.sync, folderResult.folderId, auth.accessToken);
+  if (!fileId) throw new Error('Cloud file not found. Push first.');
+  const meta = await getDriveManifestMetadata(fileId, folderResult.folderId, auth.accessToken);
   return {
-    sync: { ...fileResult.sync, remoteModifiedAt: meta.modifiedTime },
+    sync: { ...folderResult.sync, remoteFileId: meta.id, remoteDriveVersion: meta.version, remoteModifiedAt: meta.modifiedTime },
     modifiedAt: meta.modifiedTime,
+    driveVersion: meta.version,
   };
 };
 
@@ -308,13 +256,14 @@ export const downloadProjectJsonFromCloud = async (
   }
 
   const folderResult = await ensureDriveFolder(sync, projectName, auth.accessToken, false);
-  const fileResult = await ensureDriveFile(folderResult.sync, folderResult.folderId, auth.accessToken, false);
-  const content = await downloadDriveFile(fileResult.fileId, auth.accessToken);
-  const meta = await getDriveMetadata(fileResult.fileId, auth.accessToken);
+  const fileId = await resolveDriveManifestId(folderResult.sync, folderResult.folderId, auth.accessToken);
+  if (!fileId) throw new Error('Cloud file not found. Push first.');
+  const { content, meta } = await downloadDriveProjectManifest(fileId, folderResult.folderId, auth.accessToken);
   return {
     content,
-    sync: { ...fileResult.sync, remoteModifiedAt: meta.modifiedTime },
+    sync: { ...folderResult.sync, remoteFileId: meta.id, remoteDriveVersion: meta.version, remoteModifiedAt: meta.modifiedTime },
     modifiedAt: meta.modifiedTime,
+    driveVersion: meta.version,
   };
 };
 

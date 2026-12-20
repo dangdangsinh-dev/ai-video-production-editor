@@ -3803,6 +3803,7 @@ function App() {
         projectSync.autoSync,
         projectSync.remoteModifiedAt,
         projectSync.remoteRev,
+        projectSync.remoteDriveVersion,
         projectSync.remotePath,
         projectSync.remoteFolderId,
         projectSync.remoteFileId,

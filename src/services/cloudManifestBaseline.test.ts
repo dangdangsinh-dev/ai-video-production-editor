@@ -16,11 +16,11 @@ test('first contact with an existing Dropbox project is considered incoming', ()
   assert.equal(hasIncomingCloudManifest('dropbox', { remoteRev: 'r1' }, {}), true);
 });
 
-test('Drive detects exact modification time differences and unknown baselines', () => {
-  const baseline = { remoteModifiedAt: '2026-12-20T12:00:00Z' };
-  for (const modifiedAt of ['2026-12-20T12:00:01Z', '2026-12-20T11:59:59Z', 'bad-date']) {
-    assert.equal(hasIncomingCloudManifest('google-drive', baseline, { modifiedAt }), true);
-  }
-  assert.equal(hasIncomingCloudManifest('google-drive', {}, { modifiedAt: baseline.remoteModifiedAt }), true);
-  assert.equal(hasIncomingCloudManifest('google-drive', baseline, { modifiedAt: baseline.remoteModifiedAt }), false);
+test('Drive compares exact versions, including when timestamps match', () => {
+  const baseline = { remoteDriveVersion: '42', remoteModifiedAt: '2026-12-20T12:00:00Z' };
+  const modifiedAt = baseline.remoteModifiedAt;
+  assert.equal(hasIncomingCloudManifest('google-drive', baseline, { driveVersion: '43', modifiedAt }), true);
+  assert.equal(hasIncomingCloudManifest('google-drive', baseline, { driveVersion: '42', modifiedAt }), false);
+  assert.equal(hasIncomingCloudManifest('google-drive', baseline, { modifiedAt }), true);
+  assert.equal(hasIncomingCloudManifest('google-drive', { remoteModifiedAt: modifiedAt }, { driveVersion: '42', modifiedAt }), true);
 });
