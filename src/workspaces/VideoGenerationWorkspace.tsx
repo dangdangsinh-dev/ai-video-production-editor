@@ -1454,13 +1454,16 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
           }
           item = await generateVideoWithFalPixverseC1Reference(
             shapedPrompt,
-            await Promise.all(pixverseImageReferences.map(async (entry, index) => ({
-              refName: index === 0 ? 'subject' : `background_${index}`,
+            await Promise.all(pixverseImageReferences.map(async (entry, index) => {
+              const isCharacterIdentity = characterSheetReferences.some((character) => character.url === entry.url);
+              return {
+              refName: index === 0 ? 'subject' : isCharacterIdentity ? `character_${index}` : `background_${index}`,
               type: getPixverseReferenceType(entry.url, index, primaryReferenceSourceUrl, characterSheetReferences.map((character) => character.url)),
               image: reference && entry.url === primaryReferenceSourceUrl
                 ? reference
                 : await getBase64FromUrl(entry.url),
-            }))),
+              };
+            })),
             {
               duration: normalizedDurationSeconds,
               aspectRatio: availableAspectRatios.includes(aspectRatio) ? (aspectRatio as '16:9' | '9:16' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9') : '16:9',
