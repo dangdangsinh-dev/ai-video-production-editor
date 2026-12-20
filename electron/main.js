@@ -340,7 +340,7 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
 
   const preparedAssets = await prepareProjectAssetWrites({
     assets,
-    resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true }),
+    resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
   });
 
   for (const asset of preparedAssets) {
