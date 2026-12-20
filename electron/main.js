@@ -45,7 +45,7 @@ const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson, classifyProjectJsonPath } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { hashProjectAssetFile, readProjectAssetRange } = require('./project-asset-digest');
-const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged } = require('./project-save-preflight');
+const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged, assertProjectAssetDigestsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
@@ -376,7 +376,7 @@ ipcMain.handle('project:init', async (_event, { folderPath }) => {
   });
 });
 
-ipcMain.handle('project:save', async (_event, { folderPath, project, assets, expectedManifest, expectedAssets, expectedAssetStats }) => {
+ipcMain.handle('project:save', async (_event, { folderPath, project, assets, expectedManifest, expectedAssets, expectedAssetStats, expectedAssetDigests }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
     await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
@@ -394,6 +394,7 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets, exp
       expectedAssetStats,
       resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
     });
+    await assertProjectAssetDigestsUnchanged({ fs, expectedAssetDigests, resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }) });
     const preparedAssets = await prepareProjectAssetWrites({
       assets: savePreflight.assets,
       resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),

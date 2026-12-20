@@ -1,3 +1,5 @@
+const { hashProjectAssetFile } = require('./project-asset-digest');
+
 const prepareProjectSave = ({ project, assets, resolveTargetPath }) => {
   if (!project || typeof project !== 'object' || Array.isArray(project)) {
     throw new Error('Project data must be a JSON object.');
@@ -119,4 +121,21 @@ const assertProjectAssetStatsUnchanged = async ({ fs, expectedAssetStats, resolv
   }
 };
 
-module.exports = { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged };
+// Re-hash retained local assets under the lock: no copied video buffers or local overwrite.
+const assertProjectAssetDigestsUnchanged = async ({ fs, expectedAssetDigests, resolveTargetPath }) => {
+  if (expectedAssetDigests === undefined) return;
+  if (!Array.isArray(expectedAssetDigests)) throw new Error('Expected asset digests must be an array.');
+  for (const expected of expectedAssetDigests) {
+    if (!expected || typeof expected.relativePath !== 'string' ||
+        typeof expected.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expected.sha256)) {
+      throw new Error('Invalid expected project asset digest.');
+    }
+    const targetPath = await resolveTargetPath(expected.relativePath);
+    const actual = await hashProjectAssetFile({ fs, targetPath, expected });
+    if (actual.sha256 !== expected.sha256) {
+      throw new Error(`Local project asset changed during cloud restore: ${expected.relativePath}.`);
+    }
+  }
+};
+
+module.exports = { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged, assertProjectAssetDigestsUnchanged };

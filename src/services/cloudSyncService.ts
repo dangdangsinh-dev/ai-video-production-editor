@@ -2,6 +2,7 @@ import { ProjectSyncConfig, ProjectSyncProvider } from '../types';
 import { getValidCloudAuth } from './cloudAuthService';
 import { uploadDropboxAssetSession } from './dropboxAssetSession.ts';
 import { uploadDriveAssetSession } from './driveAssetSession.ts';
+import { readBoundedCloudResponse } from './boundedCloudResponse.ts';
 import { downloadDropboxProjectManifest, parseDropboxManifestMetadata, uploadDropboxProjectManifest } from './dropboxProjectManifest.ts';
 import { downloadDriveProjectManifest, getDriveManifestMetadata, selectUniqueDriveFileId, uploadDriveProjectManifest } from './driveProjectManifest.ts';
 
@@ -299,7 +300,7 @@ const uploadDropboxAsset = async (
   return response.json();
 };
 
-const downloadDropboxAsset = async (rootPath: string, relativePath: string, accessToken: string) => {
+const downloadDropboxAsset = async (rootPath: string, relativePath: string, accessToken: string, maxBytes?: number) => {
   const path = `${rootPath}/${relativePath}`.replace(/\\/g, '/');
   const response = await fetch('https://content.dropboxapi.com/2/files/download', {
     method: 'POST',
@@ -312,7 +313,7 @@ const downloadDropboxAsset = async (rootPath: string, relativePath: string, acce
     const msg = await response.text().catch(() => '');
     throw new Error(`Dropbox asset download failed: ${msg || response.statusText}`);
   }
-  return response.arrayBuffer();
+  return readBoundedCloudResponse(response, maxBytes);
 };
 
 const uploadDriveAsset = async (
@@ -354,6 +355,7 @@ const downloadDriveAsset = async (
   relativePath: string,
   accessToken: string,
   cache: Map<string, string>,
+  maxBytes?: number,
 ) => {
   const parts = relativePath.split('/').filter(Boolean);
   const fileName = parts.pop() || 'asset';
@@ -369,7 +371,7 @@ const downloadDriveAsset = async (
     const msg = await response.text().catch(() => '');
     throw new Error(`Google Drive asset download failed: ${msg || response.statusText}`);
   }
-  return response.arrayBuffer();
+  return readBoundedCloudResponse(response, maxBytes);
 };
 
 export const uploadProjectAssetToDropboxInChunks = async (
@@ -430,6 +432,7 @@ export const downloadProjectAssetFromCloud = async (
   sync: ProjectSyncConfig,
   projectName: string,
   relativePath: string,
+  maxBytes?: number,
 ): Promise<{ data: ArrayBuffer; sync: ProjectSyncConfig }> => {
   const auth = await getValidCloudAuth(provider);
   if (!auth?.accessToken) {
@@ -437,11 +440,11 @@ export const downloadProjectAssetFromCloud = async (
   }
   if (provider === 'dropbox') {
     const rootPath = getDropboxRootPath(sync, projectName);
-    const data = await downloadDropboxAsset(rootPath, relativePath, auth.accessToken);
+    const data = await downloadDropboxAsset(rootPath, relativePath, auth.accessToken, maxBytes);
     return { data, sync: { ...sync, remotePath: ensureDropboxPath(sync, projectName) } };
   }
   const folderResult = await ensureDriveFolder(sync, projectName, auth.accessToken, false);
   const cache = new Map<string, string>();
-  const data = await downloadDriveAsset(folderResult.folderId, relativePath, auth.accessToken, cache);
+  const data = await downloadDriveAsset(folderResult.folderId, relativePath, auth.accessToken, cache, maxBytes);
   return { data, sync: folderResult.sync };
 };

@@ -28,7 +28,7 @@ declare global {
                 selectFile: () => Promise<string | null>;
                 probeFolder: (payload: { folderPath: string }) => Promise<{ exists: boolean }>;
                 initFolder: (payload: { folderPath: string }) => Promise<{ ok: boolean }>;
-                saveProject: (payload: { folderPath: string; project: any; assets?: any[]; expectedManifest?: string | null; expectedAssets?: Array<{ relativePath: string; expectedData: Uint8Array | null }>; expectedAssetStats?: Array<{ relativePath: string; size: number; mtimeMs: number; ctimeMs: number }> }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
+                saveProject: (payload: { folderPath: string; project: any; assets?: any[]; expectedManifest?: string | null; expectedAssets?: Array<{ relativePath: string; expectedData: Uint8Array | null }>; expectedAssetStats?: Array<{ relativePath: string; size: number; mtimeMs: number; ctimeMs: number }>; expectedAssetDigests?: Array<{ relativePath: string; size: number; mtimeMs: number; ctimeMs: number; sha256: string }> }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
                 writeProjectFile?: (payload: { folderPath: string; relativePath: string; data: string | Uint8Array; encoding?: string }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
                 loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
                 hashProjectAsset?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number }) => Promise<{ relativePath: string; size: number; sha256: string; dropboxContentHash?: string }>;

@@ -170,3 +170,50 @@ test('invalid digest index blocks restore before local preparation', async () =>
   await assert.rejects(prepareCloudProjectRestore(options), /digest index does not match/);
   assert.equal(saved.length, 0);
 });
+
+const snapshotContent = (size: number, sha256 = 'a'.repeat(64)) => JSON.stringify({
+  cloudAssetSnapshot: { version: 1, generation: '12345678-1234-4123-8123-123456789abc',
+    assets: [{ relativePath: 'media/clip.mp4', size, sha256 }] },
+});
+
+test('matching large local file is reused even when it exceeds buffer budget; digest forwarded for recheck', async () => {
+  const size = 1024 * 1024 * 1024;
+  const { options } = base({
+    content: snapshotContent(size), localManifest: null, maxBufferedBytes: 16,
+    statLocalAsset: async () => ({ exists: true, isFile: true, size, mtimeMs: 1, ctimeMs: 2 }),
+    hashLocalAsset: async asset => ({ relativePath: asset.relativePath, size, sha256: 'a'.repeat(64) }),
+    readLocalAsset: async () => { throw new Error('unexpected local full read'); },
+    downloadAsset: async () => { throw new Error('unexpected cloud download'); },
+    saveProject: async (_project, assets, expectedAssets, expectedDigests) => {
+      assert.deepEqual(assets, []);
+      assert.deepEqual(expectedAssets, []);
+      assert.deepEqual(expectedDigests, [{ relativePath: 'media/clip.mp4', size, mtimeMs: 1, ctimeMs: 2, sha256: 'a'.repeat(64) }]);
+      return { ok: true };
+    },
+  });
+  assert.equal((await prepareCloudProjectRestore(options)).assetCount, 1);
+});
+
+test('changed large asset fails budget preflight before backups or downloading', async () => {
+  const { options, saved } = base({
+    content: snapshotContent(100), localManifest: null, maxBufferedBytes: 150,
+    statLocalAsset: async () => ({ exists: true, isFile: true, size: 100, mtimeMs: 1, ctimeMs: 2 }),
+    hashLocalAsset: async asset => ({ relativePath: asset.relativePath, size: 100, sha256: 'b'.repeat(64) }),
+    readLocalAsset: async () => { throw new Error('unexpected local full read'); },
+    downloadAsset: async () => { throw new Error('unexpected cloud download'); },
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /buffer budget/);
+  assert.equal(saved.length, 0);
+});
+
+test('legacy download receives remaining byte budget and oversized result is rejected', async () => {
+  const { options, saved } = base({
+    localManifest: null, maxBufferedBytes: 5,
+    downloadAsset: async (_path, sync, maxBytes) => {
+      assert.equal(maxBytes, 5);
+      return { sync, data: new Uint8Array(6) };
+    },
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /buffer budget/);
+  assert.equal(saved.length, 0);
+});

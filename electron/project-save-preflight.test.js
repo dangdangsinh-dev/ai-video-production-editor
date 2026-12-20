@@ -166,3 +166,22 @@ test('ordinary saves omit asset stats and malformed snapshots are rejected', asy
   await assertProjectAssetStatsUnchanged({ fs });
   await assert.rejects(assertProjectAssetStatsUnchanged({ fs, expectedAssetStats: [{ relativePath: 'clip', size: 1 }] }), /Invalid expected project asset stats/);
 });
+
+test('retained asset digest is rechecked from disk under the preflight API', async t => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { createHash } = require('node:crypto');
+  const { assertProjectAssetDigestsUnchanged } = require('./project-save-preflight');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-retain-'));
+  t.after(() => fs.rm(root, { force: true, recursive: true }));
+  const target = path.join(root, 'clip');
+  await fs.writeFile(target, 'abc');
+  const { size, mtimeMs, ctimeMs } = await fs.stat(target);
+  const expected = { relativePath: 'clip', size, mtimeMs, ctimeMs, sha256: createHash('sha256').update('abc').digest('hex') };
+  const options = { fs, expectedAssetDigests: [expected], resolveTargetPath: async () => target };
+  await assertProjectAssetDigestsUnchanged(options);
+  await assert.rejects(assertProjectAssetDigestsUnchanged({ ...options, expectedAssetDigests: [{ ...expected, sha256: 'a'.repeat(64) }] }), /changed during cloud restore/);
+  await fs.writeFile(target, 'abcd');
+  await assert.rejects(assertProjectAssetDigestsUnchanged(options), /changed while hashing/);
+});

@@ -214,7 +214,7 @@ import {
 import { loginWithEmail, loginWithProvider, logoutStudio, onStudioAuthChange, resolveStudioUser } from './services/studioAuth';
 import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, uploadProjectAssetToDropboxInChunks, uploadProjectAssetToDriveInChunks, downloadProjectAssetFromCloud } from './services/cloudSyncService';
 import { collectAssetPathsFromProjectJson } from './services/projectAssetService';
-import { prepareCloudProjectRestore } from './services/cloudProjectRestore';
+import { CLOUD_RESTORE_BUFFER_BUDGET, prepareCloudProjectRestore } from './services/cloudProjectRestore';
 import { publishCloudProject } from './services/cloudProjectUpload';
 import { createCloudSyncGate } from './services/cloudSyncGate';
 import { hasIncomingCloudManifest } from './services/cloudManifestBaseline';
@@ -3352,20 +3352,24 @@ function App() {
                 localManifest,
                 mergeSync: mergeProjectSyncIntoRaw,
                 collectAssetPaths: collectAssetPathsFromProjectJson,
-                downloadAsset: (path, sync) => downloadProjectAssetFromCloud(
+                maxBufferedBytes: CLOUD_RESTORE_BUFFER_BUDGET,
+                hashLocalAsset: projectApi.hashProjectAsset ? snapshot => projectApi.hashProjectAsset!({ folderPath: projectPath, ...snapshot }) : undefined,
+                downloadAsset: (path, sync, maxBytes) => downloadProjectAssetFromCloud(
                     projectSync.provider!,
                     sync,
                     getProjectDisplayName(),
                     path,
+                    maxBytes,
                 ),
                 statLocalAsset: path => statProjectAsset(projectPath, path),
                 readLocalAsset: path => readProjectBinaryFile(projectPath, path),
-                saveProject: (project, assets, expectedAssets) => projectApi.saveProject!({
+                saveProject: (project, assets, expectedAssets, expectedAssetDigests) => projectApi.saveProject!({
                     folderPath: projectPath,
                     project,
                     assets,
                     expectedManifest: localManifest,
                     expectedAssets,
+                    expectedAssetDigests,
                 }),
                 onProgress: (completed, total) => setProjectSyncStatus(prev => ({
                     ...prev,

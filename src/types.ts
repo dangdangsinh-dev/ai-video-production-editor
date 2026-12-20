@@ -2135,7 +2135,7 @@ export interface ElectronProjectApi {
   selectFile: () => Promise<string | null>;
   probeFolder: (payload: { folderPath: string }) => Promise<{ exists: boolean }>;
   initFolder: (payload: { folderPath: string }) => Promise<{ ok: boolean }>;
-  saveProject: (payload: { folderPath: string; project: any; assets?: any[]; expectedManifest?: string | null; expectedAssets?: Array<{ relativePath: string; expectedData: Uint8Array | null }>; expectedAssetStats?: Array<{ relativePath: string; size: number; mtimeMs: number; ctimeMs: number }> }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
+  saveProject: (payload: { folderPath: string; project: any; assets?: any[]; expectedManifest?: string | null; expectedAssets?: Array<{ relativePath: string; expectedData: Uint8Array | null }>; expectedAssetStats?: Array<{ relativePath: string; size: number; mtimeMs: number; ctimeMs: number }>; expectedAssetDigests?: Array<{ relativePath: string; size: number; mtimeMs: number; ctimeMs: number; sha256: string }> }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
   loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
   statProject?: (payload: { folderPath: string }) => Promise<{ exists: boolean; mtimeMs?: number; size?: number }>;
   statProjectPath?: (payload: { folderPath: string; relativePath: string }) => Promise<{ exists: boolean; isFile?: boolean; mtimeMs?: number; ctimeMs?: number; size?: number }>;
