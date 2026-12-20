@@ -85,9 +85,14 @@ test('waits for asynchronous external lock release before starting the next oper
   const { acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
   const releaseGate = deferred();
   const order = [];
-  configureProjectOperationLock(async () => async () => {
-    await releaseGate.promise;
-    order.push('external-release');
+  let acquisitions = 0;
+  configureProjectOperationLock(async () => {
+    acquisitions += 1;
+    if (acquisitions > 1) return async () => {};
+    return async () => {
+      await releaseGate.promise;
+      order.push('external-release');
+    };
   });
   try {
     const release = await acquireProjectOperation('/project/external-lock');
