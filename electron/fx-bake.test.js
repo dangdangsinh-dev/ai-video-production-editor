@@ -6,6 +6,9 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const { registerFxBakeIpc } = require('./fx-bake');
+const { resolveProjectPath } = require('./project-path-security');
+
+const resolveApprovedProjectPath = (root, relative, options) => resolveProjectPath(root, relative, { fs: fs.promises, ...options });
 
 const ffmpegStatic = require('ffmpeg-static');
 
@@ -20,7 +23,7 @@ const makeIpc = () => {
 test('fx bake streams RGBA frames into a ProRes intermediate', { skip: !ffmpegStatic || !fs.existsSync(ffmpegStatic) }, async () => {
   const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-bake-'));
   const ipc = makeIpc();
-  registerFxBakeIpc(ipc, { getFfmpegPath: () => ffmpegStatic, resolveSourcePath: () => null });
+  registerFxBakeIpc(ipc, { getFfmpegPath: () => ffmpegStatic, resolveSourcePath: () => null, resolveApprovedProjectPath });
 
   const width = 64;
   const height = 36;
@@ -43,7 +46,7 @@ test('fx bake streams RGBA frames into a ProRes intermediate', { skip: !ffmpegSt
 test('fx bake rejects frames of the wrong size and odd dimensions', async () => {
   const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-bake-'));
   const ipc = makeIpc();
-  registerFxBakeIpc(ipc, { getFfmpegPath: () => ffmpegStatic || 'ffmpeg', resolveSourcePath: () => null });
+  registerFxBakeIpc(ipc, { getFfmpegPath: () => ffmpegStatic || 'ffmpeg', resolveSourcePath: () => null, resolveApprovedProjectPath });
   const odd = await ipc.invoke('fx:bakeVideoBegin', { folderPath, name: 'odd', width: 63, height: 36, fps: 24 });
   assert.equal(odd.ok, false);
   const missing = await ipc.invoke('fx:bakeVideoFrame', { sessionId: 'nope', pixels: new Uint8Array(4) });
@@ -56,5 +59,20 @@ test('fx bake rejects frames of the wrong size and odd dimensions', async () => 
   assert.ok(exr.ok && exr.path.endsWith('.exr'));
   const sneaky = await ipc.invoke('fx:bakeImage', { folderPath, name: 'x', ext: 'sh', bytes: new Uint8Array([1]) });
   assert.ok(sneaky.ok && sneaky.path.endsWith('.png'));
+  fs.rmSync(folderPath, { recursive: true, force: true });
+});
+
+test('fx bake rejects output roots not authorized by the project path resolver', async () => {
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-bake-denied-'));
+  const ipc = makeIpc();
+  registerFxBakeIpc(ipc, {
+    getFfmpegPath: () => ffmpegStatic || 'ffmpeg',
+    resolveSourcePath: () => null,
+    resolveApprovedProjectPath: async () => { throw new Error('Project folder has not been approved.'); },
+  });
+  const result = await ipc.invoke('fx:bakeDir', { folderPath, name: 'outside', extension: 'mov' });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /not been approved/);
+  assert.equal(fs.existsSync(path.join(folderPath, 'renders')), false);
   fs.rmSync(folderPath, { recursive: true, force: true });
 });
