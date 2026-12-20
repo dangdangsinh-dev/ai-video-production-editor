@@ -209,6 +209,9 @@ test('render cache rejects coercible non-string keys and malformed clear payload
             assert.equal(result.ok, false);
             assert.match(result.error, /keys must be an array/i);
         }
+        const nullKeys = await handlers.get('playback:cacheClear')(null, { keys: null });
+        assert.equal(nullKeys.ok, false);
+        assert.match(nullKeys.error, /keys must be an array/i);
         const invalidArray = await handlers.get('playback:cacheClear')(null, { keys: [42] });
         assert.equal(invalidArray.ok, false);
         assert.match(invalidArray.error, /invalid cache key/i);
