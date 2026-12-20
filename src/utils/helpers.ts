@@ -1,3 +1,4 @@
+import { fileUrlToPath, inferLocalImageMimeType } from './localFileUrl';
 
 export const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
@@ -83,34 +84,6 @@ export const encode = (bytes: Uint8Array): string => {
   }
   return btoa(binary);
 }
-
-const inferImageMimeType = (filePath: string): string => {
-  const extension = filePath.split('.').pop()?.toLowerCase();
-  const mimeTypes: Record<string, string> = {
-    avif: 'image/avif',
-    bmp: 'image/bmp',
-    gif: 'image/gif',
-    jpeg: 'image/jpeg',
-    jpg: 'image/jpeg',
-    png: 'image/png',
-    webp: 'image/webp',
-  };
-  return extension ? mimeTypes[extension] || 'application/octet-stream' : 'application/octet-stream';
-};
-
-const readLocalFileUrl = async (url: string): Promise<{ bytes: Uint8Array; mimeType: string }> => {
-  if (!url.startsWith('file://') || !window.electron?.project?.readFile) {
-    throw new Error('Local file access is unavailable for this reference image.');
-  }
-  const parsed = new URL(url);
-  if (parsed.hostname && parsed.hostname !== 'localhost') {
-    throw new Error('Network file URLs are not supported for reference images.');
-  }
-  let filePath = decodeURIComponent(parsed.pathname);
-  if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
-  const bytes = await window.electron.project.readFile({ filePath });
-  return { bytes, mimeType: inferImageMimeType(filePath) };
-};
 
 export const getBase64FromUrl = async (url: string): Promise<{ base64: string; mimeType: string; }> => {
   try {
