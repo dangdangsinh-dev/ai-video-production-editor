@@ -76,6 +76,11 @@ const findApprovedProjectOutputDirectory = async ({ outputDirectory, approvedRoo
   if (!lexicalMatch && canonicalMatch) {
     throw new Error('The selected output directory resolves through a symbolic link into an approved project. Select its canonical folder path instead.');
   }
+  if (lexicalMatch) {
+    // Validate all existing path components now; missing output directories are
+    // permitted and will be created only after the owning project lock is held.
+    await resolveProjectPath(lexicalMatch.rootPath, lexicalMatch.relativePath, { fs });
+  }
 
   return lexicalMatch ? { ...lexicalMatch, directory } : null;
 };
