@@ -77,8 +77,10 @@ type ProjectCharacterOutfitRecord = Omit<CharacterOutfit, 'imageUrl' | 'clothing
   multiAnglePaths?: string[];
   multiAngleMeta?: AngleMetadata[];
 };
-type ProjectReferenceRecord = Omit<ReferenceItem, 'imageUrl' | 'imageVersions' | 'multiAngleUrls' | 'swimsuitBaseUrl' | 'outfits'> & {
+type ProjectReferenceRecord = Omit<ReferenceItem, 'imageUrl' | 'imageVersions' | 'multiAngleUrls' | 'swimsuitBaseUrl' | 'outfits' | 'characterSheetUrl' | 'characterSheetVersions'> & {
   imagePath: string | null;
+  characterSheetPath?: string | null;
+  characterSheetVersionPaths?: string[];
   imageVersionPaths?: string[];
   multiAnglePaths?: string[];
   swimsuitBasePath?: string | null;
@@ -320,6 +322,12 @@ const buildReferenceSwimsuitBasePath = (reference: ReferenceItem, ext: string, i
   const safeName = sanitizeName(`${reference.type}_${reference.name}`) || `reference_${index + 1}`;
   const safeId = sanitizeName(reference.id) || `${index + 1}`;
   return `media/images/references/outfits/${safeName}_${safeId}_swimsuit_base.${ext}`;
+};
+
+const buildCharacterSheetVersionPath = (reference: ReferenceItem, ext: string, index: number, versionIndex: number) => {
+  const safeName = sanitizeName(`${reference.type}_${reference.name}`) || `reference_${index + 1}`;
+  const safeId = sanitizeName(reference.id) || `${index + 1}`;
+  return `media/images/references/sheets/${safeName}_${safeId}_sheet_v${versionIndex + 1}.${ext}`;
 };
 
 const buildOutfitImagePath = (reference: ReferenceItem, outfit: CharacterOutfit, ext: string, index: number, outfitIndex: number) => {
@@ -705,7 +713,7 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
 
   for (let i = 0; i < snapshot.references.length; i++) {
     const reference = snapshot.references[i];
-    const { imageUrl, imageVersions, multiAngleUrls, swimsuitBaseUrl, outfits, ...rest } = reference;
+    const { imageUrl, imageVersions, multiAngleUrls, swimsuitBaseUrl, outfits, characterSheetUrl, characterSheetVersions, ...rest } = reference;
     const versionList = (imageVersions || []).filter(Boolean);
     if (imageUrl && !versionList.includes(imageUrl)) {
       versionList.push(imageUrl);
@@ -731,6 +739,29 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
       }
       const selectedIndex = reference.selectedVersionIndex ?? imageVersionPaths.length - 1;
       imagePath = imageVersionPaths[selectedIndex] || imageVersionPaths[imageVersionPaths.length - 1] || null;
+    }
+
+    const sheetVersionList = (characterSheetVersions || []).filter(Boolean);
+    if (characterSheetUrl && !sheetVersionList.includes(characterSheetUrl)) sheetVersionList.push(characterSheetUrl);
+    let characterSheetVersionPaths: string[] | undefined = undefined;
+    let characterSheetPath: string | null = null;
+    if (sheetVersionList.length > 0) {
+      characterSheetVersionPaths = [];
+      for (let v = 0; v < sheetVersionList.length; v++) {
+        const { buffer, mime } = await fetchAsset(sheetVersionList[v], api);
+        const ext = resolveExtension(`${reference.name || 'character'}_sheet`, mime, 'png');
+        const relativePath = applyNamingTemplate(buildCharacterSheetVersionPath(reference, ext, i, v), {
+          ...baseTokens,
+          type: 'character_sheet',
+          name: `${reference.name || 'character'} sheet`,
+          id: reference.id,
+          version: v + 1,
+        });
+        assets.push({ relativePath, data: buffer });
+        characterSheetVersionPaths.push(relativePath);
+      }
+      const selectedSheetIndex = characterSheetUrl ? sheetVersionList.indexOf(characterSheetUrl) : sheetVersionList.length - 1;
+      characterSheetPath = characterSheetVersionPaths[selectedSheetIndex] || characterSheetVersionPaths[characterSheetVersionPaths.length - 1] || null;
     }
 
     let multiAnglePaths: string[] | undefined = undefined;
@@ -887,6 +918,8 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
       ...rest,
       imagePath,
       imageVersionPaths,
+      characterSheetPath,
+      characterSheetVersionPaths,
       multiAnglePaths,
       swimsuitBasePath,
       outfits: savedOutfits,
@@ -1296,6 +1329,11 @@ export const loadProjectFromFolder = async (folderPath: string) => {
     if (imageUrl && imageVersions.length === 0) {
       imageVersions.push(imageUrl);
     }
+    const characterSheetVersions = (ref.characterSheetVersionPaths || [])
+      .map((path) => resolveAssetUrl(path) || null)
+      .filter((value): value is string => Boolean(value));
+    const characterSheetUrl = resolveAssetUrl(ref.characterSheetPath || null)
+      || (characterSheetVersions.length > 0 ? characterSheetVersions[characterSheetVersions.length - 1] : resolveAssetUrl(ref.characterSheetUrl || null));
     const multiAngleUrls = (ref.multiAnglePaths || [])
       .map((path) => resolveAssetUrl(path) || null)
       .filter((value): value is string => Boolean(value));
@@ -1323,6 +1361,8 @@ export const loadProjectFromFolder = async (folderPath: string) => {
       ...ref,
       imageUrl,
       imageVersions: imageVersions.length > 0 ? imageVersions : undefined,
+      characterSheetUrl: characterSheetUrl || undefined,
+      characterSheetVersions: characterSheetVersions.length > 0 ? characterSheetVersions : (ref.characterSheetVersions || undefined),
       multiAngleUrls: multiAngleUrls.length > 0 ? multiAngleUrls : undefined,
       swimsuitBaseUrl: resolveAssetUrl(ref.swimsuitBasePath || null) || undefined,
       outfits,
