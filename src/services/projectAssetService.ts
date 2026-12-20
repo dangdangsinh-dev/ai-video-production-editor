@@ -27,12 +27,12 @@ type ProjectRecord = {
 };
 
 const normalizeRelativeAssetPath = (value?: string | null): string | null => {
-  if (typeof value !== 'string' || value.length === 0 || value.includes('\\0')) return null;
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return null;
 
   // Match Electron's project-path policy: only normalized, non-empty relative
   // paths may be considered project assets. Never pass URLs or traversal paths
   // to downstream project cleanup / reconciliation code.
-  const normalized = value.replace(/\\\\/g, '/');
+  const normalized = value.replace(/\\/g, '/');
   if (
     normalized.startsWith('/') ||
     /^[a-zA-Z]:/.test(normalized) ||
