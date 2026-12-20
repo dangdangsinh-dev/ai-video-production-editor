@@ -67,7 +67,7 @@ import { useLivePage } from '../mcp/livePage';
 import { analyzeImage } from '../services/geminiService';
 import { BURST_ANALYSIS_INSTRUCTION, buildBurstFramePrompt, checkBurstFramePrompt, parseBurstAnalysis, type BurstLighting, type BurstSubjectKind } from '../services/burstFrame';
 import { buildBurstPromptForModel, getBurstModel, nearestBurstDuration } from '../services/burstModels';
-import { buildCharacterContinuityPrompt, getPixverseReferenceType, selectCharacterReferencesForPrompt } from '../utils/characterContinuity';
+import { buildCharacterContinuityPrompt, getPixverseReferenceType, prioritizeCharacterReferenceItems, selectCharacterReferencesForPrompt } from '../utils/characterContinuity';
 
 interface VideoGenerationWorkspaceProps {
   onAddGeneratedMedia: (item: MediaItem) => void;
@@ -1104,14 +1104,15 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
       // explicitly selected cast before optional storyboard/context images.
       // This prevents a full storyboard list from silently dropping identity sheets.
       const storyboardSourceItems = supportsStoryboardRefs
-        ? dedupeStoryboardSourceItems([
-          ...(primaryReferenceSourceUrl ? [{ url: primaryReferenceSourceUrl, name: 'Start frame' }] : []),
-          ...characterSheetReferences,
-          ...storyboardReferenceAssets.map((item, index) => ({
+        ? prioritizeCharacterReferenceItems(
+          primaryReferenceSourceUrl ? [{ url: primaryReferenceSourceUrl, name: 'Start frame' }] : [],
+          characterSheetReferences,
+          storyboardReferenceAssets.map((item, index) => ({
             url: item.url,
             name: item.name || `Storyboard ${index + 1}`,
           })),
-        ]).slice(0, 9)
+          9,
+        )
         : [];
       const storyboardReferencePayloads = storyboardSourceItems.length > 0
         ? await Promise.all(storyboardSourceItems.map((item) => (
@@ -1133,14 +1134,15 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
         : reference;
       // PixVerse C1 accepts at most four references. Preserve the start frame,
       // then prioritize selected character identity sheets over optional storyboards.
-      const pixverseImageReferences = dedupeStoryboardSourceItems([
-        ...(primaryReferenceSourceUrl ? [{ url: primaryReferenceSourceUrl, name: 'subject' }] : []),
-        ...characterSheetReferences,
-        ...storyboardReferenceAssets.map((item, index) => ({
+      const pixverseImageReferences = prioritizeCharacterReferenceItems(
+        primaryReferenceSourceUrl ? [{ url: primaryReferenceSourceUrl, name: 'subject' }] : [],
+        characterSheetReferences,
+        storyboardReferenceAssets.map((item, index) => ({
           url: item.url,
           name: item.name || `Reference ${index + 1}`,
         })),
-      ]).slice(0, 4);
+        4,
+      );
       const veoElementReferences = supportsVeoElements && elementReferenceAssets.length > 0
         ? await Promise.all(
           elementReferenceAssets.slice(0, 3).map((item) => getBase64FromUrl(item.url))
