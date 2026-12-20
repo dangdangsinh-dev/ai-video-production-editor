@@ -103,3 +103,53 @@ test('recovery status retries are bounded, and expired sessions are not blindly 
   assert.equal(probes, 3);
   await assert.rejects(upload(async (_url, init) => init?.method === 'POST' ? start() : new Response(null, { status: 404 })), /404/);
 });
+
+test('restart probes saved session before reading and resumes only server-confirmed bytes', async () => {
+  const calls: string[] = [], reads: number[][] = [], saved: (string | null)[] = [];
+  const checkpoint = {
+    load: async (binding: string) => { assert.deepEqual(JSON.parse(binding), ['folder', 'video.mp4', size, hash]); return uri; },
+    save: async (_binding: string, value: string | null) => { saved.push(value); },
+  };
+  const id = await uploadDriveAssetSession('folder', 'video.mp4', 'token', size, hash,
+    async (offset, length) => { reads.push([offset, length]); return new Uint8Array(length); },
+    async (url, init) => {
+      assert.equal(url, uri);
+      assert.equal(init?.method, 'PUT');
+      const range = new Headers(init?.headers).get('Content-Range')!;
+      calls.push(range);
+      return calls.length === 1 ? incomplete(CHUNK - 1) : complete();
+    }, checkpoint);
+  assert.equal(id, 'asset-id');
+  assert.deepEqual(calls, [`bytes */${size}`, `bytes ${CHUNK}-${size - 1}/${size}`]);
+  assert.deepEqual(reads, [[CHUNK, 17]]);
+  assert.deepEqual(saved, [null]);
+});
+test('persists new session before any media read and retains it on interrupted transfer', async () => {
+  let stored: string | null = null;
+  await assert.rejects(uploadDriveAssetSession('folder', 'video.mp4', 'token', size, hash,
+    async () => { assert.equal(stored, uri); throw new Error('interrupted'); },
+    async () => start(), {
+      load: async () => null,
+      save: async (_binding, value) => { stored = value; },
+    }), /interrupted/);
+  assert.equal(stored, uri);
+});
+test('expired saved session clears checkpoint but never starts another session automatically', async () => {
+  let calls = 0, cleared = false;
+  await assert.rejects(uploadDriveAssetSession('folder', 'video.mp4', 'token', size, hash,
+    async () => { throw new Error('unexpected read'); },
+    async (_url, init) => { calls++; assert.equal(init?.method, 'PUT'); return new Response(null, { status: 404 }); },
+    { load: async () => uri, save: async (_binding, value) => { assert.equal(value, null); cleared = true; } }), /expired/);
+  assert.equal(calls, 1);
+  assert.equal(cleared, true);
+});
+test('saved session with untrusted URI or invalid offset fails without reading source bytes', async () => {
+  let requests = 0;
+  for (const savedUri of ['https://evil.example/upload/drive/v3/files?upload_id=x', uri]) {
+    await assert.rejects(uploadDriveAssetSession('folder', 'video.mp4', 'token', size, hash,
+      async () => { throw new Error('unexpected read'); },
+      async () => { requests++; return incomplete(size); },
+      { load: async () => savedUri, save: async () => {} }), /Untrusted|invalid or regressed/i);
+  }
+  assert.equal(requests, 1);
+});

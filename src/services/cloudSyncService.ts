@@ -1,7 +1,7 @@
 import { ProjectSyncConfig, ProjectSyncProvider } from '../types';
 import { getValidCloudAuth } from './cloudAuthService';
 import { uploadDropboxAssetSession } from './dropboxAssetSession.ts';
-import { uploadDriveAssetSession } from './driveAssetSession.ts';
+import { uploadDriveAssetSession, type DriveSessionCheckpoint } from './driveAssetSession.ts';
 import { readBoundedCloudResponse } from './boundedCloudResponse.ts';
 import { streamCloudAssetToStage } from './cloudStageDownload.ts';
 import { downloadDropboxProjectManifest, parseDropboxManifestMetadata, uploadDropboxProjectManifest } from './dropboxProjectManifest.ts';
@@ -391,7 +391,7 @@ export const uploadProjectAssetToDropboxInChunks = async (
 
 export const uploadProjectAssetToDriveInChunks = async (
   sync: ProjectSyncConfig, projectName: string, relativePath: string, size: number,
-  expectedSha256: string, readChunk: (offset: number, length: number) => Promise<Uint8Array>,
+  expectedSha256: string, readChunk: (offset: number, length: number) => Promise<Uint8Array>, checkpoint?: DriveSessionCheckpoint,
 ): Promise<ProjectSyncConfig> => {
   const auth = await getValidCloudAuth('google-drive');
   if (!auth?.accessToken) throw new Error('Google Drive is not connected.');
@@ -403,7 +403,7 @@ export const uploadProjectAssetToDriveInChunks = async (
   if (await findDriveFile(fileName, parentId, auth.accessToken)) {
     throw new Error('Google Drive asset already exists in this snapshot. Refusing overwrite.');
   }
-  await uploadDriveAssetSession(parentId, fileName, auth.accessToken, size, expectedSha256, readChunk);
+  await uploadDriveAssetSession(parentId, fileName, auth.accessToken, size, expectedSha256, readChunk, fetch, checkpoint);
   return folder.sync;
 };
 

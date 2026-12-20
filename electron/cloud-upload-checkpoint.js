@@ -5,7 +5,7 @@ const DIGEST = /^[0-9a-f]{64}$/;
 const TTL = 24 * 60 * 60 * 1000;
 
 /** Private, per-project/destination generation registry. Caller holds the approved-root lock. */
-function createCloudUploadCheckpoint({ fs, directory, now = Date.now }) {
+function createCloudUploadCheckpoint({ fs, directory, now = Date.now, encryption }) {
   const active = new Map();
   async function location(root, scope) {
     if (!path.isAbsolute(root) || typeof scope !== 'string' || !scope || scope.length > 4096) throw new Error('Invalid upload checkpoint scope.');
@@ -18,7 +18,7 @@ function createCloudUploadCheckpoint({ fs, directory, now = Date.now }) {
   async function read(file) {
     try {
       const stat = await fs.lstat(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) throw new Error('Invalid upload checkpoint file.');
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32768) throw new Error('Invalid upload checkpoint file.');
       try { return JSON.parse(await fs.readFile(file, 'utf8')); } catch { return null; }
     } catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
   }
@@ -26,6 +26,66 @@ function createCloudUploadCheckpoint({ fs, directory, now = Date.now }) {
     if (process.platform === 'win32') return;
     const handle = await fs.open(directory, 'r');
     try { await handle.sync(); } finally { await handle.close(); }
+  }
+  async function write(file, record) {
+    const temp = file + '.' + randomUUID() + '.tmp';
+    const handle = await fs.open(temp, 'wx', 0o600);
+    try {
+      try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); }
+      finally { await handle.close(); }
+      await fs.rename(temp, file);
+      await syncDir();
+    } finally { await fs.unlink(temp).catch(error => { if (error?.code !== 'ENOENT') throw error; }); }
+  }
+  const encrypted = () => encryption?.isAvailable() === true;
+  function validateBinding(binding) {
+    if (typeof binding !== 'string' || !binding || binding.length > 4096) throw new Error('Invalid Drive session binding.');
+    return createHash('sha256').update(binding).digest('hex');
+  }
+  function validateUri(uri) {
+    let candidate;
+    try { candidate = new URL(uri); } catch { throw new Error('Invalid Drive session URI.'); }
+    if (typeof uri !== 'string' || uri.length > 4096 || candidate.protocol !== 'https:' ||
+        !['www.googleapis.com', 'upload.googleapis.com'].includes(candidate.hostname) ||
+        candidate.port || candidate.username || candidate.password || candidate.hash ||
+        candidate.pathname !== '/upload/drive/v3/files' || !candidate.searchParams.get('upload_id')) {
+      throw new Error('Invalid Drive session URI.');
+    }
+    return candidate.href;
+  }
+  async function owned(root, scope, lease) {
+    const file = await location(root, scope);
+    const owner = active.get(file);
+    if (!owner || owner.lease !== lease) throw new Error('Upload checkpoint lease changed.');
+    const record = await read(file);
+    if (!record || record.generation !== owner.generation) throw new Error('Upload checkpoint changed.');
+    return { file, record };
+  }
+  async function loadDriveSession(root, scope, lease, binding) {
+    const { record } = await owned(root, scope, lease);
+    const key = validateBinding(binding);
+    if (record.driveSession?.binding !== key) return null;
+    if (!encrypted()) throw new Error('Stored Drive session requires the operating system encryption store.');
+    let protectedRecord;
+    try { protectedRecord = JSON.parse(encryption.decrypt(Buffer.from(record.driveSession.ciphertext, 'base64'))); }
+    catch { throw new Error('Stored Drive session could not be decrypted.'); }
+    if (protectedRecord?.generation !== record.generation || protectedRecord.binding !== key) throw new Error('Drive session binding changed.');
+    return validateUri(protectedRecord.uri);
+  }
+  async function saveDriveSession(root, scope, lease, binding, uri) {
+    const { file, record } = await owned(root, scope, lease);
+    const key = validateBinding(binding);
+    if (uri === null) {
+      if (record.driveSession?.binding !== key) return;
+      delete record.driveSession;
+      await write(file, record);
+      return;
+    }
+    const normalized = validateUri(uri);
+    if (!encrypted()) return; // Never persist a bearer-equivalent URI in plaintext.
+    const ciphertext = encryption.encrypt(JSON.stringify({ generation: record.generation, binding: key, uri: normalized })).toString('base64');
+    record.driveSession = { binding: key, ciphertext };
+    await write(file, record);
   }
   async function begin(root, scope, fingerprint) {
     if (typeof fingerprint !== 'string' || !DIGEST.test(fingerprint)) throw new Error('Invalid upload checkpoint fingerprint.');
@@ -39,14 +99,8 @@ function createCloudUploadCheckpoint({ fs, directory, now = Date.now }) {
       active.set(file, { generation: previous.generation, lease });
       return { generation: previous.generation, resumed: true, lease };
     }
-    const generation = randomUUID(), temp = file + '.' + randomUUID() + '.tmp';
-    const handle = await fs.open(temp, 'wx', 0o600);
-    try {
-      try { await handle.writeFile(JSON.stringify({ version: 1, generation, fingerprint, createdAt: time })); await handle.sync(); }
-      finally { await handle.close(); }
-      await fs.rename(temp, file);
-      await syncDir();
-    } finally { await fs.unlink(temp).catch(error => { if (error?.code !== 'ENOENT') throw error; }); }
+    const generation = randomUUID();
+    await write(file, { version: 1, generation, fingerprint, createdAt: time });
     active.set(file, { generation, lease });
     return { generation, resumed: false, lease };
   }
@@ -64,6 +118,6 @@ function createCloudUploadCheckpoint({ fs, directory, now = Date.now }) {
     const file = await location(root, scope);
     if (active.get(file)?.lease === lease) active.delete(file);
   }
-  return { begin, clear, release };
+  return { begin, clear, release, loadDriveSession, saveDriveSession };
 }
 module.exports = { createCloudUploadCheckpoint };

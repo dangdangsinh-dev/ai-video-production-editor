@@ -1,5 +1,5 @@
 
-const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, dialog, safeStorage } = require('electron');
 const { acquireSingleInstance } = require('./single-instance');
 const isPrimaryInstance = acquireSingleInstance({ app, BrowserWindow });
 const path = require('path');
@@ -48,7 +48,15 @@ const { hashProjectAssetFile, readProjectAssetRange } = require('./project-asset
 const { createCloudRestoreStaging, PREFIX: CLOUD_STAGE_PREFIX } = require('./cloud-restore-staging');
 const { createCloudStageOwnership } = require('./cloud-stage-ownership');
 const { createCloudUploadCheckpoint } = require('./cloud-upload-checkpoint');
-const cloudUploadCheckpoint = createCloudUploadCheckpoint({ fs, directory: path.join(app.getPath('userData'), 'cloud-upload-checkpoints') });
+const cloudUploadCheckpoint = createCloudUploadCheckpoint({
+  fs, directory: path.join(app.getPath('userData'), 'cloud-upload-checkpoints'),
+  encryption: {
+    isAvailable: () => safeStorage.isEncryptionAvailable() &&
+      (process.platform !== 'linux' || (typeof safeStorage.getSelectedStorageBackend === 'function' && ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(safeStorage.getSelectedStorageBackend()))),
+    encrypt: value => safeStorage.encryptString(value),
+    decrypt: value => safeStorage.decryptString(value),
+  },
+});
 const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged, assertProjectAssetDigestsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
@@ -605,6 +613,14 @@ ipcMain.handle('project:hashAsset', async (_event, { folderPath, relativePath, s
   });
 });
 
+ipcMain.handle('project:cloudUploadDriveSessionLoad', async (_event, { folderPath, scope, lease, binding }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudUploadCheckpoint.loadDriveSession(root, scope, lease, binding));
+});
+ipcMain.handle('project:cloudUploadDriveSessionSave', async (_event, { folderPath, scope, lease, binding, uri }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudUploadCheckpoint.saveDriveSession(root, scope, lease, binding, uri));
+});
 ipcMain.handle('project:cloudUploadCheckpointBegin', async (_event, { folderPath, scope, fingerprint }) => {
   const root = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(root, () => cloudUploadCheckpoint.begin(root, scope, fingerprint));

@@ -24,27 +24,41 @@ function nextOffset(response: Response, offset: number, maxOffset: number): numb
   return next;
 }
 
+export type DriveSessionCheckpoint = {
+  load: (binding: string) => Promise<string | null>;
+  save: (binding: string, uri: string | null) => Promise<void>;
+};
+
 /** Bounded upload with status probes after uncertain chunk responses. */
 export async function uploadDriveAssetSession(
   folderId: string, fileName: string, accessToken: string, size: number, expectedSha256: string,
   readChunk: (offset: number, length: number) => Promise<Uint8Array>,
   request: typeof fetch = fetch,
+  checkpoint?: DriveSessionCheckpoint,
 ): Promise<string> {
   if (!folderId || !fileName || !Number.isSafeInteger(size) || size <= 0 ||
       !/^[0-9a-f]{64}$/.test(expectedSha256)) throw new Error('Invalid Drive asset size, identity or checksum.');
   const auth = { Authorization: `Bearer ${accessToken}` };
-  const started = await request(`https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=${FIELDS}`, {
-    method: 'POST',
-    redirect: 'error',
-    headers: {
-      ...auth, 'Content-Type': 'application/json; charset=UTF-8',
-      'X-Upload-Content-Type': 'application/octet-stream',
-      'X-Upload-Content-Length': String(size),
-    },
-    body: JSON.stringify({ name: fileName, parents: [folderId], mimeType: 'application/octet-stream' }),
-  });
-  if (!started.ok) throw new Error(`Google Drive asset session start failed (${started.status}).`);
-  const uri = validateSessionUri(started.headers.get('Location'));
+  const binding = JSON.stringify([folderId, fileName, size, expectedSha256]);
+  const savedUri = await checkpoint?.load(binding);
+  let uri: string;
+  if (savedUri) {
+    uri = validateSessionUri(savedUri);
+  } else {
+    const started = await request(`https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=${FIELDS}`, {
+      method: 'POST',
+      redirect: 'error',
+      headers: {
+        ...auth, 'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': 'application/octet-stream',
+        'X-Upload-Content-Length': String(size),
+      },
+      body: JSON.stringify({ name: fileName, parents: [folderId], mimeType: 'application/octet-stream' }),
+    });
+    if (!started.ok) throw new Error(`Google Drive asset session start failed (${started.status}).`);
+    uri = validateSessionUri(started.headers.get('Location'));
+    await checkpoint?.save(binding, uri);
+  }
   const put = (range: string, data: ArrayBuffer) => request(uri, {
     method: 'PUT', redirect: 'error',
     headers: { ...auth, 'Content-Type': 'application/octet-stream', 'Content-Range': range },
@@ -62,7 +76,31 @@ export async function uploadDriveAssetSession(
     throw new Error('Google Drive upload status could not be recovered.');
   }
 
+  async function complete(response: Response): Promise<string> {
+    const result = await response.json();
+    if (typeof result?.id !== 'string' || !result.id || result.name !== fileName ||
+        !Array.isArray(result.parents) || !result.parents.includes(folderId) ||
+        result.size !== String(size) || result.sha256Checksum !== expectedSha256) {
+      throw new Error('Google Drive asset identity, size or SHA-256 was not confirmed. Manifest not published.');
+    }
+    await checkpoint?.save(binding, null);
+    return result.id;
+  }
+  async function rejectStatus(response: Response): Promise<never> {
+    if (response.status === 404 || response.status === 410) {
+      await checkpoint?.save(binding, null);
+      // A new project-level probe must verify absence before any new session is created.
+      throw new Error(`Google Drive asset session expired (${response.status}); retry upload after checking remote asset.`);
+    }
+    throw new Error(`Google Drive asset session failed (${response.status}).`);
+  }
   let offset = 0;
+  if (savedUri) {
+    const status = await probe();
+    if (status.status === 200 || status.status === 201) return complete(status);
+    if (status.status !== 308) return rejectStatus(status);
+    offset = nextOffset(status, 0, size);
+  }
   let stalls = 0;
   while (offset < size) {
     const length = Math.min(CHUNK, size - offset);
@@ -77,16 +115,8 @@ export async function uploadDriveAssetSession(
       await response?.body?.cancel().catch(() => {});
       response = await probe();
     }
-    if (response.status === 200 || response.status === 201) {
-      const result = await response.json();
-      if (typeof result?.id !== 'string' || !result.id || result.name !== fileName ||
-          !Array.isArray(result.parents) || !result.parents.includes(folderId) ||
-          result.size !== String(size) || result.sha256Checksum !== expectedSha256) {
-        throw new Error('Google Drive asset identity, size or SHA-256 was not confirmed. Manifest not published.');
-      }
-      return result.id;
-    }
-    if (response.status !== 308) throw new Error(`Google Drive asset session failed (${response.status}).`);
+    if (response.status === 200 || response.status === 201) return complete(response);
+    if (response.status !== 308) return rejectStatus(response);
     const next = nextOffset(response, offset, offset + length);
     if (next === offset) {
       if (++stalls >= MAX_RECOVERY) throw new Error('Google Drive asset session made no progress.');
