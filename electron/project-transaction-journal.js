@@ -117,6 +117,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       if (!entry || typeof entry.target !== 'string' || typeof entry.stage !== 'string' ||
           typeof entry.backup !== 'string' || typeof entry.hadOriginal !== 'boolean' ||
           (entry.remove !== undefined && typeof entry.remove !== 'boolean') ||
+          (entry.originalSha256 !== undefined && (typeof entry.originalSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.originalSha256))) ||
           typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
         throw new Error('Project transaction journal contains an invalid entry.');
       }
@@ -173,11 +174,17 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const target = path.resolve(root, entry.target);
         if (entry.remove) {
           if (await assertRegularOrMissing(target, 'deleted target')) throw new Error('Deleted project transaction target reappeared; cleanup stopped.');
+          if (entry.hadOriginal && entry.originalSha256 && await assertRegularOrMissing(backup, 'deletion backup')) {
+            if (digest(await fs.readFile(backup)) !== entry.originalSha256) throw new Error('Deleted project transaction backup changed; cleanup stopped.');
+          }
           committedEntries.push({ stage, backup });
           continue;
         }
         if (!await assertRegularOrMissing(target, 'committed target')) {
           throw new Error('Committed project transaction target is missing; cleanup stopped.');
+        }
+        if (entry.hadOriginal && entry.originalSha256 && await assertRegularOrMissing(backup, 'backup')) {
+          if (digest(await fs.readFile(backup)) !== entry.originalSha256) throw new Error('Committed project transaction backup changed; cleanup stopped.');
         }
         const targetBytes = await fs.readFile(target);
         if (digest(targetBytes) !== entry.sha256) {
@@ -218,17 +225,21 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const stageExists = await assertRegularOrMissing(stage, 'staging file');
         if (entry.remove) {
           if (entry.hadOriginal && backupExists) {
+            if (entry.originalSha256 && digest(await fs.readFile(backup)) !== entry.originalSha256) throw new Error('Original project deletion backup changed; recovery preserved it.');
             if (await assertRegularOrMissing(target, 'deletion rollback target')) throw new Error('Unexpected file occupies a deletion target; recovery preserved it.');
             await fs.rename(backup, target);
             await syncDirectory(path.dirname(target));
-          } else if (entry.hadOriginal && !(await assertRegularOrMissing(target, 'deletion rollback target'))) {
-            throw new Error('Original project file is missing and its transaction backup is unavailable.');
+          } else if (entry.hadOriginal) {
+            const targetExists = await assertRegularOrMissing(target, 'deletion rollback target');
+            if (!targetExists) throw new Error('Original project file is missing and its transaction backup is unavailable.');
+            if (entry.originalSha256 && digest(await fs.readFile(target)) !== entry.originalSha256) throw new Error('Original project file changed during deletion recovery; recovery preserved it.');
           }
           await fs.unlink(stage).then(() => syncDirectory(path.dirname(stage))).catch((error) => { if (!missing(error)) throw error; });
           await fs.unlink(backup).then(() => syncDirectory(path.dirname(backup))).catch((error) => { if (!missing(error)) throw error; });
           continue;
         }
         if (entry.hadOriginal && backupExists) {
+          if (entry.originalSha256 && digest(await fs.readFile(backup)) !== entry.originalSha256) throw new Error('Original project transaction backup changed; recovery preserved it.');
           if (await exists(fs, target)) {
             const targetBytes = await fs.readFile(target);
             if (digest(targetBytes) !== entry.sha256) {
@@ -241,6 +252,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
           await syncDirectory(path.dirname(target));
         } else if (entry.hadOriginal && !(await exists(fs, target))) {
           throw new Error('Original project file is missing and its transaction backup is unavailable.');
+        } else if (entry.hadOriginal && entry.originalSha256 && digest(await fs.readFile(target)) !== entry.originalSha256) {
+          throw new Error('Original project file changed before recovery; recovery preserved it.');
         } else if (!entry.hadOriginal && stageExists && await exists(fs, target)) {
           throw new Error('Unexpected file appeared before a new transaction target was installed; recovery preserved it.');
         } else if (!entry.hadOriginal && !stageExists && await exists(fs, target)) {
@@ -283,10 +296,12 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       if (!isDelete) await fs.mkdir(path.dirname(target), { recursive: true });
       await assertSafeParents(target);
       let previous = false;
+      let originalSha256;
       try {
         const info = await fs.lstat(target);
         if (info.isSymbolicLink() || !info.isFile()) throw new Error(`Project transaction target is not a regular file: ${target}`);
         previous = true;
+        originalSha256 = digest(await fs.readFile(target));
       } catch (error) {
         if (!missing(error)) throw error;
       }
@@ -296,6 +311,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         stage: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.stage`)),
         backup: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.backup`)),
         hadOriginal: previous,
+        originalSha256,
         sha256: isDelete ? digest(Buffer.alloc(0)) : digest(typeof asset.data === 'string' ? Buffer.from(asset.data, asset.encoding || 'utf8') : asset.data),
         remove: isDelete,
         data: asset.data,
@@ -310,7 +326,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       root,
       id,
       phase: 'prepared',
-      entries: entries.map(({ target, stage, backup, hadOriginal, sha256, remove }) => ({ target, stage, backup, hadOriginal, sha256, remove })),
+      entries: entries.map(({ target, stage, backup, hadOriginal, originalSha256, sha256, remove }) => ({ target, stage, backup, hadOriginal, originalSha256, sha256, remove })),
     };
     await persist(manifest);
     try {
@@ -333,6 +349,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
           const targetExists = await assertRegularOrMissing(target, 'deletion target');
           if (entry.hadOriginal) {
             if (!targetExists) throw new Error('Original project file disappeared before transaction deletion; transaction stopped.');
+            if (entry.originalSha256 && digest(await fs.readFile(target)) !== entry.originalSha256) throw new Error('Project file changed before transaction deletion; transaction stopped.');
             await fs.rename(target, backup);
             await syncDirectory(path.dirname(target));
           } else if (targetExists) {
@@ -350,6 +367,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
           if (!targetExists) {
             throw new Error('Original project file disappeared before transaction installation; transaction stopped.');
           }
+          if (entry.originalSha256 && digest(await fs.readFile(target)) !== entry.originalSha256) throw new Error('Project file changed before transaction installation; transaction stopped.');
           await fs.rename(target, backup);
           await syncDirectory(path.dirname(target));
         } else if (targetExists) {

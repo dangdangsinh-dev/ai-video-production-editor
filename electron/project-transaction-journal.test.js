@@ -407,3 +407,54 @@ test('deleting a missing nested project path does not create directories', async
     assert.deepEqual((await fs.readdir(root)).sort(), []);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+
+test('does not delete an original file changed after deletion was prepared', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'race-delete.bin');
+  await fs.writeFile(target, 'original-content');
+  let targetStats = 0;
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'lstat') {
+        return async (candidate, ...args) => {
+          if (candidate === target && ++targetStats === 2) await fs.writeFile(target, 'external-replacement');
+          return fs.lstat(candidate, ...args);
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    await assert.rejects(journal.write([{ targetPath: target, delete: true }]), /changed before transaction deletion/);
+    assert.equal(await fs.readFile(target, 'utf8'), 'external-replacement');
+    assert.equal(JSON.parse(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8')).phase, 'prepared');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('does not replace an original file changed after a write was prepared', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'race-write.bin');
+  await fs.writeFile(target, 'original-content');
+  let targetStats = 0;
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'lstat') {
+        return async (candidate, ...args) => {
+          if (candidate === target && ++targetStats === 2) await fs.writeFile(target, 'external-replacement');
+          return fs.lstat(candidate, ...args);
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    await assert.rejects(journal.write([{ targetPath: target, data: 'new-content' }]), /changed before transaction installation/);
+    assert.equal(await fs.readFile(target, 'utf8'), 'external-replacement');
+    assert.equal(JSON.parse(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8')).phase, 'prepared');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
