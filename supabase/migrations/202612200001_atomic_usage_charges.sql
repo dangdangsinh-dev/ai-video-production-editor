@@ -8,7 +8,7 @@ create table if not exists usage_charge_requests (
   quantity integer not null check (quantity > 0),
   delta_cents integer not null check (delta_cents < 0),
   balance_cents integer,
-  status text not null default 'processing' check (status in ('processing', 'completed')),
+  status text not null default 'processing' check (status in ('processing', 'completed', 'blocked')),
   created_at timestamptz not null default now(),
   completed_at timestamptz,
   primary key (team_id, idempotency_key)
@@ -70,6 +70,14 @@ begin
     );
   end if;
 
+  if v_request.status = 'blocked' then
+    return jsonb_build_object(
+      'ok', false, 'billed', false, 'blocked', true, 'replayed', true,
+      'message', 'Insufficient credits',
+      'balanceCents', v_request.balance_cents
+    );
+  end if;
+
   update team_billing
   set credit_balance_cents = coalesce(credit_balance_cents, 0) + p_delta_cents,
       last_usage_at = now(),
@@ -81,9 +89,21 @@ begin
 
   get diagnostics v_rows = row_count;
   if v_rows = 0 then
-    delete from usage_charge_requests
+    select coalesce(credit_balance_cents, 0) into v_balance
+    from team_billing
+    where team_id = p_team_id
+    for update;
+
+    update usage_charge_requests
+    set status = 'blocked',
+        balance_cents = v_balance,
+        completed_at = now()
     where team_id = p_team_id and idempotency_key = p_idempotency_key;
-    return jsonb_build_object('ok', false, 'blocked', true, 'message', 'Insufficient credits');
+
+    return jsonb_build_object(
+      'ok', false, 'billed', false, 'blocked', true, 'replayed', false,
+      'message', 'Insufficient credits', 'balanceCents', v_balance
+    );
   end if;
 
   insert into usage_events (team_id, type, quantity, created_at)
