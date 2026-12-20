@@ -3263,24 +3263,24 @@ function App() {
             if (!raw) {
                 throw new Error('Project file not found.');
             }
-            const result = await uploadProjectJsonToCloud(
-                projectSync.provider,
-                projectSync,
-                getProjectDisplayName(),
-                raw,
-            );
             const assetPaths = collectAssetPathsFromProjectJson(raw);
-            let nextSync = result.sync;
+            // Validate every referenced local asset before publishing any manifest.
+            for (const path of assetPaths) {
+                const stat = await statProjectAsset(folderPath, path);
+                if (!stat?.exists) {
+                    throw new Error(`Cannot sync project: referenced asset is missing: ${path}`);
+                }
+            }
+
+            // Upload assets first and publish project.json last. A failed asset
+            // upload may leave an unused remote object, but never a manifest that
+            // points at an asset that this sync attempt did not upload.
+            let nextSync = projectSync;
             for (let i = 0; i < assetPaths.length; i++) {
                 const path = assetPaths[i];
                 const data = await readProjectBinaryFile(folderPath, path);
                 if (!data) {
-                    setProjectSyncStatus(prev => ({
-                        ...prev,
-                        state: 'checking',
-                        message: `Skipping missing asset ${i + 1}/${assetPaths.length}...`,
-                    }));
-                    continue;
+                    throw new Error(`Cannot sync project: referenced asset became unavailable: ${path}`);
                 }
                 setProjectSyncStatus(prev => ({
                     ...prev,
@@ -3295,6 +3295,13 @@ function App() {
                     data,
                 );
             }
+            const result = await uploadProjectJsonToCloud(
+                projectSync.provider,
+                nextSync,
+                getProjectDisplayName(),
+                raw,
+            );
+            nextSync = result.sync;
             const mergedRaw = mergeProjectSyncIntoRaw(raw, nextSync);
             if (mergedRaw !== raw) {
                 await writeProjectMetaFile(folderPath, 'project.json', mergedRaw);
