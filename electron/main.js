@@ -43,6 +43,7 @@ const { createProjectRootRegistry } = require('./project-root-registry');
 const { createProjectJsonStore } = require('./project-json-store');
 const { parseProjectJson } = require('./project-json-validation');
 const { writeProjectAssetAtomic } = require('./project-asset-store');
+const { prepareProjectAssetWrites } = require('./project-asset-batch');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -337,16 +338,18 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   await ensureProjectFolders(approvedRoot);
 
-  if (Array.isArray(assets)) {
-    for (const asset of assets) {
-      const targetPath = await resolveProjectPath(approvedRoot, asset.relativePath, { fs, createParents: true });
-      await writeProjectAssetAtomic({
-        fs,
-        targetPath,
-        data: typeof asset.data === 'string' ? asset.data : Buffer.from(asset.data),
-        encoding: typeof asset.data === 'string' ? (asset.encoding || 'utf8') : undefined,
-      });
-    }
+  const preparedAssets = await prepareProjectAssetWrites({
+    assets,
+    resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true }),
+  });
+
+  for (const asset of preparedAssets) {
+    await writeProjectAssetAtomic({
+      fs,
+      targetPath: asset.targetPath,
+      data: asset.data,
+      encoding: asset.encoding,
+    });
   }
 
   await writeProjectJsonAtomic(approvedRoot, project);
