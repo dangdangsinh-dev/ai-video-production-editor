@@ -116,7 +116,7 @@ test('cut detection on a real H.264 burst video made with ffmpeg', { skip: !ffmp
       const parts = counts.map((count, i) => `[${i}:v]trim=end_frame=${count},setpts=PTS-STARTPTS[v${i}]`).join(';');
       const filter = `${parts};${counts.map((_, i) => `[v${i}]`).join('')}concat=n=${counts.length}:v=1:a=0,setpts=N/(24*TB),noise=alls=6:allf=t+u[v]`;
       const file = join(dir, name);
-      const encode = spawnSync(ffmpegPath!, ['-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filter, '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '28', '-y', file]);
+      const encode = spawnSync(ffmpegPath!, ['-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filter, '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '28', '-fps_mode', 'passthrough', '-y', file]);
       assert.equal(encode.status, 0, String(encode.stderr));
       const decode = spawnSync(ffmpegPath!, ['-hide_banner', '-loglevel', 'error', '-i', file, '-vf', 'scale=32:18,format=gray', '-f', 'rawvideo', '-'], { maxBuffer: 64 * 1024 * 1024 });
       assert.equal(decode.status, 0, String(decode.stderr));
