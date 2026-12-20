@@ -44,7 +44,7 @@ const buildCacheEncodeArgs = ({ fps, outputPath, encoder = 'libx264' }) => {
 
 const cacheFileName = (key) => `${key}.mp4`;
 
-function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepareVideoProxy }) {
+function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepareVideoProxy, resolveSourcePath }) {
   const renderCacheDir = () => {
     const dir = path.join(getCacheRoot(), 'render-cache');
     fs.mkdirSync(dir, { recursive: true });
@@ -151,7 +151,8 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   /** Editing proxy (1280 px) or Optimized Media (full resolution) for a local video file. */
   ipcMain.handle('playback:prepareMedia', async (_event, { filePath, fileName, variant }) => {
     try {
-      const sourcePath = path.resolve(String(filePath || ''));
+      if (typeof resolveSourcePath !== 'function') throw new Error('Approved media path resolver is required.');
+      const sourcePath = await resolveSourcePath(filePath);
       const optimized = variant === 'optimized';
       const result = await prepareVideoProxy({
         sourcePath,
