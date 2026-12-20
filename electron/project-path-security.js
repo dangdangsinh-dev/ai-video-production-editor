@@ -84,7 +84,9 @@ const resolveProjectPathSync = (rootPath, relativePath, { fs } = {}) => {
     try {
       info = fs.lstatSync(current);
     } catch (error) {
-      if (error && error.code === 'ENOENT') return target;
+      if (error && error.code === 'ENOENT') {
+        throw new Error('Project media file does not exist.');
+      }
       throw error;
     }
     if (info.isSymbolicLink()) throw new Error('Symbolic links are not allowed in project paths.');
