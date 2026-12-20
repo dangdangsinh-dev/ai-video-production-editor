@@ -603,6 +603,10 @@ ipcMain.handle('project:hashAsset', async (_event, { folderPath, relativePath, s
   });
 });
 
+ipcMain.handle('project:cloudStageClaimPartial', async (_event, { folderPath, size, sha256 }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudRestoreStaging.claimPartial(root, size, sha256));
+});
 ipcMain.handle('project:cloudStageClaimReady', async (_event, { folderPath, size, sha256 }) => {
   const root = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(root, () => cloudRestoreStaging.claimReady(root, size, sha256));

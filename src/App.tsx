@@ -3370,12 +3370,23 @@ function App() {
                             stagedIds.push(id);
                             return { ...staged, sync };
                         }
-                        const id = await projectApi.cloudStageBegin!({ folderPath: projectPath, size: expected.size, sha256: expected.sha256 });
-                        stagedIds.push(id);
-                        const nextSync = await downloadProjectAssetToStage(projectSync.provider!, sync, getProjectDisplayName(), path, expected.size,
-                            (offset, data) => projectApi.cloudStageAppend!({ folderPath: projectPath, id, offset, data }));
-                        const staged = await projectApi.cloudStageFinish!({ folderPath: projectPath, id });
-                        return { ...staged, sync: nextSync };
+                        const download = async (id: string, startOffset: number) => {
+                            stagedIds.push(id);
+                            const nextSync = await downloadProjectAssetToStage(projectSync.provider!, sync, getProjectDisplayName(), path, expected.size,
+                                (offset, data) => projectApi.cloudStageAppend!({ folderPath: projectPath, id, offset, data }), startOffset);
+                            const staged = await projectApi.cloudStageFinish!({ folderPath: projectPath, id });
+                            return { ...staged, sync: nextSync };
+                        };
+                        const partial = await projectApi.cloudStageClaimPartial?.({ folderPath: projectPath, size: expected.size, sha256: expected.sha256 });
+                        if (partial) {
+                            try { return await download(partial.id, partial.offset); }
+                            catch (error) {
+                                console.warn('Cloud checkpoint failed; retrying full asset', error);
+                                await projectApi.cloudStageDiscard!({ folderPath: projectPath, id: partial.id });
+                                stagedIds.splice(stagedIds.indexOf(partial.id), 1);
+                            }
+                        }
+                        return download(await projectApi.cloudStageBegin!({ folderPath: projectPath, size: expected.size, sha256: expected.sha256 }), 0);
                     } : undefined,
                 statLocalAsset: path => statProjectAsset(projectPath, path),
                 readLocalAsset: path => readProjectBinaryFile(projectPath, path),

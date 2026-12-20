@@ -33,6 +33,7 @@ declare global {
                 loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
                 hashProjectAsset?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number }) => Promise<{ relativePath: string; size: number; sha256: string; dropboxContentHash?: string }>;
                 readAssetRange?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number; offset: number; length: number }) => Promise<Uint8Array>;
+                cloudStageClaimPartial?: (payload: { folderPath: string; size: number; sha256: string }) => Promise<{ id: string; offset: number } | null>;
                 cloudStageClaimReady?: (payload: { folderPath: string; size: number; sha256: string }) => Promise<{ id: string; sourceRelativePath: string; sourceSize: number; sourceSha256: string } | null>;
                 cloudStageBegin?: (payload: { folderPath: string; size: number; sha256: string }) => Promise<string>;
                 cloudStageAppend?: (payload: { folderPath: string; id: string; offset: number; data: Uint8Array }) => Promise<void>;

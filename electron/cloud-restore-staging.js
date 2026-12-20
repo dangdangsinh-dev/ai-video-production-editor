@@ -27,6 +27,23 @@ function createCloudRestoreStaging({ fs, ownership }) {
     sessions.set(id, { root, relative, target: path.join(root, relative), handle: null, identity, size, sha256, offset: size, ready: true });
     return { id, sourceRelativePath: relative, sourceSize: size, sourceSha256: sha256 };
   }
+  async function claimPartial(root, size, sha256) {
+    validate(size, sha256);
+    const claimed = await ownership?.claimPartial(root, size, sha256, new Set(sessions.keys()));
+    if (!claimed) return null;
+    const { id, identity, hash, offset } = claimed, relative = PREFIX + id, target = path.join(root, relative);
+    const handle = await fs.open(target, 'r+');
+    const entry = { root, relative, target, handle, identity, size, sha256, offset, hash, checkpointOffset: offset, ready: false };
+    try {
+      const unchanged = stat => same(stat, entry) && stat.size === identity.size &&
+        stat.mtimeMs === identity.mtimeMs && stat.ctimeMs === identity.ctimeMs;
+      if (!unchanged(await handle.stat()) || !unchanged(await fs.lstat(target))) throw new Error('Cloud checkpoint changed.');
+      await handle.truncate(offset);
+      await handle.sync();
+    } catch (error) { await handle.close(); throw error; }
+    sessions.set(id, entry);
+    return { id, offset };
+  }
   async function begin(root, size, sha256) {
     validate(size, sha256);
     const id = randomUUID(), relative = PREFIX + id, target = path.join(root, relative);
@@ -41,7 +58,7 @@ function createCloudRestoreStaging({ fs, ownership }) {
       if (current && same(current, { identity })) await fs.unlink(target).catch(() => {});
       throw error;
     }
-    sessions.set(id, { root, relative, target, handle, identity, size, sha256, offset: 0, hash: createHash('sha256'), ready: false });
+    sessions.set(id, { root, relative, target, handle, identity, size, sha256, offset: 0, checkpointOffset: 0, hash: createHash('sha256'), ready: false });
     return id;
   }
 
@@ -60,6 +77,11 @@ function createCloudRestoreStaging({ fs, ownership }) {
     }
     entry.hash.update(data);
     entry.offset += data.byteLength;
+    if (ownership && entry.offset < entry.size && entry.offset - entry.checkpointOffset >= MAX_CHUNK) {
+      await entry.handle.sync();
+      await ownership.checkpointPartial(root, id, entry.size, entry.sha256, entry.offset, entry.hash.copy().digest('hex'));
+      entry.checkpointOffset = entry.offset;
+    }
   }
 
   async function finish(root, id) {
@@ -99,6 +121,6 @@ function createCloudRestoreStaging({ fs, ownership }) {
     await ownership?.remove(id);
   }
   const reapOwned = root => ownership?.reapOwned(root, new Set(sessions.keys())) ?? Promise.resolve({ removed: 0, retained: 0, errors: 0 });
-  return { begin, append, finish, claimReady, resolve, discard, reapOwned };
+  return { begin, append, finish, claimReady, claimPartial, resolve, discard, reapOwned };
 }
 module.exports = { createCloudRestoreStaging, PREFIX, MAX_CHUNK };

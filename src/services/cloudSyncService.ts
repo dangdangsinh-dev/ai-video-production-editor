@@ -301,13 +301,14 @@ const uploadDropboxAsset = async (
   return response.json();
 };
 
-const fetchDropboxAssetResponse = async (rootPath: string, relativePath: string, accessToken: string) => {
+const fetchDropboxAssetResponse = async (rootPath: string, relativePath: string, accessToken: string, startOffset = 0) => {
   const path = `${rootPath}/${relativePath}`.replace(/\\/g, '/');
   const response = await fetch('https://content.dropboxapi.com/2/files/download', {
-    method: 'POST',
+    method: startOffset ? 'GET' : 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Dropbox-API-Arg': JSON.stringify({ path }),
+      ...(startOffset ? { Range: `bytes=${startOffset}-` } : {}),
     },
   });
   if (!response.ok) {
@@ -356,6 +357,7 @@ const fetchDriveAssetResponse = async (
   relativePath: string,
   accessToken: string,
   cache: Map<string, string>,
+  startOffset = 0,
 ) => {
   const parts = relativePath.split('/').filter(Boolean);
   const fileName = parts.pop() || 'asset';
@@ -365,7 +367,7 @@ const fetchDriveAssetResponse = async (
     throw new Error(`Cloud asset not found: ${relativePath}`);
   }
   const response = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers: { Authorization: `Bearer ${accessToken}`, ...(startOffset ? { Range: `bytes=${startOffset}-` } : {}) },
   });
   if (!response.ok) {
     const msg = await response.text().catch(() => '');
@@ -451,17 +453,17 @@ export const downloadProjectAssetFromCloud = async (
 
 export const downloadProjectAssetToStage = async (
   provider: ProjectSyncProvider, sync: ProjectSyncConfig, projectName: string, relativePath: string,
-  size: number, append: (offset: number, data: Uint8Array) => Promise<void>,
+  size: number, append: (offset: number, data: Uint8Array) => Promise<void>, startOffset = 0,
 ): Promise<ProjectSyncConfig> => {
   const auth = await getValidCloudAuth(provider);
   if (!auth?.accessToken) throw new Error('Cloud provider is not connected.');
   if (provider === 'dropbox') {
-    const response = await fetchDropboxAssetResponse(getDropboxRootPath(sync, projectName), relativePath, auth.accessToken);
-    await streamCloudAssetToStage(response, size, append);
+    const response = await fetchDropboxAssetResponse(getDropboxRootPath(sync, projectName), relativePath, auth.accessToken, startOffset);
+    await streamCloudAssetToStage(response, size, append, startOffset);
     return { ...sync, remotePath: ensureDropboxPath(sync, projectName) };
   }
   const folder = await ensureDriveFolder(sync, projectName, auth.accessToken, false);
-  const response = await fetchDriveAssetResponse(folder.folderId, relativePath, auth.accessToken, new Map<string, string>());
-  await streamCloudAssetToStage(response, size, append);
+  const response = await fetchDriveAssetResponse(folder.folderId, relativePath, auth.accessToken, new Map<string, string>(), startOffset);
+  await streamCloudAssetToStage(response, size, append, startOffset);
   return folder.sync;
 };

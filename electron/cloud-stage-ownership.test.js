@@ -118,7 +118,7 @@ test('rejects completed stage modified in place even with identical size', async
   assert.equal(await fs.readFile(path.join(root, PREFIX + id), 'utf8'), 'xyz');
 });
 
-test('completed stages expire after 24 hours, and partial stages are not resumed', async t => {
+test('completed stages expire after 24 hours, and uncheckpointed partial stages are removed', async t => {
   const { root, registryDir, restarted } = await fixture(t);
   const completedAt = 100000;
   const old = createCloudStageOwnership({ fs, registryDir, hostname: 'device-A', pid: 12345, now: () => completedAt });
@@ -163,4 +163,60 @@ test('claimed file remains a journal-verified source for transactional restore',
   assert.equal(result.committed, true);
   await staging.discard(root, id);
   assert.deepEqual(await fs.readFile(path.join(root, 'video.bin')), bytes);
+});
+
+test('restart resumes only durable verified prefix, truncates uncheckpointed tail, and finalizes exact digest', async t => {
+  const { root, old, restarted } = await fixture(t);
+  const { MAX_CHUNK } = require('./cloud-restore-staging');
+  const bytes = Buffer.alloc(MAX_CHUNK + 100, 91);
+  let oldHandle;
+  const trackedFs = { ...fs, open: async (...args) => {
+    const handle = await fs.open(...args);
+    if (args[1] === 'wx') oldHandle = handle;
+    return handle;
+  } };
+  const writer = createCloudRestoreStaging({ fs: trackedFs, ownership: old });
+  const id = await writer.begin(root, bytes.length, digest(bytes));
+  await writer.append(root, id, 0, bytes.subarray(0, MAX_CHUNK));
+  await writer.append(root, id, MAX_CHUNK, bytes.subarray(MAX_CHUNK, MAX_CHUNK + 10));
+  await oldHandle.close(); // Simulated process termination.
+  const resumed = createCloudRestoreStaging({ fs, ownership: restarted() });
+  assert.equal((await resumed.reapOwned(root)).retained, 1);
+  assert.equal(await resumed.claimPartial(root, bytes.length, digest(Buffer.from('other'))), null);
+  assert.deepEqual(await resumed.claimPartial(root, bytes.length, digest(bytes)), { id, offset: MAX_CHUNK });
+  assert.equal((await fs.stat(path.join(root, PREFIX + id))).size, MAX_CHUNK);
+  assert.equal(await resumed.claimPartial(root, bytes.length, digest(bytes)), null);
+  await resumed.append(root, id, MAX_CHUNK, bytes.subarray(MAX_CHUNK));
+  const result = await resumed.finish(root, id);
+  assert.deepEqual(await fs.readFile(await resumed.resolve(root, result.sourceRelativePath)), bytes);
+  await resumed.discard(root, id);
+});
+test('checkpoint rejects modified prefix and cannot finalize a mixed remote version', async t => {
+  const { root, old, restarted } = await fixture(t);
+  const { MAX_CHUNK } = require('./cloud-restore-staging');
+  const bytes = Buffer.alloc(MAX_CHUNK + 1, 21);
+  const makePartial = async () => {
+    let oldHandle;
+    const trackedFs = { ...fs, open: async (...args) => {
+      const handle = await fs.open(...args);
+      if (args[1] === 'wx') oldHandle = handle;
+      return handle;
+    } };
+    const writer = createCloudRestoreStaging({ fs: trackedFs, ownership: old });
+    const id = await writer.begin(root, bytes.length, digest(bytes));
+    await writer.append(root, id, 0, bytes.subarray(0, MAX_CHUNK));
+    await oldHandle.close();
+    return id;
+  };
+  const damaged = await makePartial();
+  const handle = await fs.open(path.join(root, PREFIX + damaged), 'r+');
+  await handle.write(Buffer.from([0]), 0, 1, 0);
+  await handle.close();
+  const resumed = createCloudRestoreStaging({ fs, ownership: restarted() });
+  assert.equal(await resumed.claimPartial(root, bytes.length, digest(bytes)), null);
+  const valid = await makePartial();
+  assert.deepEqual(await resumed.claimPartial(root, bytes.length, digest(bytes)), { id: valid, offset: MAX_CHUNK });
+  await resumed.append(root, valid, MAX_CHUNK, Buffer.from([22]));
+  await assert.rejects(resumed.finish(root, valid), /integrity/);
+  await resumed.discard(root, valid);
 });
