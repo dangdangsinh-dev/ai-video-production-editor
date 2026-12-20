@@ -64,26 +64,80 @@ test('cloud manifest comparison uses the same BOM handling as the renderer', asy
   await assertProjectManifestUnchanged({ fs, targetPath: 'project.json', expectedManifest: '{}' });
 });
 
-test('cloud asset preconditions reject modified, created and deleted targets', async () => {
-  const values = new Map([['media/a', Buffer.from([1, 2])], ['media/empty', Buffer.alloc(0)]]);
-  const fs = { readFile: async path => {
-    if (!values.has(path)) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-    return values.get(path);
-  } };
-  const verify = expectedAssets => assertProjectAssetsUnchanged({ fs, expectedAssets, resolveTargetPath: async path => path });
-  await verify([{ relativePath: 'media/a', expectedData: new Uint8Array([1, 2]) },
-    { relativePath: 'media/missing', expectedData: null },
-    { relativePath: 'media/empty', expectedData: new Uint8Array(0) }]);
-  await assert.rejects(verify([{ relativePath: 'media/a', expectedData: new Uint8Array([1, 3]) }]), /Local project asset changed/);
-  await assert.rejects(verify([{ relativePath: 'media/a', expectedData: null }]), /Local project asset changed/);
-  await assert.rejects(verify([{ relativePath: 'media/missing', expectedData: new Uint8Array(0) }]), /Local project asset changed/);
+test('cloud asset preconditions reject modified, created and deleted targets', async (t) => {
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'restore-preflight-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, 'a'), Buffer.from([1, 2]));
+  await fs.writeFile(path.join(root, 'empty'), Buffer.alloc(0));
+  const verify = expectedAssets => assertProjectAssetsUnchanged({ fs, expectedAssets, resolveTargetPath: async name => path.join(root, name) });
+  await verify([{ relativePath: 'a', expectedData: new Uint8Array([1, 2]) },
+    { relativePath: 'missing', expectedData: null },
+    { relativePath: 'empty', expectedData: new Uint8Array(0) }]);
+  await assert.rejects(verify([{ relativePath: 'a', expectedData: new Uint8Array([1, 3]) }]), /Local project asset changed/);
+  await assert.rejects(verify([{ relativePath: 'a', expectedData: null }]), /Local project asset changed/);
+  await assert.rejects(verify([{ relativePath: 'missing', expectedData: new Uint8Array(0) }]), /Local project asset changed/);
+  await assert.rejects(verify([{ relativePath: '.', expectedData: new Uint8Array(0) }]), /Local project asset changed/);
 });
 
 test('cloud asset preconditions propagate access failures and reject malformed snapshots', async () => {
-  const fs = { readFile: async () => { throw Object.assign(new Error('access denied'), { code: 'EACCES' }); } };
+  const fs = { lstat: async () => { throw Object.assign(new Error('access denied'), { code: 'EACCES' }); } };
   const verify = expectedAssets => assertProjectAssetsUnchanged({ fs, expectedAssets, resolveTargetPath: async path => path });
   await verify(undefined);
   await assert.rejects(verify([{ relativePath: 'media/a', expectedData: null }]), /access denied/);
   await assert.rejects(verify([{ relativePath: 'media/a' }]), /Invalid expected project asset snapshot/);
   await assert.rejects(verify(null), /must be an array/);
+});
+
+test('large asset validation uses bounded chunks and handles short reads', async () => {
+  const data = Buffer.alloc(700000, 42);
+  const info = { isFile: () => true, isSymbolicLink: () => false, size: data.length, mtimeMs: 1, ctimeMs: 1 };
+  let closed = 0;
+  let largestRead = 0;
+  const fs = {
+    lstat: async () => info,
+    open: async () => ({
+      stat: async () => info,
+      read: async (buffer, start, length, position) => {
+        largestRead = Math.max(largestRead, length);
+        const bytesRead = Math.min(length, 79000);
+        data.copy(buffer, start, position, position + bytesRead);
+        return { bytesRead };
+      },
+      close: async () => { closed++; },
+    }),
+  };
+  const expectedData = new Uint8Array(data);
+  const verify = () => assertProjectAssetsUnchanged({ fs, expectedAssets: [{ relativePath: 'media/a', expectedData }], resolveTargetPath: async path => path });
+  await verify();
+  assert.ok(largestRead <= 256 * 1024);
+  assert.equal(closed, 1);
+  data[data.length - 1] = 9;
+  await assert.rejects(verify(), /Local project asset changed/);
+  assert.equal(closed, 2);
+});
+
+test('asset comparison closes its file handle on read errors and rejects mid-read changes', async () => {
+  const info = { isFile: () => true, isSymbolicLink: () => false, size: 2, mtimeMs: 1, ctimeMs: 1 };
+  let closed = 0;
+  const fs = {
+    lstat: async () => info,
+    open: async () => ({
+      stat: async () => info,
+      read: async () => { throw Object.assign(new Error('read failed'), { code: 'EIO' }); },
+      close: async () => { closed++; },
+    }),
+  };
+  const verify = () => assertProjectAssetsUnchanged({ fs, expectedAssets: [{ relativePath: 'media/a', expectedData: new Uint8Array([1, 2]) }], resolveTargetPath: async path => path });
+  await assert.rejects(verify(), /read failed/);
+  assert.equal(closed, 1);
+  let stats = 0;
+  fs.open = async () => ({
+    stat: async () => ++stats === 1 ? info : { ...info, mtimeMs: 2 },
+    read: async buffer => { buffer.set([1, 2]); return { bytesRead: 2 }; },
+    close: async () => { closed++; },
+  });
+  await assert.rejects(verify(), /Local project asset changed/);
+  assert.equal(closed, 2);
 });

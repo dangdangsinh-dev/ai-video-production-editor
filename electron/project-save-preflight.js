@@ -36,8 +36,50 @@ const assertProjectManifestUnchanged = async ({ fs, targetPath, expectedManifest
   }
 };
 
-// Compare byte snapshots, including missing targets, under the write lock.
-// A read error other than ENOENT is not permission to overwrite the asset.
+// Use a fixed-size buffer rather than loading another complete copy of a
+// potentially huge video into the main process. Compare every byte, not just
+// timestamps or file size. The caller must hold the project write lock.
+const ASSET_COMPARE_CHUNK_BYTES = 256 * 1024;
+const matchesAssetSnapshot = async ({ fs, targetPath, expectedData }) => {
+  let info;
+  try {
+    info = await fs.lstat(targetPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return expectedData === null;
+    throw error;
+  }
+  if (expectedData === null || !info.isFile() || info.isSymbolicLink()) return false;
+  if (info.size !== expectedData.byteLength) return false;
+
+  let handle;
+  try {
+    handle = await fs.open(targetPath, 'r');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+  try {
+    const openedInfo = await handle.stat();
+    if (!openedInfo.isFile() || openedInfo.size !== expectedData.byteLength) return false;
+    const buffer = Buffer.allocUnsafe(Math.min(ASSET_COMPARE_CHUNK_BYTES, expectedData.byteLength));
+    let offset = 0;
+    while (offset < expectedData.byteLength) {
+      const length = Math.min(buffer.length, expectedData.byteLength - offset);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      if (bytesRead <= 0 ||
+          !buffer.subarray(0, bytesRead).equals(expectedData.subarray(offset, offset + bytesRead))) {
+        return false;
+      }
+      offset += bytesRead;
+    }
+    const finalInfo = await handle.stat();
+    return finalInfo.size === expectedData.byteLength &&
+      finalInfo.mtimeMs === openedInfo.mtimeMs && finalInfo.ctimeMs === openedInfo.ctimeMs;
+  } finally {
+    await handle.close();
+  }
+};
+
 const assertProjectAssetsUnchanged = async ({ fs, expectedAssets, resolveTargetPath }) => {
   if (expectedAssets === undefined) return;
   if (!Array.isArray(expectedAssets)) throw new Error('Expected project assets must be an array.');
@@ -47,16 +89,7 @@ const assertProjectAssetsUnchanged = async ({ fs, expectedAssets, resolveTargetP
       throw new Error('Invalid expected project asset snapshot.');
     }
     const targetPath = await resolveTargetPath(asset.relativePath);
-    let currentData = null;
-    try {
-      currentData = await fs.readFile(targetPath);
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    const unchanged = asset.expectedData === null
-      ? currentData === null
-      : currentData !== null && Buffer.from(currentData.buffer, currentData.byteOffset, currentData.byteLength).equals(asset.expectedData);
-    if (!unchanged) {
+    if (!await matchesAssetSnapshot({ fs, targetPath, expectedData: asset.expectedData })) {
       throw new Error(`Local project asset changed during cloud restore: ${asset.relativePath}. No restore was committed; retry after reviewing local changes.`);
     }
   }
