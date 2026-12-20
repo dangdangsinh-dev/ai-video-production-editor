@@ -55,7 +55,25 @@ const createProjectRootRegistry = ({ fs, registryFile }) => {
     return canonical;
   };
 
-  return { load, approve, requireApproved };
+  const requireApprovedFile = async (filePath) => {
+    if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
+      throw new Error('File path must be absolute.');
+    }
+    const canonicalFile = await fs.realpath(filePath);
+    const fileInfo = await fs.lstat(canonicalFile);
+    if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
+      throw new Error('Only regular files are allowed.');
+    }
+    for (const root of roots) {
+      const relative = path.relative(root, canonicalFile);
+      if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+        return canonicalFile;
+      }
+    }
+    throw new Error('File is outside all approved project folders.');
+  };
+
+  return { load, approve, requireApproved, requireApprovedFile };
 };
 
 module.exports = { createProjectRootRegistry };
