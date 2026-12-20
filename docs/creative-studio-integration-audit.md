@@ -137,3 +137,12 @@ Implemented on `creative-studio/integration-work`:
 - FX bake handlers accept `folderPath` directly and create/write under `renders/fx`; they need to be bound to the approved project root. The source resolver is already injected from the FFmpeg path resolver, but the output root is not yet validated here.
 - Playback `prepareMedia` accepts a renderer-supplied source path for proxy creation. The separate `project:prepareVideoForEditing` handler has the same unresolved import-path trust issue. These require coordinated changes with media import so user-selected external media remains usable while arbitrary renderer paths are rejected.
 - No changes have yet been made to those three IPC areas. The current IPC sender-origin guard does not replace per-operation filesystem authorization.
+
+### IPC filesystem boundary — approved media roots and FX output (2026-12-20)
+
+- Media directory browsing is now confined to canonical paths beneath the user's home directory or a project directory explicitly approved through the native project picker. Directory symlinks are excluded from listings, and paths resolving outside those roots are rejected.
+- FX bake output now requires the approved-project-path resolver and writes only beneath the project's `renders/fx` directory. The Electron main process injects the resolver; a regression test covers rejected roots.
+- The real H.264 burst fixture now requests FFmpeg passthrough frame timing to avoid implicit output-rate duplication. The expected 120-frame assertion remains strict.
+- Playback proxy preparation still accepts renderer-supplied absolute source paths. It remains a separate unresolved boundary because external media import must continue to work; it needs a dedicated user-authorized media-file capability before restricting it.
+- The media browser's approved scope currently covers the home directory and explicitly approved project roots. Browsing external volumes outside those roots is not yet enabled through a dedicated folder picker.
+- These changes are committed but not yet CI-validated.
