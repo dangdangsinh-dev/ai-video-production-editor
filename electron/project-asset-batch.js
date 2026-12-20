@@ -25,14 +25,14 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
     if (typeof asset.relativePath !== 'string' || !asset.relativePath.trim()) {
       throw new Error(`Project asset at index ${index} is missing a relative path.`);
     }
-    if (asset.relativePath.includes('\\0')) {
+    if (asset.relativePath.includes('\0')) {
       throw new Error(`Project asset at index ${index} contains an invalid path.`);
     }
     if (typeof asset.data !== 'string' && !Buffer.isBuffer(asset.data) && !ArrayBuffer.isView(asset.data) && !(asset.data instanceof ArrayBuffer)) {
       throw new Error(`Project asset at index ${index} has an unsupported data payload.`);
     }
 
-    const portableRelativePath = asset.relativePath.replace(/\\\\/g, '/');
+    const portableRelativePath = asset.relativePath.replace(/\\/g, '/');
     const basename = path.posix.basename(portableRelativePath).toLowerCase();
     if (RESERVED_PROJECT_FILES.has(basename)) {
       throw new Error(`Project asset path is reserved: ${asset.relativePath}`);
