@@ -43,7 +43,7 @@ test('photo_ai tools: markers, confirm rules, page actions', async () => {
 });
 
 test('photo_ai_inpaint: referenceImages are documented, resolved and checked', async () => {
-  const sheet = '/Users/x/generiert/charaktere/Rolando Sheet.png';
+  const sheet = '/tmp/creative-studio-fixtures/charaktere/Rolando Sheet.png';
   const { ctx } = createTestContext({
     activeWorkspace: 'PHOTO',
     mediaItems: [
