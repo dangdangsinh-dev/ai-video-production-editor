@@ -109,6 +109,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   ipcMain.handle('playback:cacheFrame', async (_event, { sessionId, jpeg } = {}) => {
     const session = sessions.get(sessionId);
     if (!session) return { ok: false, error: 'Unknown cache session.' };
+    if (session.ending) return { ok: false, error: 'Cache session is already ending.' };
     try {
       const accepted = session.child.stdin.write(toBuffer(jpeg));
       if (!accepted) await waitForDrain(session.child.stdin);
@@ -121,7 +122,8 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   ipcMain.handle('playback:cacheEnd', async (_event, { sessionId, cancel } = {}) => {
     const session = sessions.get(sessionId);
     if (!session) return { ok: false, error: 'Unknown cache session.' };
-    sessions.delete(sessionId);
+    if (session.ending) return { ok: false, error: 'Cache session is already ending.' };
+    session.ending = true;
     try {
       if (cancel) {
         session.child.kill('SIGKILL');
@@ -139,6 +141,8 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
       return { ok: true, key: session.key, path: session.outputPath, url: pathToFileURL(session.outputPath).href };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      sessions.delete(sessionId);
     }
   });
 
