@@ -3278,10 +3278,11 @@ function App() {
                     projectSync.provider!, sync, getProjectDisplayName(), raw,
                 ),
                 mergeSync: mergeProjectSyncIntoRaw,
-                saveManifest: (project, expectedManifest) => projectApi.saveProject!({
+                saveManifest: (project, expectedManifest, expectedAssetStats) => projectApi.saveProject!({
                     folderPath,
                     project,
                     expectedManifest,
+                    expectedAssetStats,
                 }),
                 onProgress: (index, total) => setProjectSyncStatus(prev => ({
                     ...prev,

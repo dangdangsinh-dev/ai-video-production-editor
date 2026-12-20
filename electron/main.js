@@ -44,7 +44,7 @@ const { isWithinRoot, resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson, classifyProjectJsonPath } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
-const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged } = require('./project-save-preflight');
+const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
@@ -375,7 +375,7 @@ ipcMain.handle('project:init', async (_event, { folderPath }) => {
   });
 });
 
-ipcMain.handle('project:save', async (_event, { folderPath, project, assets, expectedManifest, expectedAssets }) => {
+ipcMain.handle('project:save', async (_event, { folderPath, project, assets, expectedManifest, expectedAssets, expectedAssetStats }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
     await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
@@ -386,6 +386,11 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets, exp
     await assertProjectAssetsUnchanged({
       fs,
       expectedAssets,
+      resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
+    });
+    await assertProjectAssetStatsUnchanged({
+      fs,
+      expectedAssetStats,
       resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
     });
     const preparedAssets = await prepareProjectAssetWrites({
@@ -564,7 +569,7 @@ ipcMain.handle('project:statPath', async (_event, { folderPath, relativePath }) 
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
     try {
       const stats = await fs.stat(targetPath);
-      return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size };
+      return { exists: true, isFile: stats.isFile(), mtimeMs: stats.mtimeMs, ctimeMs: stats.ctimeMs, size: stats.size };
     } catch (error) {
       if (error && error.code === 'ENOENT') {
         return { exists: false };

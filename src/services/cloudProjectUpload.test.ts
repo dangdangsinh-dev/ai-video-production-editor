@@ -11,7 +11,7 @@ const fixture = (overrides: Partial<Options> = {}) => {
     sync: { rev: 0 },
     readManifest: async () => local,
     collectAssetPaths: () => ['media/a', 'media/b'],
-    statAsset: async path => { events.push('stat:' + path); return { exists: true }; },
+    statAsset: async path => { events.push('stat:' + path); return { exists: true, isFile: true, size: 2, mtimeMs: 1, ctimeMs: 1 }; },
     readAsset: async () => new Uint8Array([1, 2]),
     uploadAsset: async (path, _data, sync) => { events.push('asset:' + path); return { rev: sync.rev + 1 }; },
     uploadManifest: async (_raw, sync) => { events.push('publish'); return { sync: { rev: sync.rev + 1 } }; },
@@ -31,7 +31,7 @@ const fixture = (overrides: Partial<Options> = {}) => {
 test('uploads assets before the manifest and saves metadata with the original precondition', async () => {
   const f = fixture();
   const result = await publishCloudProject(f.options);
-  assert.deepEqual(f.events, ['stat:media/a', 'stat:media/b', 'asset:media/a', 'asset:media/b', 'publish', 'save']);
+  assert.deepEqual(f.events, ['stat:media/a', 'stat:media/b', 'stat:media/a', 'stat:media/a', 'asset:media/a', 'stat:media/b', 'stat:media/b', 'asset:media/b', 'stat:media/a', 'stat:media/b', 'publish', 'save']);
   assert.deepEqual(result, { sync: { rev: 3 }, assetCount: 2 });
   assert.deepEqual(JSON.parse(f.getLocal()), { title: 'Original', sync: { rev: 3 } });
 });
@@ -40,7 +40,7 @@ test('rejects invalid manifest or missing assets before remote publication', asy
   const bad = fixture({ readManifest: async () => '[]' });
   await assert.rejects(publishCloudProject(bad.options), /must be a JSON object/);
   assert.deepEqual(bad.events, []);
-  const missing = fixture({ statAsset: async path => ({ exists: path === 'media/a' }) });
+  const missing = fixture({ statAsset: async path => ({ exists: path === 'media/a', isFile: true, size: 2, mtimeMs: 1, ctimeMs: 1 }) });
   await assert.rejects(publishCloudProject(missing.options), /missing or unavailable/);
   assert.deepEqual(missing.events, []);
 });
@@ -72,4 +72,33 @@ test('an unconfirmed local metadata transaction is not reported as full success'
   const f = fixture({ saveManifest: async () => ({ ok: false }) });
   await assert.rejects(publishCloudProject(f.options), /Cloud manifest was published, but local sync metadata was not saved/);
   assert.equal(f.getLocal(), f.raw);
+});
+
+test('asset changed after its upload stops manifest publication', async () => {
+  const f = fixture();
+  let changed = false;
+  f.options.statAsset = async path => ({ exists: true, isFile: true, size: 2, mtimeMs: 1, ctimeMs: changed && path === 'media/a' ? 2 : 1 });
+  f.options.uploadAsset = async (path, _data, sync) => { if (path === 'media/a') changed = true; return sync; };
+  await assert.rejects(publishCloudProject(f.options), /asset changed during upload/);
+  assert.ok(!f.events.includes('publish'));
+});
+
+test('asset snapshots are forwarded to the atomic metadata save', async () => {
+  const f = fixture();
+  let verified = false;
+  f.options.saveManifest = async (_project, expected, stats) => {
+    assert.equal(expected, f.raw);
+    assert.deepEqual(stats, ['media/a', 'media/b'].map(relativePath => ({ relativePath, size: 2, mtimeMs: 1, ctimeMs: 1 })));
+    verified = true;
+    return { ok: true };
+  };
+  await publishCloudProject(f.options);
+  assert.ok(verified);
+});
+
+test('asset data size mismatch stops upload before publication', async () => {
+  const f = fixture({ readAsset: async () => new Uint8Array(1) });
+  await assert.rejects(publishCloudProject(f.options), /asset changed during upload/);
+  assert.ok(!f.events.includes('asset:media/a'));
+  assert.ok(!f.events.includes('publish'));
 });

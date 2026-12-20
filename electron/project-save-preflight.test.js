@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged } = require('./project-save-preflight');
+const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged } = require('./project-save-preflight');
 
 test('preflights project JSON before asset persistence', () => {
   const project = { id: 'p1', title: 'Test' };
@@ -140,4 +140,29 @@ test('asset comparison closes its file handle on read errors and rejects mid-rea
   });
   await assert.rejects(verify(), /Local project asset changed/);
   assert.equal(closed, 2);
+});
+
+test('cloud upload stats precondition rejects changed, removed and non-regular assets', async (t) => {
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'upload-preflight-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'clip');
+  await fs.writeFile(target, 'original');
+  const { size, mtimeMs, ctimeMs } = await fs.stat(target);
+  const expectedAssetStats = [{ relativePath: 'clip', size, mtimeMs, ctimeMs }];
+  const verify = () => assertProjectAssetStatsUnchanged({ fs, expectedAssetStats, resolveTargetPath: async name => path.join(root, name) });
+  await verify();
+  await fs.appendFile(target, 'modified');
+  await assert.rejects(verify(), /asset changed during cloud upload/);
+  await fs.unlink(target);
+  await assert.rejects(verify(), /asset changed during cloud upload/);
+  await fs.mkdir(target);
+  await assert.rejects(verify(), /asset changed during cloud upload/);
+});
+
+test('ordinary saves omit asset stats and malformed snapshots are rejected', async () => {
+  const fs = { lstat: async () => { throw new Error('unexpected read'); } };
+  await assertProjectAssetStatsUnchanged({ fs });
+  await assert.rejects(assertProjectAssetStatsUnchanged({ fs, expectedAssetStats: [{ relativePath: 'clip', size: 1 }] }), /Invalid expected project asset stats/);
 });

@@ -1,13 +1,22 @@
+export type CloudUploadAssetSnapshot = {
+  relativePath: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+};
+
+type AssetStat = { exists?: boolean; isFile?: boolean; size?: number; mtimeMs?: number; ctimeMs?: number };
+
 type CloudUploadOptions<TSync> = {
   sync: TSync;
   readManifest: () => Promise<string | null>;
   collectAssetPaths: (raw: string) => string[];
-  statAsset: (path: string) => Promise<{ exists?: boolean } | null | undefined>;
+  statAsset: (path: string) => Promise<AssetStat | null | undefined>;
   readAsset: (path: string) => Promise<ArrayBuffer | Uint8Array | null>;
   uploadAsset: (path: string, data: ArrayBuffer | Uint8Array, sync: TSync) => Promise<TSync>;
   uploadManifest: (raw: string, sync: TSync) => Promise<{ sync: TSync }>;
   mergeSync: (raw: string, sync: TSync) => string;
-  saveManifest: (project: Record<string, unknown>, expectedManifest: string) => Promise<{ ok?: boolean } | null | undefined>;
+  saveManifest: (project: Record<string, unknown>, expectedManifest: string, expectedAssetStats: CloudUploadAssetSnapshot[]) => Promise<{ ok?: boolean } | null | undefined>;
   onProgress?: (index: number, total: number) => void;
 };
 
@@ -28,18 +37,39 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
   if (!raw) throw new Error('Project file not found.');
   parseManifest(raw);
   const assetPaths = options.collectAssetPaths(raw);
+  const snapshots: CloudUploadAssetSnapshot[] = [];
   for (const path of assetPaths) {
     const stat = await options.statAsset(path);
-    if (stat?.exists !== true) throw new Error(`Cannot sync project: referenced asset is missing or unavailable: ${path}`);
+    if (stat?.exists !== true || stat.isFile !== true ||
+      typeof stat.size !== 'number' || !Number.isSafeInteger(stat.size) || stat.size < 0 ||
+      typeof stat.mtimeMs !== 'number' || !Number.isFinite(stat.mtimeMs) ||
+      typeof stat.ctimeMs !== 'number' || !Number.isFinite(stat.ctimeMs)) {
+      throw new Error(`Cannot sync project: referenced asset is missing or unavailable: ${path}`);
+    }
+    snapshots.push({ relativePath: path, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs });
   }
+  const verifyAsset = async (snapshot: CloudUploadAssetSnapshot) => {
+    const stat = await options.statAsset(snapshot.relativePath);
+    if (stat?.exists !== true || stat.isFile !== true || stat.size !== snapshot.size ||
+      stat.mtimeMs !== snapshot.mtimeMs || stat.ctimeMs !== snapshot.ctimeMs) {
+      throw new Error(`Local project asset changed during upload: ${snapshot.relativePath}; the remote manifest was not published. Retry after reviewing changes.`);
+    }
+  };
   let nextSync = options.sync;
   for (let i = 0; i < assetPaths.length; i++) {
     const path = assetPaths[i];
+    const snapshot = snapshots[i];
+    await verifyAsset(snapshot);
     const data = await options.readAsset(path);
     if (!data) throw new Error(`Cannot sync project: referenced asset became unavailable: ${path}`);
+    if (data.byteLength !== snapshot.size) {
+      throw new Error(`Local project asset changed during upload: ${path}; the remote manifest was not published.`);
+    }
+    await verifyAsset(snapshot);
     options.onProgress?.(i + 1, assetPaths.length);
     nextSync = await options.uploadAsset(path, data, nextSync);
   }
+  for (const snapshot of snapshots) await verifyAsset(snapshot);
   // This is a pre-publication check, not a remote conditional write. The
   // atomic local precondition below also protects edits during publication.
   if (await options.readManifest() !== raw) {
@@ -49,7 +79,7 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
   nextSync = published.sync;
   try {
     const merged = parseManifest(options.mergeSync(raw, nextSync));
-    const saved = await options.saveManifest(merged, raw);
+    const saved = await options.saveManifest(merged, raw, snapshots);
     if (!saved?.ok) throw new Error('Desktop storage did not confirm the update.');
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

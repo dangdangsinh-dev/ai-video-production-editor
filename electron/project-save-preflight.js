@@ -95,4 +95,28 @@ const assertProjectAssetsUnchanged = async ({ fs, expectedAssets, resolveTargetP
   }
 };
 
-module.exports = { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged };
+// Lightweight upload precondition: no asset bytes are retained in the renderer.
+// The project write lock serializes this check with normal desktop writes.
+const assertProjectAssetStatsUnchanged = async ({ fs, expectedAssetStats, resolveTargetPath }) => {
+  if (expectedAssetStats === undefined) return;
+  if (!Array.isArray(expectedAssetStats)) throw new Error('Expected asset stats must be an array.');
+  for (const asset of expectedAssetStats) {
+    if (!asset || typeof asset.relativePath !== 'string' || !Number.isSafeInteger(asset.size) ||
+      asset.size < 0 || !Number.isFinite(asset.mtimeMs) || !Number.isFinite(asset.ctimeMs)) {
+      throw new Error('Invalid expected project asset stats.');
+    }
+    const targetPath = await resolveTargetPath(asset.relativePath);
+    let stat;
+    try {
+      stat = await fs.lstat(targetPath);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.size !== asset.size ||
+      stat.mtimeMs !== asset.mtimeMs || stat.ctimeMs !== asset.ctimeMs) {
+      throw new Error(`Local project asset changed during cloud upload: ${asset.relativePath}; sync metadata was not saved.`);
+    }
+  }
+};
+
+module.exports = { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged };
