@@ -67,7 +67,7 @@ import { useLivePage } from '../mcp/livePage';
 import { analyzeImage } from '../services/geminiService';
 import { BURST_ANALYSIS_INSTRUCTION, buildBurstFramePrompt, checkBurstFramePrompt, parseBurstAnalysis, type BurstLighting, type BurstSubjectKind } from '../services/burstFrame';
 import { buildBurstPromptForModel, getBurstModel, nearestBurstDuration } from '../services/burstModels';
-import { buildCharacterContinuityPrompt } from '../utils/characterContinuity';
+import { buildCharacterContinuityPrompt, selectCharacterReferencesForPrompt } from '../utils/characterContinuity';
 
 interface VideoGenerationWorkspaceProps {
   onAddGeneratedMedia: (item: MediaItem) => void;
@@ -1095,8 +1095,9 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
         }
         : undefined;
       const primaryReferenceSourceUrl = allowFrameGuides ? (referencePreviewUrl || referenceUrl || '') : '';
-      const characterSheetReferences = (references || [])
-        .filter((entry) => entry.type === 'character' && Boolean(entry.characterSheetUrl || entry.imageUrl))
+      const activeCharacterReferences = selectCharacterReferencesForPrompt(references || [], prompt);
+      const characterSheetReferences = activeCharacterReferences
+        .filter((entry) => Boolean(entry.characterSheetUrl || entry.imageUrl))
         .map((entry) => ({ url: entry.characterSheetUrl || entry.imageUrl || '', name: `${entry.name} identity reference` }))
         .filter((entry) => Boolean(entry.url));
       const storyboardSourceItems = supportsStoryboardRefs
@@ -1159,7 +1160,7 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
         ? structurePromptForModel(`${modelId} ${modelOption?.label || ''}`, prompt.trim(), 'video', { formatSuffix: activeFormat?.lookSuffix, appendDefaultStyle: !activeFormat })
         : null;
       // Burst Frame prompts carry their own numbered shot list: never append or reshape.
-      const characterContinuityPrompt = buildCharacterContinuityPrompt(references || []);
+      const characterContinuityPrompt = buildCharacterContinuityPrompt(activeCharacterReferences);
       const finalPrompt = burstMode
         ? prompt.trim()
         : [structured ? structured.prompt : [prompt.trim(), activeFormat?.lookSuffix].filter(Boolean).join('. '), characterContinuityPrompt, elementHint, elementReferenceHint, endFrameHint].filter(Boolean).join(' ');
