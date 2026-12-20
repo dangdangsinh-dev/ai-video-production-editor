@@ -3,7 +3,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const { findApprovedProjectOutput } = require('./project-output-target');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const {
+  findApprovedProjectOutput,
+  findApprovedProjectOutputDirectory,
+  ensureApprovedProjectOutputDirectory,
+} = require('./project-output-target');
 
 test('routes output files beneath an approved project root', () => {
   const root = path.resolve('/workspace/project');
@@ -31,4 +37,95 @@ test('does not classify a project root itself or an outside file as a project ou
 test('requires an absolute output path and approved roots array', () => {
   assert.throws(() => findApprovedProjectOutput('relative.pdf', []), /absolute output/);
   assert.throws(() => findApprovedProjectOutput('/workspace/out.pdf', null), /must be an array/);
+});
+
+
+test('finds and safely creates nested output directories inside approved projects', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-output-target-'));
+  const root = path.join(temp, 'project');
+  const output = path.join(root, 'exports', 'nested');
+  await fs.mkdir(root);
+  try {
+    const match = await findApprovedProjectOutputDirectory({
+      outputDirectory: output,
+      approvedRoots: [root],
+      fs,
+    });
+    assert.equal(match.rootPath, root);
+    assert.equal(match.directory, output);
+    await ensureApprovedProjectOutputDirectory({ outputDirectory: output, rootPath: root, fs });
+    assert.equal((await fs.stat(output)).isDirectory());
+    assert.equal(await fs.access(path.join(output, '.creative-studio-output-probe')).then(() => true, () => false), false);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('does not claim an external output directory', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-output-external-'));
+  const root = path.join(temp, 'project');
+  const output = path.join(temp, 'external');
+  await fs.mkdir(root);
+  try {
+    const match = await findApprovedProjectOutputDirectory({
+      outputDirectory: output,
+      approvedRoots: [root],
+      fs,
+    });
+    assert.equal(match, null);
+    assert.equal(await fs.access(output).then(() => true, () => false), false);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('rejects symlinked output directories inside an approved project', async (t) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-output-symlink-'));
+  const root = path.join(temp, 'project');
+  const outside = path.join(temp, 'outside');
+  await fs.mkdir(root);
+  await fs.mkdir(outside);
+  try {
+    try {
+      await fs.symlink(outside, path.join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code)) {
+        t.skip('Symlink creation is not permitted in this Windows runner.');
+        return;
+      }
+      throw error;
+    }
+    await assert.rejects(findApprovedProjectOutputDirectory({
+      outputDirectory: path.join(root, 'linked'),
+      approvedRoots: [root],
+      fs,
+    }), /Symbolic links/);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('rejects external symlink aliases that resolve into an approved project', async (t) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-output-alias-'));
+  const root = path.join(temp, 'project');
+  const alias = path.join(temp, 'alias');
+  await fs.mkdir(root);
+  try {
+    try {
+      await fs.symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch (error) {
+      if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code)) {
+        t.skip('Symlink creation is not permitted in this Windows runner.');
+        return;
+      }
+      throw error;
+    }
+    await assert.rejects(findApprovedProjectOutputDirectory({
+      outputDirectory: alias,
+      approvedRoots: [root],
+      fs,
+    }), /symbolic link into an approved project/);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
 });

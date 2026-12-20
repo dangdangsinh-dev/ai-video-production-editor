@@ -51,7 +51,8 @@ const { createProjectTransactionJournal } = require('./project-transaction-journ
 const { deleteProjectFile } = require('./project-file-operations');
 const { createStoryboardPdfWindow } = require('./storyboard-pdf-window');
 const { createStoryboardHtmlTempFile } = require('./storyboard-html-temp-file');
-const { findApprovedProjectOutput } = require('./project-output-target');
+const { findApprovedProjectOutput, findApprovedProjectOutputDirectory, ensureApprovedProjectOutputDirectory } = require('./project-output-target');
+const { normalizeDeliveryOptions, resolveDeliveryOutputPath } = require('./export-settings');
 const { finalizeStoryboardPdfResources } = require('./storyboard-pdf-finalizer');
 
 const projectOperationLock = createProjectOperationLock({ fs });
@@ -642,19 +643,71 @@ app.on('will-quit', () => playbackCache.dispose());
 registerLibrary3dIpc(ipcMain, { getPath: (name) => app.getPath(name), version: app.getVersion() });
 
 ipcMain.handle('project:exportVideo', async (event, { folderPath, project, settings }) => {
+  const releases = [];
   try {
     const approvedRoot = await requireApprovedProjectRoot(folderPath);
-    return await runProjectOperation(approvedRoot, async () => {
-      await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
-      const outputPath = await renderTimeline(approvedRoot, project, settings, (progress) => {
-        const percent = typeof progress?.percent === 'number' ? progress.percent : 0;
-        event.sender.send('export:progress', { ...progress, percent });
-      });
-      return { ok: true, outputPath };
+    const deliveryOptions = settings?.delivery && typeof settings.delivery === 'object'
+      ? normalizeDeliveryOptions(settings.delivery)
+      : null;
+    const target = deliveryOptions
+      ? resolveDeliveryOutputPath({
+        folderPath: approvedRoot,
+        outputDirectory: deliveryOptions.outputDirectory,
+        filename: settings?.filename,
+        outputKind: deliveryOptions.outputKind,
+        imageFormat: deliveryOptions.imageFormat,
+        container: settings?.container || 'mp4',
+        audioCodec: deliveryOptions.audio.codec,
+      })
+      : null;
+    const outputDirectory = target?.directory || path.join(approvedRoot, 'exports');
+    const approvedRoots = projectRootRegistry.listApprovedRoots();
+    const outputOwner = await findApprovedProjectOutputDirectory({
+      outputDirectory,
+      approvedRoots,
+      fs,
     });
+    const operationRoots = [...new Set([approvedRoot, outputOwner?.rootPath].filter(Boolean))].sort();
+
+    // Acquire all involved project locks in a stable order to prevent cross-project
+    // export deadlocks when two projects export into one another.
+    for (const rootPath of operationRoots) {
+      releases.push(await acquireProjectOperation(rootPath));
+    }
+    for (const rootPath of operationRoots) {
+      await createProjectTransactionJournal({ fs, rootPath }).recover();
+    }
+
+    // Re-check after locking. If a directory was swapped or redirected while
+    // the lock set was being acquired, fail closed rather than writing unlocked.
+    const recheckedOutputOwner = await findApprovedProjectOutputDirectory({
+      outputDirectory,
+      approvedRoots: projectRootRegistry.listApprovedRoots(),
+      fs,
+    });
+    if ((recheckedOutputOwner?.rootPath || null) !== (outputOwner?.rootPath || null)) {
+      throw new Error('The export directory changed while preparing the operation. Please retry the export.');
+    }
+    if (recheckedOutputOwner) {
+      await ensureApprovedProjectOutputDirectory({
+        outputDirectory,
+        rootPath: recheckedOutputOwner.rootPath,
+        fs,
+      });
+    }
+
+    const outputPath = await renderTimeline(approvedRoot, project, settings, (progress) => {
+      const percent = typeof progress?.percent === 'number' ? progress.percent : 0;
+      event.sender.send('export:progress', { ...progress, percent });
+    });
+    return { ok: true, outputPath };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, error: reason };
+  } finally {
+    for (const release of releases.reverse()) {
+      await release();
+    }
   }
 });
 
