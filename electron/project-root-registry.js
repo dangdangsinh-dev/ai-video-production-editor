@@ -80,7 +80,9 @@ const createProjectRootRegistry = ({ fs, registryFile }) => {
     throw new Error('File is outside all approved project folders.');
   };
 
-  return { load, approve, requireApproved, requireApprovedFile };
+  const listApprovedRoots = () => [...roots];
+
+  return { load, approve, requireApproved, requireApprovedFile, listApprovedRoots };
 };
 
 module.exports = { createProjectRootRegistry };
