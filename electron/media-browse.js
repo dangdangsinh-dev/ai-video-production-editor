@@ -52,20 +52,28 @@ async function listDir(dirPath, { showHidden = false, limit = MAX_ENTRIES, allow
       if (info.isDirectory() && !info.isSymbolicLink()) canonicalRoots.push(root);
     } catch { /* stale or inaccessible approved roots are ignored */ }
   }
-  const resolved = await fs.realpath(dirPath);
-  const dirInfo = await fs.lstat(resolved);
-  if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw new Error('Only real directories can be browsed.');
-  const containingRoots = canonicalRoots.filter((root) => isWithinRoot(root, resolved));
+  const requestedPath = path.resolve(dirPath);
+  const containingRoots = canonicalRoots.filter((root) => isWithinRoot(root, requestedPath));
   if (containingRoots.length === 0) {
     throw new Error('Folder is outside the approved media and project folders.');
   }
   for (const root of containingRoots) {
-    const relative = path.relative(root, resolved);
+    const relative = path.relative(root, requestedPath);
     const segments = relative ? relative.split(path.sep) : [];
     if (segments.some(isInternalProjectEntry) || isInternalProjectEntry(path.basename(root))) {
       throw new Error('Creative Studio internal project directories cannot be browsed.');
     }
+    let current = root;
+    for (const segment of segments) {
+      current = path.join(current, segment);
+      const info = await fs.lstat(current);
+      if (info.isSymbolicLink()) throw new Error('Symbolic links are not allowed in media browser paths.');
+      if (!info.isDirectory()) throw new Error('Only real directories can be browsed.');
+    }
   }
+  const resolved = await fs.realpath(requestedPath);
+  const dirInfo = await fs.lstat(resolved);
+  if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw new Error('Only real directories can be browsed.');
   const dirents = await fs.readdir(resolved, { withFileTypes: true });
   const entries = [];
   let truncated = false;

@@ -74,10 +74,16 @@ test('media:listDir rejects paths outside approved roots and skips symlinks', as
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'media-browse-outside-'));
   fs.writeFileSync(path.join(outside, 'secret.mov'), 'secret');
   fs.symlinkSync(outside, path.join(root, 'outside-link'), 'dir');
+  fs.mkdirSync(path.join(root, 'inside-target'));
+  fs.writeFileSync(path.join(root, 'inside-target', 'safe.mov'), 'safe');
+  fs.symlinkSync(path.join(root, 'inside-target'), path.join(root, 'inside-link'), 'dir');
   const ipc = makeIpc();
   registerMediaBrowseIpc(ipc, { getAllowedRoots: () => [root] });
   const escaped = await ipc.invoke('media:listDir', { dirPath: outside });
   assert.equal(escaped.ok, false);
+  const linkedInside = await ipc.invoke('media:listDir', { dirPath: path.join(root, 'inside-link') });
+  assert.equal(linkedInside.ok, false);
+  assert.match(linkedInside.error, /Symbolic links are not allowed/);
   const result = await ipc.invoke('media:listDir', { dirPath: root });
   assert.equal(result.ok, true);
   assert.equal(result.entries.some((entry) => entry.name === 'outside-link'), false);

@@ -373,6 +373,7 @@ ipcMain.handle('project:init', async (_event, { folderPath }) => {
 ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const savePreflight = prepareProjectSave({ project, assets });
     const preparedAssets = await prepareProjectAssetWrites({
       assets: savePreflight.assets,
@@ -502,6 +503,7 @@ ipcMain.handle('project:readProjectFile', async (_event, { folderPath, relativeP
 ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relativePath, data, encoding }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true });
     const normalizedRelativePath = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
     const resolvedEncoding = encoding || 'utf8';
