@@ -1100,14 +1100,17 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
         .filter((entry) => Boolean(entry.characterSheetUrl || entry.imageUrl))
         .map((entry) => ({ url: entry.characterSheetUrl || entry.imageUrl || '', name: `${entry.name} identity reference` }))
         .filter((entry) => Boolean(entry.url));
+      // Keep the start frame first, then reserve reference capacity for the
+      // explicitly selected cast before optional storyboard/context images.
+      // This prevents a full storyboard list from silently dropping identity sheets.
       const storyboardSourceItems = supportsStoryboardRefs
         ? dedupeStoryboardSourceItems([
           ...(primaryReferenceSourceUrl ? [{ url: primaryReferenceSourceUrl, name: 'Start frame' }] : []),
+          ...characterSheetReferences,
           ...storyboardReferenceAssets.map((item, index) => ({
             url: item.url,
             name: item.name || `Storyboard ${index + 1}`,
           })),
-          ...characterSheetReferences,
         ]).slice(0, 9)
         : [];
       const storyboardReferencePayloads = storyboardSourceItems.length > 0
@@ -1128,13 +1131,15 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
           ? { base64: storyboardCollageReference.base64, mimeType: storyboardCollageReference.mimeType }
           : reference || storyboardReferencePayloads[0])
         : reference;
+      // PixVerse C1 accepts at most four references. Preserve the start frame,
+      // then prioritize selected character identity sheets over optional storyboards.
       const pixverseImageReferences = dedupeStoryboardSourceItems([
         ...(primaryReferenceSourceUrl ? [{ url: primaryReferenceSourceUrl, name: 'subject' }] : []),
+        ...characterSheetReferences,
         ...storyboardReferenceAssets.map((item, index) => ({
           url: item.url,
           name: item.name || `Reference ${index + 1}`,
         })),
-        ...characterSheetReferences,
       ]).slice(0, 4);
       const veoElementReferences = supportsVeoElements && elementReferenceAssets.length > 0
         ? await Promise.all(
