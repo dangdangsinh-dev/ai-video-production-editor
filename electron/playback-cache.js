@@ -167,7 +167,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   ipcMain.handle('playback:cacheClear', async (_event, { keys } = {}) => {
     try {
       const dir = renderCacheDir();
-      if (keys !== undefined && keys !== null && !Array.isArray(keys)) {
+      if (keys !== undefined && !Array.isArray(keys)) {
         throw new Error('Invalid cache clear request; keys must be an array.');
       }
       if (Array.isArray(keys) && keys.some((key) => typeof key !== 'string' || !CACHE_KEY_PATTERN.test(key))) {
