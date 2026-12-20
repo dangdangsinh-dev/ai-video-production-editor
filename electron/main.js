@@ -669,9 +669,15 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
     let defaultDirectory = app.getPath('documents');
     if (folderPath) {
       const approvedRoot = await requireApprovedProjectRoot(folderPath);
-      defaultDirectory = await resolveProjectPath(approvedRoot, 'exports', { fs, createParents: true });
-      await fs.mkdir(defaultDirectory, { recursive: true });
-      await resolveProjectPath(approvedRoot, 'exports', { fs });
+      defaultDirectory = await runProjectOperation(approvedRoot, async () => {
+        await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+        const exportDirectory = await resolveProjectPath(approvedRoot, 'exports', {
+          fs,
+          createParents: true,
+        });
+        await fs.mkdir(exportDirectory, { recursive: true });
+        return exportDirectory;
+      });
     }
 
     const saveResult = await dialog.showSaveDialog({
@@ -733,12 +739,12 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
         && !path.isAbsolute(relativeOutputPath);
 
       if (isInsideProject) {
-        const targetPath = await resolveProjectPath(approvedRoot, relativeOutputPath, {
-          fs,
-          createParents: true,
-        });
         await runProjectOperation(approvedRoot, async () => {
           await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+          const targetPath = await resolveProjectPath(approvedRoot, relativeOutputPath, {
+            fs,
+            createParents: true,
+          });
           await writeProjectTransaction(approvedRoot, [{ targetPath, data: pdfBuffer }]);
         });
       } else {
