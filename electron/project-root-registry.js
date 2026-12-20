@@ -34,7 +34,14 @@ const createProjectRootRegistry = ({ fs, registryFile }) => {
         }
       }
     } catch (error) {
-      if (!error || error.code !== 'ENOENT') throw error;
+      if (error && error.code === 'ENOENT') return;
+      if (error instanceof SyntaxError) {
+        // A corrupt local approval file must never prevent the editor from starting.
+        // Fail closed: no folders are trusted until the user selects them again.
+        roots.clear();
+        return;
+      }
+      throw error;
     }
   };
 
