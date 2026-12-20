@@ -89,7 +89,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   ipcMain.handle('playback:cacheBegin', async (_event, { key, fps } = {}) => {
     let reserved = false;
     try {
-      if (!CACHE_KEY_PATTERN.test(String(key))) throw new Error('Invalid cache key.');
+      if (typeof key !== 'string' || !CACHE_KEY_PATTERN.test(key)) throw new Error('Invalid cache key.');
       const rate = Number(fps);
       if (!Number.isFinite(rate) || rate < 1 || rate > 120) throw new Error('Invalid cache frame rate (expected 1–120 fps).');
       if (sessions.size + pendingSessions >= MAX_ACTIVE_SESSIONS) throw new Error('Playback render cache is busy; finish or cancel an active render first.');
@@ -167,10 +167,13 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   ipcMain.handle('playback:cacheClear', async (_event, { keys } = {}) => {
     try {
       const dir = renderCacheDir();
-      if (Array.isArray(keys) && keys.some((key) => !CACHE_KEY_PATTERN.test(String(key)))) {
+      if (keys !== undefined && keys !== null && !Array.isArray(keys)) {
+        throw new Error('Invalid cache clear request; keys must be an array.');
+      }
+      if (Array.isArray(keys) && keys.some((key) => typeof key !== 'string' || !CACHE_KEY_PATTERN.test(key))) {
         throw new Error('Invalid cache key in clear request.');
       }
-      const wanted = Array.isArray(keys) ? new Set(keys.map(String)) : null;
+      const wanted = Array.isArray(keys) ? new Set(keys) : null;
       const activeKeys = [...sessions.values()].map((session) => session.key);
       if (wanted ? activeKeys.some((key) => wanted.has(key)) : activeKeys.length > 0) {
         throw new Error('Cannot clear render cache while a matching render session is active.');
