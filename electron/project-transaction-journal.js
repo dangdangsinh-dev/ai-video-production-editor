@@ -60,7 +60,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
   };
 
   const validateManifest = (manifest) => {
-    if (!manifest || manifest.version !== 1 || !/^[0-9a-f-]{36}$/i.test(manifest.id) ||
+    if (!manifest || manifest.version !== 1 || manifest.root !== root || !/^[0-9a-f-]{36}$/i.test(manifest.id) ||
         !['prepared', 'committed'].includes(manifest.phase) || !Array.isArray(manifest.entries) ||
         manifest.entries.length > 10000) {
       throw new Error('Project transaction journal has an unsupported or invalid format.');
@@ -76,13 +76,23 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       const stage = path.resolve(root, entry.stage);
       const backup = path.resolve(root, entry.backup);
       const base = path.basename(target);
+      const normalizedTarget = path.relative(root, target);
+      const normalizedStage = path.relative(root, stage);
+      const normalizedBackup = path.relative(root, backup);
       const expectedStage = `.${base}.${manifest.id}.stage`;
       const expectedBackup = `.${base}.${manifest.id}.backup`;
-      if (!withinRoot(root, target) || target === journalPath ||
+      if (!withinRoot(root, target) || target === journalPath || path.isAbsolute(entry.target) ||
+          normalizedTarget !== entry.target || normalizedStage !== entry.stage || normalizedBackup !== entry.backup ||
+          entry.target.split(/[\\/]/).some((part) => !part || part === '.' || part === '..') ||
           path.dirname(stage) !== path.dirname(target) || path.dirname(backup) !== path.dirname(target) ||
           path.basename(stage) !== expectedStage || path.basename(backup) !== expectedBackup ||
           seen.has(target)) {
         throw new Error('Project transaction journal contains an unsafe path.');
+      }
+      for (const existing of seen) {
+        if (withinRoot(existing, target) || withinRoot(target, existing)) {
+          throw new Error('Project transaction journal contains overlapping file paths.');
+        }
       }
       seen.add(target);
     }
@@ -168,12 +178,14 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         throw new Error('Project transaction asset is invalid.');
       }
       const target = path.resolve(asset.targetPath);
-      if (!withinRoot(root, target) || target === journalPath || seen.has(target)) {
+      if (!withinRoot(root, target) || target === journalPath || seen.has(target) ||
+          [...seen].some((existing) => withinRoot(existing, target) || withinRoot(target, existing))) {
         throw new Error('Project transaction target is outside the project or duplicated.');
       }
       seen.add(target);
       await assertSafeParents(target);
       await fs.mkdir(path.dirname(target), { recursive: true });
+      await assertSafeParents(target);
       let previous = false;
       try {
         const info = await fs.lstat(target);
@@ -196,6 +208,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
 
     const manifest = {
       version: 1,
+      root,
       id,
       phase: 'prepared',
       entries: entries.map(({ target, stage, backup, hadOriginal, sha256 }) => ({ target, stage, backup, hadOriginal, sha256 })),

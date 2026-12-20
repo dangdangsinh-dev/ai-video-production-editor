@@ -40,7 +40,7 @@ test('recovery rolls back an interrupted replacement and is idempotent', async (
     await fs.writeFile(backup, 'old');
     await fs.writeFile(target, 'new');
     const manifest = {
-      version: 1, id, phase: 'prepared',
+      version: 1, root, id, phase: 'prepared',
       entries: [{ target: 'clip.bin', stage: path.basename(stage), backup: path.basename(backup), hadOriginal: true, sha256: require('node:crypto').createHash('sha256').update('new').digest('hex') }],
     };
     await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify(manifest));
@@ -58,7 +58,7 @@ test('recovery removes a newly installed target when no original existed', async
     const target = path.join(root, 'new.bin');
     await fs.writeFile(target, 'partially-installed');
     const manifest = {
-      version: 1, id, phase: 'prepared',
+      version: 1, root, id, phase: 'prepared',
       entries: [{ target: 'new.bin', stage: `.new.bin.${id}.stage`, backup: `.new.bin.${id}.backup`, hadOriginal: false, sha256: require('node:crypto').createHash('sha256').update('partially-installed').digest('hex') }],
     };
     await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify(manifest));
@@ -78,7 +78,7 @@ test('committed journal recovery keeps new files and only cleans transaction art
     await fs.writeFile(backup, 'old');
     await fs.writeFile(stage, 'unused');
     await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify({
-      version: 1, id, phase: 'committed',
+      version: 1, root, id, phase: 'committed',
       entries: [{ target: 'saved.json', stage: path.basename(stage), backup: path.basename(backup), hadOriginal: true, sha256: require('node:crypto').createHash('sha256').update('new').digest('hex') }],
     }));
     assert.deepEqual(await journal.recover(), { recovered: true, phase: 'committed' });
@@ -94,7 +94,7 @@ test('fails closed on a journal path that escapes the project root', async () =>
     const outside = path.join(path.dirname(root), 'outside-target');
     await fs.writeFile(outside, 'preserve');
     await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify({
-      version: 1, id, phase: 'prepared',
+      version: 1, root, id, phase: 'prepared',
       entries: [{ target: '../outside-target', stage: `../.outside-target.${id}.stage`, backup: `../.outside-target.${id}.backup`, hadOriginal: true, sha256: require('node:crypto').createHash('sha256').update('new').digest('hex') }],
     }));
     await assert.rejects(journal.recover(), /cannot be trusted/);
@@ -119,7 +119,7 @@ test('preserves an unexpected external file during rollback of a new target', as
     const target = path.join(root, 'external.bin');
     await fs.writeFile(target, 'external-content');
     await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify({
-      version: 1, id, phase: 'prepared',
+      version: 1, root, id, phase: 'prepared',
       entries: [{
         target: 'external.bin',
         stage: `.external.bin.${id}.stage`,

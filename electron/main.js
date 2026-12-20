@@ -46,6 +46,7 @@ const { writeProjectAssetsBatch } = require('./project-asset-batch-store');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
 const { runProjectOperation } = require('./project-operation-queue');
+const { createProjectTransactionJournal } = require('./project-transaction-journal');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -157,6 +158,11 @@ const writeProjectJsonPayloadAtomic = async (rootPath, payload) => createProject
   primaryPath: projectFilePath(rootPath),
   backupPath: projectBackupFilePath(rootPath),
 }).writeSerialized(payload);
+
+const writeProjectTransaction = async (rootPath, assets) => createProjectTransactionJournal({
+  fs,
+  rootPath,
+}).write(assets);
 
 const toFileUrl = async (rootPath, relativePath) => {
   try {
@@ -352,8 +358,13 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
     });
 
     await ensureProjectFolders(approvedRoot);
-    await writeProjectAssetsBatch({ fs, assets: preparedAssets });
-    await writeProjectJsonPayloadAtomic(approvedRoot, savePreflight.serializedProject);
+    const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
+    const backupPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs });
+    await writeProjectTransaction(approvedRoot, [
+      ...preparedAssets,
+      { targetPath: primaryPath, data: savePreflight.serializedProject, encoding: 'utf8' },
+      { targetPath: backupPath, data: savePreflight.serializedProject, encoding: 'utf8' },
+    ]);
     return { ok: true };
   });
 });
@@ -361,6 +372,7 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
 ipcMain.handle('project:load', async (_event, { folderPath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
+  await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
   const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
   const backupPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs });
   let project;
@@ -373,7 +385,11 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
       const backupRaw = await fs.readFile(backupPath, 'utf8');
       project = parseProjectJson(backupRaw, PROJECT_FILE_BACKUP_NAME);
       recoveredFromBackup = true;
-      await writeProjectJsonAtomic(approvedRoot, project).catch(() => undefined);
+      const serialized = JSON.stringify(project, null, 2);
+      await writeProjectTransaction(approvedRoot, [
+        { targetPath: primaryPath, data: serialized, encoding: 'utf8' },
+        { targetPath: backupPath, data: serialized, encoding: 'utf8' },
+      ]).catch(() => undefined);
     } catch (backupError) {
       const primaryReason = primaryError instanceof Error ? primaryError.message : String(primaryError);
       const backupReason = backupError instanceof Error ? backupError.message : String(backupError);
@@ -458,13 +474,16 @@ ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relative
     const resolvedEncoding = encoding || 'utf8';
     if (normalizedRelativePath === PROJECT_FILE_NAME && resolvedEncoding === 'utf8' && typeof data === 'string') {
       const parsedProject = parseProjectJson(data, PROJECT_FILE_NAME);
-      await writeProjectJsonAtomic(approvedRoot, parsedProject);
+      const serialized = JSON.stringify(parsedProject, null, 2);
+      await writeProjectTransaction(approvedRoot, [
+        { targetPath, data: serialized, encoding: 'utf8' },
+        { targetPath: await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs }), data: serialized, encoding: 'utf8' },
+      ]);
       return { ok: true };
     }
-    await writeProjectAssetsBatch({
-      fs,
-      assets: [{ targetPath, data, encoding: resolvedEncoding }],
-    });
+    await writeProjectTransaction(approvedRoot, [
+      { targetPath, data, encoding: resolvedEncoding },
+    ]);
     return { ok: true };
   });
 });
