@@ -155,7 +155,7 @@ test('3D compositing: title rig and 3D nodes via fusion_node_add', async () => {
   const mcp = await createMcpHarness(ctx);
   try {
     await mcp.call('fusion_comp_create', { clipId: 'c1', name: 'Titel 3D', width: 2048, height: 858 });
-    const rig = await mcp.call('fusion_3d_title', { text: 'WER KLOPFT DA?', fontFile: '/Users/x/Library/Fonts/Metropolis 1920.otf', textParams: { extrude: 0.2 }, rendererParams: { depthNear: 4, softness: 0.5 }, cameraParams: { fov: 24 } });
+    const rig = await mcp.call('fusion_3d_title', { text: 'WER KLOPFT DA?', fontFile: '/tmp/creative-studio-fixtures/fonts/Metropolis 1920.otf', textParams: { extrude: 0.2 }, rendererParams: { depthNear: 4, softness: 0.5 }, cameraParams: { fov: 24 } });
     const nodes = rig.nodes as Record<string, { id: string; type: string; params: Record<string, unknown>; inputs: Record<string, string | null> } | null>;
     assert.equal(nodes.renderer!.type, 'render3d');
     assert.equal(nodes.text!.params.text, 'WER KLOPFT DA?');
