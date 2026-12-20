@@ -140,6 +140,22 @@ test('fileStem prevents path traversal and strips unsafe filename characters', (
     assert.equal(ds.fileStem('my:movie?.final'), 'my-movie-');
 });
 
+test('resolveDeliveryOutputPath rejects relative output and project directories', () => {
+    assert.throws(() => ds.resolveDeliveryOutputPath({
+        folderPath: path.join(path.sep, 'proj'),
+        outputDirectory: 'relative/output',
+        filename: 'film',
+        outputKind: 'video',
+        container: 'mp4',
+    }), /absolute path/);
+    assert.throws(() => ds.resolveDeliveryOutputPath({
+        folderPath: 'relative/project',
+        filename: 'film',
+        outputKind: 'video',
+        container: 'mp4',
+    }), /absolute path/);
+});
+
 test('metadata args and output paths', () => {
     assert.deepEqual(ds.buildMetadataArgs({ title: 'A\nB', author: '', comment: 'c' }), ['-metadata', 'title=A B', '-metadata', 'comment=c']);
     const root = path.join(path.sep, 'proj');
