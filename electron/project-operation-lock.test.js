@@ -36,15 +36,16 @@ test('independent lock managers cannot enter the same project concurrently', asy
   }
 });
 
-test('reclaims a lock only when its same-host owner process is confirmed dead', async () => {
+test('fails closed for a confirmed-dead owner until race-safe reclamation exists', async () => {
   const { temp, root } = await makeProject();
   const lockPath = path.join(root, LOCK_DIRECTORY);
   try {
     await fs.mkdir(lockPath);
-    await fs.writeFile(path.join(lockPath, 'owner.json'), JSON.stringify({
+    const originalOwner = {
       version: 1, token: 'dead-owner-token', pid: 987654321, hostname: os.hostname(),
       createdAt: new Date(0).toISOString(),
-    }));
+    };
+    await fs.writeFile(path.join(lockPath, 'owner.json'), JSON.stringify(originalOwner));
     const manager = createProjectOperationLock({
       fs,
       timeoutMs: 500,
@@ -56,10 +57,9 @@ test('reclaims a lock only when its same-host owner process is confirmed dead', 
         throw error;
       },
     });
-    const release = await manager.acquire(root);
-    assert.equal(JSON.parse(await fs.readFile(path.join(lockPath, 'owner.json'), 'utf8')).pid, process.pid);
-    await release();
-    await assert.rejects(fs.lstat(lockPath), { code: 'ENOENT' });
+    await assert.rejects(manager.acquire(root), /confirmed stopped.*automatic reclamation is disabled/);
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(lockPath, 'owner.json'), 'utf8')), originalOwner);
+    assert.equal((await fs.lstat(lockPath)).isDirectory(), true);
     const names = await fs.readdir(root);
     assert.equal(names.some((name) => name.startsWith('.creative-studio-stale-lock.')), false);
   } finally {

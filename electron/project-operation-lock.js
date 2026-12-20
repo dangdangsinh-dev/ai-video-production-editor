@@ -79,31 +79,14 @@ const createProjectOperationLock = ({
     if (!owner) return true;
     if (isOwnerAlive(owner)) return false;
 
-    // Rename is the atomic claim operation: only one contender can move this
-    // exact stale directory. Never remove a lock based only on its age.
-    const quarantinePath = path.join(
-      path.dirname(lockPath),
-      `.creative-studio-stale-lock.${process.pid}.${randomUUID()}`,
+    // A read-then-rename of the whole lock directory has an ABA race: another
+    // contender can reclaim the observed stale directory and publish a new
+    // owner before this process renames the canonical path. That could move a
+    // live owner's lock out of the way. Fail closed until reclamation can use
+    // a compare-and-swap protocol that preserves the canonical lock path.
+    throw new Error(
+      `Project operation lock owner PID ${owner.pid} on ${owner.hostname} is confirmed stopped; automatic reclamation is disabled to prevent concurrent ownership races. Inspect and remove ${lockPath} manually.`,
     );
-    try {
-      await fs.rename(lockPath, quarantinePath);
-    } catch (error) {
-      if (missing(error)) return true;
-      if (error && ['EEXIST', 'ENOTEMPTY'].includes(error.code)) return false;
-      throw error;
-    }
-    try {
-      const movedOwner = await readOwner(quarantinePath);
-      if (movedOwner.token !== owner.token || movedOwner.hostname !== owner.hostname || movedOwner.pid !== owner.pid) {
-        throw new Error('Project lock ownership changed during stale-lock reclamation; quarantine was preserved.');
-      }
-      await fs.rm(quarantinePath, { recursive: true });
-      await syncDirectory(path.dirname(lockPath));
-      return true;
-    } catch (error) {
-      // Preserve quarantined data if ownership cannot be proven after the rename.
-      throw error;
-    }
   };
 
   const acquire = async (rootPath) => {
