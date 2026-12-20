@@ -51,7 +51,7 @@ type ListDirResult = {
     error?: string;
 };
 type PlacesResult = { ok: boolean; home?: string; desktop?: string; downloads?: string; movies?: string; music?: string; pictures?: string; documents?: string; volumes?: string | null };
-type MediaBrowseApi = { listDir: (payload: { dirPath: string; showHidden?: boolean }) => Promise<ListDirResult>; places?: () => Promise<PlacesResult> };
+type MediaBrowseApi = { listDir: (payload: { dirPath: string; showHidden?: boolean }) => Promise<ListDirResult>; selectFolder?: () => Promise<string | null>; places?: () => Promise<PlacesResult> };
 
 const getBrowseApi = (): MediaBrowseApi | undefined => {
     if (typeof window === 'undefined') return undefined;
@@ -199,6 +199,7 @@ const MediaImportPage: React.FC<MediaImportPageProps> = ({
 }) => {
     const browseApi = useMemo(() => getBrowseApi(), []);
     const desktop = useMemo(() => hasDesktopProject(), []);
+    const [folderPickerError, setFolderPickerError] = useState<string | null>(null);
     const projectLabel = projectName || currentProjectName || 'Unbenanntes Projekt';
 
     const [prefs, setPrefs] = useState<MediaPagePrefs>(() => loadPrefs());
@@ -988,6 +989,25 @@ const MediaImportPage: React.FC<MediaImportPageProps> = ({
                             <Plus className="w-3.5 h-3.5" />Dateien auswählen…
                         </button>
                         <span>oder Dateien hierher ziehen</span>
+                        {browseApi?.selectFolder && (
+                            <button
+                                type="button"
+                                className="mpx-btn mpx-btn--block"
+                                onClick={async () => {
+                                    setFolderPickerError(null);
+                                    try {
+                                        const selectedPath = await browseApi.selectFolder?.();
+                                        if (selectedPath) navigate(selectedPath);
+                                    } catch (error) {
+                                        setFolderPickerError(error instanceof Error ? error.message : String(error));
+                                    }
+                                }}
+                                data-automation-id="media.selectFolder"
+                            >
+                                <FolderOpen className="w-3.5 h-3.5" />Ordner oder Laufwerk hinzufügen…
+                            </button>
+                        )}
+                        {folderPickerError && <p className="mpx-places__empty" role="alert">{folderPickerError}</p>}
                         <input
                             ref={fileInputRef}
                             type="file"
