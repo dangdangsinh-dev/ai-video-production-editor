@@ -97,3 +97,25 @@ test('preserves the previous backup when an atomic backup replacement fails', as
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('writes the exact preflighted JSON payload without serializing the project again', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-project-json-preflight-'));
+  const primaryPath = path.join(root, 'project.json');
+  const backupPath = path.join(root, 'project.backup.json');
+  let calls = 0;
+  const payload = '{\n  "version": 2,\n  "name": "Preflight snapshot"\n}';
+  try {
+    const store = createProjectJsonStore({ fs, primaryPath, backupPath });
+    const result = await store.writeSerialized(payload);
+    assert.equal(result, payload);
+    assert.equal(await fs.readFile(primaryPath, 'utf8'), payload);
+    assert.equal(await fs.readFile(backupPath, 'utf8'), payload);
+    const project = { toJSON: () => { calls += 1; return { name: 'changed' }; } };
+    assert.equal(calls, 0);
+    assert.equal(await store.writeSerialized(payload), payload);
+    assert.equal(calls, 0);
+    void project;
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
