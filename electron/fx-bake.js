@@ -11,6 +11,7 @@ const { pathToFileURL } = require('url');
 
 const sessions = new Map();
 let sessionCounter = 0;
+let pendingSessions = 0;
 const MAX_ACTIVE_BAKE_SESSIONS = 2;
 const MAX_FRAME_WIDTH = 7680;
 const MAX_FRAME_HEIGHT = 4320;
@@ -25,6 +26,20 @@ const ensureBakeDir = async (folderPath, resolveApprovedProjectPath) => {
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 };
+
+const waitForDrain = (stream) => new Promise((resolve, reject) => {
+  const cleanup = () => {
+    stream.removeListener('drain', onDrain);
+    stream.removeListener('error', onError);
+    stream.removeListener('close', onClose);
+  };
+  const onDrain = () => { cleanup(); resolve(); };
+  const onError = (error) => { cleanup(); reject(error); };
+  const onClose = () => { cleanup(); reject(new Error('FFmpeg input closed before frame data was flushed.')); };
+  stream.once('drain', onDrain);
+  stream.once('error', onError);
+  stream.once('close', onClose);
+});
 
 const toBuffer = (bytes) => {
   if (!bytes) throw new Error('Missing frame data.');
@@ -64,12 +79,15 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
   });
 
   ipcMain.handle('fx:bakeVideoBegin', async (_event, options) => {
+    let reserved = false;
     try {
       const { folderPath, name, width, height, fps, audioMedia, audioStart, audioDuration } = options || {};
       const w = Math.round(Number(width));
       const h = Math.round(Number(height));
       const rate = Number(fps);
-      if (sessions.size >= MAX_ACTIVE_BAKE_SESSIONS) throw new Error('FX bake is busy; finish or cancel an active bake first.');
+      if (sessions.size + pendingSessions >= MAX_ACTIVE_BAKE_SESSIONS) throw new Error('FX bake is busy; finish or cancel an active bake first.');
+      pendingSessions += 1;
+      reserved = true;
       if (!(w > 0 && h > 0) || w % 2 || h % 2 || w > MAX_FRAME_WIDTH || h > MAX_FRAME_HEIGHT) {
         throw new Error(`Invalid bake size ${w}x${h} (must be even and no larger than ${MAX_FRAME_WIDTH}x${MAX_FRAME_HEIGHT}).`);
       }
@@ -103,6 +121,8 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       return { ok: true, sessionId: id };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (reserved) pendingSessions = Math.max(0, pendingSessions - 1);
     }
   });
 
@@ -113,7 +133,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       const buffer = toBuffer(pixels);
       if (buffer.length !== session.frameBytes) throw new Error(`Frame has ${buffer.length} bytes, expected ${session.frameBytes}.`);
       const accepted = session.child.stdin.write(buffer);
-      if (!accepted) await new Promise((resolve) => session.child.stdin.once('drain', resolve));
+      if (!accepted) await waitForDrain(session.child.stdin);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
