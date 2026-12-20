@@ -2,40 +2,49 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { runProjectOperation } = require('./project-operation-queue');
 
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+};
+
 test('serializes save and load operations for the same project root', async () => {
   const order = [];
-  let releaseFirst;
-  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const started = deferred();
+  const firstGate = deferred();
   const first = runProjectOperation('/project/a', async () => {
     order.push('save:start');
-    await firstGate;
+    started.resolve();
+    await firstGate.promise;
     order.push('save:end');
   });
   const second = runProjectOperation('/project/a', async () => {
     order.push('load');
   });
-  await Promise.resolve();
+  await started.promise;
   assert.deepEqual(order, ['save:start']);
-  releaseFirst();
+  firstGate.resolve();
   await Promise.all([first, second]);
   assert.deepEqual(order, ['save:start', 'save:end', 'load']);
 });
 
 test('allows independent project roots to proceed concurrently', async () => {
   const order = [];
-  let releaseFirst;
-  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const started = deferred();
+  const firstGate = deferred();
   const first = runProjectOperation('/project/a', async () => {
     order.push('a:start');
-    await firstGate;
+    started.resolve();
+    await firstGate.promise;
     order.push('a:end');
   });
   const second = runProjectOperation('/project/b', async () => {
     order.push('b');
   });
+  await started.promise;
   await second;
   assert.deepEqual(order, ['a:start', 'b']);
-  releaseFirst();
+  firstGate.resolve();
   await first;
   assert.deepEqual(order, ['a:start', 'b', 'a:end']);
 });
