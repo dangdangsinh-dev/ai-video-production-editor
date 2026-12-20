@@ -17,10 +17,25 @@ const { pathToFileURL } = require('url');
 
 const sessions = new Map();
 let sessionCounter = 0;
+let pendingSessions = 0;
 
 const CACHE_KEY_PATTERN = /^[a-z0-9-]{6,80}$/;
 const MAX_ACTIVE_SESSIONS = 2;
 const MAX_FRAME_BYTES = 20 * 1024 * 1024;
+
+const waitForDrain = (stream) => new Promise((resolve, reject) => {
+  const cleanup = () => {
+    stream.removeListener('drain', onDrain);
+    stream.removeListener('error', onError);
+    stream.removeListener('close', onClose);
+  };
+  const onDrain = () => { cleanup(); resolve(); };
+  const onError = (error) => { cleanup(); reject(error); };
+  const onClose = () => { cleanup(); reject(new Error('FFmpeg input closed before frame data was flushed.')); };
+  stream.once('drain', onDrain);
+  stream.once('error', onError);
+  stream.once('close', onClose);
+});
 
 const toBuffer = (bytes) => {
   if (!bytes) throw new Error('Missing frame data.');
@@ -72,9 +87,12 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   };
 
   ipcMain.handle('playback:cacheBegin', async (_event, { key, fps } = {}) => {
+    let reserved = false;
     try {
       if (!CACHE_KEY_PATTERN.test(String(key))) throw new Error('Invalid cache key.');
-      if (sessions.size >= MAX_ACTIVE_SESSIONS) throw new Error('Playback render cache is busy; finish or cancel an active render first.');
+      if (sessions.size + pendingSessions >= MAX_ACTIVE_SESSIONS) throw new Error('Playback render cache is busy; finish or cancel an active render first.');
+      pendingSessions += 1;
+      reserved = true;
       const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
       sessionCounter += 1;
       const id = `cache-${Date.now()}-${sessionCounter}`;
@@ -82,6 +100,8 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
       return { ok: true, sessionId: id, encoder };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      if (reserved) pendingSessions = Math.max(0, pendingSessions - 1);
     }
   });
 
@@ -90,7 +110,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     if (!session) return { ok: false, error: 'Unknown cache session.' };
     try {
       const accepted = session.child.stdin.write(toBuffer(jpeg));
-      if (!accepted) await new Promise((resolve) => session.child.stdin.once('drain', resolve));
+      if (!accepted) await waitForDrain(session.child.stdin);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -140,6 +160,9 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   ipcMain.handle('playback:cacheClear', async (_event, { keys } = {}) => {
     try {
       const dir = renderCacheDir();
+      if (Array.isArray(keys) && keys.some((key) => !CACHE_KEY_PATTERN.test(String(key)))) {
+        throw new Error('Invalid cache key in clear request.');
+      }
       const wanted = Array.isArray(keys) ? new Set(keys.map(String)) : null;
       let removed = 0;
       for (const name of fs.readdirSync(dir)) {
