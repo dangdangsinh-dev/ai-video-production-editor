@@ -1,6 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const { buildCacheEncodeArgs } = require('./playback-cache');
 
 test('render cache encode args: JPEG pipe in, short-GOP H.264 out', () => {
@@ -82,4 +84,24 @@ test('render cache enforces a bounded number of active sessions and exposes shut
     assert.equal(MAX_ACTIVE_SESSIONS, 2);
     assert.equal(typeof lifecycle.dispose, 'function');
     lifecycle.dispose();
+});
+
+test('render cache clear rejects malformed keys instead of broadening the clear request', async () => {
+    const handlers = new Map();
+    const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'creative-studio-playback-cache-'));
+    try {
+        const { registerPlaybackCacheIpc } = require('./playback-cache');
+        registerPlaybackCacheIpc(ipcMain, {
+            getFfmpegPath: () => '/usr/bin/ffmpeg',
+            getCacheRoot: () => root,
+            prepareVideoProxy: async () => ({ proxyPath: path.join(root, 'proxy.mp4') }),
+            resolveSourcePath: async (candidate) => candidate,
+        });
+        const result = await handlers.get('playback:cacheClear')(null, { keys: ['../outside'] });
+        assert.equal(result.ok, false);
+        assert.match(result.error, /invalid cache key/i);
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
 });
