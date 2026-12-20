@@ -1160,7 +1160,7 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
       // Burst Frame prompts carry their own numbered shot list: never append or reshape.
       const characterContinuityPrompt = buildCharacterContinuityPrompt(references || []);
       const finalPrompt = burstMode
-        ? [prompt.trim(), characterContinuityPrompt].filter(Boolean).join('\n\n')
+        ? prompt.trim()
         : [structured ? structured.prompt : [prompt.trim(), activeFormat?.lookSuffix].filter(Boolean).join('. '), characterContinuityPrompt, elementHint, elementReferenceHint, endFrameHint].filter(Boolean).join(' ');
       if (structured && structured.notes.length > 0) setStatus(structured.notes.join(' '));
       const veoStartReference = reference || veoElementReferences[0];
