@@ -49,6 +49,7 @@ const { runProjectOperation, acquireProjectOperation, configureProjectOperationL
 const { createProjectOperationLock } = require('./project-operation-lock');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
 const { deleteProjectFile } = require('./project-file-operations');
+const { createStoryboardPdfWindow } = require('./storyboard-pdf-window');
 
 const projectOperationLock = createProjectOperationLock({ fs });
 configureProjectOperationLock((rootPath) => projectOperationLock.acquire(rootPath));
@@ -694,17 +695,7 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
     tempHtmlPath = path.join(app.getPath('temp'), `storyboard-export-${Date.now()}.html`);
     await fs.writeFile(tempHtmlPath, html, 'utf8');
 
-    pdfWindow = new BrowserWindow({
-      show: false,
-      width: 1440,
-      height: 1024,
-      backgroundColor: '#ffffff',
-      webPreferences: {
-        sandbox: false,
-        contextIsolation: true,
-        webSecurity: false,
-      },
-    });
+    pdfWindow = createStoryboardPdfWindow(BrowserWindow);
 
     await pdfWindow.loadFile(tempHtmlPath);
     await pdfWindow.webContents.executeJavaScript(`
