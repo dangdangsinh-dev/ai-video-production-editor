@@ -95,6 +95,9 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       if (w * h * 4 > MAX_FRAME_BYTES) throw new Error('FX bake frame exceeds the memory limit.');
       const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
       const outputPath = path.join(dir, `${safeName(name)}.mov`);
+      sessionCounter += 1;
+      const id = `bake-${Date.now()}-${sessionCounter}`;
+      const tempPath = path.join(dir, `.${safeName(name)}-${sessionCounter}.partial.mov`);
       const audioPath = audioMedia && resolveSourcePath ? resolveSourcePath(folderPath, audioMedia) : null;
 
       const args = ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${w}x${h}`, '-r', String(rate), '-i', 'pipe:0'];
@@ -103,7 +106,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
         if (Number(audioDuration) > 0) args.push('-t', String(Number(audioDuration)));
         args.push('-i', audioPath, '-map', '0:v:0', '-map', '1:a:0?', '-c:a', 'pcm_s16le');
       }
-      args.push('-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le', '-vendor', 'apl0', '-shortest', outputPath);
+      args.push('-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le', '-vendor', 'apl0', '-shortest', tempPath);
 
       const child = spawn(getFfmpegPath(), args, { stdio: ['pipe', 'ignore', 'pipe'] });
       let stderr = '';
@@ -115,9 +118,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
         child.once('close', (code) => resolve(code));
       });
       child.stdin.on('error', () => {});
-      sessionCounter += 1;
-      const id = `bake-${Date.now()}-${sessionCounter}`;
-      sessions.set(id, { child, exited, outputPath, frameBytes: w * h * 4, getStderr: () => stderr });
+      sessions.set(id, { child, exited, outputPath, tempPath, frameBytes: w * h * 4, getStderr: () => stderr });
       return { ok: true, sessionId: id };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -148,15 +149,16 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       if (cancel) {
         session.child.kill('SIGKILL');
         await session.exited;
-        fs.rmSync(session.outputPath, { force: true });
+        fs.rmSync(session.tempPath, { force: true });
         return { ok: true, canceled: true };
       }
       session.child.stdin.end();
       const code = await session.exited;
       if (code !== 0) {
-        fs.rmSync(session.outputPath, { force: true });
+        fs.rmSync(session.tempPath, { force: true });
         throw new Error(`ffmpeg exited with ${code}: ${session.getStderr()}`);
       }
+      fs.renameSync(session.tempPath, session.outputPath);
       return { ok: true, path: session.outputPath, url: pathToFileURL(session.outputPath).href };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -168,7 +170,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       sessions.delete(id);
       try { session.child.kill('SIGTERM'); } catch { /* process may already have exited */ }
       session.exited.finally(() => {
-        try { fs.rmSync(session.outputPath, { force: true }); } catch { /* best-effort shutdown cleanup */ }
+        try { fs.rmSync(session.tempPath, { force: true }); } catch { /* best-effort shutdown cleanup */ }
       });
     }
   };
