@@ -1457,20 +1457,18 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
           break;
         case 'pixverse-c1-ref-fal':
           if (pixverseImageReferences.length === 0) {
-            throw new Error('PixVerse C1 Reference requires a start frame or storyboard references.');
+            throw new Error('PixVerse C1 Reference requires a start frame, character identity, or storyboard reference.');
           }
+          const characterSheetUrls = characterSheetReferences.map((character) => character.url);
           item = await generateVideoWithFalPixverseC1Reference(
             shapedPrompt,
-            await Promise.all(pixverseImageReferences.map(async (entry, index) => {
-              const isCharacterIdentity = characterSheetReferences.some((character) => character.url === entry.url);
-              return {
-              refName: getPixverseReferenceName(entry.url, index, primaryReferenceSourceUrl, characterSheetReferences.map((character) => character.url)),
-              type: getPixverseReferenceType(entry.url, index, primaryReferenceSourceUrl, characterSheetReferences.map((character) => character.url)),
+            await Promise.all(pixverseImageReferences.map(async (entry, index) => ({
+              refName: getPixverseReferenceName(entry.url, index, primaryReferenceSourceUrl, characterSheetUrls),
+              type: getPixverseReferenceType(entry.url, index, primaryReferenceSourceUrl, characterSheetUrls),
               image: reference && entry.url === primaryReferenceSourceUrl
                 ? reference
                 : await getBase64FromUrl(entry.url),
-              };
-            })),
+            }))),
             {
               duration: normalizedDurationSeconds,
               aspectRatio: availableAspectRatios.includes(aspectRatio) ? (aspectRatio as '16:9' | '9:16' | '1:1' | '4:3' | '3:4' | '3:2' | '2:3' | '21:9') : '16:9',
