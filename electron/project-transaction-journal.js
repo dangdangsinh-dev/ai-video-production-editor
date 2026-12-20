@@ -1,8 +1,9 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
 
 const JOURNAL_NAME = '.creative-studio-transaction.json';
 const missing = (error) => error && error.code === 'ENOENT';
+const digest = (data) => createHash('sha256').update(data).digest('hex');
 const exists = async (fs, target) => {
   try { await fs.lstat(target); return true; } catch (error) {
     if (missing(error)) return false;
@@ -67,7 +68,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     const seen = new Set();
     for (const entry of manifest.entries) {
       if (!entry || typeof entry.target !== 'string' || typeof entry.stage !== 'string' ||
-          typeof entry.backup !== 'string' || typeof entry.hadOriginal !== 'boolean') {
+          typeof entry.backup !== 'string' || typeof entry.hadOriginal !== 'boolean' ||
+          typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
         throw new Error('Project transaction journal contains an invalid entry.');
       }
       const target = path.resolve(root, entry.target);
@@ -109,6 +111,14 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       for (const entry of manifest.entries) {
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
+        const target = path.resolve(root, entry.target);
+        if (!await assertRegularOrMissing(target, 'committed target')) {
+          throw new Error('Committed project transaction target is missing; cleanup stopped.');
+        }
+        const targetBytes = await fs.readFile(target);
+        if (digest(targetBytes) !== entry.sha256) {
+          throw new Error('Committed project transaction target changed; cleanup stopped.');
+        }
         await fs.unlink(stage).catch((error) => { if (!missing(error)) throw error; });
         await fs.unlink(backup).catch((error) => { if (!missing(error)) throw error; });
       }
@@ -125,6 +135,10 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         } else if (entry.hadOriginal && !(await exists(fs, target))) {
           throw new Error('Original project file is missing and its transaction backup is unavailable.');
         } else if (!entry.hadOriginal && !stageExists && await exists(fs, target)) {
+          const targetBytes = await fs.readFile(target);
+          if (digest(targetBytes) !== entry.sha256) {
+            throw new Error('Unrecognized file appeared at a transaction target; recovery preserved it.');
+          }
           await fs.unlink(target);
         }
         await fs.unlink(stage).catch((error) => { if (!missing(error)) throw error; });
@@ -168,6 +182,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         stage: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.stage`)),
         backup: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.backup`)),
         hadOriginal: previous,
+        sha256: digest(typeof asset.data === 'string' ? Buffer.from(asset.data, asset.encoding || 'utf8') : asset.data),
         data: asset.data,
         encoding: asset.encoding || 'utf8',
       });
@@ -177,7 +192,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       version: 1,
       id,
       phase: 'prepared',
-      entries: entries.map(({ target, stage, backup, hadOriginal }) => ({ target, stage, backup, hadOriginal })),
+      entries: entries.map(({ target, stage, backup, hadOriginal, sha256 }) => ({ target, stage, backup, hadOriginal, sha256 })),
     };
     await persist(manifest);
     try {
