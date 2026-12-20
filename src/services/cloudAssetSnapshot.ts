@@ -34,7 +34,9 @@ export function cloudAssetPath(relativePath: string, generation: string | null):
 export type CloudAssetDigest = { relativePath: string; size: number; sha256: string };
 
 export async function digestCloudAsset(relativePath: string, data: ArrayBuffer | Uint8Array): Promise<CloudAssetDigest> {
-  const bytes = data instanceof ArrayBuffer ? data : new Uint8Array(data);
+  const bytes = data instanceof ArrayBuffer ? data : data.buffer instanceof ArrayBuffer
+    ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+    : new Uint8Array(data);
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes));
   return { relativePath, size: data.byteLength, sha256: Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('') };
 }

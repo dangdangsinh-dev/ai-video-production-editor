@@ -3287,6 +3287,7 @@ function App() {
                 collectAssetPaths: collectAssetPathsFromProjectJson,
                 statAsset: path => statProjectAsset(folderPath, path),
                 readAsset: path => readProjectBinaryFile(folderPath, path),
+                hashAsset: projectApi.hashProjectAsset ? snapshot => projectApi.hashProjectAsset!({ folderPath, ...snapshot }) : undefined,
                 uploadAsset: (path, data, sync) => uploadProjectAssetToCloud(
                     projectSync.provider!, sync, getProjectDisplayName(), path, data,
                 ),

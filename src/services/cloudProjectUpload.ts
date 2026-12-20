@@ -17,6 +17,7 @@ type CloudUploadOptions<TSync> = {
   readPreviousManifest?: () => Promise<string | null>;
   statAsset: (path: string) => Promise<AssetStat | null | undefined>;
   readAsset: (path: string) => Promise<ArrayBuffer | Uint8Array | null>;
+  hashAsset?: (snapshot: CloudUploadAssetSnapshot) => Promise<CloudAssetDigest>;
   uploadAsset: (path: string, data: ArrayBuffer | Uint8Array, sync: TSync) => Promise<TSync>;
   uploadManifest: (raw: string, sync: TSync) => Promise<{ sync: TSync }>;
   mergeSync: (raw: string, sync: TSync) => string;
@@ -85,7 +86,18 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
     if (previousGeneration && previousDigests && previousDigests.size === snapshots.length &&
         snapshots.every(snapshot => previousDigests.get(snapshot.relativePath)?.size === snapshot.size)) {
       for (const snapshot of snapshots) {
-        const digest = await digestCloudAsset(snapshot.relativePath, await readVerifiedAsset(snapshot));
+        let digest: CloudAssetDigest;
+        if (options.hashAsset) {
+          await verifyAsset(snapshot);
+          digest = await options.hashAsset(snapshot);
+          if (!digest || digest.relativePath !== snapshot.relativePath || digest.size !== snapshot.size ||
+              typeof digest.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(digest.sha256)) {
+            throw new Error(`Invalid desktop asset digest: ${snapshot.relativePath}`);
+          }
+          await verifyAsset(snapshot);
+        } else {
+          digest = await digestCloudAsset(snapshot.relativePath, await readVerifiedAsset(snapshot));
+        }
         digests.push(digest);
         if (!sameCloudAssetDigest(digest, previousDigests.get(snapshot.relativePath))) break;
       }

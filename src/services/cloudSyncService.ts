@@ -24,7 +24,8 @@ const DRIVE_FOLDER_MIME = 'application/vnd.google-apps.folder';
 const sanitizeName = (value: string) => value.trim().replace(/[\\/:*?"<>|]/g, '_');
 const toArrayBuffer = (data: ArrayBuffer | Uint8Array) => {
   if (data instanceof ArrayBuffer) return data;
-  return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+  if (data.buffer instanceof ArrayBuffer && data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) return data.buffer;
+  return new Uint8Array(data).buffer;
 };
 
 const ensureDropboxPath = (sync: ProjectSyncConfig, projectName: string) => {

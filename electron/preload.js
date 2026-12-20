@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('electron', {
     writeProjectFile: (payload) => ipcRenderer.invoke('project:writeProjectFile', payload),
     deleteProjectFile: (payload) => ipcRenderer.invoke('project:deleteProjectFile', payload),
     statProjectPath: (payload) => ipcRenderer.invoke('project:statPath', payload),
+    hashProjectAsset: (payload) => ipcRenderer.invoke('project:hashAsset', payload),
     readFile: (payload) => ipcRenderer.invoke('project:readFile', payload),
     prepareVideoForEditing: (payload) => ipcRenderer.invoke('project:prepareVideoForEditing', payload),
     openFolder: (payload) => ipcRenderer.invoke('project:openFolder', payload),

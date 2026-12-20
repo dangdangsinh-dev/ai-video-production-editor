@@ -31,6 +31,7 @@ declare global {
                 saveProject: (payload: { folderPath: string; project: any; assets?: any[]; expectedManifest?: string | null; expectedAssets?: Array<{ relativePath: string; expectedData: Uint8Array | null }>; expectedAssetStats?: Array<{ relativePath: string; size: number; mtimeMs: number; ctimeMs: number }> }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
                 writeProjectFile?: (payload: { folderPath: string; relativePath: string; data: string | Uint8Array; encoding?: string }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
                 loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
+                hashProjectAsset?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number }) => Promise<{ relativePath: string; size: number; sha256: string }>;
                 readFile: (payload: { filePath: string }) => Promise<Uint8Array>;
                 prepareVideoForEditing?: (payload: { filePath: string; fileName?: string }) => Promise<{
                     ok: boolean;

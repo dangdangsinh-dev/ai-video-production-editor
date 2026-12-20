@@ -118,3 +118,35 @@ test('unverified previous manifest blocks publication before asset upload', asyn
   assert.ok(!f.events.includes('asset:media/a'));
   assert.ok(!f.events.includes('publish'));
 });
+
+test('native hash reuses an unchanged snapshot without reading asset bytes into the renderer', async () => {
+  const { digestCloudAsset, withCloudAssetGeneration } = await import('./cloudAssetSnapshot.ts');
+  const generation = '12345678-1234-4123-8123-123456789abc';
+  const digests = await Promise.all(['media/a', 'media/b'].map(path => digestCloudAsset(path, new Uint8Array([1, 2]))));
+  const hashed: string[] = [];
+  const f = fixture({
+    readPreviousManifest: async () => withCloudAssetGeneration({}, generation, digests),
+    readAsset: async () => { throw new Error('unexpected renderer binary read'); },
+    hashAsset: async snapshot => {
+      hashed.push(snapshot.relativePath);
+      return digests.find(digest => digest.relativePath === snapshot.relativePath)!;
+    },
+  });
+  const result = await publishCloudProject(f.options);
+  assert.equal(result.reusedAssetSnapshot, true);
+  assert.deepEqual(hashed, ['media/a', 'media/b']);
+  assert.ok(!f.events.includes('asset:media/a'));
+});
+
+test('invalid native digest stops publication, without a binary fallback', async () => {
+  const { digestCloudAsset, withCloudAssetGeneration } = await import('./cloudAssetSnapshot.ts');
+  const generation = '12345678-1234-4123-8123-123456789abc';
+  const digests = await Promise.all(['media/a', 'media/b'].map(path => digestCloudAsset(path, new Uint8Array([1, 2]))));
+  const f = fixture({
+    readPreviousManifest: async () => withCloudAssetGeneration({}, generation, digests),
+    readAsset: async () => { throw new Error('unexpected renderer fallback'); },
+    hashAsset: async snapshot => ({ relativePath: snapshot.relativePath, size: 2, sha256: 'invalid' }),
+  });
+  await assert.rejects(publishCloudProject(f.options), /Invalid desktop asset digest/);
+  assert.ok(!f.events.includes('publish'));
+});

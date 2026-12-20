@@ -84,3 +84,10 @@ test('a namespaced path rejects invalid generations and traversal', () => {
   }
   assert.equal(cloudAssetPath('media/a', generation), `__creative_studio_cloud_assets_v1_${generation}/media/a`);
 });
+
+test('SHA-256 hashes only the requested typed-array view', async () => {
+  const { digestCloudAsset } = await import('./cloudAssetSnapshot.ts');
+  const backing = new Uint8Array([99, 1, 2, 88]);
+  assert.deepEqual(await digestCloudAsset('media/a', backing.subarray(1, 3)),
+    await digestCloudAsset('media/a', new Uint8Array([1, 2]).buffer));
+});
