@@ -76,3 +76,15 @@ export const selectCharacterReferencesForPrompt = <T extends Pick<ReferenceItem,
     return false;
   });
 };
+
+/** PixVerse C1 treats identity anchors as subjects, not scene backgrounds. */
+export const getPixverseReferenceType = (
+  url: string,
+  index: number,
+  primaryReferenceUrl: string,
+  characterSheetUrls: string[],
+): 'subject' | 'background' => (
+  index === 0 || url === primaryReferenceUrl || characterSheetUrls.includes(url)
+    ? 'subject'
+    : 'background'
+);
