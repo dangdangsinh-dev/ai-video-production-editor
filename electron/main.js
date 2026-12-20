@@ -541,7 +541,8 @@ ipcMain.handle('project:listSystemFonts', async () => {
   }
 });
 
-registerFxBakeIpc(ipcMain, { getFfmpegPath: () => ffmpegBinaryPath, resolveSourcePath, resolveApprovedProjectPath });
+const fxBake = registerFxBakeIpc(ipcMain, { getFfmpegPath: () => ffmpegBinaryPath, resolveSourcePath, resolveApprovedProjectPath });
+app.on('will-quit', () => fxBake.dispose());
 // Native OpenFX host sidecar (native/ofx-host): scan, proxy renders and bakes.
 const ofxIpc = registerOfxIpc(ipcMain, { getFfmpegPath: () => ffmpegBinaryPath });
 app.on('will-quit', () => ofxIpc.dispose());
