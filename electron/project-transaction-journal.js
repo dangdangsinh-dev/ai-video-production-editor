@@ -20,6 +20,34 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
   const root = path.resolve(rootPath);
   const journalPath = path.join(root, JOURNAL_NAME);
 
+  const assertSafeParents = async (target) => {
+    const relativeParent = path.relative(root, path.dirname(target));
+    let current = root;
+    const rootInfo = await fs.lstat(root);
+    if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error('Project root is not a real directory.');
+    for (const segment of relativeParent.split(path.sep).filter(Boolean)) {
+      current = path.join(current, segment);
+      try {
+        const info = await fs.lstat(current);
+        if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Transaction path contains an unsafe parent directory.');
+      } catch (error) {
+        if (!missing(error)) throw error;
+        break;
+      }
+    }
+  };
+
+  const assertRegularOrMissing = async (target, label) => {
+    try {
+      const info = await fs.lstat(target);
+      if (info.isSymbolicLink() || !info.isFile()) throw new Error(`Transaction ${label} is not a regular file.`);
+      return true;
+    } catch (error) {
+      if (missing(error)) return false;
+      throw error;
+    }
+  };
+
   const persist = async (manifest) => {
     const tempPath = path.join(root, `.${JOURNAL_NAME}.${process.pid}.${randomUUID()}.tmp`);
     try {
@@ -61,10 +89,20 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
 
   const recover = async () => {
     if (!await exists(fs, journalPath)) return { recovered: false, phase: null };
+    const journalInfo = await fs.lstat(journalPath);
+    if (journalInfo.isSymbolicLink() || !journalInfo.isFile()) {
+      throw new Error('Project transaction journal is not a regular file; recovery stopped.');
+    }
     const raw = await fs.readFile(journalPath, 'utf8');
     let manifest;
     try { manifest = validateManifest(JSON.parse(raw)); } catch (error) {
       throw new Error(`Project transaction journal cannot be trusted; recovery stopped: ${error.message}`);
+    }
+
+    for (const entry of manifest.entries) {
+      await assertSafeParents(path.resolve(root, entry.target));
+      await assertSafeParents(path.resolve(root, entry.stage));
+      await assertSafeParents(path.resolve(root, entry.backup));
     }
 
     if (manifest.phase === 'committed') {
@@ -79,10 +117,14 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const target = path.resolve(root, entry.target);
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
-        if (entry.hadOriginal && await exists(fs, backup)) {
+        const backupExists = await assertRegularOrMissing(backup, 'backup');
+        const stageExists = await assertRegularOrMissing(stage, 'staging file');
+        if (entry.hadOriginal && backupExists) {
           if (await exists(fs, target)) await fs.unlink(target);
           await fs.rename(backup, target);
-        } else if (!entry.hadOriginal && !(await exists(fs, stage)) && await exists(fs, target)) {
+        } else if (entry.hadOriginal && !(await exists(fs, target))) {
+          throw new Error('Original project file is missing and its transaction backup is unavailable.');
+        } else if (!entry.hadOriginal && !stageExists && await exists(fs, target)) {
           await fs.unlink(target);
         }
         await fs.unlink(stage).catch((error) => { if (!missing(error)) throw error; });
@@ -110,6 +152,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         throw new Error('Project transaction target is outside the project or duplicated.');
       }
       seen.add(target);
+      await assertSafeParents(target);
       await fs.mkdir(path.dirname(target), { recursive: true });
       let previous = false;
       try {
@@ -151,6 +194,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const target = path.resolve(root, entry.target);
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
+        await assertRegularOrMissing(stage, 'staging file');
+        await assertRegularOrMissing(target, 'target');
         if (entry.hadOriginal) await fs.rename(target, backup);
         await fs.rename(stage, target);
       }
