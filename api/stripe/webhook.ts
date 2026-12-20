@@ -1,6 +1,7 @@
 import Stripe from 'stripe';
 import { createClient } from '@supabase/supabase-js';
 import { buffer } from 'micro';
+import type { IncomingMessage } from 'node:http';
 import { getCatalogItemById, getCatalogItemByPriceId } from '../../src/config/stripe';
 import type { ApiRequest, ApiResponse } from '../types';
 
@@ -275,7 +276,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     let event: Stripe.Event;
     try {
-        const rawBody = await buffer(req);
+        const rawBody = await buffer(req as unknown as IncomingMessage);
         event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
     } catch (error: any) {
         console.error('Webhook signature verification failed:', error?.message);
