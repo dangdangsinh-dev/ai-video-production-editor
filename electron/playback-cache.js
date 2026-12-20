@@ -18,13 +18,17 @@ const { pathToFileURL } = require('url');
 const sessions = new Map();
 let sessionCounter = 0;
 
-const CACHE_KEY_PATTERN = /^[a-z0-9-]{6,80}$/;\nconst MAX_ACTIVE_SESSIONS = 2;\nconst MAX_FRAME_BYTES = 20 * 1024 * 1024;
+const CACHE_KEY_PATTERN = /^[a-z0-9-]{6,80}$/;
+const MAX_ACTIVE_SESSIONS = 2;\nconst MAX_FRAME_BYTES = 20 * 1024 * 1024;
 
 const toBuffer = (bytes) => {
   if (!bytes) throw new Error('Missing frame data.');
-  if (Buffer.isBuffer(bytes)) return bytes;
-  if (bytes instanceof ArrayBuffer) return Buffer.from(bytes);
-  if (ArrayBuffer.isView(bytes)) return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (Buffer.isBuffer(bytes) || bytes instanceof ArrayBuffer || ArrayBuffer.isView(bytes)) {
+    if (bytes.byteLength > MAX_FRAME_BYTES) throw new Error('Frame exceeds the 20 MiB limit.');
+    if (Buffer.isBuffer(bytes)) return bytes;
+    if (bytes instanceof ArrayBuffer) return Buffer.from(bytes);
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
   throw new Error('Unsupported frame data.');
 };
 
@@ -66,9 +70,10 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     return { child, exited, outputPath, tempPath, getStderr: () => stderr, encoder };
   };
 
-  ipcMain.handle('playback:cacheBegin', async (_event, { key, fps }) => {
+  ipcMain.handle('playback:cacheBegin', async (_event, { key, fps } = {}) => {
     try {
       if (!CACHE_KEY_PATTERN.test(String(key))) throw new Error('Invalid cache key.');
+      if (sessions.size >= MAX_ACTIVE_SESSIONS) throw new Error('Playback render cache is busy; finish or cancel an active render first.');
       const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
       sessionCounter += 1;
       const id = `cache-${Date.now()}-${sessionCounter}`;
@@ -79,7 +84,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     }
   });
 
-  ipcMain.handle('playback:cacheFrame', async (_event, { sessionId, jpeg }) => {
+  ipcMain.handle('playback:cacheFrame', async (_event, { sessionId, jpeg } = {}) => {
     const session = sessions.get(sessionId);
     if (!session) return { ok: false, error: 'Unknown cache session.' };
     try {
@@ -91,7 +96,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     }
   });
 
-  ipcMain.handle('playback:cacheEnd', async (_event, { sessionId, cancel }) => {
+  ipcMain.handle('playback:cacheEnd', async (_event, { sessionId, cancel } = {}) => {
     const session = sessions.get(sessionId);
     if (!session) return { ok: false, error: 'Unknown cache session.' };
     sessions.delete(sessionId);
@@ -172,6 +177,17 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
+  const dispose = () => {
+    for (const [id, session] of sessions) {
+      sessions.delete(id);
+      try { session.child.kill('SIGTERM'); } catch { /* process may already have exited */ }
+      session.exited.finally(() => {
+        try { fs.rmSync(session.tempPath, { force: true }); } catch { /* best-effort shutdown cleanup */ }
+      });
+    }
+  };
+
+  return { dispose };
 }
 
-module.exports = { registerPlaybackCacheIpc, buildCacheEncodeArgs };
+module.exports = { registerPlaybackCacheIpc, buildCacheEncodeArgs, toBuffer, MAX_ACTIVE_SESSIONS, MAX_FRAME_BYTES };
