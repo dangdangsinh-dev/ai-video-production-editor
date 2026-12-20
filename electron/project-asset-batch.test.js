@@ -75,3 +75,16 @@ test('rejects NUL bytes in asset paths before resolving targets', async () => {
   );
   assert.equal(resolverCalled, false);
 });
+
+test('rejects file and descendant asset path conflicts before writes', async () => {
+  await assert.rejects(
+    prepareProjectAssetWrites({
+      assets: [
+        { relativePath: 'media', data: Buffer.from('file') },
+        { relativePath: 'media/clip.bin', data: Buffer.from('child') },
+      ],
+      resolveTargetPath: async (relativePath) => path.join('/project', relativePath),
+    }),
+    /Conflicting project asset paths/,
+  );
+});
