@@ -57,7 +57,16 @@ export const selectCharacterReferencesForPrompt = <T extends Pick<ReferenceItem,
 
   return characters.filter((character) => {
     const name = clean(character.name).normalize('NFC').toLocaleLowerCase();
-    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(^|[^\\p{L}\\p{N}])${escapedName}(?=$|[^\\p{L}\\p{N}])`, 'u').test(normalizedPrompt);
+    let searchFrom = 0;
+    while (searchFrom < normalizedPrompt.length) {
+      const index = normalizedPrompt.indexOf(name, searchFrom);
+      if (index < 0) return false;
+      const before = Array.from(normalizedPrompt.slice(0, index)).at(-1) || '';
+      const after = Array.from(normalizedPrompt.slice(index + name.length))[0] || '';
+      const isWordCharacter = (value: string) => Boolean(value && /[\\p{L}\\p{N}]/u.test(value));
+      if (!isWordCharacter(before) && !isWordCharacter(after)) return true;
+      searchFrom = index + name.length;
+    }
+    return false;
   });
 };
