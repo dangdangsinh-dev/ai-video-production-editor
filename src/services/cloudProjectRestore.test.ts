@@ -40,8 +40,8 @@ test('cloud restore downloads and stages all data before one successful transact
   assert.equal(result.assetCount, 1);
   assert.equal(saved[0].project.title, 'Cloud project');
   assert.equal(saved[0].assets.length, 3);
-  assert.match(saved[0].assets[0].relativePath, /^conflicts\\/project_conflict_/);
-  assert.match(saved[0].assets[1].relativePath, /^conflicts\\/assets_/);
+  assert.ok(saved[0].assets[0].relativePath.startsWith('conflicts/project_conflict_'));
+  assert.ok(saved[0].assets[1].relativePath.startsWith('conflicts/assets_'));
   assert.equal(saved[0].assets[1].data[0], 1);
   assert.equal(saved[0].assets[2].relativePath, 'media/clip.mp4');
   assert.equal(saved[0].assets[2].data[0], 9);
