@@ -30,6 +30,12 @@ test('media:listDir lists files and folders read-only, skipping hidden entries',
   registerMediaBrowseIpc(ipc, { getAllowedRoots: () => [dir] });
   const result = await ipc.invoke('media:listDir', { dirPath: dir });
   assert.equal(result.ok, true);
+  const internalDirectory = await ipc.invoke('media:listDir', {
+    dirPath: path.join(dir, '.creative-studio-operation.lock'),
+    showHidden: true,
+  });
+  assert.equal(internalDirectory.ok, false);
+  assert.match(internalDirectory.error, /internal project directories/);
   const byName = Object.fromEntries(result.entries.map((entry) => [entry.name, entry]));
   assert.deepEqual(Object.keys(byName).sort(), ['Sub', 'clip.MOV', 'still.png']);
   assert.equal(byName['clip.MOV'].kind, 'video');

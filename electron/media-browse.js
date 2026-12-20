@@ -53,8 +53,16 @@ async function listDir(dirPath, { showHidden = false, limit = MAX_ENTRIES, allow
   const resolved = await fs.realpath(dirPath);
   const dirInfo = await fs.lstat(resolved);
   if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw new Error('Only real directories can be browsed.');
-  if (!canonicalRoots.some((root) => isWithinRoot(root, resolved))) {
+  const containingRoots = canonicalRoots.filter((root) => isWithinRoot(root, resolved));
+  if (containingRoots.length === 0) {
     throw new Error('Folder is outside the approved media and project folders.');
+  }
+  for (const root of containingRoots) {
+    const relative = path.relative(root, resolved);
+    const segments = relative ? relative.split(path.sep) : [];
+    if (segments.some(isInternalProjectEntry) || isInternalProjectEntry(path.basename(root))) {
+      throw new Error('Creative Studio internal project directories cannot be browsed.');
+    }
   }
   const dirents = await fs.readdir(resolved, { withFileTypes: true });
   const entries = [];
