@@ -116,6 +116,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     for (const entry of manifest.entries) {
       if (!entry || typeof entry.target !== 'string' || typeof entry.stage !== 'string' ||
           typeof entry.backup !== 'string' || typeof entry.hadOriginal !== 'boolean' ||
+          (entry.remove !== undefined && typeof entry.remove !== 'boolean') ||
           typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
         throw new Error('Project transaction journal contains an invalid entry.');
       }
@@ -170,6 +171,11 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
         const target = path.resolve(root, entry.target);
+        if (entry.remove) {
+          if (await assertRegularOrMissing(target, 'deleted target')) throw new Error('Deleted project transaction target reappeared; cleanup stopped.');
+          committedEntries.push({ stage, backup });
+          continue;
+        }
         if (!await assertRegularOrMissing(target, 'committed target')) {
           throw new Error('Committed project transaction target is missing; cleanup stopped.');
         }
@@ -210,6 +216,18 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const backup = path.resolve(root, entry.backup);
         const backupExists = await assertRegularOrMissing(backup, 'backup');
         const stageExists = await assertRegularOrMissing(stage, 'staging file');
+        if (entry.remove) {
+          if (entry.hadOriginal && backupExists) {
+            if (await assertRegularOrMissing(target, 'deletion rollback target')) throw new Error('Unexpected file occupies a deletion target; recovery preserved it.');
+            await fs.rename(backup, target);
+            await syncDirectory(path.dirname(target));
+          } else if (entry.hadOriginal && !(await assertRegularOrMissing(target, 'deletion rollback target'))) {
+            throw new Error('Original project file is missing and its transaction backup is unavailable.');
+          }
+          await fs.unlink(stage).then(() => syncDirectory(path.dirname(stage))).catch((error) => { if (!missing(error)) throw error; });
+          await fs.unlink(backup).then(() => syncDirectory(path.dirname(backup))).catch((error) => { if (!missing(error)) throw error; });
+          continue;
+        }
         if (entry.hadOriginal && backupExists) {
           if (await exists(fs, target)) {
             const targetBytes = await fs.readFile(target);
@@ -251,7 +269,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     const seen = new Set();
     const entries = [];
     for (const asset of assets) {
-      if (!asset || typeof asset.targetPath !== 'string' || (!Buffer.isBuffer(asset.data) && typeof asset.data !== 'string')) {
+      const isDelete = Boolean(asset && asset.delete === true);
+      if (!asset || typeof asset.targetPath !== 'string' || (!isDelete && !Buffer.isBuffer(asset.data) && typeof asset.data !== 'string')) {
         throw new Error('Project transaction asset is invalid.');
       }
       const target = path.resolve(asset.targetPath);
@@ -277,23 +296,27 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         stage: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.stage`)),
         backup: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.backup`)),
         hadOriginal: previous,
-        sha256: digest(typeof asset.data === 'string' ? Buffer.from(asset.data, asset.encoding || 'utf8') : asset.data),
+        sha256: isDelete ? digest(Buffer.alloc(0)) : digest(typeof asset.data === 'string' ? Buffer.from(asset.data, asset.encoding || 'utf8') : asset.data),
+        remove: isDelete,
         data: asset.data,
         encoding: asset.encoding || 'utf8',
       });
     }
 
+    const writtenCount = entries.filter((entry) => !entry.remove).length;
+    const deletedCount = entries.filter((entry) => entry.remove && entry.hadOriginal).length;
     const manifest = {
       version: 1,
       root,
       id,
       phase: 'prepared',
-      entries: entries.map(({ target, stage, backup, hadOriginal, sha256 }) => ({ target, stage, backup, hadOriginal, sha256 })),
+      entries: entries.map(({ target, stage, backup, hadOriginal, sha256, remove }) => ({ target, stage, backup, hadOriginal, sha256, remove })),
     };
     await persist(manifest);
     try {
       for (let index = 0; index < entries.length; index += 1) {
         const entry = entries[index];
+        if (entry.remove) continue;
         const stagePath = path.resolve(root, entry.stage);
         if (typeof entry.data === 'string') {
           await writeAndSync(stagePath, entry.data, { encoding: entry.encoding, flag: 'wx', mode: 0o600 });
@@ -311,7 +334,17 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         if (digest(stagedBytes) !== entry.sha256) {
           throw new Error('Staged project file changed before installation; transaction stopped.');
         }
-        const targetExists = await assertRegularOrMissing(target, 'target');
+        const targetExists = await assertRegularOrMissing(target, entry.remove ? 'deletion target' : 'target');
+        if (entry.remove) {
+          if (entry.hadOriginal) {
+            if (!targetExists) throw new Error('Original project file disappeared before transaction deletion; transaction stopped.');
+            await fs.rename(target, backup);
+            await syncDirectory(path.dirname(target));
+          } else if (targetExists) {
+            throw new Error('Unexpected file appeared before a new transaction deletion; transaction stopped.');
+          }
+          continue;
+        }
         if (entry.hadOriginal) {
           if (!targetExists) {
             throw new Error('Original project file disappeared before transaction installation; transaction stopped.');
@@ -328,7 +361,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     } catch (error) {
       if (error.transactionManifestPublished) {
         return {
-          written: entries.length,
+          written: writtenCount,
+          deleted: deletedCount,
           committed: true,
           cleanupRecovered: false,
           cleanupPending: true,
@@ -343,7 +377,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       // rather than inviting callers to retry an already-applied save.
       if (recovery.phase === 'committed') {
         return {
-          written: entries.length,
+          written: writtenCount,
+          deleted: deletedCount,
           committed: true,
           cleanupRecovered: !recovery.cleanupPending,
           cleanupPending: Boolean(recovery.cleanupPending),
@@ -354,7 +389,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
 
     const recovery = await recover();
     return {
-      written: entries.length,
+      written: writtenCount,
+      deleted: deletedCount,
       committed: true,
       cleanupRecovered: recovery.recovered && !recovery.cleanupPending,
       cleanupPending: Boolean(recovery.cleanupPending),

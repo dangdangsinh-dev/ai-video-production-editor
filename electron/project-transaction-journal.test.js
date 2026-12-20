@@ -354,3 +354,43 @@ test('stops if an original target disappears before transaction installation', a
     assert.ok((await fs.readdir(root)).some((name) => name.endsWith('.stage')));
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+
+test('deletes a project asset through a recoverable journaled transaction', async () => {
+  const { root, journal } = await fixture();
+  try {
+    const target = path.join(root, 'media', 'obsolete.bin');
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, 'obsolete-content');
+    const result = await journal.write([{ targetPath: target, delete: true }]);
+    assert.equal(result.committed, true);
+    assert.equal(result.deleted, 1);
+    await assert.rejects(fs.lstat(target), { code: 'ENOENT' });
+    assert.deepEqual((await fs.readdir(path.dirname(target))).sort(), []);
+    assert.deepEqual((await fs.readdir(root)).sort(), ['media']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('prepared deletion recovery restores the original file and is idempotent', async () => {
+  const { root, journal } = await fixture();
+  const id = randomUUID();
+  try {
+    const target = path.join(root, 'clip.bin');
+    const backupName = `.clip.bin.${id}.backup`;
+    const stageName = `.clip.bin.${id}.stage`;
+    await fs.writeFile(path.join(root, backupName), 'original-content');
+    await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify({
+      version: 1, root, id, phase: 'prepared',
+      entries: [{
+        target: 'clip.bin', stage: stageName, backup: backupName,
+        hadOriginal: true,
+        sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+        remove: true,
+      }],
+    }));
+    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'prepared', cleanupPending: false });
+    assert.equal(await fs.readFile(target, 'utf8'), 'original-content');
+    assert.deepEqual(await journal.recover(), { recovered: false, phase: null });
+    assert.deepEqual((await fs.readdir(root)).sort(), ['clip.bin']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

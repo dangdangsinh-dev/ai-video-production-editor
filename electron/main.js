@@ -522,14 +522,12 @@ ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativ
     await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
     try {
-      await fs.unlink(targetPath);
+      const transactionResult = await writeProjectTransaction(approvedRoot, [{ targetPath, delete: true }]);
+      return { ok: true, cleanupPending: Boolean(transactionResult.cleanupPending) };
     } catch (error) {
-      if (error && error.code === 'ENOENT') {
-        return { ok: true };
-      }
+      if (error && error.code === 'ENOENT') return { ok: true };
       throw error;
     }
-    return { ok: true };
   });
 });
 
