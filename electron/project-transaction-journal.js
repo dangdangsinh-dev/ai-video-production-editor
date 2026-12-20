@@ -75,10 +75,32 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
 
   const persist = async (manifest) => {
     const tempPath = path.join(root, `.${JOURNAL_NAME}.${process.pid}.${randomUUID()}.tmp`);
+    const markPublished = (error) => {
+      error.transactionManifestPublished = true;
+      return error;
+    };
     try {
       await writeAndSync(tempPath, JSON.stringify(manifest), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-      await fs.rename(tempPath, journalPath);
-      await syncDirectory(root);
+      try {
+        await fs.rename(tempPath, journalPath);
+      } catch (error) {
+        // A filesystem adapter can report failure after rename took effect.
+        // Verify the exact transaction/phase before treating publication as complete.
+        try {
+          const published = JSON.parse(await fs.readFile(journalPath, 'utf8'));
+          if (published.id === manifest.id && published.phase === manifest.phase) throw markPublished(error);
+        } catch (verificationError) {
+          if (verificationError === error) throw error;
+        }
+        throw error;
+      }
+      try {
+        await syncDirectory(root);
+      } catch (error) {
+        // Do not clean rollback data while durability of the committed directory
+        // entry is uncertain. A later recovery can safely reconcile this journal.
+        throw markPublished(error);
+      }
     } finally {
       await fs.unlink(tempPath).catch((error) => { if (!missing(error)) throw error; });
     }
@@ -195,8 +217,10 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
               throw new Error('Unrecognized file occupies a transaction target; recovery preserved it.');
             }
             await fs.unlink(target);
+            await syncDirectory(path.dirname(target));
           }
           await fs.rename(backup, target);
+          await syncDirectory(path.dirname(target));
         } else if (entry.hadOriginal && !(await exists(fs, target))) {
           throw new Error('Original project file is missing and its transaction backup is unavailable.');
         } else if (!entry.hadOriginal && stageExists && await exists(fs, target)) {
@@ -207,12 +231,14 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
             throw new Error('Unrecognized file appeared at a transaction target; recovery preserved it.');
           }
           await fs.unlink(target);
+          await syncDirectory(path.dirname(target));
         }
-        await fs.unlink(stage).catch((error) => { if (!missing(error)) throw error; });
-        await fs.unlink(backup).catch((error) => { if (!missing(error)) throw error; });
+        await fs.unlink(stage).then(() => syncDirectory(path.dirname(stage))).catch((error) => { if (!missing(error)) throw error; });
+        await fs.unlink(backup).then(() => syncDirectory(path.dirname(backup))).catch((error) => { if (!missing(error)) throw error; });
       }
     }
     await fs.unlink(journalPath);
+    await syncDirectory(root);
     return { recovered: true, phase: manifest.phase, cleanupPending: false };
   };
 
@@ -295,6 +321,14 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       }
       await persist({ ...manifest, phase: 'committed' });
     } catch (error) {
+      if (error.transactionManifestPublished) {
+        return {
+          written: entries.length,
+          committed: true,
+          cleanupRecovered: false,
+          cleanupPending: true,
+        };
+      }
       let recovery;
       try { recovery = await recover(); } catch (recoveryError) {
         throw new AggregateError([error, recoveryError], 'Project transaction failed and recovery was incomplete.');

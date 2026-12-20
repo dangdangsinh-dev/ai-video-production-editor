@@ -236,7 +236,57 @@ test('reports committed success when the committed journal rename takes effect b
     const result = await journal.write([{ targetPath: target, data: 'committed-value' }]);
     assert.equal(simulated, true);
     assert.equal(result.committed, true);
-    assert.equal(result.cleanupPending, false);
+    assert.equal(result.cleanupPending, true);
+    assert.equal(await fs.readFile(target, 'utf8'), 'committed-value');
+    assert.equal(JSON.parse(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8')).phase, 'committed');
+    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'committed', cleanupPending: false });
+    assert.deepEqual((await fs.readdir(root)).sort(), ['saved.json']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('preserves rollback artifacts when committed journal directory sync fails', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'saved.json');
+  await fs.writeFile(target, 'old');
+  let failed = false;
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'open') {
+        return async (...args) => {
+          const handle = await fs.open(...args);
+          if (String(args[0]) === root && !failed) {
+            return {
+              ...handle,
+              sync: async () => {
+                const raw = await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8').catch(() => '');
+                if (raw && JSON.parse(raw).phase === 'committed') {
+                  failed = true;
+                  const error = new Error('simulated directory fsync failure');
+                  error.code = 'EIO';
+                  throw error;
+                }
+                return handle.sync();
+              },
+              close: () => handle.close(),
+            };
+          }
+          return handle;
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    const result = await journal.write([{ targetPath: target, data: 'committed-value' }]);
+    assert.equal(failed, true);
+    assert.equal(result.committed, true);
+    assert.equal(result.cleanupPending, true);
+    assert.equal(await fs.readFile(target, 'utf8'), 'committed-value');
+    assert.equal(JSON.parse(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8')).phase, 'committed');
+    assert.ok((await fs.readdir(root)).some((name) => name.endsWith('.backup')));
+    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'committed', cleanupPending: false });
     assert.equal(await fs.readFile(target, 'utf8'), 'committed-value');
     assert.deepEqual((await fs.readdir(root)).sort(), ['saved.json']);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
