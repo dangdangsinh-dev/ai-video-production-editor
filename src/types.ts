@@ -2134,12 +2134,12 @@ export interface ElectronProjectApi {
   selectFile: () => Promise<string | null>;
   probeFolder: (payload: { folderPath: string }) => Promise<{ exists: boolean }>;
   initFolder: (payload: { folderPath: string }) => Promise<{ ok: boolean }>;
-  saveProject: (payload: { folderPath: string; project: any; assets?: any[] }) => Promise<{ ok: boolean }>;
+  saveProject: (payload: { folderPath: string; project: any; assets?: any[] }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
   loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
   statProject?: (payload: { folderPath: string }) => Promise<{ exists: boolean; mtimeMs?: number; size?: number }>;
   statProjectPath?: (payload: { folderPath: string; relativePath: string }) => Promise<{ exists: boolean; mtimeMs?: number; size?: number }>;
   readProjectFile?: (payload: { folderPath: string; relativePath: string }) => Promise<Uint8Array | null>;
-  writeProjectFile?: (payload: { folderPath: string; relativePath: string; data: string; encoding?: 'utf8' | 'base64' }) => Promise<{ ok: boolean }>;
+  writeProjectFile?: (payload: { folderPath: string; relativePath: string; data: string; encoding?: 'utf8' | 'base64' }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
   deleteProjectFile?: (payload: { folderPath: string; relativePath: string }) => Promise<{ ok: boolean }>;
   readFile?: (payload: { filePath: string }) => Promise<Uint8Array>;
   prepareVideoForEditing?: (payload: { filePath: string; fileName?: string }) => Promise<{
