@@ -309,15 +309,21 @@ ipcMain.handle('project:selectFile', async () => {
 
 ipcMain.handle('project:probe', async (_event, { folderPath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
-  const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
-  const exists = fsSync.existsSync(primaryPath);
-  return { exists };
+  return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+    const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
+    const exists = fsSync.existsSync(primaryPath);
+    return { exists };
+  });
 });
 
 ipcMain.handle('project:init', async (_event, { folderPath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
-  await ensureProjectFolders(approvedRoot);
-  return { ok: true };
+  return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+    await ensureProjectFolders(approvedRoot);
+    return { ok: true };
+  });
 });
 
 ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) => {
