@@ -51,6 +51,7 @@ const { createProjectTransactionJournal } = require('./project-transaction-journ
 const { deleteProjectFile } = require('./project-file-operations');
 const { createStoryboardPdfWindow } = require('./storyboard-pdf-window');
 const { createStoryboardHtmlTempFile } = require('./storyboard-html-temp-file');
+const { findApprovedProjectOutput } = require('./project-output-target');
 
 const projectOperationLock = createProjectOperationLock({ fs });
 configureProjectOperationLock((rootPath) => projectOperationLock.acquire(rootPath));
@@ -721,26 +722,19 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
       preferCSSPageSize: true,
     });
 
-    if (folderPath) {
-      const approvedRoot = await requireApprovedProjectRoot(folderPath);
-      const relativeOutputPath = path.relative(approvedRoot, path.resolve(saveResult.filePath));
-      const isInsideProject = relativeOutputPath !== ''
-        && relativeOutputPath !== '..'
-        && !relativeOutputPath.startsWith(`..${path.sep}`)
-        && !path.isAbsolute(relativeOutputPath);
-
-      if (isInsideProject) {
-        await runProjectOperation(approvedRoot, async () => {
-          await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
-          const targetPath = await resolveProjectPath(approvedRoot, relativeOutputPath, {
-            fs,
-            createParents: true,
-          });
-          await writeProjectTransaction(approvedRoot, [{ targetPath, data: pdfBuffer }]);
+    const approvedOutput = findApprovedProjectOutput(
+      saveResult.filePath,
+      projectRootRegistry.listApprovedRoots(),
+    );
+    if (approvedOutput) {
+      await runProjectOperation(approvedOutput.rootPath, async () => {
+        await createProjectTransactionJournal({ fs, rootPath: approvedOutput.rootPath }).recover();
+        const targetPath = await resolveProjectPath(approvedOutput.rootPath, approvedOutput.relativePath, {
+          fs,
+          createParents: true,
         });
-      } else {
-        await fs.writeFile(saveResult.filePath, pdfBuffer);
-      }
+        await writeProjectTransaction(approvedOutput.rootPath, [{ targetPath, data: pdfBuffer }]);
+      });
     } else {
       await fs.writeFile(saveResult.filePath, pdfBuffer);
     }
