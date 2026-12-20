@@ -27,8 +27,14 @@ test('fx bake streams RGBA frames into a ProRes intermediate', { skip: !ffmpegSt
 
   const width = 64;
   const height = 36;
+  const outputDir = path.join(folderPath, 'renders', 'fx');
+  fs.mkdirSync(outputDir, { recursive: true });
+  const publishedPath = path.join(outputDir, 'clip_a_1.mov');
+  fs.writeFileSync(publishedPath, 'previous-good-render');
   const begin = await ipc.invoke('fx:bakeVideoBegin', { folderPath, name: 'clip a/1', width, height, fps: 24 });
   assert.equal(begin.ok, true, begin.error);
+  assert.equal(fs.readFileSync(publishedPath, 'utf8'), 'previous-good-render', 'existing render remains available until replacement succeeds');
+  assert.ok(fs.readdirSync(outputDir).some((name) => name.endsWith('.partial.mov')));
   for (let frame = 0; frame < 12; frame += 1) {
     const pixels = new Uint8Array(width * height * 4).fill(frame * 20);
     const sent = await ipc.invoke('fx:bakeVideoFrame', { sessionId: begin.sessionId, pixels });
@@ -38,6 +44,8 @@ test('fx bake streams RGBA frames into a ProRes intermediate', { skip: !ffmpegSt
   assert.equal(end.ok, true, end.error);
   assert.ok(end.path.startsWith(path.join(folderPath, 'renders', 'fx')));
   assert.match(path.basename(end.path), /^clip_a_1\.mov$/);
+  assert.equal(fs.readdirSync(outputDir).some((name) => name.endsWith('.partial.mov')), false, 'successful publish removes the temporary render');
+  assert.notEqual(fs.readFileSync(publishedPath, 'utf8'), 'previous-good-render', 'successful render atomically replaces the previous output');
   const probe = execFileSync(ffmpegStatic, ['-hide_banner', '-i', end.path, '-f', 'null', '-'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(typeof probe, 'string');
   fs.rmSync(folderPath, { recursive: true, force: true });
