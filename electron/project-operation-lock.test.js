@@ -129,3 +129,32 @@ test('does not reclaim a lock owned by another host and times out with holder de
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+test('does not publish an ownerless canonical lock when owner metadata creation fails', async () => {
+  const { temp, root } = await makeProject();
+  try {
+    const failingFs = new Proxy(fs, {
+      get(target, property) {
+        if (property === 'open') {
+          return async (filePath, ...args) => {
+            if (String(filePath).endsWith(path.sep + 'owner.json')) {
+              const error = new Error('simulated owner metadata write failure');
+              error.code = 'EIO';
+              throw error;
+            }
+            return target.open(filePath, ...args);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const manager = createProjectOperationLock({ fs: failingFs });
+    await assert.rejects(manager.acquire(root), /simulated owner metadata write failure/);
+    const names = await fs.readdir(root);
+    assert.equal(names.includes(LOCK_DIRECTORY), false);
+    assert.equal(names.some((name) => name.startsWith('.creative-studio-operation.lock.pending.')), false);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
