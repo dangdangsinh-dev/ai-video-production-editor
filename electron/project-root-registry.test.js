@@ -54,12 +54,12 @@ test('limits absolute file access to files beneath approved project folders', as
     await fs.writeFile(path.join(root, '.creative-studio-operation.lock', 'owner.json'), '{}');
     await assert.rejects(
       registry.requireApprovedFile(path.join(root, '.creative-studio-operation.lock', 'owner.json')),
-      /internal operation-lock files/,
+      /Creative Studio internal files/,
     );
     await fs.writeFile(path.join(root, '.creative-studio-transaction.json'), '{}');
     await assert.rejects(
       registry.requireApprovedFile(path.join(root, '.creative-studio-transaction.json')),
-      /internal operation-lock files/,
+      /Creative Studio internal files/,
     );
     try {
       await fs.symlink(path.join(root, 'inside.txt'), path.join(root, 'linked.txt'), 'file');
