@@ -551,12 +551,13 @@ registerMediaBrowseIpc(ipcMain, {
   getAllowedRoots: () => [app.getPath('home'), ...projectRootRegistry.listApprovedRoots(), ...approvedMediaRootRegistry.listApprovedRoots()],
 });
 // Playback performance: render cache files and Optimized Media (src/playback/).
-registerPlaybackCacheIpc(ipcMain, {
+const playbackCache = registerPlaybackCacheIpc(ipcMain, {
   getFfmpegPath: () => ffmpegBinaryPath,
   getCacheRoot: () => path.join(app.getPath('userData'), 'media-cache'),
   prepareVideoProxy,
   resolveSourcePath: requireApprovedMediaFile,
 });
+app.on('will-quit', () => playbackCache.dispose());
 // 3D libraries (Poly Haven, ambientCG, Sketchfab, Smithsonian): downloads with an app User-Agent, cache without a project.
 registerLibrary3dIpc(ipcMain, { getPath: (name) => app.getPath(name), version: app.getVersion() });
 
