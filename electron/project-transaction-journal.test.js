@@ -428,7 +428,8 @@ test('does not delete an original file changed after deletion was prepared', asy
   });
   const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
   try {
-    await assert.rejects(journal.write([{ targetPath: target, delete: true }]), /changed before transaction deletion/);
+    await assert.rejects(journal.write([{ targetPath: target, delete: true }]), (error) =>
+      error instanceof AggregateError && error.errors.some((cause) => /changed before transaction deletion/.test(cause.message)));
     assert.equal(await fs.readFile(target, 'utf8'), 'external-replacement');
     assert.equal(JSON.parse(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8')).phase, 'prepared');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
@@ -453,7 +454,8 @@ test('does not replace an original file changed after a write was prepared', asy
   });
   const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
   try {
-    await assert.rejects(journal.write([{ targetPath: target, data: 'new-content' }]), /changed before transaction installation/);
+    await assert.rejects(journal.write([{ targetPath: target, data: 'new-content' }]), (error) =>
+      error instanceof AggregateError && error.errors.some((cause) => /changed before transaction installation/.test(cause.message)));
     assert.equal(await fs.readFile(target, 'utf8'), 'external-replacement');
     assert.equal(JSON.parse(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8')).phase, 'prepared');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
