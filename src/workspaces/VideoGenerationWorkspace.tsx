@@ -1133,6 +1133,7 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
           url: item.url,
           name: item.name || `Reference ${index + 1}`,
         })),
+        ...characterSheetReferences,
       ]).slice(0, 4);
       const veoElementReferences = supportsVeoElements && elementReferenceAssets.length > 0
         ? await Promise.all(
