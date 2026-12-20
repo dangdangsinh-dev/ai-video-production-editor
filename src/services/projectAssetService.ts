@@ -67,6 +67,8 @@ const normalizeRelativeAssetPath = (value?: string | null): string | null => {
   return segments.join('/');
 };
 
+const asArray = <T>(value: unknown): T[] => Array.isArray(value) ? value as T[] : [];
+
 const pushPath = (set: Set<string>, value?: string | null) => {
   const normalized = normalizeRelativeAssetPath(value);
   if (normalized) set.add(normalized);
@@ -76,36 +78,44 @@ export const collectAssetPathsFromProjectJson = (raw: string) => {
   const set = new Set<string>();
   let project: ProjectRecord;
   try {
-    project = JSON.parse(raw) as ProjectRecord;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    project = parsed as ProjectRecord;
   } catch {
     return [];
   }
   pushPath(set, project.storyBible?.posterUrl);
-  project.storyBible?.moodboard?.forEach((entry) => pushPath(set, entry.url || null));
+  asArray<{ url?: string }>(project.storyBible?.moodboard).forEach((entry) => pushPath(set, entry?.url || null));
 
-  project.mediaItems?.forEach((item) => pushPath(set, item.path || null));
-  project.references?.forEach((ref) => {
+  asArray<{ path?: string }>(project.mediaItems).forEach((item) => pushPath(set, item?.path || null));
+  asArray<NonNullable<ProjectRecord['references']>[number]>(project.references).forEach((ref) => {
+    if (!ref || typeof ref !== 'object') return;
     pushPath(set, ref.imagePath || null);
-    ref.imageVersionPaths?.forEach((path) => pushPath(set, path || null));
+    asArray<string>(ref.imageVersionPaths).forEach((path) => pushPath(set, path || null));
     pushPath(set, ref.characterSheetPath || null);
-    ref.characterSheetVersionPaths?.forEach((path) => pushPath(set, path || null));
-    ref.multiAnglePaths?.forEach((path) => pushPath(set, path || null));
+    asArray<string>(ref.characterSheetVersionPaths).forEach((path) => pushPath(set, path || null));
+    asArray<string>(ref.multiAnglePaths).forEach((path) => pushPath(set, path || null));
     pushPath(set, ref.swimsuitBasePath || null);
-    ref.outfits?.forEach((outfit) => {
+    asArray<NonNullable<NonNullable<ProjectRecord['references']>[number]['outfits']>[number]>(ref.outfits).forEach((outfit) => {
+      if (!outfit || typeof outfit !== 'object') return;
       pushPath(set, outfit.imagePath || null);
-      outfit.clothingReferencePaths?.forEach((path) => pushPath(set, path || null));
-      outfit.multiAnglePaths?.forEach((path) => pushPath(set, path || null));
-      outfit.garmentPieces?.forEach((piece) => {
+      asArray<string>(outfit.clothingReferencePaths).forEach((path) => pushPath(set, path || null));
+      asArray<string>(outfit.multiAnglePaths).forEach((path) => pushPath(set, path || null));
+      asArray<NonNullable<NonNullable<NonNullable<ProjectRecord['references']>[number]['outfits']>[number]['garmentPieces']>[number]>(outfit.garmentPieces).forEach((piece) => {
+        if (!piece || typeof piece !== 'object') return;
         pushPath(set, piece.imagePath || null);
-        piece.referencePaths?.forEach((path) => pushPath(set, path || null));
+        asArray<string>(piece.referencePaths).forEach((path) => pushPath(set, path || null));
       });
     });
   });
-  project.avatars?.forEach((avatar) => pushPath(set, avatar.imagePath || null));
+  asArray<NonNullable<ProjectRecord['avatars']>[number]>(project.avatars).forEach((avatar) => {
+    if (avatar && typeof avatar === 'object') pushPath(set, avatar.imagePath || null);
+  });
 
-  project.projectHub?.shotPrompts?.forEach((shot) => {
+  asArray<NonNullable<NonNullable<ProjectRecord['projectHub']>['shotPrompts']>[number]>(project.projectHub?.shotPrompts).forEach((shot) => {
+    if (!shot || typeof shot !== 'object') return;
     pushPath(set, shot.imagePath || null);
-    shot.imageVersionPaths?.forEach((path) => pushPath(set, path || null));
+    asArray<string>(shot.imageVersionPaths).forEach((path) => pushPath(set, path || null));
     pushPath(set, shot.sketchPath || null);
     pushPath(set, shot.startFramePath || null);
     pushPath(set, shot.endFramePath || null);
@@ -114,10 +124,14 @@ export const collectAssetPathsFromProjectJson = (raw: string) => {
     pushPath(set, shot.motionReferencePath || null);
     pushPath(set, shot.openPoseSourcePath || null);
     pushPath(set, shot.openPoseReferencePath || null);
-    shot.contextReferences?.forEach((ctx) => pushPath(set, ctx.imagePath || null));
+    asArray<NonNullable<NonNullable<NonNullable<ProjectRecord['projectHub']>['shotPrompts']>[number]['contextReferences']>[number]>(shot.contextReferences).forEach((ctx) => {
+      if (ctx && typeof ctx === 'object') pushPath(set, ctx.imagePath || null);
+    });
   });
 
-  project.reviewData?.shotAnnotations?.forEach((annotation) => pushPath(set, annotation.imagePath || null));
+  asArray<NonNullable<NonNullable<ProjectRecord['reviewData']>['shotAnnotations']>[number]>(project.reviewData?.shotAnnotations).forEach((annotation) => {
+    if (annotation && typeof annotation === 'object') pushPath(set, annotation.imagePath || null);
+  });
 
   return Array.from(set);
 };

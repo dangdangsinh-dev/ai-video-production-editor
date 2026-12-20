@@ -108,3 +108,20 @@ test('project asset scan excludes unsafe paths inside nested outfit assets', () 
 
   assert.deepEqual(paths, ['media/jacket-ref.png']);
 });
+
+test('project asset scan safely ignores valid JSON with an invalid root or collection shapes', () => {
+  assert.deepEqual(collectAssetPathsFromProjectJson('null'), []);
+  assert.deepEqual(collectAssetPathsFromProjectJson('[]'), []);
+  assert.deepEqual(collectAssetPathsFromProjectJson(JSON.stringify({
+    references: { imagePath: 'media/should-not-be-read.png' },
+    mediaItems: 'not-an-array',
+    avatars: [null, { imagePath: 'media/avatar.png' }],
+    projectHub: { shotPrompts: [null, { imagePath: 'media/shot.png', contextReferences: [null, { imagePath: 'media/context.png' }] }] },
+    reviewData: { shotAnnotations: [null, { imagePath: 'media/annotation.png' }] },
+  })), [
+    'media/avatar.png',
+    'media/shot.png',
+    'media/context.png',
+    'media/annotation.png',
+  ]);
+});
