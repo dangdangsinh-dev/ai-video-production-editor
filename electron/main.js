@@ -150,13 +150,11 @@ const safeUnlink = async (targetPath) => {
   }
 };
 
-const projectJsonStore = createProjectJsonStore({
+const writeProjectJsonAtomic = async (rootPath, project) => createProjectJsonStore({
   fs,
-  primaryPath: projectFilePath(app.getPath('userData')),
-  backupPath: projectBackupFilePath(app.getPath('userData')),
-});
-
-const writeProjectJsonAtomic = async (_rootPath, project) => projectJsonStore.write(project);
+  primaryPath: projectFilePath(rootPath),
+  backupPath: projectBackupFilePath(rootPath),
+}).write(project);
 
 const toFileUrl = async (rootPath, relativePath) => {
   try {
