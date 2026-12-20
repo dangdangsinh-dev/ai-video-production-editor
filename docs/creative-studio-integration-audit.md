@@ -169,3 +169,14 @@ Implemented on `creative-studio/integration-work`:
 - Credit-pack purchases now wait for a paid Checkout state (including the delayed-payment success event) and initialize a wallet without overwriting an existing subscription plan.
 - The migration is not applied to any live Supabase project. Existing `billing_events` rows from the older implementation are treated as processed for backward compatibility; any historical event that failed after being prematurely recorded needs a separate reconciliation review.
 - A dedicated API TypeScript check has been added to CI because the normal application build typechecks `src` but does not include the Stripe webhook under `api/`.
+
+
+### FFmpeg cache and FX bake lifecycle hardening (2026-12-20)
+
+- Playback render-cache sessions are limited to two concurrent encoders, frame payloads are capped at 20 MiB, and the Electron main process requests cleanup on application shutdown. The current unit tests cover payload-size validation and the lifecycle API, but do not yet simulate an active child process during shutdown.
+- Playback proxy preparation and the project editing proxy IPC now resolve source files through the approved project/media-root capability. Arbitrary renderer-supplied absolute paths are rejected unless the containing folder was explicitly approved.
+- FX bake sessions are limited to two concurrent encoders. Input frame dimensions are capped at 7680×4320, frame rate is validated to 1–120 fps, and failed FFmpeg completion removes the partial output.
+- The Electron main process now calls FX bake disposal during will-quit; active FFmpeg children receive SIGTERM and their partial output is removed after process exit.
+- FX bake tests cover frame-size and frame-rate rejection and verify that a shutdown cleanup function is exposed. They do not yet exercise a real active-child shutdown race or forced termination fallback.
+- Remaining reliability work: add injectable child-process tests for close/error/backpressure/quit races; decide whether shutdown needs a bounded SIGKILL escalation; and verify that an interrupted bake cannot leave a file that appears complete in the project UI.
+- CI for commit 506ef1b41b51a6a7d69d6ac0ebb713e71c1c9871 passed unit tests, API typecheck, icon registry, public artifact check and the web/Electron build. The newer FX bake lifecycle commits are awaiting their own CI result; this section is an implementation record, not a release certification.
