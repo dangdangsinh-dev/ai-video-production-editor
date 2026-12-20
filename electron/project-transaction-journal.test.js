@@ -244,7 +244,7 @@ test('reports committed success when the committed journal rename takes effect b
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
-test('preserves rollback artifacts when committed journal directory sync fails', async () => {
+test('preserves rollback artifacts when committed journal directory sync fails', { skip: process.platform === 'win32' }, async () => {
   const { root } = await fixture();
   const target = path.join(root, 'saved.json');
   await fs.writeFile(target, 'old');
@@ -255,20 +255,24 @@ test('preserves rollback artifacts when committed journal directory sync fails',
         return async (...args) => {
           const handle = await fs.open(...args);
           if (String(args[0]) === root && !failed) {
-            return {
-              ...handle,
-              sync: async () => {
-                const raw = await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8').catch(() => '');
-                if (raw && JSON.parse(raw).phase === 'committed') {
-                  failed = true;
-                  const error = new Error('simulated directory fsync failure');
-                  error.code = 'EIO';
-                  throw error;
+            return new Proxy(handle, {
+              get(target, key) {
+                if (key === 'sync') {
+                  return async () => {
+                    const raw = await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8').catch(() => '');
+                    if (raw && JSON.parse(raw).phase === 'committed') {
+                      failed = true;
+                      const error = new Error('simulated directory fsync failure');
+                      error.code = 'EIO';
+                      throw error;
+                    }
+                    return target.sync();
+                  };
                 }
-                return handle.sync();
+                const value = Reflect.get(target, key, target);
+                return typeof value === 'function' ? value.bind(target) : value;
               },
-              close: () => handle.close(),
-            };
+            });
           }
           return handle;
         };
