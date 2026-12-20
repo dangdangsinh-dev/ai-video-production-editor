@@ -37,3 +37,19 @@ test('ignores stale paths from the persisted registry', async () => {
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+test('limits absolute file access to files beneath approved project folders', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-file-'));
+  const root = path.join(temp, 'project');
+  const outside = path.join(temp, 'outside.txt');
+  await fs.mkdir(root);
+  await fs.writeFile(path.join(root, 'inside.txt'), 'inside');
+  await fs.writeFile(outside, 'outside');
+  try {
+    const registry = createProjectRootRegistry({ fs, registryFile: path.join(temp, 'approved.json') });
+    await registry.approve(root);
+    assert.equal(await registry.requireApprovedFile(path.join(root, 'inside.txt')), path.join(root, 'inside.txt'));
+    await assert.rejects(registry.requireApprovedFile(outside), /outside all approved/);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
