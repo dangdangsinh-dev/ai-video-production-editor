@@ -67,7 +67,7 @@ import { useLivePage } from '../mcp/livePage';
 import { analyzeImage } from '../services/geminiService';
 import { BURST_ANALYSIS_INSTRUCTION, buildBurstFramePrompt, checkBurstFramePrompt, parseBurstAnalysis, type BurstLighting, type BurstSubjectKind } from '../services/burstFrame';
 import { buildBurstPromptForModel, getBurstModel, nearestBurstDuration } from '../services/burstModels';
-import { buildCharacterContinuityPrompt, getPixverseReferenceType, prioritizeCharacterReferenceItems, selectCharacterReferencesForPrompt } from '../utils/characterContinuity';
+import { buildCharacterContinuityPrompt, getPixverseReferenceName, getPixverseReferenceType, prioritizeCharacterReferenceItems, selectCharacterReferencesForPrompt } from '../utils/characterContinuity';
 
 interface VideoGenerationWorkspaceProps {
   onAddGeneratedMedia: (item: MediaItem) => void;
@@ -1464,7 +1464,7 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
             await Promise.all(pixverseImageReferences.map(async (entry, index) => {
               const isCharacterIdentity = characterSheetReferences.some((character) => character.url === entry.url);
               return {
-              refName: index === 0 ? 'subject' : isCharacterIdentity ? `character_${index}` : `background_${index}`,
+              refName: getPixverseReferenceName(entry.url, index, primaryReferenceSourceUrl, characterSheetReferences.map((character) => character.url)),
               type: getPixverseReferenceType(entry.url, index, primaryReferenceSourceUrl, characterSheetReferences.map((character) => character.url)),
               image: reference && entry.url === primaryReferenceSourceUrl
                 ? reference
