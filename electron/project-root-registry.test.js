@@ -1,0 +1,39 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { createProjectRootRegistry } = require('./project-root-registry');
+
+test('persists user-approved project folders across registry restarts', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-roots-'));
+  const root = path.join(temp, 'project');
+  const registryFile = path.join(temp, 'state', 'approved-project-roots.json');
+  await fs.mkdir(root);
+  try {
+    const first = createProjectRootRegistry({ fs, registryFile });
+    await first.load();
+    await assert.rejects(first.requireApproved(root), /not been approved/);
+    assert.equal(await first.approve(root), root);
+
+    const second = createProjectRootRegistry({ fs, registryFile });
+    await second.load();
+    assert.equal(await second.requireApproved(root), root);
+    await assert.rejects(second.requireApproved(temp), /not been approved/);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('ignores stale paths from the persisted registry', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-roots-stale-'));
+  const registryFile = path.join(temp, 'approved.json');
+  await fs.writeFile(registryFile, JSON.stringify([path.join(temp, 'missing')]));
+  try {
+    const registry = createProjectRootRegistry({ fs, registryFile });
+    await registry.load();
+    await assert.rejects(registry.requireApproved(temp), /not been approved/);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
