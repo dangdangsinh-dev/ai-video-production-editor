@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collectAssetPathsFromProjectJson } from './projectAssetService';
+import { collectAssetPathsFromProjectJson } from './projectAssetService.ts';
 
 test('project asset scan includes canonical character sheet and every saved sheet version', () => {
   const paths = collectAssetPathsFromProjectJson(JSON.stringify({
