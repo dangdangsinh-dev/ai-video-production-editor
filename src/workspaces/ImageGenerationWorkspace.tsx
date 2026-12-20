@@ -1042,7 +1042,7 @@ const ImageGenerationWorkspace: React.FC<ImageGenerationWorkspaceProps> = ({
   const comfyAutoStartRef = useRef(false);
 
   const characterReferences = useMemo(
-    () => references.filter((item) => item.type === 'character' && item.imageUrl),
+    () => references.filter((item) => item.type === 'character' && (item.characterSheetUrl || item.imageUrl)),
     [references]
   );
 
@@ -1713,8 +1713,9 @@ const ImageGenerationWorkspace: React.FC<ImageGenerationWorkspaceProps> = ({
   const insertCharacter = (char: (typeof references)[number]) => {
     const tag = normalizeCharacterTag(char.name);
     setPrompt((prev) => (prev.includes(tag) ? prev : `${prev} ${tag}`.trim()));
-    if (char.imageUrl && !contextRef.current.some((ref) => ref.url === char.imageUrl)) {
-      appendContextReferences([{ id: `char-${char.id}`, url: char.imageUrl, name: char.name }]);
+    const identityImageUrl = char.characterSheetUrl || char.imageUrl;
+    if (identityImageUrl && !contextRef.current.some((ref) => ref.url === identityImageUrl)) {
+      appendContextReferences([{ id: `char-${char.id}`, url: identityImageUrl, name: char.name }]);
     }
   };
 
@@ -2368,8 +2369,8 @@ const ImageGenerationWorkspace: React.FC<ImageGenerationWorkspaceProps> = ({
     const matched = characterReferences.filter((char) => tags.has(normalizeCharacterTag(char.name)));
     if (matched.length === 0) return { prompt: input, refs: [] as ContextReferenceImage[] };
     const refs = matched
-      .filter((char) => char.imageUrl)
-      .map((char) => ({ id: `char-${char.id}`, url: char.imageUrl!, file: undefined }));
+      .filter((char) => char.characterSheetUrl || char.imageUrl)
+      .map((char) => ({ id: `char-${char.id}`, url: char.characterSheetUrl || char.imageUrl!, file: undefined }));
     return { prompt: input, refs };
   };
 
@@ -3174,7 +3175,7 @@ const ImageGenerationWorkspace: React.FC<ImageGenerationWorkspaceProps> = ({
       const url = item.imageVersions?.[item.selectedVersionIndex ?? -1] || item.url;
       push({ id: `media-${item.id}`, url, name: item.name || 'image', group: 'Media bin' });
     });
-    characterReferences.forEach((ref) => push({ id: `cast-${ref.id}`, url: ref.imageUrl!, name: ref.name, group: 'Characters' }));
+    characterReferences.forEach((ref) => push({ id: `cast-${ref.id}`, url: ref.characterSheetUrl || ref.imageUrl!, name: ref.name, group: 'Characters' }));
     references.forEach((ref) => {
       if (ref.type === 'character' || !ref.imageUrl) return;
       push({ id: `ref-${ref.id}`, url: ref.imageUrl, name: ref.name, group: 'Locations & props' });
