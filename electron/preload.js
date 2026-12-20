@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('electron', {
     cacheDir: () => ipcRenderer.invoke('library3d:cacheDir'),
   },
   mediaBrowse: {
+    selectFolder: () => ipcRenderer.invoke('media:selectFolder'),
     listDir: (dirPath) => ipcRenderer.invoke('media:listDir', dirPath),
     places: () => ipcRenderer.invoke('media:places'),
   },
