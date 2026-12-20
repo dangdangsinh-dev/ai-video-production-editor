@@ -54,7 +54,7 @@ test('finds and safely creates nested output directories inside approved project
     assert.equal(match.rootPath, root);
     assert.equal(match.directory, output);
     await ensureApprovedProjectOutputDirectory({ outputDirectory: output, rootPath: root, fs });
-    assert.equal((await fs.stat(output)).isDirectory());
+    assert.equal((await fs.stat(output)).isDirectory(), true);
     assert.equal(await fs.access(path.join(output, '.creative-studio-output-probe')).then(() => true, () => false), false);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
