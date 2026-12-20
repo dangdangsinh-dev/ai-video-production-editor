@@ -1,6 +1,23 @@
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 
+// Serialize writes per project so overlapping saves cannot leave the backup
+// older than the primary (or vice versa).
+const writeQueues = new Map();
+
+const enqueueProjectWrite = async (key, operation) => {
+  const previous = writeQueues.get(key) || Promise.resolve();
+  const current = previous.catch(() => {}).then(operation);
+  writeQueues.set(key, current);
+  try {
+    return await current;
+  } finally {
+    if (writeQueues.get(key) === current) {
+      writeQueues.delete(key);
+    }
+  }
+};
+
 const createProjectJsonStore = ({ fs, primaryPath, backupPath }) => {
   if (!fs || !primaryPath || !backupPath) {
     throw new Error('Filesystem and project JSON paths are required.');
@@ -23,9 +40,11 @@ const createProjectJsonStore = ({ fs, primaryPath, backupPath }) => {
 
   const write = async (project) => {
     const payload = JSON.stringify(project, null, 2);
-    await writeAtomic(primaryPath, payload);
-    await writeAtomic(backupPath, payload);
-    return payload;
+    return enqueueProjectWrite(primaryPath, async () => {
+      await writeAtomic(primaryPath, payload);
+      await writeAtomic(backupPath, payload);
+      return payload;
+    });
   };
 
   return { write };
