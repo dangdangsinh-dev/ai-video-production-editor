@@ -50,6 +50,7 @@ const { createProjectOperationLock } = require('./project-operation-lock');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
 const { deleteProjectFile } = require('./project-file-operations');
 const { createStoryboardPdfWindow } = require('./storyboard-pdf-window');
+const { createStoryboardHtmlTempFile } = require('./storyboard-html-temp-file');
 
 const projectOperationLock = createProjectOperationLock({ fs });
 configureProjectOperationLock((rootPath) => projectOperationLock.acquire(rootPath));
@@ -656,7 +657,7 @@ ipcMain.handle('project:exportVideo', async (event, { folderPath, project, setti
 });
 
 ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defaultFileName, html }) => {
-  let tempHtmlPath = null;
+  let tempHtml = null;
   let pdfWindow = null;
 
   try {
@@ -692,12 +693,11 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
       return { ok: false, canceled: true };
     }
 
-    tempHtmlPath = path.join(app.getPath('temp'), `storyboard-export-${Date.now()}.html`);
-    await fs.writeFile(tempHtmlPath, html, 'utf8');
+    tempHtml = await createStoryboardHtmlTempFile({ fs, tempRoot: app.getPath('temp'), html });
 
     pdfWindow = createStoryboardPdfWindow(BrowserWindow);
 
-    await pdfWindow.loadFile(tempHtmlPath);
+    await pdfWindow.loadFile(tempHtml.filePath);
     await pdfWindow.webContents.executeJavaScript(`
       Promise.resolve()
         .then(() => document.fonts && document.fonts.ready ? document.fonts.ready.catch(() => undefined) : undefined)
@@ -752,8 +752,10 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
     if (pdfWindow && !pdfWindow.isDestroyed()) {
       pdfWindow.close();
     }
-    if (tempHtmlPath) {
-      await fs.unlink(tempHtmlPath).catch(() => undefined);
+    if (tempHtml) {
+      await tempHtml.cleanup().catch((cleanupError) => {
+        console.error('Failed to clean up storyboard PDF temporary directory:', cleanupError);
+      });
     }
   }
 });
