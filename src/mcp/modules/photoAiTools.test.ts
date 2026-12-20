@@ -77,7 +77,7 @@ test('photo_ai_inpaint: referenceImages are documented, resolved and checked', a
       args: {
         prompt: 'Rolando sitzt am Fenster', model: 'seedream-v55-fal',
         referenceImages: [
-          { url: 'file:///Users/x/generiert/charaktere/Rolando%20Sheet.png', name: 'Rolando Sheet E' },
+          { url: 'file:///tmp/creative-studio-fixtures/charaktere/Rolando%20Sheet.png', name: 'Rolando Sheet E' },
           { url: 'https://example.com/a.png', name: undefined },
           { url: 'blob:rolando', name: 'Rolando Porträt' },
         ],
@@ -86,7 +86,7 @@ test('photo_ai_inpaint: referenceImages are documented, resolved and checked', a
 
     // A bare path takes its file name as the reference name.
     await mcp.call('photo_ai_inpaint', { model: 'nano-banana-21-fal', confirm: true, referenceImages: [{ path: sheet }] });
-    assert.deepEqual((calls[1].args.referenceImages as unknown[])[0], { url: 'file:///Users/x/generiert/charaktere/Rolando%20Sheet.png', name: 'Rolando Sheet' });
+    assert.deepEqual((calls[1].args.referenceImages as unknown[])[0], { url: 'file:///tmp/creative-studio-fixtures/charaktere/Rolando%20Sheet.png', name: 'Rolando Sheet' });
 
     // Without referenceImages the arguments pass through untouched (old behaviour).
     await mcp.call('photo_ai_inpaint', { prompt: 'sky', model: 'seedream-v55-fal', confirm: true });
