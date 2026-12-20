@@ -6,7 +6,8 @@ const isReservedProjectPathSegment = (segment) => {
     normalized === '.creative-studio-transaction.json' ||
     normalized.startsWith('..creative-studio-transaction.json.') ||
     normalized.startsWith('.creative-studio-operation.lock.pending.') ||
-    normalized.startsWith('.creative-studio-stale-lock');
+    normalized.startsWith('.creative-studio-stale-lock') ||
+    normalized.startsWith('.creative-studio-cloud-stage-');
 };
 
 const isWithinRoot = (root, target) => {

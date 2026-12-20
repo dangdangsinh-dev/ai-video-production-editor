@@ -22,6 +22,7 @@ type CloudRestoreOptions<TSync> = {
   mergeSync: (raw: string, sync: TSync) => string;
   collectAssetPaths: (raw: string) => string[];
   downloadAsset: (path: string, sync: TSync, maxBytes?: number) => Promise<{ sync: TSync; data: Uint8Array | ArrayBuffer }>;
+  downloadStagedAsset?: (path: string, sync: TSync, expected: { size: number; sha256: string }) => Promise<{ sync: TSync; sourceRelativePath: string; sourceSize: number; sourceSha256: string }>;
   statLocalAsset: (path: string) => Promise<AssetStat | null | undefined>;
   hashLocalAsset?: (snapshot: Omit<CloudRestoreAssetDigestPrecondition, 'sha256'>) => Promise<{ relativePath: string; size: number; sha256: string }>;
   maxBufferedBytes?: number;
@@ -38,7 +39,7 @@ type CloudRestoreOptions<TSync> = {
 export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOptions<TSync>) {
   const {
     content, sync, localManifest, mergeSync, collectAssetPaths, downloadAsset,
-    statLocalAsset, readLocalAsset, saveProject, onProgress, hashLocalAsset, maxBufferedBytes,
+    statLocalAsset, readLocalAsset, saveProject, onProgress, hashLocalAsset, maxBufferedBytes, downloadStagedAsset,
   } = options;
   const conflictStamp = new Date().toISOString().replace(/[:.]/g, '-');
   const parseManifest = (raw: string): Record<string, unknown> => {
@@ -119,7 +120,7 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
       }
       estimated += stat.size;
     }
-    if (remoteDigest) estimated += remoteDigest.size;
+    if (remoteDigest && !downloadStagedAsset) estimated += remoteDigest.size;
     assertBudget(estimated);
     changed.push({ index, stat, backupDigest });
   }
@@ -151,6 +152,19 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
     const { index } = changed[changedIndex];
     const path = assetPaths[index];
     onProgress?.(changedIndex + 1, changed.length);
+    const expected = digests?.get(path);
+    if (expected && downloadStagedAsset) {
+      const staged = await downloadStagedAsset(remotePaths[index], nextSync, expected);
+      if (!staged.sourceRelativePath || staged.sourceSize !== expected.size || staged.sourceSha256 !== expected.sha256) {
+        throw new Error(`Cloud staging descriptor did not match asset: ${path}`);
+      }
+      nextSync = staged.sync;
+      transactionAssets.push({
+        relativePath: path, sourceRelativePath: staged.sourceRelativePath,
+        sourceSize: staged.sourceSize, sourceSha256: staged.sourceSha256,
+      });
+      continue;
+    }
     const remoteAsset = await downloadAsset(remotePaths[index], nextSync, maxBufferedBytes === undefined ? undefined : limit - buffered);
     nextSync = remoteAsset.sync;
     buffered += remoteAsset.data.byteLength;

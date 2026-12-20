@@ -67,7 +67,8 @@ const normalizeRelativeAssetPath = (value?: string | null): string | null => {
       reserved === '.creative-studio-transaction.json' ||
       reserved.startsWith('..creative-studio-transaction.json.') ||
       reserved.startsWith('.creative-studio-operation.lock.pending.') ||
-      reserved.startsWith('.creative-studio-stale-lock');
+      reserved.startsWith('.creative-studio-stale-lock') ||
+      reserved.startsWith('.creative-studio-cloud-stage-');
   })) return null;
   return segments.join('/');
 };

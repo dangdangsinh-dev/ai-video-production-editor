@@ -33,6 +33,10 @@ declare global {
                 loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
                 hashProjectAsset?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number }) => Promise<{ relativePath: string; size: number; sha256: string; dropboxContentHash?: string }>;
                 readAssetRange?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number; offset: number; length: number }) => Promise<Uint8Array>;
+                cloudStageBegin?: (payload: { folderPath: string; size: number; sha256: string }) => Promise<string>;
+                cloudStageAppend?: (payload: { folderPath: string; id: string; offset: number; data: Uint8Array }) => Promise<void>;
+                cloudStageFinish?: (payload: { folderPath: string; id: string }) => Promise<{ sourceRelativePath: string; sourceSize: number; sourceSha256: string }>;
+                cloudStageDiscard?: (payload: { folderPath: string; id: string }) => Promise<void>;
                 readFile: (payload: { filePath: string }) => Promise<Uint8Array>;
                 prepareVideoForEditing?: (payload: { filePath: string; fileName?: string }) => Promise<{
                     ok: boolean;

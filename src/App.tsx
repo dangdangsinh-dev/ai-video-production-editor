@@ -212,7 +212,7 @@ import {
     toProjectSnapshot,
 } from './services/collaborativeProjectService';
 import { loginWithEmail, loginWithProvider, logoutStudio, onStudioAuthChange, resolveStudioUser } from './services/studioAuth';
-import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, uploadProjectAssetToDropboxInChunks, uploadProjectAssetToDriveInChunks, downloadProjectAssetFromCloud } from './services/cloudSyncService';
+import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, uploadProjectAssetToDropboxInChunks, uploadProjectAssetToDriveInChunks, downloadProjectAssetFromCloud, downloadProjectAssetToStage } from './services/cloudSyncService';
 import { collectAssetPathsFromProjectJson } from './services/projectAssetService';
 import { CLOUD_RESTORE_BUFFER_BUDGET, prepareCloudProjectRestore } from './services/cloudProjectRestore';
 import { publishCloudProject } from './services/cloudProjectUpload';
@@ -3335,6 +3335,7 @@ function App() {
         const release = cloudSyncGateRef.current.tryBeginTransfer();
         if (!release) return;
         setProjectSyncStatus(prev => ({ ...prev, state: 'checking', message: 'Preparing cloud download...' }));
+        const stagedIds: string[] = [];
         try {
             const localManifest = await readProjectMetaFile(projectPath, 'project.json');
             const download = await downloadProjectJsonFromCloud(
@@ -3361,6 +3362,15 @@ function App() {
                     path,
                     maxBytes,
                 ),
+                downloadStagedAsset: projectApi.cloudStageBegin && projectApi.cloudStageAppend && projectApi.cloudStageFinish && projectApi.cloudStageDiscard
+                    ? async (path, sync, expected) => {
+                        const id = await projectApi.cloudStageBegin!({ folderPath: projectPath, size: expected.size, sha256: expected.sha256 });
+                        stagedIds.push(id);
+                        const nextSync = await downloadProjectAssetToStage(projectSync.provider!, sync, getProjectDisplayName(), path, expected.size,
+                            (offset, data) => projectApi.cloudStageAppend!({ folderPath: projectPath, id, offset, data }));
+                        const staged = await projectApi.cloudStageFinish!({ folderPath: projectPath, id });
+                        return { ...staged, sync: nextSync };
+                    } : undefined,
                 statLocalAsset: path => statProjectAsset(projectPath, path),
                 readLocalAsset: path => readProjectBinaryFile(projectPath, path),
                 saveProject: (project, assets, expectedAssets, expectedAssetDigests) => projectApi.saveProject!({
@@ -3384,7 +3394,12 @@ function App() {
             const msg = e instanceof Error ? e.message : 'Cloud download failed.';
             setProjectSyncStatus(prev => ({ ...prev, state: 'error', message: msg }));
         } finally {
-            release();
+            try {
+                for (const id of stagedIds) {
+                    try { await window.electron?.project?.cloudStageDiscard?.({ folderPath: projectPath, id }); }
+                    catch (e) { console.warn('Cloud staging cleanup failed', e); }
+                }
+            } finally { release(); }
         }
     }, [projectPath, projectSync, getProjectDisplayName, handleLoadProject]);
 

@@ -177,3 +177,9 @@ test('project asset scan retains local Set Design models, texture maps, and HDRI
     'media/set-design/hdri/studio.exr',
   ]);
 });
+
+test('cloud staging artifacts are never collected as project assets', () => {
+  assert.deepEqual(collectAssetPathsFromProjectJson(JSON.stringify({
+    mediaItems: [{ path: '.creative-studio-cloud-stage-id' }, { path: 'media/real.mp4' }],
+  })), ['media/real.mp4']);
+});

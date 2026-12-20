@@ -1,0 +1,83 @@
+const { createHash, randomUUID } = require('node:crypto');
+const path = require('node:path');
+const PREFIX = '.creative-studio-cloud-stage-';
+const MAX_CHUNK = 4 * 1024 * 1024;
+
+/** The caller serializes operations per approved project root. */
+function createCloudRestoreStaging({ fs }) {
+  const sessions = new Map();
+  const lookup = (root, id) => {
+    const entry = sessions.get(id);
+    if (!entry || entry.root !== root) throw new Error('Unknown cloud staging session.');
+    return entry;
+  };
+  const same = (stat, entry) => stat.isFile() && !stat.isSymbolicLink() &&
+    stat.dev === entry.identity.dev && stat.ino === entry.identity.ino;
+
+  async function begin(root, size, sha256) {
+    if (!Number.isSafeInteger(size) || size < 0 || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+      throw new Error('Invalid cloud staging size or digest.');
+    }
+    const id = randomUUID(), relative = PREFIX + id, target = path.join(root, relative);
+    const handle = await fs.open(target, 'wx', 0o600);
+    let identity;
+    try { identity = await handle.stat(); }
+    catch (error) { await handle.close(); await fs.unlink(target).catch(() => {}); throw error; }
+    sessions.set(id, { root, relative, target, handle, identity, size, sha256, offset: 0, hash: createHash('sha256'), ready: false });
+    return id;
+  }
+
+  async function append(root, id, offset, data) {
+    const entry = lookup(root, id);
+    if (entry.ready || !entry.handle || !Number.isSafeInteger(offset) || offset !== entry.offset ||
+        !(data instanceof Uint8Array) || !data.byteLength || data.byteLength > MAX_CHUNK ||
+        data.byteLength > entry.size - entry.offset) throw new Error('Invalid cloud staging chunk or offset.');
+    let written = 0;
+    while (written < data.byteLength) {
+      const { bytesWritten } = await entry.handle.write(data, written, data.byteLength - written, offset + written);
+      if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > data.byteLength - written) {
+        throw new Error('Cloud staging write failed.');
+      }
+      written += bytesWritten;
+    }
+    entry.hash.update(data);
+    entry.offset += data.byteLength;
+  }
+
+  async function finish(root, id) {
+    const entry = lookup(root, id);
+    if (entry.ready || !entry.handle || entry.offset !== entry.size) throw new Error('Cloud staging file is incomplete.');
+    await entry.handle.sync();
+    const info = await entry.handle.stat();
+    const current = await fs.lstat(entry.target);
+    if (!same(info, entry) || !same(current, entry) || info.size !== entry.size || current.size !== entry.size ||
+        entry.hash.digest('hex') !== entry.sha256) throw new Error('Cloud staging file integrity check failed.');
+    await entry.handle.close();
+    entry.handle = null;
+    entry.ready = true;
+    return { sourceRelativePath: entry.relative, sourceSize: entry.size, sourceSha256: entry.sha256 };
+  }
+
+  async function resolve(root, relative) {
+    if (typeof relative !== 'string' || !relative.startsWith(PREFIX)) throw new Error('Invalid staging source.');
+    const entry = lookup(root, relative.slice(PREFIX.length));
+    if (!entry.ready || entry.relative !== relative) throw new Error('Cloud staging source is not finalized.');
+    const stat = await fs.lstat(entry.target);
+    if (!same(stat, entry) || stat.size !== entry.size) throw new Error('Cloud staging source changed.');
+    return entry.target;
+  }
+
+  async function discard(root, id) {
+    const entry = lookup(root, id);
+    if (entry.handle) { await entry.handle.close(); entry.handle = null; }
+    try {
+      const stat = await fs.lstat(entry.target);
+      if (!same(stat, entry)) throw new Error('Cloud staging path was replaced; preserving it.');
+      await fs.unlink(entry.target);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    } finally { sessions.delete(id); }
+  }
+  return { begin, append, finish, resolve, discard };
+}
+module.exports = { createCloudRestoreStaging, PREFIX, MAX_CHUNK };

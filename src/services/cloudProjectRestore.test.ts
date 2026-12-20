@@ -241,3 +241,29 @@ test('changed large local original is backed up by file reference, not a rendere
   });
   await prepareCloudProjectRestore(options);
 });
+
+test('hashed asset larger than memory budget uses disk staging descriptor', async () => {
+  const size = 1024 * 1024 * 1024;
+  const { options } = base({
+    content: snapshotContent(size), localManifest: null, maxBufferedBytes: 16,
+    downloadAsset: async () => { throw new Error('unexpected buffered download'); },
+    downloadStagedAsset: async (_path, sync, expected) => {
+      assert.equal(expected.size, size);
+      return { sync, sourceRelativePath: '.creative-studio-cloud-stage-id', sourceSize: size, sourceSha256: expected.sha256 };
+    },
+    saveProject: async (_project, assets) => {
+      assert.deepEqual(assets, [{ relativePath: 'media/clip.mp4', sourceRelativePath: '.creative-studio-cloud-stage-id', sourceSize: size, sourceSha256: 'a'.repeat(64) }]);
+      return { ok: true };
+    },
+  });
+  await prepareCloudProjectRestore(options);
+});
+
+test('bad staging descriptor prevents save', async () => {
+  const { options, saved } = base({
+    content: snapshotContent(3),
+    downloadStagedAsset: async (_path, sync) => ({ sync, sourceRelativePath: 'stage', sourceSize: 3, sourceSha256: 'b'.repeat(64) }),
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /descriptor did not match/);
+  assert.equal(saved.length, 0);
+});

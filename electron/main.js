@@ -45,6 +45,7 @@ const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson, classifyProjectJsonPath } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { hashProjectAssetFile, readProjectAssetRange } = require('./project-asset-digest');
+const { createCloudRestoreStaging, PREFIX: CLOUD_STAGE_PREFIX } = require('./cloud-restore-staging');
 const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged, assertProjectAssetDigestsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
@@ -56,6 +57,7 @@ const { findApprovedProjectOutput, findApprovedProjectOutputDirectory, ensureApp
 const { normalizeDeliveryOptions, resolveDeliveryOutputPath } = require('./export-settings');
 const { finalizeStoryboardPdfResources } = require('./storyboard-pdf-finalizer');
 
+const cloudRestoreStaging = createCloudRestoreStaging({ fs });
 const projectOperationLock = createProjectOperationLock({ fs });
 configureProjectOperationLock((rootPath) => projectOperationLock.acquire(rootPath));
 
@@ -398,6 +400,9 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets, exp
     const preparedAssets = await prepareProjectAssetWrites({
       assets: savePreflight.assets,
       resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
+      resolveSourcePath: (relativePath) => relativePath.startsWith(CLOUD_STAGE_PREFIX)
+        ? cloudRestoreStaging.resolve(approvedRoot, relativePath)
+        : resolveProjectPath(approvedRoot, relativePath, { fs }),
     });
 
     await ensureProjectFolders(approvedRoot);
@@ -589,6 +594,23 @@ ipcMain.handle('project:hashAsset', async (_event, { folderPath, relativePath, s
     const result = await hashProjectAssetFile({ fs, targetPath, expected: { size, mtimeMs, ctimeMs } });
     return { relativePath, ...result };
   });
+});
+
+ipcMain.handle('project:cloudStageBegin', async (_event, { folderPath, size, sha256 }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudRestoreStaging.begin(root, size, sha256));
+});
+ipcMain.handle('project:cloudStageAppend', async (_event, { folderPath, id, offset, data }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudRestoreStaging.append(root, id, offset, data));
+});
+ipcMain.handle('project:cloudStageFinish', async (_event, { folderPath, id }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudRestoreStaging.finish(root, id));
+});
+ipcMain.handle('project:cloudStageDiscard', async (_event, { folderPath, id }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudRestoreStaging.discard(root, id));
 });
 
 ipcMain.handle('project:readAssetRange', async (_event, { folderPath, relativePath, size, mtimeMs, ctimeMs, offset, length }) => {

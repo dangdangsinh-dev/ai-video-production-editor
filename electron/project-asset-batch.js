@@ -6,7 +6,7 @@ const RESERVED_PROJECT_FILES = new Set([
   'project.json.tmp',
 ]);
 
-const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform = process.platform }) => {
+const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, resolveSourcePath = resolveTargetPath, platform = process.platform }) => {
   if (assets === undefined) return [];
   if (!Array.isArray(assets)) {
     throw new Error('Project assets must be provided as an array.');
@@ -62,7 +62,7 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
     if (fileBacked) {
       const sourceBase = path.posix.basename(asset.sourceRelativePath.replace(/\\/g, '/')).toLowerCase();
       if (RESERVED_PROJECT_FILES.has(sourceBase)) throw new Error('Project asset source is reserved.');
-      const sourcePath = await resolveTargetPath(asset.sourceRelativePath);
+      const sourcePath = await resolveSourcePath(asset.sourceRelativePath);
       const sourceNormalized = path.resolve(sourcePath).replace(/\\/g, '/');
       if ((platform === 'win32' || platform === 'darwin' ? sourceNormalized.toLowerCase() : sourceNormalized) === duplicateKey) {
         throw new Error('Project asset source equals its target.');
