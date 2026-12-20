@@ -19,6 +19,12 @@ test('media:listDir lists files and folders read-only, skipping hidden entries',
   fs.writeFileSync(path.join(dir, 'clip.MOV'), 'x');
   fs.writeFileSync(path.join(dir, 'still.png'), 'xy');
   fs.writeFileSync(path.join(dir, '.hidden'), '');
+  fs.mkdirSync(path.join(dir, '.creative-studio-operation.lock'));
+  fs.writeFileSync(path.join(dir, '.creative-studio-operation.lock', 'owner.json'), '{}');
+  fs.writeFileSync(path.join(dir, '.creative-studio-transaction.json'), '{}');
+  fs.writeFileSync(path.join(dir, '..creative-studio-transaction.json.123.token.tmp'), '{}');
+  fs.mkdirSync(path.join(dir, '.creative-studio-operation.lock.pending.123.token'));
+  fs.mkdirSync(path.join(dir, '.creative-studio-stale-lock.123.token'));
   fs.mkdirSync(path.join(dir, 'Sub'));
   const ipc = makeIpc();
   registerMediaBrowseIpc(ipc, { getAllowedRoots: () => [dir] });
@@ -34,6 +40,15 @@ test('media:listDir lists files and folders read-only, skipping hidden entries',
   assert.equal(result.parent, null); // The approved root is the navigation boundary.
   const hidden = await ipc.invoke('media:listDir', { dirPath: dir, showHidden: true });
   assert.ok(hidden.entries.some((entry) => entry.name === '.hidden'));
+  for (const internalName of [
+    '.creative-studio-operation.lock',
+    '.creative-studio-transaction.json',
+    '..creative-studio-transaction.json.123.token.tmp',
+    '.creative-studio-operation.lock.pending.123.token',
+    '.creative-studio-stale-lock.123.token',
+  ]) {
+    assert.equal(hidden.entries.some((entry) => entry.name === internalName), false, internalName);
+  }
   fs.rmSync(dir, { recursive: true, force: true });
 });
 

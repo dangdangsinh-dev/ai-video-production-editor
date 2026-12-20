@@ -18,6 +18,13 @@ const AUDIO_EXT = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'aif', 'ai
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'tif', 'tiff', 'heic', 'avif']);
 const MAX_ENTRIES = 5000;
 
+const isInternalProjectEntry = (name) =>
+  name === '.creative-studio-operation.lock' ||
+  name === '.creative-studio-transaction.json' ||
+  name.startsWith('..creative-studio-transaction.json.') ||
+  name.startsWith('.creative-studio-operation.lock.pending.') ||
+  name.startsWith('.creative-studio-stale-lock');
+
 const kindFromName = (name) => {
   const dot = name.lastIndexOf('.');
   const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
@@ -53,6 +60,7 @@ async function listDir(dirPath, { showHidden = false, limit = MAX_ENTRIES, allow
   const entries = [];
   let truncated = false;
   for (const dirent of dirents) {
+    if (isInternalProjectEntry(dirent.name)) continue;
     if (!showHidden && dirent.name.startsWith('.')) continue;
     if (dirent.isSymbolicLink()) continue;
     if (entries.length >= limit) { truncated = true; break; }
