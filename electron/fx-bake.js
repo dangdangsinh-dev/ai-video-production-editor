@@ -140,14 +140,22 @@ function registerFxBakeIpc(ipcMain, {
         stderr = (stderr + chunk.toString()).slice(-4000);
       });
       let processError = null;
+      let processClosed = false;
       // A child 'error' (for example, a failed spawn or kill) does not prove
       // the OS process has stopped writing. Only 'close' is the cleanup fence.
       const exited = new Promise((resolve) => {
         child.once('error', (error) => { processError = error; });
-        child.once('close', (code) => resolve({ code, error: processError }));
+        child.once('close', (code) => {
+          processClosed = true;
+          resolve({ code, error: processError });
+        });
       });
       child.stdin.on('error', () => {});
-      sessions.set(id, { child, exited, outputPath, tempPath, outputKey, frameBytes: w * h * 4, getStderr: () => stderr, releaseProjectOperation: lease.release });
+      sessions.set(id, {
+        child, exited, outputPath, tempPath, outputKey, frameBytes: w * h * 4,
+        getStderr: () => stderr, isProcessClosed: () => processClosed,
+        releaseProjectOperation: lease.release,
+      });
       keepLease = true;
       return { ok: true, sessionId: id };
     } catch (error) {
@@ -198,7 +206,21 @@ function registerFxBakeIpc(ipcMain, {
       fs.renameSync(session.tempPath, session.outputPath);
       return { ok: true, path: session.outputPath, url: pathToFileURL(session.outputPath).href };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      // A failure while closing stdin must not release the project lease while
+      // FFmpeg may still be writing its partial output. Stop and await the child
+      // before deleting the temporary file or allowing another project operation.
+      if (!session.isProcessClosed()) {
+        requestChildShutdown(session.child, session.exited);
+        await session.exited;
+      }
+      let message = error instanceof Error ? error.message : String(error);
+      try {
+        fs.rmSync(session.tempPath, { force: true });
+      } catch (cleanupError) {
+        const cleanupMessage = cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        message = `${message}; temporary output cleanup failed: ${cleanupMessage}`;
+      }
+      return { ok: false, error: message };
     } finally {
       sessions.delete(sessionId);
       session.releaseProjectOperation?.();

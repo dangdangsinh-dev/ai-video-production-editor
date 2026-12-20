@@ -241,6 +241,51 @@ test('FX bake child error does not release the project lease before close', asyn
   }
 });
 
+
+test('FX bake retains its project lease when closing encoder stdin throws', async () => {
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-stdin-end-error-'));
+  const ipc = makeIpc();
+  let child;
+  let releases = 0;
+  const signals = [];
+  const spawnProcess = (_command, args) => {
+    fs.writeFileSync(args[args.length - 1], 'partial render');
+    child = new EventEmitter();
+    child.stderr = new PassThrough();
+    child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    child.stdin.end = () => { throw new Error('simulated stdin close failure'); };
+    child.kill = (signal) => {
+      signals.push(signal);
+      child.emit('close', -1);
+      return true;
+    };
+    return child;
+  };
+  const lifecycle = registerFxBakeIpc(ipc, {
+    getFfmpegPath: () => '/fake/ffmpeg',
+    resolveSourcePath: () => null,
+    resolveApprovedProjectPath,
+    acquireApprovedProjectOperation: async () => ({ release: () => { releases += 1; } }),
+    spawnProcess,
+  });
+  try {
+    const begin = await ipc.invoke('fx:bakeVideoBegin', {
+      folderPath, name: 'stdin-end-error', width: 64, height: 36, fps: 24,
+    });
+    assert.equal(begin.ok, true, begin.error);
+    const outputDir = path.join(folderPath, 'renders', 'fx');
+    const ending = await ipc.invoke('fx:bakeVideoEnd', { sessionId: begin.sessionId });
+    assert.equal(ending.ok, false);
+    assert.match(ending.error, /simulated stdin close failure/);
+    assert.deepEqual(signals, ['SIGTERM']);
+    assert.equal(releases, 1, 'lease is released only after the child close event');
+    assert.equal(fs.readdirSync(outputDir).some((name) => name.endsWith('.partial.mov')), false);
+  } finally {
+    lifecycle.dispose();
+    fs.rmSync(folderPath, { recursive: true, force: true });
+  }
+});
+
 test('FX bake shutdown keeps the project lease until the encoder exits', async () => {
   const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-shutdown-'));
   const ipc = makeIpc();
