@@ -37,21 +37,10 @@ const upsertTeamBilling = async (payload: {
     status?: string | null;
     byoEntitled?: boolean | null;
     trialActive?: boolean | null;
-    creditDeltaCents?: number;
 }) => {
-    if (!supabaseAdmin) return;
-    const { teamId, mode, planId, status, byoEntitled, trialActive, creditDeltaCents } = payload;
-
-    const { data: existing } = await supabaseAdmin
-        .from('team_billing')
-        .select('credit_balance_cents')
-        .eq('team_id', teamId)
-        .maybeSingle();
-
-    const currentBalance = existing?.credit_balance_cents || 0;
-    const nextBalance = currentBalance + (creditDeltaCents || 0);
-
-    await supabaseAdmin
+    if (!supabaseAdmin) throw new Error('Supabase billing is not configured.');
+    const { teamId, mode, planId, status, byoEntitled, trialActive } = payload;
+    const { error } = await supabaseAdmin
         .from('team_billing')
         .upsert({
             team_id: teamId,
@@ -60,58 +49,68 @@ const upsertTeamBilling = async (payload: {
             status: status ?? 'active',
             byo_entitled: byoEntitled ?? false,
             trial_active: trialActive ?? false,
-            credit_balance_cents: nextBalance,
             updated_at: new Date().toISOString(),
-            last_usage_at: creditDeltaCents ? new Date().toISOString() : undefined,
         }, { onConflict: 'team_id' });
+    if (error) throw new Error(`Could not update team billing: ${error.message}`);
 };
 
-const insertCreditLedger = async (payload: {
+const grantStripeCredits = async (payload: {
     teamId: string;
     deltaCents: number;
     reason: string;
-    source: string;
     stripeEventId: string;
 }) => {
-    if (!supabaseAdmin) return;
-    await supabaseAdmin.from('credit_ledger').insert({
-        team_id: payload.teamId,
-        delta_cents: payload.deltaCents,
-        reason: payload.reason,
-        source: payload.source,
-        stripe_event_id: payload.stripeEventId,
-        created_at: new Date().toISOString(),
+    if (!supabaseAdmin) throw new Error('Supabase billing is not configured.');
+    const { data, error } = await supabaseAdmin.rpc('apply_stripe_credit_grant', {
+        p_team_id: payload.teamId,
+        p_stripe_event_id: payload.stripeEventId,
+        p_delta_cents: payload.deltaCents,
+        p_reason: payload.reason,
+        p_source: 'stripe',
     });
+    if (error) throw new Error(`Could not apply Stripe credit grant: ${error.message}`);
+    if (!data?.ok) throw new Error('Stripe credit grant did not complete.');
+    return data;
 };
 
 const resolveTeamIdByCustomer = async (customerId?: string | null) => {
     if (!supabaseAdmin || !customerId) return null;
-    const { data } = await supabaseAdmin
+    const { data, error } = await supabaseAdmin
         .from('billing_accounts')
         .select('team_id')
         .eq('stripe_customer_id', customerId)
         .maybeSingle();
+    if (error) throw new Error(`Could not resolve Stripe customer team: ${error.message}`);
     return data?.team_id || null;
 };
 
-const markEventProcessed = async (event: Stripe.Event): Promise<boolean> => {
-    if (!supabaseAdmin) return false;
-    const { error } = await supabaseAdmin
-        .from('billing_events')
-        .insert({
-            stripe_event_id: event.id,
-            type: event.type,
-            payload: event as any,
-            created_at: new Date().toISOString(),
-        });
+const claimEvent = async (event: Stripe.Event): Promise<'claimed' | 'processed' | 'busy'> => {
+    if (!supabaseAdmin) throw new Error('Supabase billing is not configured.');
+    const { data, error } = await supabaseAdmin.rpc('claim_stripe_webhook_event', {
+        p_event_id: event.id,
+        p_event_type: event.type,
+        p_payload: event as any,
+        p_lease_seconds: 300,
+    });
+    if (error) throw new Error(`Could not claim Stripe event: ${error.message}`);
+    if (data === 'claimed' || data === 'processed' || data === 'busy') return data;
+    throw new Error('Stripe event claim returned an invalid state.');
+};
 
-    if (!error) return true;
+const completeEvent = async (eventId: string) => {
+    if (!supabaseAdmin) throw new Error('Supabase billing is not configured.');
+    const { data, error } = await supabaseAdmin.rpc('complete_stripe_webhook_event', { p_event_id: eventId });
+    if (error) throw new Error(`Could not complete Stripe event: ${error.message}`);
+    if (data !== true) throw new Error('Stripe event was not in a processing state when completing.');
+};
 
-    if (error.code === '23505') {
-        return false;
-    }
-
-    throw new Error(error.message);
+const failEvent = async (eventId: string, reason: string) => {
+    if (!supabaseAdmin) return;
+    const { error } = await supabaseAdmin.rpc('fail_stripe_webhook_event', {
+        p_event_id: eventId,
+        p_error: reason.slice(0, 2000),
+    });
+    if (error) console.error('Could not mark Stripe event failed:', error.message);
 };
 
 const resolvePriceIdFromSession = async (sessionId: string): Promise<string | null> => {
@@ -129,13 +128,13 @@ const handleCheckoutSessionCompleted = async (event: Stripe.Event, session: Stri
     const teamId = session.metadata?.teamId;
     const customerId = typeof session.customer === 'string' ? session.customer : null;
     const subscriptionId = typeof session.subscription === 'string' ? session.subscription : null;
-    if (!teamId || !customerId) return;
+    if (!teamId || !customerId) throw new Error('Checkout session is missing team or customer metadata.');
 
     const priceId = await resolvePriceIdFromSession(session.id);
     const plan = getCatalogItemByPriceId(priceId || '') || getCatalogItemById(session.metadata?.planId);
-    if (!plan) return;
+    if (!plan) throw new Error(`No billing plan matches Stripe price ${priceId || 'unknown'}.`);
 
-    await supabaseAdmin
+    const { error: accountError } = await supabaseAdmin
         .from('billing_accounts')
         .upsert({
             team_id: teamId,
@@ -145,6 +144,7 @@ const handleCheckoutSessionCompleted = async (event: Stripe.Event, session: Stri
             price_id: priceId || null,
             updated_at: new Date().toISOString(),
         }, { onConflict: 'team_id' });
+    if (accountError) throw new Error(`Could not update Stripe billing account: ${accountError.message}`);
 
     if (plan.mode === 'credit_pack') {
         await upsertTeamBilling({
@@ -153,13 +153,11 @@ const handleCheckoutSessionCompleted = async (event: Stripe.Event, session: Stri
             planId: 'credits',
             status: 'active',
             trialActive: false,
-            creditDeltaCents: plan.includedCreditsCents,
         });
-        await insertCreditLedger({
+        await grantStripeCredits({
             teamId,
             deltaCents: plan.includedCreditsCents,
             reason: 'credit_pack_purchase',
-            source: 'stripe',
             stripeEventId: event.id,
         });
         return;
@@ -190,13 +188,13 @@ const handleSubscriptionUpdated = async (subscription: Stripe.Subscription) => {
     if (!supabaseAdmin) return;
     const customerId = typeof subscription.customer === 'string' ? subscription.customer : null;
     const teamId = await resolveTeamIdByCustomer(customerId);
-    if (!teamId) return;
+    if (!teamId) throw new Error('Stripe subscription has no mapped team billing account.');
 
     const priceId = subscription.items.data[0]?.price?.id || null;
     const plan = getCatalogItemByPriceId(priceId);
     const status = normalizeStatus(subscription.status);
 
-    await supabaseAdmin
+    const { error: accountError } = await supabaseAdmin
         .from('billing_accounts')
         .upsert({
             team_id: teamId,
@@ -210,6 +208,7 @@ const handleSubscriptionUpdated = async (subscription: Stripe.Subscription) => {
             cancel_at_period_end: Boolean(subscription.cancel_at_period_end),
             updated_at: new Date().toISOString(),
         }, { onConflict: 'team_id' });
+    if (accountError) throw new Error(`Could not update Stripe subscription account: ${accountError.message}`);
 
     await upsertTeamBilling({
         teamId,
@@ -225,12 +224,12 @@ const handleInvoicePaid = async (event: Stripe.Event, invoice: Stripe.Invoice) =
 
     const customerId = typeof invoice.customer === 'string' ? invoice.customer : null;
     const teamId = await resolveTeamIdByCustomer(customerId);
-    if (!teamId) return;
+    if (!teamId) throw new Error('Paid Stripe invoice has no mapped team billing account.');
 
     const priceId = invoice.lines.data[0]?.price?.id || null;
-    const plan = getCatalogItemByPriceId(priceId);
-    if (!plan || plan.mode === 'credit_pack' || plan.mode === 'byo') return;
-    if (plan.includedCreditsCents <= 0) return;
+    const plan = getCatalogItemByPriceId(priceId || '');
+    if (!plan) throw new Error(`No billing plan matches paid invoice price ${priceId || 'unknown'}.`);
+    if (plan.mode === 'credit_pack' || plan.mode === 'byo' || plan.includedCreditsCents <= 0) return;
 
     await upsertTeamBilling({
         teamId,
@@ -238,13 +237,11 @@ const handleInvoicePaid = async (event: Stripe.Event, invoice: Stripe.Invoice) =
         planId: plan.id,
         status: 'active',
         trialActive: false,
-        creditDeltaCents: plan.includedCreditsCents,
     });
-    await insertCreditLedger({
+    await grantStripeCredits({
         teamId,
         deltaCents: plan.includedCreditsCents,
         reason: 'subscription_cycle_credits',
-        source: 'stripe',
         stripeEventId: event.id,
     });
 };
@@ -272,11 +269,16 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
         return res.status(400).send(`Webhook Error: ${error?.message}`);
     }
 
+    let claimedEventId: string | null = null;
     try {
-        const isNewEvent = await markEventProcessed(event);
-        if (!isNewEvent) {
+        const claim = await claimEvent(event);
+        if (claim === 'processed') {
             return res.status(200).json({ received: true, duplicate: true });
         }
+        if (claim === 'busy') {
+            return res.status(500).send('Stripe event is already processing; retry later.');
+        }
+        claimedEventId = event.id;
 
         switch (event.type) {
             case 'checkout.session.completed':
@@ -292,8 +294,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
             default:
                 break;
         }
+
+        await completeEvent(event.id);
+        claimedEventId = null;
     } catch (error: any) {
         console.error('Webhook handling failed:', error?.message || error);
+        if (claimedEventId) await failEvent(claimedEventId, error?.message || String(error));
         return res.status(500).send('Webhook handler failed');
     }
 
