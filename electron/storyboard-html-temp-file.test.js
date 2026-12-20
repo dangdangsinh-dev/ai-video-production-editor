@@ -60,3 +60,32 @@ test('validates temporary directory and HTML input before allocating files', asy
     /non-empty storyboard HTML/,
   );
 });
+
+test('retries temporary directory cleanup after a transient removal failure', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-pdf-cleanup-retry-'));
+  let removalAttempts = 0;
+  const retryingFs = {
+    mkdtemp: (...args) => fs.mkdtemp(...args),
+    writeFile: (...args) => fs.writeFile(...args),
+    rm: async (...args) => {
+      removalAttempts += 1;
+      if (removalAttempts === 1) throw new Error('simulated transient cleanup failure');
+      return fs.rm(...args);
+    },
+  };
+
+  try {
+    const temporary = await createStoryboardHtmlTempFile({
+      fs: retryingFs,
+      tempRoot: root,
+      html: '<p>retry cleanup</p>',
+    });
+    await assert.rejects(temporary.cleanup(), /simulated transient cleanup failure/);
+    await temporary.cleanup();
+    await temporary.cleanup();
+    assert.equal(removalAttempts, 2);
+    await assert.rejects(fs.access(temporary.directory), { code: 'ENOENT' });
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

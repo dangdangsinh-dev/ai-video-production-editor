@@ -31,8 +31,8 @@ const createStoryboardHtmlTempFile = async ({ fs, tempRoot, html }) => {
   let cleaned = false;
   const cleanup = async () => {
     if (cleaned) return;
-    cleaned = true;
     await fs.rm(directory, { recursive: true, force: true });
+    cleaned = true;
   };
 
   return { directory, filePath, cleanup };
