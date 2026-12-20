@@ -187,3 +187,32 @@ test('render cache retains key lock while an encoder is shutting down', async ()
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+
+test('render cache rejects coercible non-string keys and malformed clear payloads', async () => {
+    const handlers = new Map();
+    const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'creative-studio-cache-schema-'));
+    try {
+        const { registerPlaybackCacheIpc } = require('./playback-cache');
+        registerPlaybackCacheIpc(ipcMain, {
+            getFfmpegPath: () => '/fake/ffmpeg',
+            getCacheRoot: () => root,
+            prepareVideoProxy: async () => ({ proxyPath: path.join(root, 'proxy.mp4') }),
+            resolveSourcePath: async (candidate) => candidate,
+        });
+        const invalidKey = await handlers.get('playback:cacheBegin')(null, { key: { toString: () => 'valid-cache-key' }, fps: 24 });
+        assert.equal(invalidKey.ok, false);
+        assert.match(invalidKey.error, /invalid cache key/i);
+        for (const keys of ['valid-cache-key', 42, {}]) {
+            const result = await handlers.get('playback:cacheClear')(null, { keys });
+            assert.equal(result.ok, false);
+            assert.match(result.error, /keys must be an array/i);
+        }
+        const invalidArray = await handlers.get('playback:cacheClear')(null, { keys: [42] });
+        assert.equal(invalidArray.ok, false);
+        assert.match(invalidArray.error, /invalid cache key/i);
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
