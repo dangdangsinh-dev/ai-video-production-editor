@@ -130,7 +130,13 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const backupExists = await assertRegularOrMissing(backup, 'backup');
         const stageExists = await assertRegularOrMissing(stage, 'staging file');
         if (entry.hadOriginal && backupExists) {
-          if (await exists(fs, target)) await fs.unlink(target);
+          if (await exists(fs, target)) {
+            const targetBytes = await fs.readFile(target);
+            if (digest(targetBytes) !== entry.sha256) {
+              throw new Error('Unrecognized file occupies a transaction target; recovery preserved it.');
+            }
+            await fs.unlink(target);
+          }
           await fs.rename(backup, target);
         } else if (entry.hadOriginal && !(await exists(fs, target))) {
           throw new Error('Original project file is missing and its transaction backup is unavailable.');
