@@ -12,12 +12,23 @@ function createCloudRestoreStaging({ fs, ownership }) {
     return entry;
   };
   const same = (stat, entry) => stat.isFile() && !stat.isSymbolicLink() &&
-    stat.dev === entry.identity.dev && stat.ino === entry.identity.ino;
+    stat.dev === entry.identity.dev && stat.ino === entry.identity.ino && stat.birthtimeMs === entry.identity.birthtimeMs;
 
-  async function begin(root, size, sha256) {
+  function validate(size, sha256) {
     if (!Number.isSafeInteger(size) || size < 0 || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
       throw new Error('Invalid cloud staging size or digest.');
     }
+  }
+  async function claimReady(root, size, sha256) {
+    validate(size, sha256);
+    const claimed = await ownership?.claimReady(root, size, sha256, new Set(sessions.keys()));
+    if (!claimed) return null;
+    const { id, identity } = claimed, relative = PREFIX + id;
+    sessions.set(id, { root, relative, target: path.join(root, relative), handle: null, identity, size, sha256, offset: size, ready: true });
+    return { id, sourceRelativePath: relative, sourceSize: size, sourceSha256: sha256 };
+  }
+  async function begin(root, size, sha256) {
+    validate(size, sha256);
     const id = randomUUID(), relative = PREFIX + id, target = path.join(root, relative);
     const handle = await fs.open(target, 'wx', 0o600);
     let identity;
@@ -61,6 +72,7 @@ function createCloudRestoreStaging({ fs, ownership }) {
         entry.hash.digest('hex') !== entry.sha256) throw new Error('Cloud staging file integrity check failed.');
     await entry.handle.close();
     entry.handle = null;
+    await ownership?.markReady(root, id, entry.size, entry.sha256);
     entry.ready = true;
     return { sourceRelativePath: entry.relative, sourceSize: entry.size, sourceSha256: entry.sha256 };
   }
@@ -87,6 +99,6 @@ function createCloudRestoreStaging({ fs, ownership }) {
     await ownership?.remove(id);
   }
   const reapOwned = root => ownership?.reapOwned(root, new Set(sessions.keys())) ?? Promise.resolve({ removed: 0, retained: 0, errors: 0 });
-  return { begin, append, finish, resolve, discard, reapOwned };
+  return { begin, append, finish, claimReady, resolve, discard, reapOwned };
 }
 module.exports = { createCloudRestoreStaging, PREFIX, MAX_CHUNK };

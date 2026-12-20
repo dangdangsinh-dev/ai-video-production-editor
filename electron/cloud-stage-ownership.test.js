@@ -83,3 +83,84 @@ test('normal staging lifecycle registers, preserves active session, then removes
   assert.deepEqual(await fs.readdir(root), []);
   assert.deepEqual(await fs.readdir(registryDir), []);
 });
+
+const digest = data => createHash('sha256').update(data).digest('hex');
+async function completedStage(root, ownership, data) {
+  const stage = createCloudRestoreStaging({ fs, ownership });
+  const id = await stage.begin(root, data.length, digest(data));
+  if (data.length) await stage.append(root, id, 0, data);
+  await stage.finish(root, id);
+  return id;
+}
+
+test('restart retains completed stage, rehashes and claims it exactly once, then discards', async t => {
+  const { root, registryDir, old, restarted } = await fixture(t);
+  const bytes = Buffer.alloc(512 * 1024 + 19, 113);
+  const id = await completedStage(root, old, bytes);
+  const staging = createCloudRestoreStaging({ fs, ownership: restarted() });
+  assert.equal((await staging.reapOwned(root)).retained, 1);
+  assert.equal(await staging.claimReady(root, bytes.length, digest(Buffer.from('other'))), null);
+  const result = await staging.claimReady(root, bytes.length, digest(bytes));
+  assert.deepEqual(result, { id, sourceRelativePath: PREFIX + id, sourceSize: bytes.length, sourceSha256: digest(bytes) });
+  assert.equal(await staging.claimReady(root, bytes.length, digest(bytes)), null);
+  assert.deepEqual(await fs.readFile(await staging.resolve(root, result.sourceRelativePath)), bytes);
+  await staging.discard(root, id);
+  assert.deepEqual(await fs.readdir(registryDir), []);
+  assert.deepEqual(await fs.readdir(root), []);
+});
+
+test('rejects completed stage modified in place even with identical size', async t => {
+  const { root, old, restarted } = await fixture(t);
+  const id = await completedStage(root, old, Buffer.from('abc'));
+  await fs.writeFile(path.join(root, PREFIX + id), 'xyz');
+  const staging = createCloudRestoreStaging({ fs, ownership: restarted() });
+  assert.equal(await staging.claimReady(root, 3, digest(Buffer.from('abc'))), null);
+  assert.equal(await fs.readFile(path.join(root, PREFIX + id), 'utf8'), 'xyz');
+});
+
+test('completed stages expire after 24 hours, and partial stages are not resumed', async t => {
+  const { root, registryDir, restarted } = await fixture(t);
+  const completedAt = 100000;
+  const old = createCloudStageOwnership({ fs, registryDir, hostname: 'device-A', pid: 12345, now: () => completedAt });
+  const id = await completedStage(root, old, Buffer.from('abc'));
+  const partial = createCloudRestoreStaging({ fs, ownership: old });
+  const partialId = await partial.begin(root, 3, digest(Buffer.from('abc')));
+  await partial.append(root, partialId, 0, Buffer.from('a'));
+  const staging = createCloudRestoreStaging({ fs, ownership: restarted({ now: () => completedAt + 24 * 60 * 60 * 1000 }) });
+  assert.equal(await staging.claimReady(root, 3, digest(Buffer.from('abc'))), null);
+  assert.equal((await staging.reapOwned(root)).removed, 2);
+  assert.deepEqual(await fs.readdir(root), []);
+  // Close the simulated crashed process's handle; the unlinked file is already gone.
+  await partial.discard(root, partialId);
+  await assert.rejects(fs.stat(path.join(root, PREFIX + id)), { code: 'ENOENT' });
+});
+
+test('never claims completed stages from another live process or device', async t => {
+  const { root, registryDir, old, restarted } = await fixture(t);
+  const bytes = Buffer.from('abc');
+  await completedStage(root, old, bytes);
+  const foreign = createCloudStageOwnership({ fs, registryDir, hostname: 'device-B', pid: 111 });
+  await completedStage(root, foreign, bytes);
+  const staging = createCloudRestoreStaging({ fs, ownership: restarted({ isProcessAlive: p => p === 12345 }) });
+  assert.equal(await staging.claimReady(root, bytes.length, digest(bytes)), null);
+  assert.equal((await staging.reapOwned(root)).retained, 2);
+});
+
+test('claimed file remains a journal-verified source for transactional restore', async t => {
+  const { root, old, restarted } = await fixture(t);
+  const bytes = Buffer.from('restored asset');
+  await completedStage(root, old, bytes);
+  const staging = createCloudRestoreStaging({ fs, ownership: restarted() });
+  const { id, ...descriptor } = await staging.claimReady(root, bytes.length, digest(bytes));
+  const { prepareProjectAssetWrites } = require('./project-asset-batch');
+  const { createProjectTransactionJournal } = require('./project-transaction-journal');
+  const writes = await prepareProjectAssetWrites({
+    assets: [{ relativePath: 'video.bin', ...descriptor }],
+    resolveTargetPath: async p => path.resolve(root, p),
+    resolveSourcePath: p => staging.resolve(root, p),
+  });
+  const result = await createProjectTransactionJournal({ fs, rootPath: root }).write(writes);
+  assert.equal(result.committed, true);
+  await staging.discard(root, id);
+  assert.deepEqual(await fs.readFile(path.join(root, 'video.bin')), bytes);
+});

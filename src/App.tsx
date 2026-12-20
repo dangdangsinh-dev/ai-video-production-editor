@@ -3364,6 +3364,12 @@ function App() {
                 ),
                 downloadStagedAsset: projectApi.cloudStageBegin && projectApi.cloudStageAppend && projectApi.cloudStageFinish && projectApi.cloudStageDiscard
                     ? async (path, sync, expected) => {
+                        const cached = await projectApi.cloudStageClaimReady?.({ folderPath: projectPath, size: expected.size, sha256: expected.sha256 });
+                        if (cached) {
+                            const { id, ...staged } = cached;
+                            stagedIds.push(id);
+                            return { ...staged, sync };
+                        }
                         const id = await projectApi.cloudStageBegin!({ folderPath: projectPath, size: expected.size, sha256: expected.sha256 });
                         stagedIds.push(id);
                         const nextSync = await downloadProjectAssetToStage(projectSync.provider!, sync, getProjectDisplayName(), path, expected.size,

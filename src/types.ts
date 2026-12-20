@@ -2141,6 +2141,7 @@ export interface ElectronProjectApi {
   statProjectPath?: (payload: { folderPath: string; relativePath: string }) => Promise<{ exists: boolean; isFile?: boolean; mtimeMs?: number; ctimeMs?: number; size?: number }>;
   hashProjectAsset?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number }) => Promise<{ relativePath: string; size: number; sha256: string; dropboxContentHash?: string }>;
   readAssetRange?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number; offset: number; length: number }) => Promise<Uint8Array>;
+  cloudStageClaimReady?: (payload: { folderPath: string; size: number; sha256: string }) => Promise<{ id: string; sourceRelativePath: string; sourceSize: number; sourceSha256: string } | null>;
   cloudStageBegin?: (payload: { folderPath: string; size: number; sha256: string }) => Promise<string>;
   cloudStageAppend?: (payload: { folderPath: string; id: string; offset: number; data: Uint8Array }) => Promise<void>;
   cloudStageFinish?: (payload: { folderPath: string; id: string }) => Promise<{ sourceRelativePath: string; sourceSize: number; sourceSha256: string }>;

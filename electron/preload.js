@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('electron', {
     statProjectPath: (payload) => ipcRenderer.invoke('project:statPath', payload),
     hashProjectAsset: (payload) => ipcRenderer.invoke('project:hashAsset', payload),
     readAssetRange: (payload) => ipcRenderer.invoke('project:readAssetRange', payload),
+    cloudStageClaimReady: (payload) => ipcRenderer.invoke('project:cloudStageClaimReady', payload),
     cloudStageBegin: (payload) => ipcRenderer.invoke('project:cloudStageBegin', payload),
     cloudStageAppend: (payload) => ipcRenderer.invoke('project:cloudStageAppend', payload),
     cloudStageFinish: (payload) => ipcRenderer.invoke('project:cloudStageFinish', payload),
