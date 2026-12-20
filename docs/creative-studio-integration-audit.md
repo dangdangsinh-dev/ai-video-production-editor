@@ -143,8 +143,8 @@ Implemented on `creative-studio/integration-work`:
 - Media directory browsing is now confined to canonical paths beneath the user's home directory or a project directory explicitly approved through the native project picker. Directory symlinks are excluded from listings, and paths resolving outside those roots are rejected.
 - FX bake output now requires the approved-project-path resolver and writes only beneath the project's `renders/fx` directory. The Electron main process injects the resolver; a regression test covers rejected roots.
 - The real H.264 burst fixture now requests FFmpeg passthrough frame timing to avoid implicit output-rate duplication. The expected 120-frame assertion remains strict.
-- Playback proxy preparation still accepts renderer-supplied absolute source paths. It remains a separate unresolved boundary because external media import must continue to work; it needs a dedicated user-authorized media-file capability before restricting it.
-- The media browser's approved scope currently covers the home directory and explicitly approved project roots. Browsing external volumes outside those roots is not yet enabled through a dedicated folder picker.
+- Playback proxy preparation and the project editing proxy IPC now resolve renderer-supplied source paths through `requireApprovedMediaFile`, which accepts files only beneath explicitly approved project or media roots. The media browser exposes a native folder-selection flow for adding external media roots; those roots are kept separate from writable project roots.
+- The media browser's approved scope includes the home directory plus explicitly approved project and media roots. External volumes must be selected by the user before their files are eligible for proxy preparation.
 - These changes are committed but not yet CI-validated.
 
 ### Character reference persistence and continuity — source audit (2026-12-20)
