@@ -50,7 +50,7 @@ const toBuffer = (bytes) => {
   throw new Error('Unsupported frame data.');
 };
 
-function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveApprovedProjectPath }) {
+function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveApprovedProjectPath, spawnProcess = spawn }) {
   ipcMain.handle('fx:bakeDir', async (_event, { folderPath, name, extension }) => {
     try {
       const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
@@ -115,7 +115,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       }
       args.push('-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le', '-vendor', 'apl0', '-shortest', tempPath);
 
-      const child = spawn(getFfmpegPath(), args, { stdio: ['pipe', 'ignore', 'pipe'] });
+      const child = spawnProcess(getFfmpegPath(), args, { stdio: ['pipe', 'ignore', 'pipe'] });
       let stderr = '';
       child.stderr.on('data', (chunk) => {
         stderr = (stderr + chunk.toString()).slice(-4000);
