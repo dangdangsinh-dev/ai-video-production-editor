@@ -69,3 +69,20 @@ In `electron/main.js`, BrowserWindow uses `contextIsolation: true` and `nodeInte
 - Source feature changes: not yet made.
 - Build/tests: not run.
 - Production readiness: not certified.
+
+## Billing integration progress — 2026-12-20
+
+The following source changes are present on `creative-studio/integration-work`:
+
+- `src/App.tsx` sends the usage entry's existing `id` as `entry.idempotencyKey`; transient network, HTTP 429, and HTTP 5xx failures are retried up to three attempts with the exact same request body and key.
+- `api/usage/record.js` no longer rejects a real charge using a potentially stale preflight balance snapshot. The database RPC is responsible for resolving an existing idempotency key and performing the authoritative balance check and debit.
+- `supabase/migrations/202612200001_atomic_usage_charges.sql` stores both completed and blocked idempotency outcomes. A blocked request is replayed as blocked instead of being re-evaluated under a changed payload.
+- The base schema in `docs/supabase-schema.sql` was inspected: `usage_events` contains `team_id`, `type`, `quantity`, and nullable `project_id`; the migration's event insert matches the required columns. The billing schema defines the `credit_ledger` columns used by the RPC.
+- `.github/workflows/creative-studio-ci.yml` adds automated unit-test, application-build, icon, and strict public-release checks on pushes and pull requests.
+
+### Verification boundary
+
+The updated files were fetched back from the target branch and their current blob SHAs verified. No GitHub Actions run or check result was available at the time of this update. The migration has not been applied to a Supabase database, and no PostgreSQL concurrency/idempotency integration test has been executed.
+
+The idempotency key currently originates from the usage-entry ID created by `recordUsage`. It is stable across retries of that same HTTP submission. It is not yet proven to be a durable task/job identifier across a provider-level retry that creates a second usage entry; that call-site behavior still needs tracing and, where possible, correlation with provider task IDs.
+
