@@ -30,7 +30,6 @@ import {
 } from '../types';
 import { NamingTokens, renderNamingTemplate } from '../utils/naming';
 import { fileUrlToPath } from '../utils/localFileUrl';
-import { fileUrlToPath } from '../utils/localFileUrl';
 
 type ProjectSnapshot = {
   storyBible: StoryBible;
@@ -244,7 +243,10 @@ const resolveNamingTemplate = (templates?: NamingTemplate[]) => {
   const projectTemplates = templates.filter((template) => template.scope === 'project');
   const globalTemplates = templates.filter((template) => template.scope === 'global');
   const pickTemplate = (list: NamingTemplate[]) => list.find((item) => item.isDefault) || list[0];
-  return pickTemplate(projectTeconst toArrayBuffer = (value: ArrayBuffer | SharedArrayBuffer) => {
+  return pickTemplate(projectTemplates) || pickTemplate(globalTemplates) || null;
+};
+
+const toArrayBuffer = (value: ArrayBuffer | SharedArrayBuffer) => {
   if (value instanceof ArrayBuffer) {
     return value;
   }
