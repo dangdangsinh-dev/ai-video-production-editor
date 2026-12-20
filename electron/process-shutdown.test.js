@@ -44,8 +44,14 @@ test('child shutdown escalates when the graceful signal throws', async () => {
       return true;
     },
   };
-  requestChildShutdown(child, exited, 10);
-  const result = await exited;
-  assert.deepEqual(calls, ['SIGTERM', 'SIGKILL']);
-  assert.equal(result.signal, 'SIGKILL');
+  // Keep the test process alive while the production escalation timer is unref'ed.
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    requestChildShutdown(child, exited, 10);
+    const result = await exited;
+    assert.deepEqual(calls, ['SIGTERM', 'SIGKILL']);
+    assert.equal(result.signal, 'SIGKILL');
+  } finally {
+    clearInterval(keepAlive);
+  }
 });
