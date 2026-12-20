@@ -1,4 +1,4 @@
-import { cloudAssetPath, createCloudAssetGeneration, withCloudAssetGeneration } from './cloudAssetSnapshot.ts';
+import { cloudAssetPath, createCloudAssetGeneration, digestCloudAsset, getCloudAssetDigests, getCloudAssetGeneration, sameCloudAssetDigest, withCloudAssetGeneration, type CloudAssetDigest } from './cloudAssetSnapshot.ts';
 
 export type CloudUploadAssetSnapshot = {
   relativePath: string;
@@ -13,6 +13,8 @@ type CloudUploadOptions<TSync> = {
   sync: TSync;
   readManifest: () => Promise<string | null>;
   collectAssetPaths: (raw: string) => string[];
+  // Must return only a manifest whose remote revision matches the local baseline.
+  readPreviousManifest?: () => Promise<string | null>;
   statAsset: (path: string) => Promise<AssetStat | null | undefined>;
   readAsset: (path: string) => Promise<ArrayBuffer | Uint8Array | null>;
   uploadAsset: (path: string, data: ArrayBuffer | Uint8Array, sync: TSync) => Promise<TSync>;
@@ -40,9 +42,8 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
   if (!raw) throw new Error('Project file not found.');
   const project = parseManifest(raw);
   const assetPaths = options.collectAssetPaths(raw);
-  const generation = createCloudAssetGeneration();
+  let generation = createCloudAssetGeneration();
   const remotePaths = assetPaths.map(path => cloudAssetPath(path, generation));
-  const remoteManifest = withCloudAssetGeneration(project, generation);
   const snapshots: CloudUploadAssetSnapshot[] = [];
   for (const path of assetPaths) {
     const stat = await options.statAsset(path);
@@ -61,10 +62,8 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
       throw new Error(`Local project asset changed during upload: ${snapshot.relativePath}; the remote manifest was not published. Retry after reviewing changes.`);
     }
   };
-  let nextSync = options.sync;
-  for (let i = 0; i < assetPaths.length; i++) {
-    const path = assetPaths[i];
-    const snapshot = snapshots[i];
+  const readVerifiedAsset = async (snapshot: CloudUploadAssetSnapshot) => {
+    const path = snapshot.relativePath;
     await verifyAsset(snapshot);
     const data = await options.readAsset(path);
     if (!data) throw new Error(`Cannot sync project: referenced asset became unavailable: ${path}`);
@@ -72,9 +71,42 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
       throw new Error(`Local project asset changed during upload: ${path}; the remote manifest was not published.`);
     }
     await verifyAsset(snapshot);
-    options.onProgress?.(i + 1, assetPaths.length);
-    nextSync = await options.uploadAsset(remotePaths[i], data, nextSync);
+    return data;
+  };
+
+  let nextSync = options.sync;
+  let reused = false;
+  let digests: CloudAssetDigest[] = [];
+  const previousRaw = await options.readPreviousManifest?.();
+  if (previousRaw) {
+    const previous = parseManifest(previousRaw);
+    const previousGeneration = getCloudAssetGeneration(previous);
+    const previousDigests = getCloudAssetDigests(previous);
+    if (previousGeneration && previousDigests && previousDigests.size === snapshots.length &&
+        snapshots.every(snapshot => previousDigests.get(snapshot.relativePath)?.size === snapshot.size)) {
+      for (const snapshot of snapshots) {
+        const digest = await digestCloudAsset(snapshot.relativePath, await readVerifiedAsset(snapshot));
+        digests.push(digest);
+        if (!sameCloudAssetDigest(digest, previousDigests.get(snapshot.relativePath))) break;
+      }
+      if (digests.length === snapshots.length &&
+          digests.every(digest => sameCloudAssetDigest(digest, previousDigests.get(digest.relativePath)))) {
+        generation = previousGeneration;
+        reused = true;
+      }
+    }
   }
+
+  if (!reused) {
+    digests = [];
+    for (let i = 0; i < assetPaths.length; i++) {
+      const data = await readVerifiedAsset(snapshots[i]);
+      digests.push(await digestCloudAsset(assetPaths[i], data));
+      options.onProgress?.(i + 1, assetPaths.length);
+      nextSync = await options.uploadAsset(remotePaths[i], data, nextSync);
+    }
+  }
+  const remoteManifest = withCloudAssetGeneration(project, generation, digests);
   for (const snapshot of snapshots) await verifyAsset(snapshot);
   // This is a pre-publication check, not a remote conditional write. The
   // atomic local precondition below also protects edits during publication.
@@ -91,5 +123,5 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`Cloud manifest was published, but local sync metadata was not saved: ${reason}`);
   }
-  return { sync: nextSync, assetCount: assetPaths.length };
+  return { sync: nextSync, assetCount: assetPaths.length, reusedAssetSnapshot: reused };
 }

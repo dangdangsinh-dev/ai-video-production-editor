@@ -1,4 +1,4 @@
-import { cloudAssetPath, getCloudAssetGeneration, withoutCloudAssetGeneration } from './cloudAssetSnapshot.ts';
+import { cloudAssetPath, digestCloudAsset, getCloudAssetDigests, getCloudAssetGeneration, sameCloudAssetDigest, withoutCloudAssetGeneration } from './cloudAssetSnapshot.ts';
 
 export type CloudRestoreAsset = {
   relativePath: string;
@@ -57,6 +57,10 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
   const project = parseManifest(mergedContent);
   const assetPaths = collectAssetPaths(mergedContent);
   const remotePaths = assetPaths.map(path => cloudAssetPath(path, generation));
+  const digests = getCloudAssetDigests(remoteProject);
+  if (digests && (digests.size !== assetPaths.length || assetPaths.some(path => !digests.has(path)))) {
+    throw new Error('Cloud asset digest index does not match the project manifest. Local project was not changed.');
+  }
   const transactionAssets: CloudRestoreAsset[] = [];
   if (localManifest) {
     transactionAssets.push({
@@ -97,10 +101,11 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
     onProgress?.(index + 1, assetPaths.length);
     const remoteAsset = await downloadAsset(remotePaths[index], nextSync);
     nextSync = remoteAsset.sync;
-    transactionAssets.push({
-      relativePath: path,
-      data: new Uint8Array(remoteAsset.data),
-    });
+    const data = new Uint8Array(remoteAsset.data);
+    if (digests && !sameCloudAssetDigest(await digestCloudAsset(path, data), digests.get(path))) {
+      throw new Error(`Cloud asset integrity check failed: ${path}. Local project was not changed.`);
+    }
+    transactionAssets.push({ relativePath: path, data });
   }
 
   const result = await saveProject(project, transactionAssets, expectedAssets);

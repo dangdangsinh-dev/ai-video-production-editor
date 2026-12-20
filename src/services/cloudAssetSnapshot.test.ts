@@ -13,6 +13,7 @@ test('a failed or later upload cannot corrupt a previously published asset snaps
   const push = (byte: number, fail = false) => publishCloudProject({
     sync: 0,
     readManifest: async () => local,
+    readPreviousManifest: async () => published || null,
     collectAssetPaths: () => paths,
     statAsset: async () => ({ exists: true, isFile: true, size: 1, mtimeMs: 1, ctimeMs: 1 }),
     readAsset: async () => new Uint8Array([byte]),
@@ -50,13 +51,24 @@ test('a failed or later upload cannot corrupt a previously published asset snaps
   const firstGeneration = getCloudAssetGeneration(JSON.parse(original));
   assert.ok(firstGeneration);
   assert.equal(Object.hasOwn(JSON.parse(local), 'cloudAssetSnapshot'), false);
+  const originalCount = storage.size;
+  local = JSON.stringify({ ...JSON.parse(local), title: 'metadata-only edit' });
+  const reused = await push(1);
+  assert.equal(reused.reusedAssetSnapshot, true);
+  assert.equal(storage.size, originalCount);
+  assert.equal(getCloudAssetGeneration(JSON.parse(published)), firstGeneration);
+  assert.equal(JSON.parse(published).title, 'metadata-only edit');
+  const beforeFailed = published;
   await assert.rejects(push(2, true), /connection lost/);
-  assert.equal(published, original);
+  assert.equal(published, beforeFailed);
   assert.deepEqual(await pull(original), { 'media/a': 1, 'media/b': 1 });
   await push(3);
   assert.notEqual(getCloudAssetGeneration(JSON.parse(published)), firstGeneration);
   assert.deepEqual(await pull(original), { 'media/a': 1, 'media/b': 1 });
   assert.deepEqual(await pull(published), { 'media/a': 3, 'media/b': 3 });
+  const latestGeneration = getCloudAssetGeneration(JSON.parse(published));
+  storage.set(cloudAssetPath('media/a', latestGeneration), new Uint8Array([99]));
+  await assert.rejects(pull(published), /integrity check failed/);
 });
 
 test('legacy manifests retain their original remote paths', () => {

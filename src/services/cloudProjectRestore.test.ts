@@ -158,3 +158,15 @@ test('a malformed or unsupported snapshot descriptor never downloads or changes 
     assert.equal(saved.length, 0);
   }
 });
+
+test('invalid digest index blocks restore before local preparation', async () => {
+  const { options, saved } = base({
+    content: JSON.stringify({ cloudAssetSnapshot: {
+      version: 1, generation: '12345678-1234-4123-8123-123456789abc',
+      assets: [{ relativePath: 'media/other.mp4', size: 1, sha256: 'a'.repeat(64) }],
+    } }),
+    statLocalAsset: async () => { throw new Error('unexpected local stat'); },
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /digest index does not match/);
+  assert.equal(saved.length, 0);
+});

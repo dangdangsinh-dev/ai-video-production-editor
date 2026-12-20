@@ -32,7 +32,7 @@ test('uploads assets before the manifest and saves metadata with the original pr
   const f = fixture();
   const result = await publishCloudProject(f.options);
   assert.deepEqual(f.events, ['stat:media/a', 'stat:media/b', 'stat:media/a', 'stat:media/a', 'asset:media/a', 'stat:media/b', 'stat:media/b', 'asset:media/b', 'stat:media/a', 'stat:media/b', 'publish', 'save']);
-  assert.deepEqual(result, { sync: { rev: 3 }, assetCount: 2 });
+  assert.deepEqual(result, { sync: { rev: 3 }, assetCount: 2, reusedAssetSnapshot: false });
   assert.deepEqual(JSON.parse(f.getLocal()), { title: 'Original', sync: { rev: 3 } });
 });
 
@@ -99,6 +99,22 @@ test('asset snapshots are forwarded to the atomic metadata save', async () => {
 test('asset data size mismatch stops upload before publication', async () => {
   const f = fixture({ readAsset: async () => new Uint8Array(1) });
   await assert.rejects(publishCloudProject(f.options), /asset changed during upload/);
+  assert.ok(!f.events.includes('asset:media/a'));
+  assert.ok(!f.events.includes('publish'));
+});
+
+test('a legacy snapshot without a digest index is restaged', async () => {
+  const f = fixture({ readPreviousManifest: async () => JSON.stringify({
+    cloudAssetSnapshot: { version: 1, generation: '12345678-1234-4123-8123-123456789abc' },
+  }) });
+  const result = await publishCloudProject(f.options);
+  assert.equal(result.reusedAssetSnapshot, false);
+  assert.ok(f.events.includes('asset:media/a'));
+});
+
+test('unverified previous manifest blocks publication before asset upload', async () => {
+  const f = fixture({ readPreviousManifest: async () => { throw new Error('Remote baseline mismatch'); } });
+  await assert.rejects(publishCloudProject(f.options), /baseline mismatch/);
   assert.ok(!f.events.includes('asset:media/a'));
   assert.ok(!f.events.includes('publish'));
 });

@@ -3261,7 +3261,7 @@ function App() {
         await handleLoadProject(path);
     };
 
-    const pushProjectToCloud = useCallback(async (folderPath: string) => {
+    const pushProjectToCloud = useCallback(async (folderPath: string, reuseUnchangedAssets = true) => {
         if (!projectSync.provider) return;
         const release = cloudSyncGateRef.current.tryBeginTransfer();
         if (!release) return;
@@ -3274,6 +3274,16 @@ function App() {
             const result = await publishCloudProject({
                 sync: projectSync,
                 readManifest: () => readProjectMetaFile(folderPath, 'project.json'),
+                readPreviousManifest: async () => {
+                    const provider = projectSync.provider!;
+                    const hasBaseline = provider === 'dropbox' ? projectSync.remoteRev : projectSync.remoteDriveVersion;
+                    if (!hasBaseline) return null;
+                    const previous = await downloadProjectJsonFromCloud(provider, projectSync, getProjectDisplayName());
+                    if (hasIncomingCloudManifest(provider, projectSync, previous)) {
+                        throw new Error('Cloud project changed since the last sync. Pull before uploading.');
+                    }
+                    return reuseUnchangedAssets ? previous.content : null;
+                },
                 collectAssetPaths: collectAssetPathsFromProjectJson,
                 statAsset: path => statProjectAsset(folderPath, path),
                 readAsset: path => readProjectBinaryFile(folderPath, path),
@@ -3301,7 +3311,7 @@ function App() {
             setProjectSyncStatus(prev => ({
                 ...prev,
                 state: 'up-to-date',
-                message: result.assetCount ? 'Project and assets uploaded.' : 'Project uploaded.',
+                message: result.reusedAssetSnapshot ? 'Project uploaded; unchanged cloud assets reused.' : result.assetCount ? 'Project and assets uploaded.' : 'Project uploaded.',
                 incoming: undefined,
             }));
         } catch (e) {
@@ -8832,7 +8842,8 @@ function App() {
                         onReloadProject={handleReloadProject}
                         onPushToCloud={() => {
                             if (projectPath && typeof window !== 'undefined' && window.electron?.project) {
-                                pushProjectToCloud(projectPath);
+                                // Explicit push restages assets, including a repair of missing cloud files.
+                                pushProjectToCloud(projectPath, false);
                             }
                         }}
                         onPullFromCloud={() => {
