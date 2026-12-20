@@ -3,7 +3,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const { spawn } = require('child_process');
 const { renderTimeline, prepareVideoProxy, resolveSourcePath, ffmpegBinaryPath } = require('./ffmpeg-handler');
 const { registerFxBakeIpc } = require('./fx-bake');
@@ -37,6 +37,47 @@ const localAgents = require('./local-agents');
 const studioMcp = require('./studio-mcp-server');
 const agentConnect = require('./agent-connect');
 const localAi = require('./local-ai');
+
+// Only the top-level Creative Studio document may invoke privileged IPC handlers.
+// Keep this allowlist aligned with the development URLs in createWindow() and the
+// packaged dist/studio.html entry point.
+const isTrustedStudioUrl = (rawUrl) => {
+  try {
+    const url = new URL(rawUrl);
+    if (app.isPackaged) {
+      return url.protocol === 'file:'
+        && path.resolve(fileURLToPath(url)) === path.resolve(__dirname, '../dist/studio.html');
+    }
+
+    const trustedHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+    return url.protocol === 'http:'
+      && trustedHosts.has(url.hostname)
+      && ['5173', '5174'].includes(url.port)
+      && url.pathname === '/studio.html';
+  } catch (_error) {
+    return false;
+  }
+};
+
+const isTrustedStudioIpcSender = (event) => {
+  const frame = event && event.senderFrame;
+  return Boolean(
+    frame
+    && event.sender
+    && frame === event.sender.mainFrame
+    && isTrustedStudioUrl(frame.url)
+  );
+};
+
+// Wrap Electron's handler registration once so handlers registered by the main
+// process and its IPC modules receive the same sender validation.
+const registerIpcHandler = ipcMain.handle.bind(ipcMain);
+ipcMain.handle = (channel, listener) => registerIpcHandler(channel, async (event, ...args) => {
+  if (!isTrustedStudioIpcSender(event)) {
+    throw new Error(`Blocked IPC call from an untrusted renderer: ${channel}`);
+  }
+  return listener(event, ...args);
+});
 
 process.on('uncaughtException', (error) => {
   console.error('Uncaught exception:', error);
@@ -221,13 +262,21 @@ function createWindow() {
   win.webContents.on('did-finish-load', resetZoom);
   win.on('focus', resetZoom);
 
-  // Open external links (like Gumroad) in the default browser, not the app window
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https:')) {
-      shell.openExternal(url);
-      return { action: 'deny' };
+  // Keep the application window on its trusted document. External destinations
+  // are opened explicitly in the system browser; no new renderer windows are allowed.
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    if (!isTrustedStudioUrl(navigationUrl)) {
+      event.preventDefault();
     }
-    return { action: 'allow' };
+  });
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) {
+      shell.openExternal(url).catch((error) => {
+        console.error('Could not open external URL:', error);
+      });
+    }
+    return { action: 'deny' };
   });
 }
 
