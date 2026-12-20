@@ -2580,7 +2580,7 @@ function App() {
                         }
 
                         if (attempt < 2) {
-                            await new Promise((resolve) => window.setTimeout(resolve, 250 * (2 ** attempt)));
+                            await new Promise<void>((resolve) => window.setTimeout(resolve, 250 * (2 ** attempt)));
                         }
                     }
 
