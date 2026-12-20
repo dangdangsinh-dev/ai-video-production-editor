@@ -3371,12 +3371,13 @@ function App() {
                 const stat = await statProjectAsset(projectPath, path);
                 if (stat?.exists) {
                     const localData = await readProjectBinaryFile(projectPath, path);
-                    if (localData) {
-                        transactionAssets.push({
-                            relativePath: `conflicts/assets_${conflictStamp}/${path}`,
-                            data: new Uint8Array(localData),
-                        });
+                    if (!localData) {
+                        throw new Error(`Cannot safely replace local asset because its backup could not be read: ${path}`);
                     }
+                    transactionAssets.push({
+                        relativePath: `conflicts/assets_${conflictStamp}/${path}`,
+                        data: new Uint8Array(localData),
+                    });
                 }
                 transactionAssets.push({
                     relativePath: path,
