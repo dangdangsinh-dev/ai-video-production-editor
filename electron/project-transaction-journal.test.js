@@ -44,7 +44,7 @@ test('recovery rolls back an interrupted replacement and is idempotent', async (
       entries: [{ target: 'clip.bin', stage: path.basename(stage), backup: path.basename(backup), hadOriginal: true, sha256: require('node:crypto').createHash('sha256').update('new').digest('hex') }],
     };
     await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify(manifest));
-    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'prepared' });
+    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'prepared', cleanupPending: false });
     assert.equal(await fs.readFile(target, 'utf8'), 'old');
     assert.deepEqual(await journal.recover(), { recovered: false, phase: null });
     assert.deepEqual((await fs.readdir(root)).sort(), ['clip.bin']);
@@ -81,7 +81,7 @@ test('committed journal recovery keeps new files and only cleans transaction art
       version: 1, root, id, phase: 'committed',
       entries: [{ target: 'saved.json', stage: path.basename(stage), backup: path.basename(backup), hadOriginal: true, sha256: require('node:crypto').createHash('sha256').update('new').digest('hex') }],
     }));
-    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'committed' });
+    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'committed', cleanupPending: false });
     assert.equal(await fs.readFile(target, 'utf8'), 'new');
     assert.deepEqual((await fs.readdir(root)).sort(), ['saved.json']);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
