@@ -3741,7 +3741,7 @@ function App() {
                 setProjectSyncStatus(prev => ({
                     ...prev,
                     state: 'up-to-date',
-                    message: 'Up to date.',
+                    message: prev.message?.includes('temporary transaction cleanup is pending') ? prev.message : 'Up to date.',
                     lastCheckedAt: timestamp,
                     incoming: undefined,
                 }));
