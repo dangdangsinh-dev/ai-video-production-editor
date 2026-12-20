@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCharacterContinuityPrompt, getPixverseReferenceType, prioritizeCharacterReferenceItems, selectCharacterReferencesForPrompt } from './characterContinuity.ts';
+import { buildCharacterContinuityPrompt, getPixverseReferenceName, getPixverseReferenceType, prioritizeCharacterReferenceItems, selectCharacterReferencesForPrompt } from './characterContinuity.ts';
 
 test('returns no identity instructions when the project has no character references', () => {
   assert.equal(buildCharacterContinuityPrompt([
@@ -87,4 +87,20 @@ test('provider reference prioritization deduplicates URLs and handles invalid li
     ['start-frame', 'dinh-sheet', 'board-1'],
   );
   assert.deepEqual(prioritizeCharacterReferenceItems(primary, identities, storyboards, -1), []);
+});
+
+
+test('PixVerse reference names preserve character identity labels when no start frame is supplied', () => {
+  const identities = ['file:///sheet-dinh.png', 'file:///sheet-ninh.png'];
+  assert.equal(getPixverseReferenceName(identities[0], 0, '', identities), 'character_1');
+  assert.equal(getPixverseReferenceName(identities[1], 1, '', identities), 'character_2');
+  assert.equal(getPixverseReferenceName('file:///start.png', 0, 'file:///start.png', identities), 'subject');
+  assert.equal(getPixverseReferenceName('file:///board.png', 2, '', identities), 'background_3');
+});
+
+test('PixVerse start frame takes the subject label even if also present in identity list', () => {
+  assert.equal(
+    getPixverseReferenceName('file:///shared.png', 0, 'file:///shared.png', ['file:///shared.png']),
+    'subject',
+  );
 });
