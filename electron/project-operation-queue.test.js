@@ -63,3 +63,19 @@ test('continues queued operations after a previous operation fails', async () =>
   assert.equal(await second, 'ok');
   assert.deepEqual(order, ['failed', 'recovered']);
 });
+
+
+test('holds the project queue across a multi-step leased operation', async () => {
+  const { acquireProjectOperation } = require('./project-operation-queue');
+  const order = [];
+  const release = await acquireProjectOperation('/project/leased');
+  const queued = runProjectOperation('/project/leased', async () => { order.push('queued-operation'); });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(order, []);
+  release();
+  await queued;
+  assert.deepEqual(order, ['queued-operation']);
+  const next = await acquireProjectOperation('/project/leased');
+  next();
+});

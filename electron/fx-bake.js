@@ -51,12 +51,25 @@ const toBuffer = (bytes) => {
   throw new Error('Unsupported frame data.');
 };
 
-function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveApprovedProjectPath, spawnProcess = spawn }) {
+function registerFxBakeIpc(ipcMain, {
+  getFfmpegPath, resolveSourcePath, resolveApprovedProjectPath,
+  acquireApprovedProjectOperation = async () => ({ release: () => {} }),
+  runApprovedProjectOperation = async (_root, operation) => operation(),
+  writeApprovedProjectFile = async (root, relativePath, bytes) => {
+    const targetPath = path.resolve(root, relativePath);
+    await fs.promises.mkdir(path.dirname(targetPath), { recursive: true });
+    await fs.promises.writeFile(targetPath, bytes);
+    return targetPath;
+  },
+  spawnProcess = spawn,
+}) {
   ipcMain.handle('fx:bakeDir', async (_event, { folderPath, name, extension }) => {
     try {
-      const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
-      const outputPath = path.join(dir, `${safeName(name)}.${safeName(extension || 'mov')}`);
-      return { ok: true, dir, path: outputPath, url: pathToFileURL(outputPath).href };
+      return await runApprovedProjectOperation(folderPath, async () => {
+        const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
+        const outputPath = path.join(dir, `${safeName(name)}.${safeName(extension || 'mov')}`);
+        return { ok: true, dir, path: outputPath, url: pathToFileURL(outputPath).href };
+      });
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -69,12 +82,14 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
 
   ipcMain.handle('fx:bakeImage', async (_event, { folderPath, name, bytes, ext }) => {
     try {
-      const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
-      // Only still formats the app writes itself (PNG previews, OpenEXR renders).
-      const extension = ext === 'exr' ? 'exr' : 'png';
-      const outputPath = path.join(dir, `${safeName(name)}.${extension}`);
-      fs.writeFileSync(outputPath, toBuffer(bytes));
-      return { ok: true, path: outputPath, url: pathToFileURL(outputPath).href };
+      return await runApprovedProjectOperation(folderPath, async (approvedRoot) => {
+        const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
+        // Only still formats the app writes itself (PNG previews, OpenEXR renders).
+        const extension = ext === 'exr' ? 'exr' : 'png';
+        const relativePath = path.join('renders', 'fx', `${safeName(name)}.${extension}`);
+        const outputPath = await writeApprovedProjectFile(approvedRoot || folderPath, relativePath, toBuffer(bytes));
+        return { ok: true, path: outputPath, url: pathToFileURL(outputPath).href };
+      });
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -85,6 +100,8 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
     let outputKey = null;
     try {
       const { folderPath, name, width, height, fps, audioMedia, audioStart, audioDuration } = options || {};
+      const lease = await acquireApprovedProjectOperation(folderPath);
+      let keepLease = false;
       const w = Math.round(Number(width));
       const h = Math.round(Number(height));
       const rate = Number(fps);
@@ -126,13 +143,15 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
         child.once('close', (code) => resolve(code));
       });
       child.stdin.on('error', () => {});
-      sessions.set(id, { child, exited, outputPath, tempPath, outputKey, frameBytes: w * h * 4, getStderr: () => stderr });
+      sessions.set(id, { child, exited, outputPath, tempPath, outputKey, frameBytes: w * h * 4, getStderr: () => stderr, releaseProjectOperation: lease.release });
+      keepLease = true;
       return { ok: true, sessionId: id };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       if (reserved) pendingSessions = Math.max(0, pendingSessions - 1);
       if (outputKey) pendingOutputKeys.delete(outputKey);
+      if (!keepLease) lease?.release?.();
     }
   });
 
@@ -175,6 +194,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       sessions.delete(sessionId);
+      session.releaseProjectOperation?.();
     }
   });
 
@@ -184,6 +204,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       requestChildShutdown(session.child, session.exited);
       session.exited.finally(() => {
         try { fs.rmSync(session.tempPath, { force: true }); } catch { /* best-effort shutdown cleanup */ }
+        session.releaseProjectOperation?.();
       });
     }
   };

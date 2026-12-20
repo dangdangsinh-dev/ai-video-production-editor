@@ -45,7 +45,7 @@ const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
-const { runProjectOperation } = require('./project-operation-queue');
+const { runProjectOperation, acquireProjectOperation } = require('./project-operation-queue');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
 
 const projectRootRegistry = createProjectRootRegistry({
@@ -73,6 +73,31 @@ const requireApprovedProjectRoot = (rootPath) => projectRootRegistry.requireAppr
 const resolveApprovedProjectPath = async (rootPath, relativePath, options = {}) => {
   const approvedRoot = await requireApprovedProjectRoot(rootPath);
   return resolveProjectPath(approvedRoot, relativePath, { fs, ...options });
+};
+
+
+const acquireApprovedProjectOperation = async (rootPath) => {
+  const approvedRoot = await requireApprovedProjectRoot(rootPath);
+  const release = await acquireProjectOperation(approvedRoot);
+  try {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+    return { approvedRoot, release };
+  } catch (error) {
+    release();
+    throw error;
+  }
+};
+
+const runApprovedProjectOperation = async (rootPath, operation) => {
+  const lease = await acquireApprovedProjectOperation(rootPath);
+  try { return await operation(lease.approvedRoot); }
+  finally { lease.release(); }
+};
+
+const writeApprovedProjectFile = async (approvedRoot, relativePath, data) => {
+  const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true });
+  await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).write([{ targetPath, data }]);
+  return targetPath;
 };
 
 const runApprovedProjectProcessing = async (payload, processor) => {
@@ -567,7 +592,14 @@ ipcMain.handle('project:listSystemFonts', async () => {
   }
 });
 
-const fxBake = registerFxBakeIpc(ipcMain, { getFfmpegPath: () => ffmpegBinaryPath, resolveSourcePath, resolveApprovedProjectPath });
+const fxBake = registerFxBakeIpc(ipcMain, {
+  getFfmpegPath: () => ffmpegBinaryPath,
+  resolveSourcePath,
+  resolveApprovedProjectPath,
+  acquireApprovedProjectOperation,
+  runApprovedProjectOperation,
+  writeApprovedProjectFile,
+});
 app.on('will-quit', () => fxBake.dispose());
 // Native OpenFX host sidecar (native/ofx-host): scan, proxy renders and bakes.
 const ofxIpc = registerOfxIpc(ipcMain, { getFfmpegPath: () => ffmpegBinaryPath });
