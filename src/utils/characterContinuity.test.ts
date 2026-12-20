@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCharacterContinuityPrompt } from './characterContinuity.ts';
+import { buildCharacterContinuityPrompt, selectCharacterReferencesForPrompt } from './characterContinuity.ts';
 
 test('returns no identity instructions when the project has no character references', () => {
   assert.equal(buildCharacterContinuityPrompt([
@@ -34,4 +34,28 @@ test('supports multiple characters without merging their identity records', () =
   ]);
   assert.match(result, /Character “Đinh”/);
   assert.match(result, /Character “Ninh”/);
+});
+
+
+test('selects only explicitly named characters in a multi-character prompt', () => {
+  const characters = [
+    { type: 'character' as const, name: 'Đinh' },
+    { type: 'character' as const, name: 'Ninh' },
+    { type: 'environment' as const, name: 'Resort' },
+  ];
+  assert.deepEqual(selectCharacterReferencesForPrompt(characters, 'Đinh gặp Ninh ở resort.'), characters.slice(0, 2));
+  assert.deepEqual(selectCharacterReferencesForPrompt(characters, 'Cảnh hoàng hôn bên biển.'), []);
+});
+
+test('automatically selects the sole character in a single-character project', () => {
+  const characters = [{ type: 'character' as const, name: 'Đinh' }];
+  assert.deepEqual(selectCharacterReferencesForPrompt(characters, 'A quiet walk at sunset.'), characters);
+});
+
+test('matches character names as whole names rather than substrings', () => {
+  const characters = [
+    { type: 'character' as const, name: 'An' },
+    { type: 'character' as const, name: 'An Bình' },
+  ];
+  assert.deepEqual(selectCharacterReferencesForPrompt(characters, 'An Bình bước vào phòng.'), [characters[1]]);
 });
