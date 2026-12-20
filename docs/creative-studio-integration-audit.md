@@ -209,3 +209,10 @@ Implemented on `creative-studio/integration-work`:
 - Cache frame writes are rejected once a session enters its ending state, and duplicate end requests are rejected.
 - Added an injectable encoder process boundary and a fake-process regression test covering key reservation during shutdown, blocked frame writes, and reuse only after process exit.
 - CI for this follow-up is pending.
+
+### FX bake output-name finalization lock follow-up (2026-12-20)
+
+- FX bake now reserves a normalized project-folder/output-name key while a begin request is preparing its encoder and keeps the key locked until encoder exit and finalization complete.
+- A second bake targeting the same output name is rejected, including while the first encoder is shutting down; frame writes and duplicate end requests are rejected once finalization begins.
+- Added an injectable process boundary and fake-process regression coverage for duplicate output rejection, lock retention during cancellation, and safe reuse after process exit.
+- CI for this follow-up is pending.
