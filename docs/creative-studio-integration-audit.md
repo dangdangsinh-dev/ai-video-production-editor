@@ -102,3 +102,23 @@ Implemented on the integration branch:
 - IPC sender validation is not a substitute for payload/path authorization. Project filesystem handlers still need approved-root tracking, traversal/symlink protection, and input validation. The preload bridge also exposes powerful filesystem and agent capabilities that require a separate capability-by-capability audit.
 - Unit tests and build are pending GitHub Actions results; no local execution is claimed.
 
+## Project persistence and filesystem boundary — 2026-12-20
+
+Implemented on `creative-studio/integration-work`:
+
+- Added `electron/project-root-registry.js` to persist canonical project folders explicitly selected by the user in Electron app data. Stale/inaccessible entries are ignored on startup.
+- The folder picker and project-file picker approve the selected project directory; project operations require an approved canonical root. This approval survives app restarts.
+- Added `electron/project-path-security.js` with relative-path validation, traversal rejection, absolute-path rejection, and symlink checks for project file operations. Added a synchronous equivalent for media/render source resolution.
+- Guarded project probe/init/save/load/stat/read/write/delete/open-folder and video export paths. Asset writes and reads are resolved beneath the approved project root.
+- Project load now validates media and reference paths before creating local file URLs; invalid/out-of-root paths produce empty local URLs instead of exposing arbitrary file locations.
+- Storyboard PDF export now uses an approved project's exports folder and sanitizes the suggested output filename.
+- FFmpeg render source resolution rejects parent traversal, absolute paths outside the project, malformed file URLs, and symlinked media.
+- Added node tests for traversal, absolute paths, symlink rejection, persistent folder approval, absolute file read boundaries, and render source isolation.
+
+### Migration and remaining validation
+
+- Existing project data is not deleted or rewritten by this change. Because approved folders are now stored by the Electron main process, a project folder created before this change may need to be selected once after upgrading so the application can add it to the approved-folder registry; after approval, it persists across restarts.
+- The renderer's generic `project:prepareVideoForEditing` path and other feature-specific filesystem IPC handlers still require a separate capability audit. This change does not certify every Electron filesystem surface as safe.
+- Symlink checks are performed immediately before path operations; they reduce path escape risk but are not a complete defence against a hostile process racing filesystem mutations. A descriptor-relative, no-follow implementation would be needed for stronger race resistance across all supported operating systems.
+- GitHub Actions for the latest branch head must complete before claiming unit-test or build success. No local test/build execution is claimed here.
+
