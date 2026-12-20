@@ -38,6 +38,9 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Typecheck Stripe webhook API
+        run: npm run check:api
+
       - name: Check icon registry
         run: npm run check:icons
 
