@@ -1344,7 +1344,7 @@ export const loadProjectFromFolder = async (folderPath: string) => {
       .filter((value): value is string => Boolean(value));
     const characterSheetUrl = resolveCharacterSheetUrl({
       selectedUrl: resolveAssetUrl(ref.characterSheetPath || null),
-      versionUrls: characterSheetVersions,
+      versionUrls: characterSheetVersions.length > 0 ? characterSheetVersions : legacyCharacterSheetVersions,
       legacyUrl: legacyCharacterSheetUrl,
     });
     const multiAngleUrls = (ref.multiAnglePaths || [])
