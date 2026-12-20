@@ -57,7 +57,7 @@ test('rejects malformed asset lists and payloads', async () => {
 test('rejects reserved metadata names with Windows-style separators on every platform', async () => {
   await assert.rejects(
     prepareProjectAssetWrites({
-      assets: [{ relativePath: 'nested\\\\project.json', data: '{}' }],
+      assets: [{ relativePath: 'nested\\project.json', data: '{}' }],
       resolveTargetPath: async (relativePath) => path.join('/project', relativePath),
     }),
     /reserved/,
@@ -68,7 +68,7 @@ test('rejects NUL bytes in asset paths before resolving targets', async () => {
   let resolverCalled = false;
   await assert.rejects(
     prepareProjectAssetWrites({
-      assets: [{ relativePath: 'media/invalid\\0name.bin', data: Buffer.from('x') }],
+      assets: [{ relativePath: 'media/invalid\0name.bin', data: Buffer.from('x') }],
       resolveTargetPath: async () => { resolverCalled = true; return '/project/invalid'; },
     }),
     /invalid path/,
