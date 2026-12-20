@@ -45,9 +45,13 @@ const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
-const { runProjectOperation, acquireProjectOperation } = require('./project-operation-queue');
+const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
+const { createProjectOperationLock } = require('./project-operation-lock');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
 const { deleteProjectFile } = require('./project-file-operations');
+
+const projectOperationLock = createProjectOperationLock({ fs });
+configureProjectOperationLock((rootPath) => projectOperationLock.acquire(rootPath));
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
