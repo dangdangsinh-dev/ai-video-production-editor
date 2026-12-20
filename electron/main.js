@@ -148,8 +148,13 @@ const writeProjectJsonAtomic = async (rootPath, project) => {
   return payload;
 };
 
-const toFileUrl = (rootPath, relativePath) => {
-  return pathToFileURL(path.join(rootPath, relativePath)).toString();
+const toFileUrl = async (rootPath, relativePath) => {
+  try {
+    const targetPath = await resolveProjectPath(rootPath, relativePath, { fs });
+    return pathToFileURL(targetPath).toString();
+  } catch (_error) {
+    return '';
+  }
 };
 
 function createWindow() {
@@ -363,21 +368,21 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
     }
   }
 
-  const mediaItems = (project.mediaItems || []).map((item) => ({
+  const mediaItems = await Promise.all((project.mediaItems || []).map(async (item) => ({
     ...item,
-    url: item.path ? toFileUrl(folderPath, item.path) : '',
-  }));
+    url: item.path ? await toFileUrl(approvedRoot, item.path) : '',
+  })));
 
-  const references = (project.references || []).map((ref) => ({
+  const references = await Promise.all((project.references || []).map(async (ref) => ({
     ...ref,
-    imageUrl: ref.imagePath ? toFileUrl(folderPath, ref.imagePath) : null,
-  }));
+    imageUrl: ref.imagePath ? await toFileUrl(approvedRoot, ref.imagePath) : null,
+  })));
 
   const storyBible = project.storyBible
     ? {
       ...project.storyBible,
       posterUrl: project.storyBible.posterUrl && !/^https?:|^data:|^file:/.test(project.storyBible.posterUrl)
-        ? toFileUrl(folderPath, project.storyBible.posterUrl)
+        ? await toFileUrl(approvedRoot, project.storyBible.posterUrl)
         : project.storyBible.posterUrl,
     }
     : project.storyBible;
