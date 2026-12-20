@@ -1,5 +1,14 @@
 import { fileUrlToPath, inferLocalImageMimeType } from './localFileUrl';
 
+const readLocalFileUrl = async (url: string): Promise<{ bytes: Uint8Array; mimeType: string }> => {
+  if (!url.startsWith('file://') || !window.electron?.project?.readFile) {
+    throw new Error('Local file access is unavailable for this reference image.');
+  }
+  const filePath = fileUrlToPath(url);
+  const bytes = await window.electron.project.readFile({ filePath });
+  return { bytes, mimeType: inferLocalImageMimeType(filePath) };
+};
+
 export const fileToBase64 = (file: File): Promise<string> => {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
