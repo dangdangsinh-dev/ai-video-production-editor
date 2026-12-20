@@ -90,6 +90,8 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     let reserved = false;
     try {
       if (!CACHE_KEY_PATTERN.test(String(key))) throw new Error('Invalid cache key.');
+      const rate = Number(fps);
+      if (!Number.isFinite(rate) || rate < 1 || rate > 120) throw new Error('Invalid cache frame rate (expected 1–120 fps).');
       if (sessions.size + pendingSessions >= MAX_ACTIVE_SESSIONS) throw new Error('Playback render cache is busy; finish or cancel an active render first.');
       if ([...sessions.values()].some((session) => session.key === key)) throw new Error('A render-cache session for this key is already active.');
       pendingSessions += 1;
@@ -97,7 +99,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
       const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
       sessionCounter += 1;
       const id = `cache-${Date.now()}-${sessionCounter}`;
-      sessions.set(id, { ...startEncoder(key, fps, encoder, sessionCounter), key, fps });
+      sessions.set(id, { ...startEncoder(key, rate, encoder, sessionCounter), key, fps: rate });
       return { ok: true, sessionId: id, encoder };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -169,6 +171,10 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
         throw new Error('Invalid cache key in clear request.');
       }
       const wanted = Array.isArray(keys) ? new Set(keys.map(String)) : null;
+      const activeKeys = [...sessions.values()].map((session) => session.key);
+      if (wanted ? activeKeys.some((key) => wanted.has(key)) : activeKeys.length > 0) {
+        throw new Error('Cannot clear render cache while a matching render session is active.');
+      }
       let removed = 0;
       for (const name of fs.readdirSync(dir)) {
         if (!name.endsWith('.mp4')) continue;
