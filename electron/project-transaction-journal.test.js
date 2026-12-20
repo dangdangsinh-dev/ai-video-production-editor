@@ -295,3 +295,58 @@ test('preserves rollback artifacts when committed journal directory sync fails',
     assert.deepEqual((await fs.readdir(root)).sort(), ['saved.json']);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('preserves a file created externally after transaction preparation', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'created-externally.bin');
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'readFile') {
+        return async (targetPath, ...args) => {
+          if (String(targetPath).endsWith('.stage')) {
+            await fs.writeFile(target, 'external-content', { flag: 'wx' });
+          }
+          return fs.readFile(targetPath, ...args);
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    await assert.rejects(
+      journal.write([{ targetPath: target, data: 'transaction-content' }]),
+      /Unexpected file appeared before a new transaction target was installed/,
+    );
+    assert.equal(await fs.readFile(target, 'utf8'), 'external-content');
+    assert.deepEqual((await fs.readdir(root)).sort(), ['created-externally.bin']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('stops if an original target disappears before transaction installation', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'original.bin');
+  await fs.writeFile(target, 'original-content');
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'readFile') {
+        return async (targetPath, ...args) => {
+          if (String(targetPath).endsWith('.stage')) await fs.unlink(target);
+          return fs.readFile(targetPath, ...args);
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    await assert.rejects(
+      journal.write([{ targetPath: target, data: 'new-content' }]),
+      /Original project file disappeared before transaction installation/,
+    );
+    assert.deepEqual((await fs.readdir(root)).sort(), ['original.bin']);
+    assert.equal(await fs.readFile(target, 'utf8'), 'original-content');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

@@ -311,10 +311,15 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         if (digest(stagedBytes) !== entry.sha256) {
           throw new Error('Staged project file changed before installation; transaction stopped.');
         }
-        await assertRegularOrMissing(target, 'target');
+        const targetExists = await assertRegularOrMissing(target, 'target');
         if (entry.hadOriginal) {
+          if (!targetExists) {
+            throw new Error('Original project file disappeared before transaction installation; transaction stopped.');
+          }
           await fs.rename(target, backup);
           await syncDirectory(path.dirname(target));
+        } else if (targetExists) {
+          throw new Error('Unexpected file appeared before a new transaction target was installed; transaction stopped.');
         }
         await fs.rename(stage, target);
         await syncDirectory(path.dirname(target));
