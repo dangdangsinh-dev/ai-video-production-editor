@@ -424,6 +424,7 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
 ipcMain.handle('project:stat', async (_event, { folderPath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
     try {
       const stats = await fs.stat(targetPath);
@@ -440,6 +441,7 @@ ipcMain.handle('project:stat', async (_event, { folderPath }) => {
 ipcMain.handle('project:readProjectFile', async (_event, { folderPath, relativePath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
     try {
       const data = await fs.readFile(targetPath);
@@ -478,6 +480,7 @@ ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relative
 ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativePath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
     try {
       await fs.unlink(targetPath);
@@ -494,6 +497,7 @@ ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativ
 ipcMain.handle('project:statPath', async (_event, { folderPath, relativePath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
     try {
       const stats = await fs.stat(targetPath);
