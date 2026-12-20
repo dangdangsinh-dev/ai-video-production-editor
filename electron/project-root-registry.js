@@ -1,0 +1,61 @@
+const path = require('path');
+
+const createProjectRootRegistry = ({ fs, registryFile }) => {
+  const roots = new Set();
+
+  const canonicalDirectory = async (directoryPath) => {
+    if (typeof directoryPath !== 'string' || !path.isAbsolute(directoryPath)) {
+      throw new Error('Project directory must be an absolute path.');
+    }
+    const canonical = await fs.realpath(directoryPath);
+    const info = await fs.lstat(canonical);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error('Project directory must be a real directory.');
+    }
+    return canonical;
+  };
+
+  const persist = async () => {
+    await fs.mkdir(path.dirname(registryFile), { recursive: true });
+    const temp = `${registryFile}.tmp`;
+    await fs.writeFile(temp, JSON.stringify([...roots].sort(), null, 2), { encoding: 'utf8', mode: 0o600 });
+    await fs.rename(temp, registryFile);
+  };
+
+  const load = async () => {
+    try {
+      const parsed = JSON.parse(await fs.readFile(registryFile, 'utf8'));
+      if (!Array.isArray(parsed)) return;
+      for (const candidate of parsed) {
+        try {
+          roots.add(await canonicalDirectory(candidate));
+        } catch (_error) {
+          // Stale or inaccessible folders are ignored; they can be reselected.
+        }
+      }
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+  };
+
+  const approve = async (directoryPath) => {
+    const canonical = await canonicalDirectory(directoryPath);
+    if (!roots.has(canonical)) {
+      roots.add(canonical);
+      await persist();
+    }
+    return canonical;
+  };
+
+  const requireApproved = async (directoryPath) => {
+    const canonical = await canonicalDirectory(directoryPath);
+    if (!roots.has(canonical)) {
+      throw new Error('This project folder has not been approved. Select it using the project folder picker first.');
+    }
+    return canonical;
+  };
+
+  return { load, approve, requireApproved };
+};
+
+module.exports = { createProjectRootRegistry };
