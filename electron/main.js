@@ -45,6 +45,22 @@ const projectRootRegistry = createProjectRootRegistry({
   fs,
   registryFile: path.join(app.getPath('userData'), 'approved-project-roots.json'),
 });
+// Media folders are read-only source locations and deliberately separate from writable project roots.
+const approvedMediaRootRegistry = createProjectRootRegistry({
+  fs,
+  registryFile: path.join(app.getPath('userData'), 'approved-media-roots.json'),
+});
+const requireApprovedMediaFile = async (filePath) => {
+  try {
+    return await projectRootRegistry.requireApprovedFile(filePath);
+  } catch (projectError) {
+    try {
+      return await approvedMediaRootRegistry.requireApprovedFile(filePath);
+    } catch (_mediaError) {
+      throw new Error('Media file is outside approved project and media folders. Select its folder in the Media browser first.');
+    }
+  }
+};
 
 const requireApprovedProjectRoot = (rootPath) => projectRootRegistry.requireApproved(rootPath);
 const resolveApprovedProjectPath = async (rootPath, relativePath, options = {}) => {
@@ -298,6 +314,12 @@ ipcMain.handle('project:selectFolder', async () => {
   return result.filePaths[0];
 });
 
+ipcMain.handle('media:selectFolder', async () => {
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] });
+  if (result.canceled || result.filePaths.length === 0) return null;
+  return approvedMediaRootRegistry.approve(result.filePaths[0]);
+});
+
 ipcMain.handle('project:selectFile', async () => {
   const result = await dialog.showOpenDialog({
     properties: ['openFile'],
@@ -485,7 +507,7 @@ ipcMain.handle('project:readFile', async (_event, { filePath }) => {
 
 ipcMain.handle('project:prepareVideoForEditing', async (_event, { filePath, fileName }) => {
   const cacheRoot = path.join(app.getPath('userData'), 'media-cache', 'video-proxies');
-  const sourcePath = path.resolve(filePath);
+  const sourcePath = await requireApprovedMediaFile(filePath);
   const sourceInfo = await prepareVideoProxy({
     sourcePath,
     cacheRoot,
@@ -526,13 +548,14 @@ app.on('will-quit', () => ofxIpc.dispose());
 // Read-only folder browsing for the Media (import) page.
 registerMediaBrowseIpc(ipcMain, {
   getPath: (name) => app.getPath(name),
-  getAllowedRoots: () => [app.getPath('home'), ...projectRootRegistry.listApprovedRoots()],
+  getAllowedRoots: () => [app.getPath('home'), ...projectRootRegistry.listApprovedRoots(), ...approvedMediaRootRegistry.listApprovedRoots()],
 });
 // Playback performance: render cache files and Optimized Media (src/playback/).
 registerPlaybackCacheIpc(ipcMain, {
   getFfmpegPath: () => ffmpegBinaryPath,
   getCacheRoot: () => path.join(app.getPath('userData'), 'media-cache'),
   prepareVideoProxy,
+  resolveSourcePath: requireApprovedMediaFile,
 });
 // 3D libraries (Poly Haven, ambientCG, Sketchfab, Smithsonian): downloads with an app User-Agent, cache without a project.
 registerLibrary3dIpc(ipcMain, { getPath: (name) => app.getPath(name), version: app.getVersion() });
@@ -856,6 +879,7 @@ ipcMain.handle('comfyui:clearLogs', async () => {
 
 app.whenReady().then(async () => {
   await projectRootRegistry.load();
+  await approvedMediaRootRegistry.load();
   createWindow();
   studioMcp.start().catch((error) => console.warn('[studio-mcp] could not start', error));
 
