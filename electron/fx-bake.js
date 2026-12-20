@@ -12,6 +12,7 @@ const { pathToFileURL } = require('url');
 const sessions = new Map();
 let sessionCounter = 0;
 let pendingSessions = 0;
+const pendingOutputKeys = new Set();
 const MAX_ACTIVE_BAKE_SESSIONS = 2;
 const MAX_FRAME_WIDTH = 7680;
 const MAX_FRAME_HEIGHT = 4320;
@@ -80,6 +81,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
 
   ipcMain.handle('fx:bakeVideoBegin', async (_event, options) => {
     let reserved = false;
+    let outputKey = null;
     try {
       const { folderPath, name, width, height, fps, audioMedia, audioStart, audioDuration } = options || {};
       const w = Math.round(Number(width));
@@ -93,6 +95,11 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       }
       if (!Number.isFinite(rate) || rate < 1 || rate > 120) throw new Error('Invalid bake frame rate (expected 1–120 fps).');
       if (w * h * 4 > MAX_FRAME_BYTES) throw new Error('FX bake frame exceeds the memory limit.');
+      outputKey = `${path.resolve(folderPath)}::${safeName(name)}`;
+      if (pendingOutputKeys.has(outputKey) || [...sessions.values()].some((session) => session.outputKey === outputKey)) {
+        throw new Error('An FX bake for this output name is already active.');
+      }
+      pendingOutputKeys.add(outputKey);
       const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
       const outputPath = path.join(dir, `${safeName(name)}.mov`);
       sessionCounter += 1;
@@ -118,18 +125,20 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
         child.once('close', (code) => resolve(code));
       });
       child.stdin.on('error', () => {});
-      sessions.set(id, { child, exited, outputPath, tempPath, frameBytes: w * h * 4, getStderr: () => stderr });
+      sessions.set(id, { child, exited, outputPath, tempPath, outputKey, frameBytes: w * h * 4, getStderr: () => stderr });
       return { ok: true, sessionId: id };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       if (reserved) pendingSessions = Math.max(0, pendingSessions - 1);
+      if (outputKey) pendingOutputKeys.delete(outputKey);
     }
   });
 
   ipcMain.handle('fx:bakeVideoFrame', async (_event, { sessionId, pixels }) => {
     const session = sessions.get(sessionId);
     if (!session) return { ok: false, error: 'Unknown bake session.' };
+    if (session.ending) return { ok: false, error: 'Bake session is already ending.' };
     try {
       const buffer = toBuffer(pixels);
       if (buffer.length !== session.frameBytes) throw new Error(`Frame has ${buffer.length} bytes, expected ${session.frameBytes}.`);
@@ -144,7 +153,8 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
   ipcMain.handle('fx:bakeVideoEnd', async (_event, { sessionId, cancel }) => {
     const session = sessions.get(sessionId);
     if (!session) return { ok: false, error: 'Unknown bake session.' };
-    sessions.delete(sessionId);
+    if (session.ending) return { ok: false, error: 'Bake session is already ending.' };
+    session.ending = true;
     try {
       if (cancel) {
         session.child.kill('SIGKILL');
@@ -162,6 +172,8 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       return { ok: true, path: session.outputPath, url: pathToFileURL(session.outputPath).href };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      sessions.delete(sessionId);
     }
   });
 
