@@ -1,5 +1,6 @@
 import { ProjectSyncConfig, ProjectSyncProvider } from '../types';
 import { getValidCloudAuth } from './cloudAuthService';
+import { uploadDropboxAssetSession } from './dropboxAssetSession.ts';
 import { downloadDropboxProjectManifest, parseDropboxManifestMetadata, uploadDropboxProjectManifest } from './dropboxProjectManifest.ts';
 import { downloadDriveProjectManifest, getDriveManifestMetadata, selectUniqueDriveFileId, uploadDriveProjectManifest } from './driveProjectManifest.ts';
 
@@ -368,6 +369,18 @@ const downloadDriveAsset = async (
     throw new Error(`Google Drive asset download failed: ${msg || response.statusText}`);
   }
   return response.arrayBuffer();
+};
+
+export const uploadProjectAssetToDropboxInChunks = async (
+  sync: ProjectSyncConfig, projectName: string, relativePath: string, size: number,
+  expectedContentHash: string, readChunk: (offset: number, length: number) => Promise<Uint8Array>,
+): Promise<ProjectSyncConfig> => {
+  const auth = await getValidCloudAuth('dropbox');
+  if (!auth?.accessToken) throw new Error('Dropbox is not connected.');
+  const rootPath = getDropboxRootPath(sync, projectName);
+  const path = `${rootPath}/${relativePath}`.replace(/\\/g, '/');
+  await uploadDropboxAssetSession(path, auth.accessToken, size, expectedContentHash, readChunk);
+  return { ...sync, remotePath: ensureDropboxPath(sync, projectName) };
 };
 
 export const uploadProjectAssetToCloud = async (

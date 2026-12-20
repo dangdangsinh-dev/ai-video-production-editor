@@ -150,3 +150,32 @@ test('invalid native digest stops publication, without a binary fallback', async
   await assert.rejects(publishCloudProject(f.options), /Invalid desktop asset digest/);
   assert.ok(!f.events.includes('publish'));
 });
+
+test('large assets use chunked upload and never read full bytes into renderer', async () => {
+  const size = 8 * 1024 * 1024;
+  const f = fixture({
+    statAsset: async () => ({ exists: true, isFile: true, size, mtimeMs: 1, ctimeMs: 1 }),
+    readAsset: async () => { throw new Error('unexpected full read'); },
+    uploadAsset: async () => { throw new Error('unexpected full upload'); },
+    hashAsset: async snapshot => ({ relativePath: snapshot.relativePath, size, sha256: 'a'.repeat(64), dropboxContentHash: 'b'.repeat(64) }),
+    uploadAssetChunked: async (path, snapshot, hash, sync) => {
+      assert.equal(hash, 'b'.repeat(64));
+      assert.ok(path.endsWith(snapshot.relativePath));
+      return { rev: sync.rev + 1 };
+    },
+  });
+  const result = await publishCloudProject(f.options);
+  assert.equal(result.sync.rev, 3);
+  assert.equal(result.assetCount, 2);
+});
+
+test('failed chunked asset upload does not publish manifest', async () => {
+  const size = 8 * 1024 * 1024;
+  const f = fixture({
+    statAsset: async () => ({ exists: true, isFile: true, size, mtimeMs: 1, ctimeMs: 1 }),
+    hashAsset: async snapshot => ({ relativePath: snapshot.relativePath, size, sha256: 'a'.repeat(64), dropboxContentHash: 'b'.repeat(64) }),
+    uploadAssetChunked: async () => { throw new Error('session lost'); },
+  });
+  await assert.rejects(publishCloudProject(f.options), /session lost/);
+  assert.ok(!f.events.includes('publish'));
+});

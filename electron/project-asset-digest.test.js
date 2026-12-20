@@ -86,3 +86,26 @@ test('non-regular targets are rejected', async t => {
   const { size, mtimeMs, ctimeMs } = await fs.stat(directory);
   await assert.rejects(hashProjectAssetFile({ fs, targetPath: directory, expected: { size, mtimeMs, ctimeMs } }), /changed/);
 });
+
+test('Dropbox content hash matches independent multi-block calculation', async t => {
+  const { ASSET_RANGE_MAX } = require('./project-asset-digest');
+  const data = Buffer.alloc(ASSET_RANGE_MAX + 17, 0x4a);
+  data[ASSET_RANGE_MAX] = 9;
+  const args = await fixture(t, data);
+  const blocks = [data.subarray(0, ASSET_RANGE_MAX), data.subarray(ASSET_RANGE_MAX)];
+  const expected = createHash('sha256').update(Buffer.concat(blocks.map(block => createHash('sha256').update(block).digest()))).digest('hex');
+  const result = await hashProjectAssetFile({ fs, ...args });
+  assert.equal(result.dropboxContentHash, expected);
+});
+
+test('range reader returns exact bounded data and rejects invalid range or stale file', async t => {
+  const { readProjectAssetRange, ASSET_RANGE_MAX } = require('./project-asset-digest');
+  const data = Buffer.from('0123456789');
+  const args = await fixture(t, data);
+  assert.deepEqual(await readProjectAssetRange({ fs, ...args, offset: 3, length: 4 }), data.subarray(3, 7));
+  for (const range of [{ offset: -1, length: 1 }, { offset: 9, length: 2 }, { offset: 0, length: ASSET_RANGE_MAX + 1 }]) {
+    await assert.rejects(readProjectAssetRange({ fs, ...args, ...range }), /Invalid/);
+  }
+  await fs.appendFile(args.targetPath, 'x');
+  await assert.rejects(readProjectAssetRange({ fs, ...args, offset: 0, length: 1 }), /changed/);
+});

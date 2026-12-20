@@ -44,7 +44,7 @@ const { isWithinRoot, resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson, classifyProjectJsonPath } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
-const { hashProjectAssetFile } = require('./project-asset-digest');
+const { hashProjectAssetFile, readProjectAssetRange } = require('./project-asset-digest');
 const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
@@ -587,6 +587,15 @@ ipcMain.handle('project:hashAsset', async (_event, { folderPath, relativePath, s
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
     const result = await hashProjectAssetFile({ fs, targetPath, expected: { size, mtimeMs, ctimeMs } });
     return { relativePath, ...result };
+  });
+});
+
+ipcMain.handle('project:readAssetRange', async (_event, { folderPath, relativePath, size, mtimeMs, ctimeMs, offset, length }) => {
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+    const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
+    return readProjectAssetRange({ fs, targetPath, expected: { size, mtimeMs, ctimeMs }, offset, length });
   });
 });
 
