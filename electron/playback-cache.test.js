@@ -105,3 +105,33 @@ test('render cache clear rejects malformed keys instead of broadening the clear 
         fs.rmSync(root, { recursive: true, force: true });
     }
 });
+
+test('render cache prevents overlapping sessions from publishing the same key', async () => {
+    const handlers = new Map();
+    const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'creative-studio-playback-session-'));
+    const ffmpegStatic = require('ffmpeg-static');
+    if (!ffmpegStatic || !fs.existsSync(ffmpegStatic)) {
+        fs.rmSync(root, { recursive: true, force: true });
+        return;
+    }
+    const { registerPlaybackCacheIpc } = require('./playback-cache');
+    const lifecycle = registerPlaybackCacheIpc(ipcMain, {
+        getFfmpegPath: () => ffmpegStatic,
+        getCacheRoot: () => root,
+        prepareVideoProxy: async () => ({ proxyPath: path.join(root, 'proxy.mp4') }),
+        resolveSourcePath: async (candidate) => candidate,
+    });
+    try {
+        const first = await handlers.get('playback:cacheBegin')(null, { key: 'same-cache-key', fps: 24 });
+        assert.equal(first.ok, true, first.error);
+        const duplicate = await handlers.get('playback:cacheBegin')(null, { key: 'same-cache-key', fps: 24 });
+        assert.equal(duplicate.ok, false);
+        assert.match(duplicate.error, /already active/i);
+        const canceled = await handlers.get('playback:cacheEnd')(null, { sessionId: first.sessionId, cancel: true });
+        assert.equal(canceled.ok, true, canceled.error);
+    } finally {
+        lifecycle.dispose();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
