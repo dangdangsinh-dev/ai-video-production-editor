@@ -118,6 +118,7 @@ test('preserves an unexpected external file during rollback of a new target', as
   try {
     const target = path.join(root, 'external.bin');
     await fs.writeFile(target, 'external-content');
+    await fs.writeFile(path.join(root, `.external.bin.${id}.stage`), 'staged-transaction-content');
     await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify({
       version: 1, root, id, phase: 'prepared',
       entries: [{
@@ -128,7 +129,7 @@ test('preserves an unexpected external file during rollback of a new target', as
         sha256: require('node:crypto').createHash('sha256').update('transaction-content').digest('hex'),
       }],
     }));
-    await assert.rejects(journal.recover(), /preserved it/);
+    await assert.rejects(journal.recover(), /Unexpected file appeared/);
     assert.equal(await fs.readFile(target, 'utf8'), 'external-content');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
@@ -139,10 +140,10 @@ test('rejects a staging file changed before installation and restores the origin
   await fs.writeFile(target, 'original');
   const wrappedFs = new Proxy(fs, {
     get(object, property) {
-      if (property === 'rename') {
-        return async (from, to) => {
-          if (String(from).endsWith('.stage')) await fs.writeFile(from, 'tampered');
-          return fs.rename(from, to);
+      if (property === 'readFile') {
+        return async (targetPath, ...args) => {
+          if (String(targetPath).endsWith('.stage')) await fs.writeFile(targetPath, 'tampered');
+          return fs.readFile(targetPath, ...args);
         };
       }
       const value = object[property];
