@@ -48,7 +48,7 @@ test('project asset scan rejects absolute, URL, and traversal paths', () => {
       { path: 'media//broken.mp4' },
       { path: 'media/./broken.mp4' },
       { path: 'media/../outside.mp4' },
-      { path: 'media\\\\videos\\\\clip.mp4' },
+      { path: 'media\\videos\\clip.mp4' },
     ],
   }));
 
