@@ -44,7 +44,7 @@ const { isWithinRoot, resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson, classifyProjectJsonPath } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
-const { prepareProjectSave, assertProjectManifestUnchanged } = require('./project-save-preflight');
+const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
@@ -375,7 +375,7 @@ ipcMain.handle('project:init', async (_event, { folderPath }) => {
   });
 });
 
-ipcMain.handle('project:save', async (_event, { folderPath, project, assets, expectedManifest }) => {
+ipcMain.handle('project:save', async (_event, { folderPath, project, assets, expectedManifest, expectedAssets }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
     await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
@@ -383,6 +383,11 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets, exp
     const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
     // Compare the captured manifest under the same project lock as the write.
     await assertProjectManifestUnchanged({ fs, targetPath: primaryPath, expectedManifest });
+    await assertProjectAssetsUnchanged({
+      fs,
+      expectedAssets,
+      resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
+    });
     const preparedAssets = await prepareProjectAssetWrites({
       assets: savePreflight.assets,
       resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),

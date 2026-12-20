@@ -116,3 +116,33 @@ test('an indeterminate local asset status prevents destructive replacement', asy
     assert.equal(saved.length, 0);
   }
 });
+
+test('cloud restore snapshots every local target before downloading and forwards the exact backups', async () => {
+  const events: string[] = [];
+  const original = new Uint8Array([1, 2]).buffer;
+  let checked = false;
+  const { options } = base({
+    collectAssetPaths: () => ['media/a', 'media/b'],
+    statLocalAsset: async path => {
+      events.push('stat:' + path);
+      return { exists: path === 'media/a' };
+    },
+    readLocalAsset: async () => original,
+    downloadAsset: async (path, sync) => {
+      events.push('download:' + path);
+      new Uint8Array(original)[0] = 99;
+      return { sync, data: new Uint8Array([7]) };
+    },
+    saveProject: async (_project, assets, expectedAssets) => {
+      assert.deepEqual(expectedAssets.map(a => [a.relativePath, a.expectedData && [...a.expectedData]]),
+        [['media/a', [1, 2]], ['media/b', null]]);
+      const backup = assets.find(a => a.relativePath.startsWith('conflicts/assets_'));
+      assert.deepEqual([...backup!.data], [1, 2]);
+      checked = true;
+      return { ok: true };
+    },
+  });
+  await prepareCloudProjectRestore(options);
+  assert.equal(checked, true);
+  assert.deepEqual(events, ['stat:media/a', 'stat:media/b', 'download:media/a', 'download:media/b']);
+});

@@ -3348,11 +3348,12 @@ function App() {
                 ),
                 statLocalAsset: path => statProjectAsset(projectPath, path),
                 readLocalAsset: path => readProjectBinaryFile(projectPath, path),
-                saveProject: (project, assets) => projectApi.saveProject!({
+                saveProject: (project, assets, expectedAssets) => projectApi.saveProject!({
                     folderPath: projectPath,
                     project,
                     assets,
                     expectedManifest: localManifest,
+                    expectedAssets,
                 }),
                 onProgress: (completed, total) => setProjectSyncStatus(prev => ({
                     ...prev,

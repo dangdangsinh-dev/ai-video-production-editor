@@ -4,6 +4,11 @@ export type CloudRestoreAsset = {
   encoding?: 'utf8';
 };
 
+export type CloudRestoreAssetPrecondition = {
+  relativePath: string;
+  expectedData: Uint8Array | null;
+};
+
 type CloudRestoreOptions<TSync> = {
   content: string;
   sync: TSync;
@@ -13,7 +18,7 @@ type CloudRestoreOptions<TSync> = {
   downloadAsset: (path: string, sync: TSync) => Promise<{ sync: TSync; data: Uint8Array | ArrayBuffer }>;
   statLocalAsset: (path: string) => Promise<{ exists?: boolean } | null | undefined>;
   readLocalAsset: (path: string) => Promise<Uint8Array | ArrayBuffer | null>;
-  saveProject: (project: Record<string, unknown>, assets: CloudRestoreAsset[]) => Promise<{ ok?: boolean } | null | undefined>;
+  saveProject: (project: Record<string, unknown>, assets: CloudRestoreAsset[], expectedAssets: CloudRestoreAssetPrecondition[]) => Promise<{ ok?: boolean } | null | undefined>;
   onProgress?: (completed: number, total: number) => void;
 };
 
@@ -55,13 +60,10 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
     });
   }
 
-  let nextSync = sync;
-  for (let index = 0; index < assetPaths.length; index += 1) {
-    const path = assetPaths[index];
-    onProgress?.(index + 1, assetPaths.length);
-    const remoteAsset = await downloadAsset(path, nextSync);
-    nextSync = remoteAsset.sync;
-
+  // Snapshot every overwrite target before any asset download starts. The
+  // desktop checks these exact bytes (or absence) again under its write lock.
+  const expectedAssets: CloudRestoreAssetPrecondition[] = [];
+  for (const path of assetPaths) {
     const stat = await statLocalAsset(path);
     if (typeof stat?.exists !== 'boolean') {
       throw new Error(`Cannot safely replace local asset because its status could not be verified: ${path}`);
@@ -71,18 +73,32 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
       if (!localData) {
         throw new Error(`Cannot safely replace local asset because its backup could not be read: ${path}`);
       }
+      const snapshot = localData instanceof Uint8Array
+        ? new Uint8Array(localData)
+        : new Uint8Array(localData.slice(0));
+      expectedAssets.push({ relativePath: path, expectedData: snapshot });
       transactionAssets.push({
         relativePath: `conflicts/assets_${conflictStamp}/${path}`,
-        data: new Uint8Array(localData),
+        data: snapshot,
       });
+    } else {
+      expectedAssets.push({ relativePath: path, expectedData: null });
     }
+  }
+
+  let nextSync = sync;
+  for (let index = 0; index < assetPaths.length; index += 1) {
+    const path = assetPaths[index];
+    onProgress?.(index + 1, assetPaths.length);
+    const remoteAsset = await downloadAsset(path, nextSync);
+    nextSync = remoteAsset.sync;
     transactionAssets.push({
       relativePath: path,
       data: new Uint8Array(remoteAsset.data),
     });
   }
 
-  const result = await saveProject(project, transactionAssets);
+  const result = await saveProject(project, transactionAssets, expectedAssets);
   if (!result?.ok) {
     throw new Error('Cloud project restore was not confirmed by desktop storage.');
   }

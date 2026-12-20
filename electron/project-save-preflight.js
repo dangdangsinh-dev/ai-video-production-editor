@@ -36,4 +36,30 @@ const assertProjectManifestUnchanged = async ({ fs, targetPath, expectedManifest
   }
 };
 
-module.exports = { prepareProjectSave, assertProjectManifestUnchanged };
+// Compare byte snapshots, including missing targets, under the write lock.
+// A read error other than ENOENT is not permission to overwrite the asset.
+const assertProjectAssetsUnchanged = async ({ fs, expectedAssets, resolveTargetPath }) => {
+  if (expectedAssets === undefined) return;
+  if (!Array.isArray(expectedAssets)) throw new Error('Expected project assets must be an array.');
+  for (const asset of expectedAssets) {
+    if (!asset || typeof asset.relativePath !== 'string' ||
+      (asset.expectedData !== null && !(asset.expectedData instanceof Uint8Array))) {
+      throw new Error('Invalid expected project asset snapshot.');
+    }
+    const targetPath = await resolveTargetPath(asset.relativePath);
+    let currentData = null;
+    try {
+      currentData = await fs.readFile(targetPath);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const unchanged = asset.expectedData === null
+      ? currentData === null
+      : currentData !== null && Buffer.from(currentData.buffer, currentData.byteOffset, currentData.byteLength).equals(asset.expectedData);
+    if (!unchanged) {
+      throw new Error(`Local project asset changed during cloud restore: ${asset.relativePath}. No restore was committed; retry after reviewing local changes.`);
+    }
+  }
+};
+
+module.exports = { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged };
