@@ -9,6 +9,8 @@ test('normalizes safe relative project paths and rejects traversal or absolute p
   assert.deepEqual(normalizeProjectRelativePath('media/images/ref.png'), ['media', 'images', 'ref.png']);
   for (const internalPath of [
     '.creative-studio-operation.lock/owner.json',
+    '.creative-studio-transaction.json',
+    '..creative-studio-transaction.json.123.550e8400-e29b-41d4-a716-446655440000.tmp',
     '.creative-studio-operation.lock.pending.123.token/owner.json',
     '.creative-studio-stale-lock.123.token/owner.json',
     'exports/.creative-studio-operation.lock/owner.json',

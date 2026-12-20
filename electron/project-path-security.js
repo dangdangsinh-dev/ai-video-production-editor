@@ -2,6 +2,8 @@ const path = require('path');
 
 const isReservedProjectPathSegment = (segment) =>
   segment === '.creative-studio-operation.lock' ||
+  segment === '.creative-studio-transaction.json' ||
+  segment.startsWith('..creative-studio-transaction.json.') ||
   segment.startsWith('.creative-studio-operation.lock.pending.') ||
   segment.startsWith('.creative-studio-stale-lock');
 
