@@ -212,7 +212,7 @@ import {
     toProjectSnapshot,
 } from './services/collaborativeProjectService';
 import { loginWithEmail, loginWithProvider, logoutStudio, onStudioAuthChange, resolveStudioUser } from './services/studioAuth';
-import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, uploadProjectAssetToDropboxInChunks, downloadProjectAssetFromCloud } from './services/cloudSyncService';
+import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, uploadProjectAssetToDropboxInChunks, uploadProjectAssetToDriveInChunks, downloadProjectAssetFromCloud } from './services/cloudSyncService';
 import { collectAssetPathsFromProjectJson } from './services/projectAssetService';
 import { prepareCloudProjectRestore } from './services/cloudProjectRestore';
 import { publishCloudProject } from './services/cloudProjectUpload';
@@ -3288,11 +3288,13 @@ function App() {
                 statAsset: path => statProjectAsset(folderPath, path),
                 readAsset: path => readProjectBinaryFile(folderPath, path),
                 hashAsset: projectApi.hashProjectAsset ? snapshot => projectApi.hashProjectAsset!({ folderPath, ...snapshot }) : undefined,
-                uploadAssetChunked: projectSync.provider === 'dropbox' && projectApi.readAssetRange && projectApi.hashProjectAsset
-                    ? (path, snapshot, contentHash, sync) => uploadProjectAssetToDropboxInChunks(
-                        sync, getProjectDisplayName(), path, snapshot.size, contentHash,
-                        (offset, length) => projectApi.readAssetRange!({ folderPath, ...snapshot, offset, length }),
-                    ) : undefined,
+                uploadAssetChunked: projectApi.readAssetRange && projectApi.hashProjectAsset
+                    ? (path, snapshot, digest, sync) => {
+                        const readChunk = (offset: number, length: number) => projectApi.readAssetRange!({ folderPath, ...snapshot, offset, length });
+                        return projectSync.provider === 'dropbox'
+                            ? uploadProjectAssetToDropboxInChunks(sync, getProjectDisplayName(), path, snapshot.size, digest.dropboxContentHash, readChunk)
+                            : uploadProjectAssetToDriveInChunks(sync, getProjectDisplayName(), path, snapshot.size, digest.sha256, readChunk);
+                    } : undefined,
                 uploadAsset: (path, data, sync) => uploadProjectAssetToCloud(
                     projectSync.provider!, sync, getProjectDisplayName(), path, data,
                 ),

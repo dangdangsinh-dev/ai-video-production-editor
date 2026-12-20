@@ -18,7 +18,7 @@ type CloudUploadOptions<TSync> = {
   statAsset: (path: string) => Promise<AssetStat | null | undefined>;
   readAsset: (path: string) => Promise<ArrayBuffer | Uint8Array | null>;
   hashAsset?: (snapshot: CloudUploadAssetSnapshot) => Promise<CloudAssetDigest & { dropboxContentHash?: string }>;
-  uploadAssetChunked?: (path: string, snapshot: CloudUploadAssetSnapshot, contentHash: string, sync: TSync) => Promise<TSync>;
+  uploadAssetChunked?: (path: string, snapshot: CloudUploadAssetSnapshot, digest: CloudAssetDigest & { dropboxContentHash?: string }, sync: TSync) => Promise<TSync>;
   uploadAsset: (path: string, data: ArrayBuffer | Uint8Array, sync: TSync) => Promise<TSync>;
   uploadManifest: (raw: string, sync: TSync) => Promise<{ sync: TSync }>;
   mergeSync: (raw: string, sync: TSync) => string;
@@ -118,13 +118,13 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
         await verifyAsset(snapshot);
         const digest = await options.hashAsset(snapshot);
         if (!digest || digest.relativePath !== snapshot.relativePath || digest.size !== snapshot.size ||
-            !/^[0-9a-f]{64}$/.test(digest.sha256) || typeof digest.dropboxContentHash !== 'string' ||
-            !/^[0-9a-f]{64}$/.test(digest.dropboxContentHash)) {
+            typeof digest.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(digest.sha256) ||
+            (digest.dropboxContentHash !== undefined && !/^[0-9a-f]{64}$/.test(digest.dropboxContentHash))) {
           throw new Error(`Invalid desktop chunked asset digest: ${snapshot.relativePath}`);
         }
         await verifyAsset(snapshot);
         options.onProgress?.(i + 1, assetPaths.length);
-        nextSync = await options.uploadAssetChunked(remotePaths[i], snapshot, digest.dropboxContentHash, nextSync);
+        nextSync = await options.uploadAssetChunked(remotePaths[i], snapshot, digest, nextSync);
         digests.push({ relativePath: digest.relativePath, size: digest.size, sha256: digest.sha256 });
       } else {
         const data = await readVerifiedAsset(snapshot);

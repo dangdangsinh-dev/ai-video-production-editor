@@ -1,6 +1,7 @@
 import { ProjectSyncConfig, ProjectSyncProvider } from '../types';
 import { getValidCloudAuth } from './cloudAuthService';
 import { uploadDropboxAssetSession } from './dropboxAssetSession.ts';
+import { uploadDriveAssetSession } from './driveAssetSession.ts';
 import { downloadDropboxProjectManifest, parseDropboxManifestMetadata, uploadDropboxProjectManifest } from './dropboxProjectManifest.ts';
 import { downloadDriveProjectManifest, getDriveManifestMetadata, selectUniqueDriveFileId, uploadDriveProjectManifest } from './driveProjectManifest.ts';
 
@@ -373,14 +374,33 @@ const downloadDriveAsset = async (
 
 export const uploadProjectAssetToDropboxInChunks = async (
   sync: ProjectSyncConfig, projectName: string, relativePath: string, size: number,
-  expectedContentHash: string, readChunk: (offset: number, length: number) => Promise<Uint8Array>,
+  expectedContentHash: string | undefined, readChunk: (offset: number, length: number) => Promise<Uint8Array>,
 ): Promise<ProjectSyncConfig> => {
+  if (!expectedContentHash) throw new Error('Missing Dropbox asset content hash.');
   const auth = await getValidCloudAuth('dropbox');
   if (!auth?.accessToken) throw new Error('Dropbox is not connected.');
   const rootPath = getDropboxRootPath(sync, projectName);
   const path = `${rootPath}/${relativePath}`.replace(/\\/g, '/');
   await uploadDropboxAssetSession(path, auth.accessToken, size, expectedContentHash, readChunk);
   return { ...sync, remotePath: ensureDropboxPath(sync, projectName) };
+};
+
+export const uploadProjectAssetToDriveInChunks = async (
+  sync: ProjectSyncConfig, projectName: string, relativePath: string, size: number,
+  expectedSha256: string, readChunk: (offset: number, length: number) => Promise<Uint8Array>,
+): Promise<ProjectSyncConfig> => {
+  const auth = await getValidCloudAuth('google-drive');
+  if (!auth?.accessToken) throw new Error('Google Drive is not connected.');
+  const folder = await ensureDriveFolder(sync, projectName, auth.accessToken, true);
+  const parts = relativePath.split('/').filter(Boolean);
+  const fileName = parts.pop();
+  if (!fileName) throw new Error('Invalid Google Drive asset path.');
+  const parentId = await ensureDriveFolderPath(folder.folderId, parts, auth.accessToken, true, new Map<string, string>());
+  if (await findDriveFile(fileName, parentId, auth.accessToken)) {
+    throw new Error('Google Drive asset already exists in this snapshot. Refusing overwrite.');
+  }
+  await uploadDriveAssetSession(parentId, fileName, auth.accessToken, size, expectedSha256, readChunk);
+  return folder.sync;
 };
 
 export const uploadProjectAssetToCloud = async (

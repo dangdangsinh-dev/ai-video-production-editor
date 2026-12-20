@@ -158,8 +158,9 @@ test('large assets use chunked upload and never read full bytes into renderer', 
     readAsset: async () => { throw new Error('unexpected full read'); },
     uploadAsset: async () => { throw new Error('unexpected full upload'); },
     hashAsset: async snapshot => ({ relativePath: snapshot.relativePath, size, sha256: 'a'.repeat(64), dropboxContentHash: 'b'.repeat(64) }),
-    uploadAssetChunked: async (path, snapshot, hash, sync) => {
-      assert.equal(hash, 'b'.repeat(64));
+    uploadAssetChunked: async (path, snapshot, digest, sync) => {
+      assert.equal(digest.dropboxContentHash, 'b'.repeat(64));
+      assert.equal(digest.sha256, 'a'.repeat(64));
       assert.ok(path.endsWith(snapshot.relativePath));
       return { rev: sync.rev + 1 };
     },
@@ -178,4 +179,19 @@ test('failed chunked asset upload does not publish manifest', async () => {
   });
   await assert.rejects(publishCloudProject(f.options), /session lost/);
   assert.ok(!f.events.includes('publish'));
+});
+
+test('chunked Drive upload uses SHA-256 without requiring a Dropbox-specific hash', async () => {
+  const size = 8 * 1024 * 1024;
+  const f = fixture({
+    statAsset: async () => ({ exists: true, isFile: true, size, mtimeMs: 1, ctimeMs: 1 }),
+    readAsset: async () => { throw new Error('unexpected full read'); },
+    hashAsset: async snapshot => ({ relativePath: snapshot.relativePath, size, sha256: 'a'.repeat(64) }),
+    uploadAssetChunked: async (_path, _snapshot, digest, sync) => {
+      assert.equal(digest.sha256, 'a'.repeat(64));
+      assert.equal(digest.dropboxContentHash, undefined);
+      return sync;
+    },
+  });
+  assert.equal((await publishCloudProject(f.options)).assetCount, 2);
 });
