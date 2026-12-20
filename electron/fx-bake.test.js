@@ -76,3 +76,39 @@ test('fx bake rejects output roots not authorized by the project path resolver',
   assert.equal(fs.existsSync(path.join(folderPath, 'renders')), false);
   fs.rmSync(folderPath, { recursive: true, force: true });
 });
+
+test('fx bake enforces frame resource limits and exposes shutdown cleanup', async () => {
+  const {
+    MAX_ACTIVE_BAKE_SESSIONS,
+    MAX_FRAME_WIDTH,
+    MAX_FRAME_HEIGHT,
+    MAX_FRAME_BYTES,
+  } = require('./fx-bake');
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-bake-limits-'));
+  const ipc = makeIpc();
+  const lifecycle = registerFxBakeIpc(ipc, {
+    getFfmpegPath: () => ffmpegStatic || 'ffmpeg',
+    resolveSourcePath: () => null,
+    resolveApprovedProjectPath,
+  });
+  assert.equal(MAX_ACTIVE_BAKE_SESSIONS, 2);
+  assert.equal(MAX_FRAME_WIDTH, 7680);
+  assert.equal(MAX_FRAME_HEIGHT, 4320);
+  assert.equal(MAX_FRAME_BYTES, 7680 * 4320 * 4);
+  assert.equal(typeof lifecycle.dispose, 'function');
+
+  const invalidFps = await ipc.invoke('fx:bakeVideoBegin', {
+    folderPath, name: 'invalid-fps', width: 64, height: 36, fps: 0,
+  });
+  assert.equal(invalidFps.ok, false);
+  assert.match(invalidFps.error, /frame rate/i);
+
+  const oversized = await ipc.invoke('fx:bakeVideoBegin', {
+    folderPath, name: 'oversized', width: 7682, height: 4320, fps: 24,
+  });
+  assert.equal(oversized.ok, false);
+  assert.match(oversized.error, /bake size/i);
+
+  lifecycle.dispose();
+  fs.rmSync(folderPath, { recursive: true, force: true });
+});
