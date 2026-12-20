@@ -159,8 +159,14 @@ test('render cache retains key lock while an encoder is shutting down', async ()
         spawnProcess,
     });
     try {
+        const invalidRate = await handlers.get('playback:cacheBegin')(null, { key: 'invalid-rate-key', fps: Number.NaN });
+        assert.equal(invalidRate.ok, false);
+        assert.match(invalidRate.error, /frame rate/i);
         const first = await handlers.get('playback:cacheBegin')(null, { key: 'locked-cache-key', fps: 24 });
         assert.equal(first.ok, true, first.error);
+        const clearWhileActive = await handlers.get('playback:cacheClear')(null, { keys: ['locked-cache-key'] });
+        assert.equal(clearWhileActive.ok, false);
+        assert.match(clearWhileActive.error, /active/i);
         const ending = handlers.get('playback:cacheEnd')(null, { sessionId: first.sessionId, cancel: true });
         const duplicate = await handlers.get('playback:cacheBegin')(null, { key: 'locked-cache-key', fps: 24 });
         assert.equal(duplicate.ok, false);
