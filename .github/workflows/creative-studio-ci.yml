@@ -1,0 +1,48 @@
+name: Creative Studio CI
+
+on:
+  push:
+    branches:
+      - main
+      - creative-studio/integration-work
+  pull_request:
+    branches:
+      - main
+      - creative-studio/integration-work
+
+permissions:
+  contents: read
+
+concurrency:
+  group: creative-studio-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gates:
+    name: Tests, typecheck, build and repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build web and Electron application
+        run: npm run build
+
+      - name: Check icon registry
+        run: npm run check:icons
+
+      - name: Check public repository artifacts
+        run: npm run check:public-release:strict
