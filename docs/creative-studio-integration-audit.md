@@ -202,3 +202,10 @@ Implemented on `creative-studio/integration-work`:
 - A second active render for the same cache key is rejected, avoiding competing writers publishing to the same final MP4.
 - Added a regression test that starts a cache render, verifies a duplicate active key is rejected, and cancels the original session.
 - The test uses the repository's FFmpeg binary when available. CI for this follow-up is pending.
+
+### Playback render-cache finalization lock follow-up (2026-12-20)
+
+- A cache key remains reserved until its FFmpeg process has fully exited and the finalization/cancellation path completes. This closes a window where a second render could start for the same key while the first encoder was still publishing.
+- Cache frame writes are rejected once a session enters its ending state, and duplicate end requests are rejected.
+- Added an injectable encoder process boundary and a fake-process regression test covering key reservation during shutdown, blocked frame writes, and reuse only after process exit.
+- CI for this follow-up is pending.
