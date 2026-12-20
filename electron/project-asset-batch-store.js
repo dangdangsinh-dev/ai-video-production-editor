@@ -80,11 +80,9 @@ const writeProjectAssetsBatch = async ({ fs, assets }) => {
     return { written: entries.length, rollback: 'not-required' };
   } finally {
     for (const entry of entries) {
-      if (entry.staged) {
-        await fs.unlink(entry.stagedPath).catch((error) => {
-          if (!missing(error)) throw error;
-        });
-      }
+      await fs.unlink(entry.stagedPath).catch((error) => {
+        if (!missing(error)) throw error;
+      });
     }
   }
 };
