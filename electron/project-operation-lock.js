@@ -130,13 +130,24 @@ const createProjectOperationLock = ({
           await handle.close();
         }
         await syncDirectory(stagingPath);
-        try {
-          // Directory rename is atomic. If another process already published
-          // the canonical directory, the platform rejects this rename.
-          await fs.rename(stagingPath, lockPath);
-        } catch (error) {
-          await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
-          if (!error || !['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+        // Do not let rename replace a pre-existing symlink or other object at
+        // the canonical path. The follow-up lstat remains the authoritative
+        // type check; the staging directory is discarded on any collision.
+        const existingLock = await fs.lstat(lockPath).catch((error) => {
+          if (missing(error)) return null;
+          throw error;
+        });
+        if (existingLock) {
+          await fs.rm(stagingPath, { recursive: true, force: true });
+        } else {
+          try {
+            // Directory rename is atomic. If another process already published
+            // the canonical directory, the platform rejects this rename.
+            await fs.rename(stagingPath, lockPath);
+          } catch (error) {
+            await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
+            if (!error || !['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+          }
         }
         const published = await fs.lstat(lockPath).catch((error) => {
           if (missing(error)) return null;
