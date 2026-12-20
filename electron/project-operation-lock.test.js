@@ -1,0 +1,113 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { createProjectOperationLock, LOCK_DIRECTORY } = require('./project-operation-lock');
+
+const makeProject = async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-lock-'));
+  const root = path.join(temp, 'project');
+  await fs.mkdir(root);
+  return { temp, root };
+};
+
+test('independent lock managers cannot enter the same project concurrently', async () => {
+  const { temp, root } = await makeProject();
+  try {
+    const firstManager = createProjectOperationLock({ fs, timeoutMs: 1000, pollIntervalMs: 5 });
+    const secondManager = createProjectOperationLock({ fs, timeoutMs: 1000, pollIntervalMs: 5 });
+    const releaseFirst = await firstManager.acquire(root);
+    let secondAcquired = false;
+    const second = secondManager.acquire(root).then((release) => {
+      secondAcquired = true;
+      return release;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(secondAcquired, false);
+    await releaseFirst();
+    const releaseSecond = await second;
+    assert.equal(secondAcquired, true);
+    await releaseSecond();
+    await assert.rejects(fs.lstat(path.join(root, LOCK_DIRECTORY)), { code: 'ENOENT' });
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('reclaims a lock only when its same-host owner process is confirmed dead', async () => {
+  const { temp, root } = await makeProject();
+  const lockPath = path.join(root, LOCK_DIRECTORY);
+  try {
+    await fs.mkdir(lockPath);
+    await fs.writeFile(path.join(lockPath, 'owner.json'), JSON.stringify({
+      version: 1, token: 'dead-owner-token', pid: 987654321, hostname: os.hostname(),
+      createdAt: new Date(0).toISOString(),
+    }));
+    const manager = createProjectOperationLock({
+      fs,
+      timeoutMs: 500,
+      pollIntervalMs: 5,
+      kill: (pid) => {
+        if (pid === process.pid) return true;
+        const error = new Error('process does not exist');
+        error.code = 'ESRCH';
+        throw error;
+      },
+    });
+    const release = await manager.acquire(root);
+    assert.equal(JSON.parse(await fs.readFile(path.join(lockPath, 'owner.json'), 'utf8')).pid, process.pid);
+    await release();
+    await assert.rejects(fs.lstat(lockPath), { code: 'ENOENT' });
+    const names = await fs.readdir(root);
+    assert.equal(names.some((name) => name.startsWith('.creative-studio-stale-lock.')), false);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('fails closed when a lock owner record is missing or malformed', async () => {
+  const { temp, root } = await makeProject();
+  const lockPath = path.join(root, LOCK_DIRECTORY);
+  try {
+    await fs.mkdir(lockPath);
+    await fs.writeFile(path.join(lockPath, 'owner.json'), '{invalid');
+    const manager = createProjectOperationLock({ fs, timeoutMs: 20, pollIntervalMs: 5 });
+    await assert.rejects(manager.acquire(root), /owner record is invalid/);
+    await fs.rm(path.join(lockPath, 'owner.json'));
+    await assert.rejects(manager.acquire(root), /no owner record/);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('does not release a lock after its ownership token has changed', async () => {
+  const { temp, root } = await makeProject();
+  const lockPath = path.join(root, LOCK_DIRECTORY);
+  try {
+    const manager = createProjectOperationLock({ fs });
+    const release = await manager.acquire(root);
+    const ownerPath = path.join(lockPath, 'owner.json');
+    const owner = JSON.parse(await fs.readFile(ownerPath, 'utf8'));
+    owner.token = 'different-owner';
+    await fs.writeFile(ownerPath, JSON.stringify(owner));
+    await release();
+    assert.equal((await fs.lstat(lockPath)).isDirectory(), true);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('rejects a symbolic-link lock directory', async () => {
+  const { temp, root } = await makeProject();
+  const outside = path.join(temp, 'outside');
+  const lockPath = path.join(root, LOCK_DIRECTORY);
+  try {
+    await fs.mkdir(outside);
+    await fs.symlink(outside, lockPath);
+    const manager = createProjectOperationLock({ fs, timeoutMs: 20, pollIntervalMs: 5 });
+    await assert.rejects(manager.acquire(root), /not a real directory/);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
