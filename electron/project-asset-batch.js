@@ -32,7 +32,8 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
       throw new Error(`Project asset at index ${index} has an unsupported data payload.`);
     }
 
-    const basename = path.basename(asset.relativePath).toLowerCase();
+    const portableRelativePath = asset.relativePath.replace(/\\\\/g, '/');
+    const basename = path.posix.basename(portableRelativePath).toLowerCase();
     if (RESERVED_PROJECT_FILES.has(basename)) {
       throw new Error(`Project asset path is reserved: ${asset.relativePath}`);
     }
