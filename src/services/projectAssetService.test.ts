@@ -34,3 +34,23 @@ test('legacy character sheet URLs are not treated as project-relative asset path
   }));
   assert.deepEqual(paths, []);
 });
+
+test('project asset scan rejects absolute, URL, and traversal paths', () => {
+  const paths = collectAssetPathsFromProjectJson(JSON.stringify({
+    mediaItems: [
+      { path: '../outside.mp4' },
+      { path: '/etc/passwd' },
+      { path: 'C:\\\\private\\\\secret.mp4' },
+      { path: 'file:///private/secret.mp4' },
+      { path: 'blob:https://example.invalid/id' },
+      { path: 'https://example.invalid/asset.mp4' },
+      { path: 'data:video/mp4;base64,AA==' },
+      { path: 'media//broken.mp4' },
+      { path: 'media/./broken.mp4' },
+      { path: 'media/../outside.mp4' },
+      { path: 'media\\\\videos\\\\clip.mp4' },
+    ],
+  }));
+
+  assert.deepEqual(paths, ['media/videos/clip.mp4']);
+});
