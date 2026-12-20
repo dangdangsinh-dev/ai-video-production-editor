@@ -38,6 +38,19 @@ const studioMcp = require('./studio-mcp-server');
 const agentConnect = require('./agent-connect');
 const localAi = require('./local-ai');
 const { isTrustedStudioUrl, isTrustedIpcSender } = require('./ipc-security');
+const { resolveProjectPath } = require('./project-path-security');
+const { createProjectRootRegistry } = require('./project-root-registry');
+
+const projectRootRegistry = createProjectRootRegistry({
+  fs,
+  registryFile: path.join(app.getPath('userData'), 'approved-project-roots.json'),
+});
+
+const requireApprovedProjectRoot = (rootPath) => projectRootRegistry.requireApproved(rootPath);
+const resolveApprovedProjectPath = async (rootPath, relativePath, options = {}) => {
+  const approvedRoot = await requireApprovedProjectRoot(rootPath);
+  return resolveProjectPath(approvedRoot, relativePath, { fs, ...options });
+};
 
 // Wrap both renderer-to-main IPC APIs once. This also covers handlers registered
 // by feature modules that receive the shared ipcMain instance.
@@ -274,6 +287,7 @@ ipcMain.handle('project:selectFolder', async () => {
   if (result.canceled || result.filePaths.length === 0) {
     return null;
   }
+  await projectRootRegistry.approve(result.filePaths[0]);
   return result.filePaths[0];
 });
 
@@ -288,25 +302,30 @@ ipcMain.handle('project:selectFile', async () => {
   if (result.canceled || result.filePaths.length === 0) {
     return null;
   }
+  await projectRootRegistry.approve(path.dirname(result.filePaths[0]));
   return result.filePaths[0];
 });
 
 ipcMain.handle('project:probe', async (_event, { folderPath }) => {
-  const exists = fsSync.existsSync(projectFilePath(folderPath));
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
+  const exists = fsSync.existsSync(primaryPath);
   return { exists };
 });
 
 ipcMain.handle('project:init', async (_event, { folderPath }) => {
-  await ensureProjectFolders(folderPath);
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  await ensureProjectFolders(approvedRoot);
   return { ok: true };
 });
 
 ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) => {
-  await ensureProjectFolders(folderPath);
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  await ensureProjectFolders(approvedRoot);
 
   if (Array.isArray(assets)) {
     for (const asset of assets) {
-      const targetPath = path.join(folderPath, asset.relativePath);
+      const targetPath = await resolveProjectPath(approvedRoot, asset.relativePath, { fs, createParents: true });
       await fs.mkdir(path.dirname(targetPath), { recursive: true });
       if (typeof asset.data === 'string') {
         await fs.writeFile(targetPath, asset.data, asset.encoding || 'utf8');
@@ -316,13 +335,14 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
     }
   }
 
-  await writeProjectJsonAtomic(folderPath, project);
+  await writeProjectJsonAtomic(approvedRoot, project);
   return { ok: true };
 });
 
 ipcMain.handle('project:load', async (_event, { folderPath }) => {
-  const primaryPath = projectFilePath(folderPath);
-  const backupPath = projectBackupFilePath(folderPath);
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
+  const backupPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs });
   let project;
   let recoveredFromBackup = false;
   try {
@@ -333,7 +353,7 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
       const backupRaw = await fs.readFile(backupPath, 'utf8');
       project = parseProjectJson(backupRaw, PROJECT_FILE_BACKUP_NAME);
       recoveredFromBackup = true;
-      await writeProjectJsonAtomic(folderPath, project).catch(() => undefined);
+      await writeProjectJsonAtomic(approvedRoot, project).catch(() => undefined);
     } catch (backupError) {
       const primaryReason = primaryError instanceof Error ? primaryError.message : String(primaryError);
       const backupReason = backupError instanceof Error ? backupError.message : String(backupError);
@@ -372,8 +392,9 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
 });
 
 ipcMain.handle('project:stat', async (_event, { folderPath }) => {
+  const targetPath = await resolveApprovedProjectPath(folderPath, PROJECT_FILE_NAME);
   try {
-    const stats = await fs.stat(projectFilePath(folderPath));
+    const stats = await fs.stat(targetPath);
     return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size };
   } catch (error) {
     if (error && error.code === 'ENOENT') {
@@ -384,7 +405,7 @@ ipcMain.handle('project:stat', async (_event, { folderPath }) => {
 });
 
 ipcMain.handle('project:readProjectFile', async (_event, { folderPath, relativePath }) => {
-  const targetPath = path.join(folderPath, relativePath);
+  const targetPath = await resolveApprovedProjectPath(folderPath, relativePath);
   try {
     const data = await fs.readFile(targetPath);
     return data;
@@ -397,12 +418,13 @@ ipcMain.handle('project:readProjectFile', async (_event, { folderPath, relativeP
 });
 
 ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relativePath, data, encoding }) => {
-  const targetPath = path.join(folderPath, relativePath);
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true });
   const normalizedRelativePath = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const resolvedEncoding = encoding || 'utf8';
   if (normalizedRelativePath === PROJECT_FILE_NAME && resolvedEncoding === 'utf8' && typeof data === 'string') {
     const parsedProject = parseProjectJson(data, PROJECT_FILE_NAME);
-    await writeProjectJsonAtomic(folderPath, parsedProject);
+    await writeProjectJsonAtomic(approvedRoot, parsedProject);
     return { ok: true };
   }
   await fs.mkdir(path.dirname(targetPath), { recursive: true });
@@ -411,7 +433,7 @@ ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relative
 });
 
 ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativePath }) => {
-  const targetPath = path.join(folderPath, relativePath);
+  const targetPath = await resolveApprovedProjectPath(folderPath, relativePath);
   try {
     await fs.unlink(targetPath);
   } catch (error) {
@@ -424,7 +446,7 @@ ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativ
 });
 
 ipcMain.handle('project:statPath', async (_event, { folderPath, relativePath }) => {
-  const targetPath = path.join(folderPath, relativePath);
+  const targetPath = await resolveApprovedProjectPath(folderPath, relativePath);
   try {
     const stats = await fs.stat(targetPath);
     return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size };
@@ -462,7 +484,8 @@ ipcMain.handle('project:prepareVideoForEditing', async (_event, { filePath, file
 });
 
 ipcMain.handle('project:openFolder', async (_event, { folderPath }) => {
-  const result = await shell.openPath(folderPath);
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  const result = await shell.openPath(approvedRoot);
   return { ok: !result, error: result || null };
 });
 
@@ -493,7 +516,8 @@ registerLibrary3dIpc(ipcMain, { getPath: (name) => app.getPath(name), version: a
 
 ipcMain.handle('project:exportVideo', async (event, { folderPath, project, settings }) => {
   try {
-    const outputPath = await renderTimeline(folderPath, project, settings, (progress) => {
+    const approvedRoot = await requireApprovedProjectRoot(folderPath);
+    const outputPath = await renderTimeline(approvedRoot, project, settings, (progress) => {
       const percent = typeof progress?.percent === 'number' ? progress.percent : 0;
       event.sender.send('export:progress', { ...progress, percent });
     });
@@ -805,7 +829,8 @@ ipcMain.handle('comfyui:clearLogs', async () => {
   return { ok: true };
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await projectRootRegistry.load();
   createWindow();
   studioMcp.start().catch((error) => console.warn('[studio-mcp] could not start', error));
 
