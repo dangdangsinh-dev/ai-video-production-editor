@@ -8,6 +8,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
+const { requestChildShutdown } = require('./process-shutdown');
 
 const sessions = new Map();
 let sessionCounter = 0;
@@ -180,7 +181,7 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
   const dispose = () => {
     for (const [id, session] of sessions) {
       sessions.delete(id);
-      try { session.child.kill('SIGTERM'); } catch { /* process may already have exited */ }
+      requestChildShutdown(session.child, session.exited);
       session.exited.finally(() => {
         try { fs.rmSync(session.tempPath, { force: true }); } catch { /* best-effort shutdown cleanup */ }
       });
