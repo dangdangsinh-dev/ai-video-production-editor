@@ -3330,13 +3330,29 @@ function App() {
             );
             const conflictStamp = new Date().toISOString().replace(/[:.]/g, '-');
             const localRaw = await readProjectMetaFile(projectPath, 'project.json');
-            if (localRaw) {
-                await writeProjectMetaFile(projectPath, `conflicts/project_conflict_${conflictStamp}.json`, localRaw);
-            }
             let nextSync = download.sync;
             const mergedContent = mergeProjectSyncIntoRaw(download.content, nextSync);
-            await writeProjectMetaFile(projectPath, 'project.json', mergedContent);
+            let remoteProject: unknown;
+            try {
+                remoteProject = JSON.parse(mergedContent);
+            } catch {
+                throw new Error('Cloud project manifest is not valid JSON; local project was not changed.');
+            }
+            if (!remoteProject || typeof remoteProject !== 'object' || Array.isArray(remoteProject)) {
+                throw new Error('Cloud project manifest must be a JSON object; local project was not changed.');
+            }
+
+            // Download and stage every remote asset in memory before touching the local project.
+            // The desktop save API commits these writes and project.json through one journalled transaction.
             const assetPaths = collectAssetPathsFromProjectJson(mergedContent);
+            const transactionAssets: Array<{ relativePath: string; data: Uint8Array; encoding?: 'utf8' }> = [];
+            if (localRaw) {
+                transactionAssets.push({
+                    relativePath: `conflicts/project_conflict_${conflictStamp}.json`,
+                    data: new TextEncoder().encode(localRaw),
+                });
+            }
+
             for (let i = 0; i < assetPaths.length; i++) {
                 const path = assetPaths[i];
                 setProjectSyncStatus(prev => ({
@@ -3351,19 +3367,36 @@ function App() {
                     path,
                 );
                 nextSync = asset.sync;
+
                 const stat = await statProjectAsset(projectPath, path);
                 if (stat?.exists) {
                     const localData = await readProjectBinaryFile(projectPath, path);
                     if (localData) {
-                        await writeProjectBinaryFile(
-                            projectPath,
-                            `conflicts/assets_${conflictStamp}/${path}`,
-                            localData
-                        );
+                        transactionAssets.push({
+                            relativePath: `conflicts/assets_${conflictStamp}/${path}`,
+                            data: new Uint8Array(localData),
+                        });
                     }
                 }
-                await writeProjectBinaryFile(projectPath, path, new Uint8Array(asset.data));
+                transactionAssets.push({
+                    relativePath: path,
+                    data: new Uint8Array(asset.data),
+                });
             }
+
+            const projectApi = window.electron?.project;
+            if (!projectApi?.saveProject) {
+                throw new Error('Atomic cloud restore requires the desktop project transaction API.');
+            }
+            const saveResult = await projectApi.saveProject({
+                folderPath: projectPath,
+                project: remoteProject,
+                assets: transactionAssets,
+            });
+            if (!saveResult?.ok) {
+                throw new Error('Cloud project restore was not confirmed by desktop storage.');
+            }
+
             setProjectSync(nextSync);
             await handleLoadProject(projectPath);
         } catch (e) {
