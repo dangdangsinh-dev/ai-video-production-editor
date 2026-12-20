@@ -29,3 +29,47 @@ export const resolveCharacterSheetUrl = ({
   versionUrls: string[];
   legacyUrl?: string | null;
 }): string | null => selectedUrl || versionUrls[versionUrls.length - 1] || legacyUrl || null;
+
+
+/**
+ * Restores Character Sheet URLs from current project paths and legacy records.
+ * The selected path is authoritative; otherwise use the newest saved version,
+ * then legacy URLs for projects created before path-based asset persistence.
+ */
+export const restoreCharacterSheetPersistence = ({
+  selectedPath,
+  versionPaths = [],
+  legacyUrl,
+  legacyVersions = [],
+  resolveAssetUrl,
+}: {
+  selectedPath?: string | null;
+  versionPaths?: string[];
+  legacyUrl?: string | null;
+  legacyVersions?: string[];
+  resolveAssetUrl: (value?: string | null) => string | null;
+}): { characterSheetUrl: string | null; characterSheetVersions?: string[] } => {
+  const characterSheetVersions = versionPaths
+    .map((path) => resolveAssetUrl(path))
+    .filter((value): value is string => Boolean(value));
+  const resolvedLegacyUrl = legacyUrl && /^(https?:|data:|file:)/i.test(legacyUrl)
+    ? resolveAssetUrl(legacyUrl)
+    : null;
+  const legacyCharacterSheetVersions = legacyVersions
+    .filter((value) => /^(https?:|data:|file:)/i.test(value))
+    .map((value) => resolveAssetUrl(value))
+    .filter((value): value is string => Boolean(value));
+  const versionUrls = characterSheetVersions.length > 0
+    ? characterSheetVersions
+    : legacyCharacterSheetVersions;
+  return {
+    characterSheetUrl: resolveCharacterSheetUrl({
+      selectedUrl: resolveAssetUrl(selectedPath || null),
+      versionUrls,
+      legacyUrl: resolvedLegacyUrl,
+    }),
+    characterSheetVersions: characterSheetVersions.length > 0
+      ? characterSheetVersions
+      : (legacyCharacterSheetVersions.length > 0 ? legacyCharacterSheetVersions : undefined),
+  };
+};
