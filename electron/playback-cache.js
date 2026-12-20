@@ -19,7 +19,8 @@ const sessions = new Map();
 let sessionCounter = 0;
 
 const CACHE_KEY_PATTERN = /^[a-z0-9-]{6,80}$/;
-const MAX_ACTIVE_SESSIONS = 2;\nconst MAX_FRAME_BYTES = 20 * 1024 * 1024;
+const MAX_ACTIVE_SESSIONS = 2;
+const MAX_FRAME_BYTES = 20 * 1024 * 1024;
 
 const toBuffer = (bytes) => {
   if (!bytes) throw new Error('Missing frame data.');
