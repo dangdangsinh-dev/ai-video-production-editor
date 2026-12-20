@@ -512,8 +512,11 @@ ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relative
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true });
     const projectJsonPathKind = classifyProjectJsonPath(relativePath);
     const resolvedEncoding = encoding || 'utf8';
-    if (projectJsonPathKind === 'backup') {
+    if (projectJsonPathKind === 'backup' || projectJsonPathKind === 'backup-alias') {
       throw new Error('The project backup file is managed automatically; write project.json instead.');
+    }
+    if (projectJsonPathKind === 'primary-alias') {
+      throw new Error('Use the canonical lowercase project.json path.');
     }
     if (projectJsonPathKind === 'primary') {
       if (resolvedEncoding !== 'utf8' || typeof data !== 'string') {

@@ -28,9 +28,9 @@ test('reports malformed JSON with the source file name', () => {
 
 test('classifies managed project JSON paths case-insensitively and portably', () => {
   assert.equal(classifyProjectJsonPath('project.json'), 'primary');
-  assert.equal(classifyProjectJsonPath('PROJECT.JSON'), 'primary');
+  assert.equal(classifyProjectJsonPath('PROJECT.JSON'), 'primary-alias');
   assert.equal(classifyProjectJsonPath('project.backup.json'), 'backup');
-  assert.equal(classifyProjectJsonPath('PROJECT.BACKUP.JSON'), 'backup');
+  assert.equal(classifyProjectJsonPath('PROJECT.BACKUP.JSON'), 'backup-alias');
   assert.equal(classifyProjectJsonPath('media/PROJECT.JSON'), null);
   assert.equal(classifyProjectJsonPath('media\\project.json'), null);
   assert.equal(classifyProjectJsonPath('../project.json'), null);

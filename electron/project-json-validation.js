@@ -19,8 +19,8 @@ const parseProjectJson = (raw, sourceLabel = 'project.json') => {
 const classifyProjectJsonPath = (relativePath) => {
   if (typeof relativePath !== 'string') return null;
   const normalized = relativePath.replace(/\\/g, '/').toLowerCase();
-  if (normalized === 'project.json') return 'primary';
-  if (normalized === 'project.backup.json') return 'backup';
+  if (normalized === 'project.json') return relativePath === 'project.json' ? 'primary' : 'primary-alias';
+  if (normalized === 'project.backup.json') return relativePath === 'project.backup.json' ? 'backup' : 'backup-alias';
   return null;
 };
 
