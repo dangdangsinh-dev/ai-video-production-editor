@@ -1,4 +1,4 @@
-import { buildPixverseReferenceInput, buildSeedanceReferenceInput, toReferenceDataUri } from './falVideoReferencePayload.ts';
+import { buildPixverseReferenceInput, buildSeedanceReferenceInput } from './falVideoReferencePayload.ts';
 import { MediaItem } from '../types';
 import { getVideoDuration } from '../utils/helpers';
 import { recordUsage } from '../utils/usageTracker';
