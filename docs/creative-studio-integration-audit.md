@@ -155,3 +155,17 @@ Implemented on `creative-studio/integration-work`:
 - Visual continuity review already includes identity, wardrobe, props, location, lighting, screen direction, eyeline and staging categories, but review quality depends on correct references being attached to the active project and shot.
 - Next implementation should be a project-scoped Character Memory contract layered over the existing reference/outfit asset model, with stable character IDs, selected canonical identity references, wardrobe defaults, per-project isolation and explicit continuity constraints. It should not create a second asset store or duplicate project persistence.
 - No Character Memory code change is claimed in this audit entry; this is a source-based gap assessment to guide the next implementation and regression tests.
+
+### Stripe webhook reliability and credit grant transaction (2026-12-20)
+
+- Source audit found the previous webhook inserted its event receipt before running business logic. A handler failure could therefore be acknowledged as a duplicate on Stripe retry, leaving billing state incomplete.
+- The previous credit path read the current balance and upserted a computed value, allowing concurrent credit grants to overwrite one another; database write errors were not consistently propagated.
+- Added migration `supabase/migrations/202612200002_stripe_webhook_idempotency.sql`:
+  - claim/complete/fail event RPCs with a processing lease and retryable failed state;
+  - a unique Stripe credit-grant receipt table keyed by event ID;
+  - one database transaction to record a credit grant, increment the team balance and append the credit ledger entry;
+  - service-role-only function execution.
+- Updated the webhook to claim before processing, mark complete only after successful work, mark failures retryable, and use the atomic grant RPC. Duplicate/replayed credit grants must match the original team, amount and reason.
+- Credit-pack purchases now wait for a paid Checkout state (including the delayed-payment success event) and initialize a wallet without overwriting an existing subscription plan.
+- The migration is not applied to any live Supabase project. Existing `billing_events` rows from the older implementation are treated as processed for backward compatibility; any historical event that failed after being prematurely recorded needs a separate reconciliation review.
+- A dedicated API TypeScript check has been added to CI because the normal application build typechecks `src` but does not include the Stripe webhook under `api/`.
