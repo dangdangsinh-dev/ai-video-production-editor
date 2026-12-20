@@ -232,3 +232,10 @@ Implemented on `creative-studio/integration-work`:
 - Every supplied key must be a primitive string matching the cache-key allowlist.
 - Added regression tests for coercible object keys, scalar/object clear payloads, and non-string members in key arrays.
 - CI for this follow-up is pending.
+
+
+### Playback cache null-payload fail-closed correction (2026-12-20)
+
+- Explicit `keys: null` is now rejected as a malformed cache-clear payload.
+- Only an omitted `keys` field requests a full cache clear; explicit non-array values cannot broaden a request into that operation.
+- Added a regression assertion for the null case.
