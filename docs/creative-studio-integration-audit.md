@@ -146,3 +146,12 @@ Implemented on `creative-studio/integration-work`:
 - Playback proxy preparation still accepts renderer-supplied absolute source paths. It remains a separate unresolved boundary because external media import must continue to work; it needs a dedicated user-authorized media-file capability before restricting it.
 - The media browser's approved scope currently covers the home directory and explicitly approved project roots. Browsing external volumes outside those roots is not yet enabled through a dedicated folder picker.
 - These changes are committed but not yet CI-validated.
+
+### Character reference persistence and continuity — source audit (2026-12-20)
+
+- Existing project persistence in `src/services/projectService.ts` stores character references and their image versions, multi-angle images, outfit records, clothing references, garment-piece images/references, avatars, storyboard frames, shot context-reference images, moodboards and Story Bible data as project-relative assets.
+- Project loading reconstructs these references from the project folder. This provides a meaningful local-first asset foundation for Đinh/Ninh identity continuity; it is not merely a prompt-only feature.
+- `src/services/geminiEmbeddingService.ts` performs on-demand multimodal candidate embedding and ranking for each shot, using the current Story Bible, character references, moodboard/research and previous shots. The inspected path computes query and candidate embeddings per request; no durable project-scoped embedding index or explicit character identity profile store was found in this service.
+- Visual continuity review already includes identity, wardrobe, props, location, lighting, screen direction, eyeline and staging categories, but review quality depends on correct references being attached to the active project and shot.
+- Next implementation should be a project-scoped Character Memory contract layered over the existing reference/outfit asset model, with stable character IDs, selected canonical identity references, wardrobe defaults, per-project isolation and explicit continuity constraints. It should not create a second asset store or duplicate project persistence.
+- No Character Memory code change is claimed in this audit entry; this is a source-based gap assessment to guide the next implementation and regression tests.
