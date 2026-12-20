@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { projectRelativePathFromFileUrl, serializeSetDesignAssetUrls } from './projectAssetUrl';
+import { projectRelativePathFromFileUrl, serializeSetDesignAssetUrls } from './projectAssetUrl.ts';
 
 test('projectRelativePathFromFileUrl handles POSIX, Windows, encoded names and rejects unsafe URLs', () => {
   assert.equal(projectRelativePathFromFileUrl('file:///work/My%20Project/assets/3d/model%20one.glb', '/work/My Project'), 'assets/3d/model one.glb');

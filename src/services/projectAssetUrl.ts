@@ -1,5 +1,5 @@
 import type { SetDesignState } from '../types';
-import { fileUrlToPath } from '../utils/localFileUrl';
+import { fileUrlToPath } from '../utils/localFileUrl.ts';
 
 export const projectRelativePathFromFileUrl = (value: string, folderPath: string): string | null => {
   if (!/^file:/i.test(value) || !folderPath.trim()) return null;
