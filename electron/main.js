@@ -1,5 +1,8 @@
 
 const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
+const { acquireSingleInstance } = require('./single-instance');
+const isPrimaryInstance = acquireSingleInstance({ app, BrowserWindow });
+if (!isPrimaryInstance) app.quit();
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
@@ -882,18 +885,20 @@ ipcMain.handle('comfyui:clearLogs', async () => {
   return { ok: true };
 });
 
-app.whenReady().then(async () => {
-  await projectRootRegistry.load();
-  await approvedMediaRootRegistry.load();
-  createWindow();
-  studioMcp.start().catch((error) => console.warn('[studio-mcp] could not start', error));
+if (isPrimaryInstance) {
+  app.whenReady().then(async () => {
+    await projectRootRegistry.load();
+    await approvedMediaRootRegistry.load();
+    createWindow();
+    studioMcp.start().catch((error) => console.warn('[studio-mcp] could not start', error));
 
-  app.on('activate', () => {
-    if (!BrowserWindow.getAllWindows().some((window) => window.isVisible())) {
-      createWindow();
-    }
+    app.on('activate', () => {
+      if (!BrowserWindow.getAllWindows().some((window) => window.isVisible())) {
+        createWindow();
+      }
+    });
   });
-});
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
