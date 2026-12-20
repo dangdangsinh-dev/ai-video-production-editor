@@ -42,6 +42,7 @@ const { resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
 const { createProjectJsonStore } = require('./project-json-store');
 const { parseProjectJson } = require('./project-json-validation');
+const { writeProjectAssetAtomic } = require('./project-asset-store');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -339,12 +340,12 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
   if (Array.isArray(assets)) {
     for (const asset of assets) {
       const targetPath = await resolveProjectPath(approvedRoot, asset.relativePath, { fs, createParents: true });
-      await fs.mkdir(path.dirname(targetPath), { recursive: true });
-      if (typeof asset.data === 'string') {
-        await fs.writeFile(targetPath, asset.data, asset.encoding || 'utf8');
-      } else {
-        await fs.writeFile(targetPath, Buffer.from(asset.data));
-      }
+      await writeProjectAssetAtomic({
+        fs,
+        targetPath,
+        data: typeof asset.data === 'string' ? asset.data : Buffer.from(asset.data),
+        encoding: typeof asset.data === 'string' ? (asset.encoding || 'utf8') : undefined,
+      });
     }
   }
 
