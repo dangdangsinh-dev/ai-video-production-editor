@@ -407,7 +407,19 @@ const fileStem = (filename) => String(filename || 'export')
  * still → <stem>.<img>, sequence → <dir>/<stem>/<stem>_%05d.<img>.
  */
 const resolveDeliveryOutputPath = ({ folderPath, outputDirectory, filename, outputKind, imageFormat, container, audioCodec }) => {
-    const dir = outputDirectory || path.join(folderPath, 'exports');
+    let dir;
+    if (typeof outputDirectory === 'string' && outputDirectory.trim()) {
+        const requestedDirectory = outputDirectory.trim();
+        if (!path.isAbsolute(requestedDirectory)) {
+            throw new TypeError('The selected export directory must be an absolute path.');
+        }
+        dir = path.resolve(requestedDirectory);
+    } else {
+        if (typeof folderPath !== 'string' || !path.isAbsolute(folderPath)) {
+            throw new TypeError('The approved project folder must be an absolute path.');
+        }
+        dir = path.join(path.resolve(folderPath), 'exports');
+    }
     const stem = fileStem(filename);
     if (outputKind === 'audio') {
         const ext = resolveAudioCodec(audioCodec).ext;

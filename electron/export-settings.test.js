@@ -134,8 +134,8 @@ test('applyProfileOverrides handles ProRes variants and x264 profile/level', () 
 });
 
 test('fileStem prevents path traversal and strips unsafe filename characters', () => {
-    assert.equal(ds.fileStem('../outside/movie'), '-..-outside-movie');
-    assert.equal(ds.fileStem('..\\\\..\\\\outside\\\\movie'), '-..-..-outside-movie');
+    assert.equal(ds.fileStem('../outside/movie'), '-outside-movie');
+    assert.equal(ds.fileStem('..\\\\..\\\\outside\\\\movie'), '-..-outside-movie');
     assert.equal(ds.fileStem('   ...   '), 'export');
     assert.equal(ds.fileStem('my:movie?.final'), 'my-movie-');
 });

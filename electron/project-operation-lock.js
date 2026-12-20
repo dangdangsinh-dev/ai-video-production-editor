@@ -30,36 +30,68 @@ const createProjectOperationLock = ({
   };
   const readOwner = async (lockPath) => {
     const ownerPath = path.join(lockPath, OWNER_FILE);
-    let info;
-    try {
-      info = await fs.lstat(ownerPath);
-    } catch (error) {
-      if (missing(error)) {
-        // A legitimate owner may release the lock after a contender observes
-        // the directory but before it reads owner.json. Distinguish that
-        // disappearance from a still-present, malformed ownerless lock.
-        const lockInfo = await fs.lstat(lockPath).catch((lockError) => {
+    // A contender can observe the old lock disappearing and a new owner
+    // publishing at the same canonical path. Compare directory identity before
+    // treating a missing owner record as corruption; otherwise that ABA window
+    // can spuriously abort a valid cross-process acquisition.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const lockInfoBefore = await fs.lstat(lockPath).catch((error) => {
+        if (missing(error)) return null;
+        throw error;
+      });
+      if (!lockInfoBefore) return null;
+      if (lockInfoBefore.isSymbolicLink() || !lockInfoBefore.isDirectory()) {
+        throw new Error('Project lock path is not a real directory; automatic takeover is unsafe.');
+      }
+
+      let info;
+      try {
+        info = await fs.lstat(ownerPath);
+      } catch (error) {
+        if (!missing(error)) throw error;
+        const lockInfoAfter = await fs.lstat(lockPath).catch((lockError) => {
           if (missing(lockError)) return null;
           throw lockError;
         });
-        if (!lockInfo) return null;
+        if (!lockInfoAfter) return null;
+        if (lockInfoBefore.dev !== lockInfoAfter.dev || lockInfoBefore.ino !== lockInfoAfter.ino) {
+          await pause(1);
+          continue;
+        }
         throw new Error('Project lock has no owner record; automatic takeover is unsafe. Inspect and remove the stale lock manually.');
       }
-      throw error;
+
+      if (info.isSymbolicLink() || !info.isFile()) {
+        throw new Error('Project lock owner record is not a regular file; automatic takeover is unsafe.');
+      }
+      let rawOwner;
+      try {
+        rawOwner = await fs.readFile(ownerPath, 'utf8');
+      } catch (error) {
+        const lockInfoAfter = await fs.lstat(lockPath).catch((lockError) => {
+          if (missing(lockError)) return null;
+          throw lockError;
+        });
+        if (!lockInfoAfter) return null;
+        if (lockInfoBefore.dev !== lockInfoAfter.dev || lockInfoBefore.ino !== lockInfoAfter.ino) {
+          await pause(1);
+          continue;
+        }
+        throw new Error('Project lock owner record is invalid; automatic takeover is unsafe.');
+      }
+
+      let owner;
+      try { owner = JSON.parse(rawOwner); } catch (_error) {
+        throw new Error('Project lock owner record is invalid; automatic takeover is unsafe.');
+      }
+      if (!owner || typeof owner.token !== 'string' || !owner.token ||
+          typeof owner.hostname !== 'string' || !owner.hostname ||
+          !Number.isSafeInteger(owner.pid) || owner.pid < 1) {
+        throw new Error('Project lock owner record is incomplete; automatic takeover is unsafe.');
+      }
+      return owner;
     }
-    if (info.isSymbolicLink() || !info.isFile()) {
-      throw new Error('Project lock owner record is not a regular file; automatic takeover is unsafe.');
-    }
-    let owner;
-    try { owner = JSON.parse(await fs.readFile(ownerPath, 'utf8')); } catch (_error) {
-      throw new Error('Project lock owner record is invalid; automatic takeover is unsafe.');
-    }
-    if (!owner || typeof owner.token !== 'string' || !owner.token ||
-        typeof owner.hostname !== 'string' || !owner.hostname ||
-        !Number.isSafeInteger(owner.pid) || owner.pid < 1) {
-      throw new Error('Project lock owner record is incomplete; automatic takeover is unsafe.');
-    }
-    return owner;
+    throw new Error('Project lock changed repeatedly while reading its owner; retry the operation.');
   };
 
   const isOwnerAlive = (owner) => {
