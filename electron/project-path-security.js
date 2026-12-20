@@ -1,5 +1,10 @@
 const path = require('path');
 
+const isReservedProjectPathSegment = (segment) =>
+  segment === '.creative-studio-operation.lock' ||
+  segment.startsWith('.creative-studio-operation.lock.pending.') ||
+  segment.startsWith('.creative-studio-stale-lock');
+
 const isWithinRoot = (root, target) => {
   const relative = path.relative(root, target);
   return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
@@ -16,6 +21,9 @@ const normalizeProjectRelativePath = (value) => {
   const segments = normalized.split('/');
   if (segments.some((segment) => !segment || segment === '.' || segment === '..')) {
     throw new Error('Project paths cannot contain empty, dot, or parent segments.');
+  }
+  if (segments.some(isReservedProjectPathSegment)) {
+    throw new Error('Project paths cannot access Creative Studio internal operation-lock files.');
   }
   return segments;
 };
