@@ -88,3 +88,29 @@ test('rejects file and descendant asset path conflicts before writes', async () 
     /Conflicting project asset paths/,
   );
 });
+
+test('rejects case-insensitive duplicate and parent paths on macOS filesystems', async () => {
+  await assert.rejects(
+    prepareProjectAssetWrites({
+      assets: [
+        { relativePath: 'Media/Clip.bin', data: Buffer.from('one') },
+        { relativePath: 'media/clip.BIN', data: Buffer.from('two') },
+      ],
+      platform: 'darwin',
+      resolveTargetPath: async (relativePath) => path.join('/project', relativePath),
+    }),
+    /Duplicate project asset path/,
+  );
+
+  await assert.rejects(
+    prepareProjectAssetWrites({
+      assets: [
+        { relativePath: 'Media', data: Buffer.from('file') },
+        { relativePath: 'media/clip.bin', data: Buffer.from('child') },
+      ],
+      platform: 'darwin',
+      resolveTargetPath: async (relativePath) => path.join('/project', relativePath),
+    }),
+    /Conflicting project asset paths/,
+  );
+});

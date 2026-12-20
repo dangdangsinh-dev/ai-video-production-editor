@@ -41,7 +41,9 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
 
     const targetPath = await resolveTargetPath(asset.relativePath);
     const normalizedPath = path.resolve(targetPath);
-    const duplicateKey = platform === 'win32' ? normalizedPath.toLowerCase() : normalizedPath;
+    const duplicateKey = platform === 'win32' || platform === 'darwin'
+      ? normalizedPath.toLowerCase()
+      : normalizedPath;
     if (seen.has(duplicateKey)) {
       throw new Error(`Duplicate project asset path: ${asset.relativePath}`);
     }
