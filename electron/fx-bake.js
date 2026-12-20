@@ -139,9 +139,12 @@ function registerFxBakeIpc(ipcMain, {
       child.stderr.on('data', (chunk) => {
         stderr = (stderr + chunk.toString()).slice(-4000);
       });
+      let processError = null;
+      // A child 'error' (for example, a failed spawn or kill) does not prove
+      // the OS process has stopped writing. Only 'close' is the cleanup fence.
       const exited = new Promise((resolve) => {
-        child.once('error', () => resolve(-1));
-        child.once('close', (code) => resolve(code));
+        child.once('error', (error) => { processError = error; });
+        child.once('close', (code) => resolve({ code, error: processError }));
       });
       child.stdin.on('error', () => {});
       sessions.set(id, { child, exited, outputPath, tempPath, outputKey, frameBytes: w * h * 4, getStderr: () => stderr, releaseProjectOperation: lease.release });
@@ -184,10 +187,11 @@ function registerFxBakeIpc(ipcMain, {
         return { ok: true, canceled: true };
       }
       session.child.stdin.end();
-      const code = await session.exited;
+      const { code, error: processError } = await session.exited;
       if (code !== 0) {
         fs.rmSync(session.tempPath, { force: true });
-        throw new Error(`ffmpeg exited with ${code}: ${session.getStderr()}`);
+        const cause = processError ? `: ${processError.message}` : '';
+        throw new Error(`ffmpeg exited with ${code}${cause}: ${session.getStderr()}`);
       }
       fs.renameSync(session.tempPath, session.outputPath);
       return { ok: true, path: session.outputPath, url: pathToFileURL(session.outputPath).href };
