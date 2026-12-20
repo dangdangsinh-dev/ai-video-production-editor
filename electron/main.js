@@ -41,6 +41,7 @@ const { isTrustedStudioUrl, isTrustedIpcSender } = require('./ipc-security');
 const { resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
 const { createProjectJsonStore } = require('./project-json-store');
+const { parseProjectJson } = require('./project-json-validation');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -129,16 +130,7 @@ const projectFilePath = (rootPath) => path.join(rootPath, PROJECT_FILE_NAME);
 const projectBackupFilePath = (rootPath) => path.join(rootPath, PROJECT_FILE_BACKUP_NAME);
 const projectTempFilePath = (rootPath) => path.join(rootPath, PROJECT_FILE_TEMP_NAME);
 
-const stripBom = (value) => (value && value.charCodeAt(0) === 0xfeff ? value.slice(1) : value);
 
-const parseProjectJson = (raw, sourceLabel = PROJECT_FILE_NAME) => {
-  try {
-    return JSON.parse(stripBom(raw));
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid JSON in ${sourceLabel}: ${reason}`);
-  }
-};
 
 const safeUnlink = async (targetPath) => {
   try {
