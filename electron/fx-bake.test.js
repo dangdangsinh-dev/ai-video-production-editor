@@ -163,6 +163,45 @@ test('FX bake reserves an output name until the encoder has exited', async () =>
   }
 });
 
+test('FX bake cancel retains the project lease when kill throws until close', async () => {
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-cancel-kill-error-'));
+  const ipc = makeIpc();
+  let child;
+  let releases = 0;
+  const spawnProcess = (_command, args) => {
+    fs.writeFileSync(args[args.length - 1], 'partial render');
+    child = new EventEmitter();
+    child.stderr = new PassThrough();
+    child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    child.kill = () => { throw new Error('simulated kill failure'); };
+    return child;
+  };
+  const lifecycle = registerFxBakeIpc(ipc, {
+    getFfmpegPath: () => '/fake/ffmpeg',
+    resolveSourcePath: () => null,
+    resolveApprovedProjectPath,
+    acquireApprovedProjectOperation: async () => ({ release: () => { releases += 1; } }),
+    spawnProcess,
+  });
+  try {
+    const begin = await ipc.invoke('fx:bakeVideoBegin', {
+      folderPath, name: 'cancel-kill-error', width: 64, height: 36, fps: 24,
+    });
+    assert.equal(begin.ok, true, begin.error);
+    const ending = ipc.invoke('fx:bakeVideoEnd', { sessionId: begin.sessionId, cancel: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(releases, 0, 'kill failure must not release the project lease before close');
+    child.emit('close', -1);
+    const canceled = await ending;
+    assert.equal(canceled.ok, true, canceled.error);
+    assert.equal(releases, 1);
+    assert.equal(fs.readdirSync(path.join(folderPath, 'renders', 'fx')).some((name) => name.endsWith('.partial.mov')), false);
+  } finally {
+    lifecycle.dispose();
+    fs.rmSync(folderPath, { recursive: true, force: true });
+  }
+});
+
 test('FX bake child error does not release the project lease before close', async () => {
   const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-error-close-'));
   const ipc = makeIpc();

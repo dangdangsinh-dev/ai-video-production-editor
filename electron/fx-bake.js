@@ -181,7 +181,9 @@ function registerFxBakeIpc(ipcMain, {
     session.ending = true;
     try {
       if (cancel) {
-        session.child.kill('SIGKILL');
+        // A synchronous kill() failure is not proof that the encoder exited.
+        // Retain the lease until the child's close event settles session.exited.
+        requestChildShutdown(session.child, session.exited);
         await session.exited;
         fs.rmSync(session.tempPath, { force: true });
         return { ok: true, canceled: true };
