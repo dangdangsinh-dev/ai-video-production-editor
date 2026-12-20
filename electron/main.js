@@ -97,9 +97,11 @@ const PROJECT_FOLDERS = [
 ];
 
 const ensureProjectFolders = async (rootPath) => {
-  await Promise.all(
-    PROJECT_FOLDERS.map((folder) => fs.mkdir(path.join(rootPath, folder), { recursive: true }))
-  );
+  for (const folder of PROJECT_FOLDERS) {
+    const targetPath = await resolveProjectPath(rootPath, folder, { fs, createParents: true });
+    await fs.mkdir(targetPath, { recursive: true });
+    await resolveProjectPath(rootPath, folder, { fs });
+  }
 };
 
 const PROJECT_FILE_NAME = 'project.json';
@@ -459,7 +461,8 @@ ipcMain.handle('project:statPath', async (_event, { folderPath, relativePath }) 
 });
 
 ipcMain.handle('project:readFile', async (_event, { filePath }) => {
-  const data = await fs.readFile(filePath);
+  const approvedFilePath = await projectRootRegistry.requireApprovedFile(filePath);
+  const data = await fs.readFile(approvedFilePath);
   return data;
 });
 
@@ -537,14 +540,16 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
       throw new Error('Missing storyboard HTML payload.');
     }
 
-    const safeFileName = String(defaultFileName || 'storyboard.pdf').endsWith('.pdf')
-      ? String(defaultFileName || 'storyboard.pdf')
-      : `${String(defaultFileName || 'storyboard')}.pdf`;
-    const defaultDirectory = folderPath
-      ? path.join(folderPath, 'exports')
-      : app.getPath('documents');
-
-    await fs.mkdir(defaultDirectory, { recursive: true });
+    const requestedFileName = path.basename(String(defaultFileName || 'storyboard.pdf'));
+    const safeStem = requestedFileName.replace(/[<>:"/\\|?*\\x00-\\x1F]/g, '_').replace(/\\.pdf$/i, '') || 'storyboard';
+    const safeFileName = `${safeStem}.pdf`;
+    let defaultDirectory = app.getPath('documents');
+    if (folderPath) {
+      const approvedRoot = await requireApprovedProjectRoot(folderPath);
+      defaultDirectory = await resolveProjectPath(approvedRoot, 'exports', { fs, createParents: true });
+      await fs.mkdir(defaultDirectory, { recursive: true });
+      await resolveProjectPath(approvedRoot, 'exports', { fs });
+    }
 
     const saveResult = await dialog.showSaveDialog({
       title: 'Export Storyboard PDF',
