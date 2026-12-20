@@ -195,3 +195,10 @@ Implemented on `creative-studio/integration-work`:
 - A completed FFmpeg process is published by renaming the partial file to the final output path. A failed or cancelled bake removes only its partial output, preserving any previously completed render with the same name.
 - Added an FFmpeg-backed regression assertion that an existing completed output remains available during the new bake and is replaced only after successful completion; the test also checks that the partial file is removed after publish.
 - CI for this change is pending. The test does not yet exercise process termination races or forced shutdown cleanup with an injected child-process fake.
+
+### Playback render-cache key isolation follow-up (2026-12-20)
+
+- Render-cache temporary output names now include a monotonically increasing session identifier, preventing same-millisecond starts from sharing a partial-file path.
+- A second active render for the same cache key is rejected, avoiding competing writers publishing to the same final MP4.
+- Added a regression test that starts a cache render, verifies a duplicate active key is rejected, and cancels the original session.
+- The test uses the repository's FFmpeg binary when available. CI for this follow-up is pending.
