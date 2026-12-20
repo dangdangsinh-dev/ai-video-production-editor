@@ -38,3 +38,26 @@ export const buildCharacterContinuityPrompt = (
     ...blocks,
   ].join('\n');
 };
+
+
+/**
+ * Selects only characters explicitly named in the current prompt.
+ * A single-character project is unambiguous and can use its sole character
+ * without requiring the user to repeat the name in every prompt.
+ */
+export const selectCharacterReferencesForPrompt = <T extends Pick<ReferenceItem, 'type' | 'name'>>(
+  references: T[],
+  prompt: string,
+): T[] => {
+  const characters = references.filter((entry) => entry.type === 'character' && clean(entry.name));
+  if (characters.length <= 1) return characters;
+
+  const normalizedPrompt = clean(prompt).normalize('NFC').toLocaleLowerCase();
+  if (!normalizedPrompt) return [];
+
+  return characters.filter((character) => {
+    const name = clean(character.name).normalize('NFC').toLocaleLowerCase();
+    const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escapedName}(?=$|[^\\p{L}\\p{N}])`, 'u').test(normalizedPrompt);
+  });
+};
