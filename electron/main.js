@@ -667,8 +667,11 @@ ipcMain.handle('audioRemaster:setup', async () => {
   return ensureMatcheringEnvironment();
 });
 
-ipcMain.handle('audioRemaster:process', async (_event, payload) => {
-  return runAudioRemasterProcess(payload);
+ipcMain.handle('audioRemaster:process', async (_event, payload = {}) => {
+  const safePayload = payload.projectPath
+    ? { ...payload, projectPath: await requireApprovedProjectRoot(payload.projectPath) }
+    : payload;
+  return runAudioRemasterProcess(safePayload);
 });
 
 ipcMain.handle('audioMastering:status', async () => {
@@ -679,8 +682,11 @@ ipcMain.handle('audioMastering:setup', async () => {
   return ensureAudioMasteringEnvironment();
 });
 
-ipcMain.handle('audioMastering:process', async (_event, payload) => {
-  return runAudioMasteringProcess(payload);
+ipcMain.handle('audioMastering:process', async (_event, payload = {}) => {
+  const safePayload = payload.projectPath
+    ? { ...payload, projectPath: await requireApprovedProjectRoot(payload.projectPath) }
+    : payload;
+  return runAudioMasteringProcess(safePayload);
 });
 
 ipcMain.handle('corridorKey:status', async (_event, payload) => {
