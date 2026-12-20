@@ -573,11 +573,14 @@ registerLibrary3dIpc(ipcMain, { getPath: (name) => app.getPath(name), version: a
 ipcMain.handle('project:exportVideo', async (event, { folderPath, project, settings }) => {
   try {
     const approvedRoot = await requireApprovedProjectRoot(folderPath);
-    const outputPath = await renderTimeline(approvedRoot, project, settings, (progress) => {
-      const percent = typeof progress?.percent === 'number' ? progress.percent : 0;
-      event.sender.send('export:progress', { ...progress, percent });
+    return await runProjectOperation(approvedRoot, async () => {
+      await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+      const outputPath = await renderTimeline(approvedRoot, project, settings, (progress) => {
+        const percent = typeof progress?.percent === 'number' ? progress.percent : 0;
+        event.sender.send('export:progress', { ...progress, percent });
+      });
+      return { ok: true, outputPath };
     });
-    return { ok: true, outputPath };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, error: reason };
