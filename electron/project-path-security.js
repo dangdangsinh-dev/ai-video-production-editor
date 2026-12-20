@@ -25,7 +25,7 @@ const normalizeProjectRelativePath = (value) => {
     throw new Error('Project paths cannot contain empty, dot, or parent segments.');
   }
   if (segments.some(isReservedProjectPathSegment)) {
-    throw new Error('Project paths cannot access Creative Studio internal operation-lock files.');
+    throw new Error('Project paths cannot access Creative Studio internal files.');
   }
   return segments;
 };

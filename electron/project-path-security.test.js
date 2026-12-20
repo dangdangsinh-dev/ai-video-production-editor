@@ -15,7 +15,7 @@ test('normalizes safe relative project paths and rejects traversal or absolute p
     '.creative-studio-stale-lock.123.token/owner.json',
     'exports/.creative-studio-operation.lock/owner.json',
   ]) {
-    assert.throws(() => normalizeProjectRelativePath(internalPath), /internal operation-lock files/);
+    assert.throws(() => normalizeProjectRelativePath(internalPath), /internal files/);
   }
   for (const value of ['../outside.txt', 'media/../../outside', '/etc/passwd', 'C:\\secret.txt', '\\\\server\\share', 'a//b', './a', '', null]) {
     assert.throws(() => normalizeProjectRelativePath(value));

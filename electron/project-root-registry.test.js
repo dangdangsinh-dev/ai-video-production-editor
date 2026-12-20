@@ -50,6 +50,26 @@ test('limits absolute file access to files beneath approved project folders', as
     await registry.approve(root);
     assert.equal(await registry.requireApprovedFile(path.join(root, 'inside.txt')), path.join(root, 'inside.txt'));
     await assert.rejects(registry.requireApprovedFile(outside), /outside all approved/);
+    await fs.mkdir(path.join(root, '.creative-studio-operation.lock'));
+    await fs.writeFile(path.join(root, '.creative-studio-operation.lock', 'owner.json'), '{}');
+    await assert.rejects(
+      registry.requireApprovedFile(path.join(root, '.creative-studio-operation.lock', 'owner.json')),
+      /internal operation-lock files/,
+    );
+    await fs.writeFile(path.join(root, '.creative-studio-transaction.json'), '{}');
+    await assert.rejects(
+      registry.requireApprovedFile(path.join(root, '.creative-studio-transaction.json')),
+      /internal operation-lock files/,
+    );
+    try {
+      await fs.symlink(path.join(root, 'inside.txt'), path.join(root, 'linked.txt'), 'file');
+      await assert.rejects(
+        registry.requireApprovedFile(path.join(root, 'linked.txt')),
+        /Symbolic links are not allowed/,
+      );
+    } catch (error) {
+      if (!['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) throw error;
+    }
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

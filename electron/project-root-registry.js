@@ -104,16 +104,33 @@ const createProjectRootRegistry = ({ fs, registryFile }) => {
     if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
       throw new Error('File path must be absolute.');
     }
-    const canonicalFile = await fs.realpath(filePath);
-    const fileInfo = await fs.lstat(canonicalFile);
-    if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
-      throw new Error('Only regular files are allowed.');
-    }
+    const candidate = path.resolve(filePath);
     for (const root of roots) {
-      const relative = path.relative(root, canonicalFile);
-      if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
-        return canonicalFile;
+      const relative = path.relative(root, candidate);
+      if (relative === '' || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+        continue;
       }
+
+      // Reuse the same reserved-name policy as project-relative IPC paths.
+      // Walk the caller-supplied path with lstat rather than realpath first:
+      // realpath would hide whether an intermediate component was a symlink.
+      const segments = normalizeProjectRelativePath(relative.split(path.sep).join('/'));
+      let current = root;
+      for (let index = 0; index < segments.length; index += 1) {
+        current = path.join(current, segments[index]);
+        const info = await fs.lstat(current);
+        if (info.isSymbolicLink()) {
+          throw new Error('Symbolic links are not allowed in approved project file paths.');
+        }
+        const isLast = index === segments.length - 1;
+        if (!isLast && !info.isDirectory()) {
+          throw new Error('Approved project file parent is not a directory.');
+        }
+        if (isLast && !info.isFile()) {
+          throw new Error('Only regular files are allowed.');
+        }
+      }
+      return candidate;
     }
     throw new Error('File is outside all approved project folders.');
   };
