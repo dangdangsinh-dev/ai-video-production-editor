@@ -188,3 +188,10 @@ Implemented on `creative-studio/integration-work`:
 - Loading prefers the explicitly stored selected sheet, then the newest stored version, then a legacy URL. Legacy version arrays are also used as the fallback version history when newer path-based fields are absent.
 - Added focused unit tests for current-sheet inclusion, duplicate avoidance, selection-index preservation, empty histories, and load fallback precedence.
 - These tests cover the pure persistence rules only. They do not yet prove an Electron save-close-reopen round trip, asset-byte integrity, or successful provider upload of local file URLs. Those remain integration-test requirements.
+
+### FX bake atomic publication follow-up (2026-12-20)
+
+- Video bake output is now written to a unique hidden partial file in the approved project FX render directory.
+- A completed FFmpeg process is published by renaming the partial file to the final output path. A failed or cancelled bake removes only its partial output, preserving any previously completed render with the same name.
+- Added an FFmpeg-backed regression assertion that an existing completed output remains available during the new bake and is replaced only after successful completion; the test also checks that the partial file is removed after publish.
+- CI for this change is pending. The test does not yet exercise process termination races or forced shutdown cleanup with an injected child-process fake.
