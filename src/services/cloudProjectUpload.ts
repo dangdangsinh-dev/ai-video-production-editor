@@ -20,6 +20,11 @@ type CloudUploadOptions<TSync> = {
   hashAsset?: (snapshot: CloudUploadAssetSnapshot) => Promise<CloudAssetDigest & { dropboxContentHash?: string }>;
   uploadAssetChunked?: (path: string, snapshot: CloudUploadAssetSnapshot, digest: CloudAssetDigest & { dropboxContentHash?: string }, sync: TSync) => Promise<TSync>;
   uploadAsset: (path: string, data: ArrayBuffer | Uint8Array, sync: TSync) => Promise<TSync>;
+  checkpoint?: {
+    begin: (fingerprint: string) => Promise<{ generation: string; resumed: boolean }>;
+    clear: (generation: string) => Promise<void>;
+    probe: (path: string, digest: CloudAssetDigest & { dropboxContentHash?: string }, sync: TSync) => Promise<{ state: 'match' | 'missing' | 'mismatch'; sync: TSync }>;
+  };
   uploadManifest: (raw: string, sync: TSync) => Promise<{ sync: TSync }>;
   mergeSync: (raw: string, sync: TSync) => string;
   saveManifest: (project: Record<string, unknown>, expectedManifest: string, expectedAssetStats: CloudUploadAssetSnapshot[]) => Promise<{ ok?: boolean } | null | undefined>;
@@ -45,7 +50,8 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
   const project = parseManifest(raw);
   const assetPaths = options.collectAssetPaths(raw);
   let generation = createCloudAssetGeneration();
-  const remotePaths = assetPaths.map(path => cloudAssetPath(path, generation));
+  // Validate all paths even if an existing generation is selected later.
+  assetPaths.forEach(path => cloudAssetPath(path, generation));
   const snapshots: CloudUploadAssetSnapshot[] = [];
   for (const path of assetPaths) {
     const stat = await options.statAsset(path);
@@ -110,7 +116,52 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
     }
   }
 
-  if (!reused) {
+  let checkpointActive = false;
+  if (!reused && options.checkpoint && options.hashAsset) {
+    const checkpoint = options.checkpoint;
+    const fingerprint = (await digestCloudAsset('checkpoint', new TextEncoder().encode(JSON.stringify([raw, snapshots])))).sha256;
+    const selected = await checkpoint.begin(fingerprint);
+    generation = selected.generation;
+    checkpointActive = true;
+    digests = [];
+    for (let i = 0; i < snapshots.length; i++) {
+      const snapshot = snapshots[i], remotePath = cloudAssetPath(snapshot.relativePath, generation);
+      await verifyAsset(snapshot);
+      const digest = await options.hashAsset(snapshot);
+      if (!digest || digest.relativePath !== snapshot.relativePath || digest.size !== snapshot.size ||
+          !/^[0-9a-f]{64}$/.test(digest.sha256) ||
+          (digest.dropboxContentHash !== undefined && !/^[0-9a-f]{64}$/.test(digest.dropboxContentHash))) {
+        throw new Error('Invalid desktop checkpoint asset digest.');
+      }
+      await verifyAsset(snapshot);
+      options.onProgress?.(i + 1, snapshots.length);
+      const rejectMismatch = async () => {
+        await checkpoint.clear(generation);
+        throw new Error('Cloud checkpoint asset mismatch; generation retired. Retry with a fresh snapshot.');
+      };
+      if (selected.resumed) {
+        const existing = await checkpoint.probe(remotePath, digest, nextSync);
+        nextSync = existing.sync;
+        if (existing.state === 'mismatch') await rejectMismatch();
+        if (existing.state === 'match') {
+          digests.push({ relativePath: digest.relativePath, size: digest.size, sha256: digest.sha256 });
+          continue;
+        }
+      }
+      if (options.uploadAssetChunked && snapshot.size >= 8 * 1024 * 1024) {
+        nextSync = await options.uploadAssetChunked(remotePath, snapshot, digest, nextSync);
+      } else {
+        const data = await readVerifiedAsset(snapshot);
+        if (!sameCloudAssetDigest(await digestCloudAsset(snapshot.relativePath, data), digest)) throw new Error('Local asset changed after checkpoint hash.');
+        nextSync = await options.uploadAsset(remotePath, data, nextSync);
+      }
+      const uploaded = await checkpoint.probe(remotePath, digest, nextSync);
+      nextSync = uploaded.sync;
+      if (uploaded.state === 'mismatch') await rejectMismatch();
+      if (uploaded.state !== 'match') throw new Error('Cloud checkpoint asset upload not confirmed.');
+      digests.push({ relativePath: digest.relativePath, size: digest.size, sha256: digest.sha256 });
+    }
+  } else if (!reused) {
     digests = [];
     for (let i = 0; i < assetPaths.length; i++) {
       const snapshot = snapshots[i];
@@ -124,13 +175,13 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
         }
         await verifyAsset(snapshot);
         options.onProgress?.(i + 1, assetPaths.length);
-        nextSync = await options.uploadAssetChunked(remotePaths[i], snapshot, digest, nextSync);
+        nextSync = await options.uploadAssetChunked(cloudAssetPath(assetPaths[i], generation), snapshot, digest, nextSync);
         digests.push({ relativePath: digest.relativePath, size: digest.size, sha256: digest.sha256 });
       } else {
         const data = await readVerifiedAsset(snapshot);
         digests.push(await digestCloudAsset(assetPaths[i], data));
         options.onProgress?.(i + 1, assetPaths.length);
-        nextSync = await options.uploadAsset(remotePaths[i], data, nextSync);
+        nextSync = await options.uploadAsset(cloudAssetPath(assetPaths[i], generation), data, nextSync);
       }
     }
   }
@@ -141,6 +192,8 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
   if (await options.readManifest() !== raw) {
     throw new Error('Local project changed during upload; the remote manifest was not published. Retry after reviewing changes.');
   }
+  // Retire before publication: a later retry must never write into a potentially published generation.
+  if (checkpointActive) await options.checkpoint!.clear(generation);
   const published = await options.uploadManifest(remoteManifest, nextSync);
   nextSync = published.sync;
   try {

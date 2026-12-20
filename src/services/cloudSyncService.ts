@@ -407,6 +407,54 @@ export const uploadProjectAssetToDriveInChunks = async (
   return folder.sync;
 };
 
+/** Read-only verification of the exact unpublished snapshot asset. */
+export const probeCloudUploadAsset = async (
+  provider: ProjectSyncProvider, sync: ProjectSyncConfig, projectName: string, relativePath: string,
+  digest: { size: number; sha256: string; dropboxContentHash?: string },
+): Promise<{ state: 'match' | 'missing' | 'mismatch'; sync: ProjectSyncConfig }> => {
+  const auth = await getValidCloudAuth(provider);
+  if (!auth?.accessToken) throw new Error('Cloud provider is not connected.');
+  if (provider === 'dropbox') {
+    if (!digest.dropboxContentHash) throw new Error('Missing Dropbox checkpoint content hash.');
+    const path = `${getDropboxRootPath(sync, projectName)}/${relativePath}`;
+    const nextSync = { ...sync, remotePath: ensureDropboxPath(sync, projectName) };
+    const response = await fetch('https://api.dropboxapi.com/2/files/get_metadata', {
+      method: 'POST', redirect: 'error',
+      headers: { Authorization: `Bearer ${auth.accessToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, include_deleted: false }),
+    });
+    if (response.status === 409) {
+      const result = await response.json().catch(() => null);
+      if (result?.error?.['.tag'] === 'path' && result.error.path?.['.tag'] === 'not_found') return { state: 'missing', sync: nextSync };
+      throw new Error('Dropbox checkpoint metadata conflict.');
+    }
+    if (!response.ok) throw new Error(`Dropbox checkpoint metadata failed (${response.status}).`);
+    const file = await response.json();
+    const matches = file?.['.tag'] === 'file' && file.path_lower === path.toLowerCase() &&
+      file.size === digest.size && file.content_hash === digest.dropboxContentHash;
+    return { state: matches ? 'match' : 'mismatch', sync: nextSync };
+  }
+  const rootId = sync.remoteFolderId || await findDriveFile(sanitizeName(projectName || 'untitled-project'), 'root', auth.accessToken, DRIVE_FOLDER_MIME);
+  if (!rootId) return { state: 'missing', sync };
+  const nextSync = { ...sync, remoteFolderId: rootId };
+  const segments = relativePath.split('/'), name = segments.pop()!;
+  let parent = rootId;
+  for (const segment of segments) {
+    const folder = await findDriveFile(segment, parent, auth.accessToken, DRIVE_FOLDER_MIME);
+    if (!folder) return { state: 'missing', sync: nextSync };
+    parent = folder;
+  }
+  const id = await findDriveFile(name, parent, auth.accessToken);
+  if (!id) return { state: 'missing', sync: nextSync };
+  const file = await driveRequest(`files/${encodeURIComponent(id)}`, auth.accessToken, {
+    query: { fields: 'id,name,parents,trashed,size,sha256Checksum' },
+  });
+  const matches = file?.id === id && file.name === name && file.trashed === false &&
+    Array.isArray(file.parents) && file.parents.includes(parent) &&
+    file.size === String(digest.size) && file.sha256Checksum === digest.sha256;
+  return { state: matches ? 'match' : 'mismatch', sync: nextSync };
+};
+
 export const uploadProjectAssetToCloud = async (
   provider: ProjectSyncProvider,
   sync: ProjectSyncConfig,

@@ -195,3 +195,57 @@ test('chunked Drive upload uses SHA-256 without requiring a Dropbox-specific has
   });
   assert.equal((await publishCloudProject(f.options)).assetCount, 2);
 });
+
+const checkpointGeneration = '12345678-1234-4234-8234-123456789abc';
+async function checkpointFixture() {
+  const { digestCloudAsset } = await import('./cloudAssetSnapshot.ts');
+  const remote = new Map<string, string>();
+  let retained = false, uploads = 0, cleared = 0, fail = true;
+  const f = fixture({
+    hashAsset: snapshot => digestCloudAsset(snapshot.relativePath, new Uint8Array([1, 2])),
+    checkpoint: {
+      begin: async () => { const resumed = retained; retained = true; return { generation: checkpointGeneration, resumed }; },
+      clear: async generation => { assert.equal(generation, checkpointGeneration); retained = false; cleared++; },
+      probe: async (path, digest, sync) => ({ state: remote.has(path) ? remote.get(path) === digest.sha256 ? 'match' : 'mismatch' : 'missing', sync }),
+    },
+    uploadAsset: async (path, data, sync) => {
+      if (fail && path.endsWith('/media/b')) throw new Error('network interrupted');
+      uploads++;
+      remote.set(path, (await digestCloudAsset(path, data)).sha256);
+      return sync;
+    },
+  });
+  return { f, remote, stopFailing: () => { fail = false; }, counts: () => ({ retained, uploads, cleared }) };
+}
+test('interrupted snapshot reuses only verified uploaded assets, retires checkpoint before publishing', async () => {
+  const c = await checkpointFixture();
+  await assert.rejects(publishCloudProject(c.f.options), /network interrupted/);
+  assert.deepEqual(c.counts(), { retained: true, uploads: 1, cleared: 0 });
+  assert.ok(!c.f.events.includes('publish'));
+  c.stopFailing();
+  const publish = c.f.options.uploadManifest;
+  c.f.options.uploadManifest = async (raw, sync) => {
+    assert.equal(c.counts().retained, false);
+    assert.equal(JSON.parse(raw).cloudAssetSnapshot.generation, checkpointGeneration);
+    assert.equal(JSON.parse(raw).cloudAssetSnapshot.assets.length, 2);
+    return publish(raw, sync);
+  };
+  await publishCloudProject(c.f.options);
+  assert.deepEqual(c.counts(), { retained: false, uploads: 2, cleared: 1 });
+});
+test('mismatched existing asset retires generation without overwriting or publishing', async () => {
+  const c = await checkpointFixture();
+  await assert.rejects(publishCloudProject(c.f.options), /network interrupted/);
+  c.remote.set([...c.remote.keys()][0], 'b'.repeat(64));
+  c.stopFailing();
+  await assert.rejects(publishCloudProject(c.f.options), /generation retired/);
+  assert.deepEqual(c.counts(), { retained: false, uploads: 1, cleared: 1 });
+  assert.ok(!c.f.events.includes('publish'));
+});
+test('no confirmed uploaded asset means manifest is never published', async () => {
+  const c = await checkpointFixture();
+  c.f.options.checkpoint!.probe = async (_path, _digest, sync) => ({ state: 'missing', sync });
+  c.stopFailing();
+  await assert.rejects(publishCloudProject(c.f.options), /upload not confirmed/);
+  assert.ok(!c.f.events.includes('publish'));
+});

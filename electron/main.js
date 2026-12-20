@@ -47,6 +47,8 @@ const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { hashProjectAssetFile, readProjectAssetRange } = require('./project-asset-digest');
 const { createCloudRestoreStaging, PREFIX: CLOUD_STAGE_PREFIX } = require('./cloud-restore-staging');
 const { createCloudStageOwnership } = require('./cloud-stage-ownership');
+const { createCloudUploadCheckpoint } = require('./cloud-upload-checkpoint');
+const cloudUploadCheckpoint = createCloudUploadCheckpoint({ fs, directory: path.join(app.getPath('userData'), 'cloud-upload-checkpoints') });
 const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged, assertProjectAssetDigestsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
@@ -603,6 +605,18 @@ ipcMain.handle('project:hashAsset', async (_event, { folderPath, relativePath, s
   });
 });
 
+ipcMain.handle('project:cloudUploadCheckpointBegin', async (_event, { folderPath, scope, fingerprint }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudUploadCheckpoint.begin(root, scope, fingerprint));
+});
+ipcMain.handle('project:cloudUploadCheckpointClear', async (_event, { folderPath, scope, generation, lease }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudUploadCheckpoint.clear(root, scope, generation, lease));
+});
+ipcMain.handle('project:cloudUploadCheckpointRelease', async (_event, { folderPath, scope, lease }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudUploadCheckpoint.release(root, scope, lease));
+});
 ipcMain.handle('project:cloudStageClaimPartial', async (_event, { folderPath, size, sha256 }) => {
   const root = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(root, () => cloudRestoreStaging.claimPartial(root, size, sha256));

@@ -212,7 +212,7 @@ import {
     toProjectSnapshot,
 } from './services/collaborativeProjectService';
 import { loginWithEmail, loginWithProvider, logoutStudio, onStudioAuthChange, resolveStudioUser } from './services/studioAuth';
-import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, uploadProjectAssetToDropboxInChunks, uploadProjectAssetToDriveInChunks, downloadProjectAssetFromCloud, downloadProjectAssetToStage } from './services/cloudSyncService';
+import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, probeCloudUploadAsset, uploadProjectAssetToDropboxInChunks, uploadProjectAssetToDriveInChunks, downloadProjectAssetFromCloud, downloadProjectAssetToStage } from './services/cloudSyncService';
 import { collectAssetPathsFromProjectJson } from './services/projectAssetService';
 import { CLOUD_RESTORE_BUFFER_BUDGET, prepareCloudProjectRestore } from './services/cloudProjectRestore';
 import { publishCloudProject } from './services/cloudProjectUpload';
@@ -3265,12 +3265,16 @@ function App() {
         if (!projectSync.provider) return;
         const release = cloudSyncGateRef.current.tryBeginTransfer();
         if (!release) return;
+        let releaseCheckpoint: (() => Promise<void>) | undefined;
         setProjectSyncStatus(prev => ({ ...prev, state: 'checking', message: 'Preparing cloud upload...' }));
         try {
             const projectApi = window.electron?.project;
             if (!projectApi?.saveProject) {
                 throw new Error('Safe cloud upload requires the desktop project transaction API.');
             }
+            let checkpointLease = '';
+            const checkpointScope = JSON.stringify([projectSync.provider, projectSync.remotePath ?? '', projectSync.remoteFolderId ?? '',
+                projectSync.remoteRev ?? '', projectSync.remoteDriveVersion ?? '', getProjectDisplayName()]);
             const result = await publishCloudProject({
                 sync: projectSync,
                 readManifest: () => readProjectMetaFile(folderPath, 'project.json'),
@@ -3298,6 +3302,17 @@ function App() {
                 uploadAsset: (path, data, sync) => uploadProjectAssetToCloud(
                     projectSync.provider!, sync, getProjectDisplayName(), path, data,
                 ),
+                checkpoint: projectApi.cloudUploadCheckpointBegin && projectApi.cloudUploadCheckpointClear && projectApi.cloudUploadCheckpointRelease && projectApi.hashProjectAsset
+                    ? {
+                        begin: async fingerprint => {
+                            const result = await projectApi.cloudUploadCheckpointBegin!({ folderPath, scope: checkpointScope, fingerprint });
+                            releaseCheckpoint = () => projectApi.cloudUploadCheckpointRelease!({ folderPath, scope: checkpointScope, lease: result.lease });
+                            checkpointLease = result.lease;
+                            return result;
+                        },
+                        clear: generation => projectApi.cloudUploadCheckpointClear!({ folderPath, scope: checkpointScope, generation, lease: checkpointLease }),
+                        probe: (path, digest, sync) => probeCloudUploadAsset(projectSync.provider!, sync, getProjectDisplayName(), path, digest),
+                    } : undefined,
                 uploadManifest: (raw, sync) => uploadProjectJsonToCloud(
                     projectSync.provider!, sync, getProjectDisplayName(), raw,
                 ),
@@ -3326,7 +3341,9 @@ function App() {
             const msg = e instanceof Error ? e.message : 'Cloud upload failed.';
             setProjectSyncStatus(prev => ({ ...prev, state: 'error', message: msg }));
         } finally {
-            release();
+            try { await releaseCheckpoint?.(); }
+            catch (error) { console.warn('Cloud upload checkpoint release failed', error); }
+            finally { release(); }
         }
     }, [projectSync, getProjectDisplayName, mergeProjectSyncIntoRaw, refreshProjectFileMtime]);
 
