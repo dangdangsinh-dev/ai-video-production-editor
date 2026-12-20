@@ -1453,13 +1453,30 @@ export const loadProjectFromFolder = async (folderPath: string) => {
       ...project.setDesign,
       assets: (project.setDesign.assets || []).map((asset) => {
         const mediaMatch = asset.mediaId ? mediaById.get(asset.mediaId) : null;
-        if (mediaMatch?.url) {
-          return { ...asset, url: mediaMatch.url };
-        }
-        if (!asset.url) return asset;
-        if (/^https?:|^data:|^file:/.test(asset.url)) return asset;
-        return { ...asset, url: toFileUrl(resolvedFolderPath, asset.url) };
+        const resolvedUrl = mediaMatch?.url || resolveAssetUrl(asset.url || null) || asset.url;
+        const maps = asset.material?.maps
+          ? Object.fromEntries(
+            Object.entries(asset.material.maps).map(([key, value]) => [
+              key,
+              resolveAssetUrl(value || null) || value,
+            ]),
+          )
+          : undefined;
+        return {
+          ...asset,
+          url: resolvedUrl,
+          material: asset.material && maps
+            ? { ...asset.material, maps }
+            : asset.material,
+        };
       }),
+      world: project.setDesign.world
+        ? {
+          ...project.setDesign.world,
+          hdriUrl: resolveAssetUrl(project.setDesign.world.hdriUrl || null)
+            || project.setDesign.world.hdriUrl,
+        }
+        : project.setDesign.world,
     }
     : project.setDesign;
 
