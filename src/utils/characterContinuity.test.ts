@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCharacterContinuityPrompt, selectCharacterReferencesForPrompt } from './characterContinuity.ts';
+import { buildCharacterContinuityPrompt, getPixverseReferenceType, selectCharacterReferencesForPrompt } from './characterContinuity.ts';
 
 test('returns no identity instructions when the project has no character references', () => {
   assert.equal(buildCharacterContinuityPrompt([
@@ -62,7 +62,6 @@ test('matches character names as whole names rather than substrings', () => {
 
 
 test('PixVerse marks character identity sheets as subjects, not backgrounds', () => {
-  const { getPixverseReferenceType } = require('./characterContinuity.ts') as typeof import('./characterContinuity.ts');
   assert.equal(getPixverseReferenceType('file:///sheet-dinh.png', 2, 'file:///start.png', ['file:///sheet-dinh.png']), 'subject');
   assert.equal(getPixverseReferenceType('file:///storyboard.png', 1, 'file:///start.png', ['file:///sheet-dinh.png']), 'background');
   assert.equal(getPixverseReferenceType('file:///start.png', 0, 'file:///start.png', []), 'subject');
