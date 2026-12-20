@@ -64,7 +64,13 @@ export const selectCharacterReferencesForPrompt = <T extends Pick<ReferenceItem,
       const before = Array.from(normalizedPrompt.slice(0, index)).at(-1) || '';
       const after = Array.from(normalizedPrompt.slice(index + name.length))[0] || '';
       const isWordCharacter = (value: string) => Boolean(value && /[\p{L}\p{N}]/u.test(value));
-      if (!isWordCharacter(before) && !isWordCharacter(after)) return true;
+      const isPrefixOfAnotherCharacterName = characters.some((other) => {
+        const otherName = clean(other.name).normalize('NFC').toLocaleLowerCase();
+        return otherName.length > name.length &&
+          otherName.startsWith(name) &&
+          normalizedPrompt.slice(index, index + otherName.length) === otherName;
+      });
+      if (!isPrefixOfAnotherCharacterName && !isWordCharacter(before) && !isWordCharacter(after)) return true;
       searchFrom = index + name.length;
     }
     return false;
