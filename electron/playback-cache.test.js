@@ -61,3 +61,25 @@ test('optimized media preparation fails closed when no approval resolver is conf
     assert.equal(result.ok, false);
     assert.match(result.error, /resolver is required/i);
 });
+
+
+test('render cache rejects oversized frame payloads before buffering', () => {
+    const { toBuffer, MAX_FRAME_BYTES } = require('./playback-cache');
+    assert.throws(() => toBuffer(Buffer.alloc(MAX_FRAME_BYTES + 1)), /20 MiB limit/i);
+    assert.equal(toBuffer(Buffer.alloc(16)).byteLength, 16);
+});
+
+test('render cache enforces a bounded number of active sessions and exposes shutdown cleanup', () => {
+    const handlers = new Map();
+    const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
+    const { registerPlaybackCacheIpc, MAX_ACTIVE_SESSIONS } = require('./playback-cache');
+    const lifecycle = registerPlaybackCacheIpc(ipcMain, {
+        getFfmpegPath: () => '/usr/bin/ffmpeg',
+        getCacheRoot: () => '/cache',
+        resolveSourcePath: async (candidate) => candidate,
+        prepareVideoProxy: async () => ({ proxyPath: '/cache/proxy.mp4' }),
+    });
+    assert.equal(MAX_ACTIVE_SESSIONS, 2);
+    assert.equal(typeof lifecycle.dispose, 'function');
+    lifecycle.dispose();
+});
