@@ -1,0 +1,55 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { prepareProjectAssetWrites } = require('./project-asset-batch');
+
+test('prepares all binary and text writes before persistence', async () => {
+  const writes = await prepareProjectAssetWrites({
+    assets: [
+      { relativePath: 'media/a.bin', data: Buffer.from([1, 2]) },
+      { relativePath: 'scripts/caption.txt', data: 'hello' },
+    ],
+    resolveTargetPath: async (relativePath) => path.join('/project', relativePath),
+  });
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[0].data, Buffer.from([1, 2]));
+  assert.equal(writes[1].data, 'hello');
+  assert.equal(writes[1].encoding, 'utf8');
+});
+
+test('rejects duplicate paths before returning any writes', async () => {
+  await assert.rejects(
+    prepareProjectAssetWrites({
+      assets: [
+        { relativePath: 'media/same.bin', data: Buffer.from('one') },
+        { relativePath: 'media/same.bin', data: Buffer.from('two') },
+      ],
+      resolveTargetPath: async (relativePath) => path.join('/project', relativePath),
+    }),
+    /Duplicate project asset path/,
+  );
+});
+
+test('rejects reserved project metadata paths', async () => {
+  await assert.rejects(
+    prepareProjectAssetWrites({
+      assets: [{ relativePath: 'project.json', data: '{}' }],
+      resolveTargetPath: async (relativePath) => path.join('/project', relativePath),
+    }),
+    /reserved/,
+  );
+});
+
+test('rejects malformed asset lists and payloads', async () => {
+  await assert.rejects(
+    prepareProjectAssetWrites({ assets: {}, resolveTargetPath: async () => '/project/a' }),
+    /array/,
+  );
+  await assert.rejects(
+    prepareProjectAssetWrites({
+      assets: [{ relativePath: 'media/a.bin', data: { unexpected: true } }],
+      resolveTargetPath: async () => '/project/a',
+    }),
+    /unsupported data payload/,
+  );
+});
