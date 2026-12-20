@@ -168,7 +168,8 @@ test('FX bake shutdown keeps the project lease until the encoder exits', async (
   const ipc = makeIpc();
   let child;
   let releases = 0;
-  const spawnProcess = () => {
+  const spawnProcess = (_command, args) => {
+    fs.writeFileSync(args[args.length - 1], 'partial render');
     child = new EventEmitter();
     child.stderr = new PassThrough();
     child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
