@@ -411,29 +411,35 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
 });
 
 ipcMain.handle('project:stat', async (_event, { folderPath }) => {
-  const targetPath = await resolveApprovedProjectPath(folderPath, PROJECT_FILE_NAME);
-  try {
-    const stats = await fs.stat(targetPath);
-    return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size };
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      return { exists: false };
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(approvedRoot, async () => {
+    const targetPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
+    try {
+      const stats = await fs.stat(targetPath);
+      return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size };
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        return { exists: false };
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
 });
 
 ipcMain.handle('project:readProjectFile', async (_event, { folderPath, relativePath }) => {
-  const targetPath = await resolveApprovedProjectPath(folderPath, relativePath);
-  try {
-    const data = await fs.readFile(targetPath);
-    return data;
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      return null;
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(approvedRoot, async () => {
+    const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
+    try {
+      const data = await fs.readFile(targetPath);
+      return data;
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        return null;
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
 });
 
 ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relativePath, data, encoding }) => {
@@ -475,16 +481,19 @@ ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativ
 });
 
 ipcMain.handle('project:statPath', async (_event, { folderPath, relativePath }) => {
-  const targetPath = await resolveApprovedProjectPath(folderPath, relativePath);
-  try {
-    const stats = await fs.stat(targetPath);
-    return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size };
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      return { exists: false };
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(approvedRoot, async () => {
+    const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
+    try {
+      const stats = await fs.stat(targetPath);
+      return { exists: true, mtimeMs: stats.mtimeMs, size: stats.size };
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        return { exists: false };
+      }
+      throw error;
     }
-    throw error;
-  }
+  });
 });
 
 ipcMain.handle('project:readFile', async (_event, { filePath }) => {
