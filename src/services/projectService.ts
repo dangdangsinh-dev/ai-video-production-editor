@@ -1300,7 +1300,10 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
     worldGen: snapshot.worldGen,
   };
 
-  await api.saveProject({ folderPath, project: projectFile, assets });
+  const saveResult = await api.saveProject({ folderPath, project: projectFile, assets });
+  if (!saveResult?.ok) {
+    throw new Error('Project save was not confirmed by desktop storage.');
+  }
   return { savedAt };
 };
 
