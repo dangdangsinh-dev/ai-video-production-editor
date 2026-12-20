@@ -329,8 +329,8 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const target = path.resolve(root, entry.target);
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
-        const targetExists = await assertRegularOrMissing(target, entry.remove ? 'deletion target' : 'target');
         if (entry.remove) {
+          const targetExists = await assertRegularOrMissing(target, 'deletion target');
           if (entry.hadOriginal) {
             if (!targetExists) throw new Error('Original project file disappeared before transaction deletion; transaction stopped.');
             await fs.rename(target, backup);
@@ -345,6 +345,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         if (digest(stagedBytes) !== entry.sha256) {
           throw new Error('Staged project file changed before installation; transaction stopped.');
         }
+        const targetExists = await assertRegularOrMissing(target, 'target');
         if (entry.hadOriginal) {
           if (!targetExists) {
             throw new Error('Original project file disappeared before transaction installation; transaction stopped.');
