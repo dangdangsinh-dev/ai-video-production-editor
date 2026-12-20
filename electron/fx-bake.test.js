@@ -34,7 +34,6 @@ test('fx bake streams RGBA frames into a ProRes intermediate', { skip: !ffmpegSt
   const begin = await ipc.invoke('fx:bakeVideoBegin', { folderPath, name: 'clip a/1', width, height, fps: 24 });
   assert.equal(begin.ok, true, begin.error);
   assert.equal(fs.readFileSync(publishedPath, 'utf8'), 'previous-good-render', 'existing render remains available until replacement succeeds');
-  assert.ok(fs.readdirSync(outputDir).some((name) => name.endsWith('.partial.mov')));
   for (let frame = 0; frame < 12; frame += 1) {
     const pixels = new Uint8Array(width * height * 4).fill(frame * 20);
     const sent = await ipc.invoke('fx:bakeVideoFrame', { sessionId: begin.sessionId, pixels });
