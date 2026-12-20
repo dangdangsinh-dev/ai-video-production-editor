@@ -28,22 +28,24 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
     statLocalAsset, readLocalAsset, saveProject, onProgress,
   } = options;
   const conflictStamp = new Date().toISOString().replace(/[:.]/g, '-');
-  let mergedContent: string;
-  let parsed: unknown;
-  try {
-    // The sync metadata merger may parse the manifest itself; keep that parse
-    // inside the same validation boundary so malformed remote JSON is reported
-    // consistently and cannot escape as an implementation-specific SyntaxError.
-    mergedContent = mergeSync(content, sync);
-    parsed = JSON.parse(mergedContent);
-  } catch {
-    throw new Error('Cloud project manifest is not valid JSON; local project was not changed.');
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Cloud project manifest must be a JSON object; local project was not changed.');
-  }
+  const parseManifest = (raw: string): Record<string, unknown> => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('Cloud project manifest is not valid JSON; local project was not changed.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Cloud project manifest must be a JSON object; local project was not changed.');
+    }
+    return parsed as Record<string, unknown>;
+  };
 
-  const project = parsed as Record<string, unknown>;
+  // Validate both the remote input and the metadata merger's output. A merger
+  // must not accidentally turn a malformed manifest into a valid-looking one.
+  parseManifest(content);
+  const mergedContent = mergeSync(content, sync);
+  const project = parseManifest(mergedContent);
   const assetPaths = collectAssetPaths(mergedContent);
   const transactionAssets: CloudRestoreAsset[] = [];
   if (localManifest) {
@@ -61,7 +63,10 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
     nextSync = remoteAsset.sync;
 
     const stat = await statLocalAsset(path);
-    if (stat?.exists) {
+    if (typeof stat?.exists !== 'boolean') {
+      throw new Error(`Cannot safely replace local asset because its status could not be verified: ${path}`);
+    }
+    if (stat.exists) {
       const localData = await readLocalAsset(path);
       if (!localData) {
         throw new Error(`Cannot safely replace local asset because its backup could not be read: ${path}`);

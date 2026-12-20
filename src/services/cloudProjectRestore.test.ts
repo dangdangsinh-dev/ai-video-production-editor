@@ -86,3 +86,33 @@ test('an unconfirmed desktop transaction is reported as failure', async () => {
   await assert.rejects(prepareCloudProjectRestore(options), /not confirmed by desktop storage/);
   assert.equal(saved.length, 1);
 });
+
+test('invalid raw manifest is rejected before the metadata merger runs', async () => {
+  for (const content of ['null', 'true', '42', '"text"', '[]']) {
+    let merged = false;
+    const { options, saved } = base({
+      content,
+      mergeSync: () => { merged = true; return '{}'; },
+    });
+    await assert.rejects(prepareCloudProjectRestore(options), /must be a JSON object/);
+    assert.equal(merged, false);
+    assert.equal(saved.length, 0);
+  }
+});
+
+test('invalid merged manifest is rejected before asset preparation', async () => {
+  const { options, saved } = base({
+    mergeSync: () => '{broken',
+    collectAssetPaths: () => { throw new Error('unexpected asset collection'); },
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /not valid JSON/);
+  assert.equal(saved.length, 0);
+});
+
+test('an indeterminate local asset status prevents destructive replacement', async () => {
+  for (const stat of [null, undefined, {}]) {
+    const { options, saved } = base({ statLocalAsset: async () => stat });
+    await assert.rejects(prepareCloudProjectRestore(options), /status could not be verified/);
+    assert.equal(saved.length, 0);
+  }
+});
