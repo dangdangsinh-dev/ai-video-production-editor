@@ -1,3 +1,4 @@
+import { buildCharacterSheetVersionList, resolveCharacterSheetUrl, selectCharacterSheetVersionIndex } from './characterSheetPersistence.ts';
 import type { PrevisState } from '../previs/types.ts';
 import {
   ElectronProjectApi,
@@ -744,8 +745,7 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
       imagePath = imageVersionPaths[selectedIndex] || imageVersionPaths[imageVersionPaths.length - 1] || null;
     }
 
-    const sheetVersionList = (characterSheetVersions || []).filter(Boolean);
-    if (characterSheetUrl && !sheetVersionList.includes(characterSheetUrl)) sheetVersionList.push(characterSheetUrl);
+    const sheetVersionList = buildCharacterSheetVersionList(characterSheetUrl, characterSheetVersions);
     let characterSheetVersionPaths: string[] | undefined = undefined;
     let characterSheetPath: string | null = null;
     if (sheetVersionList.length > 0) {
@@ -763,7 +763,7 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
         assets.push({ relativePath, data: buffer });
         characterSheetVersionPaths.push(relativePath);
       }
-      const selectedSheetIndex = characterSheetUrl ? sheetVersionList.indexOf(characterSheetUrl) : sheetVersionList.length - 1;
+      const selectedSheetIndex = selectCharacterSheetVersionIndex(characterSheetUrl, sheetVersionList);
       characterSheetPath = characterSheetVersionPaths[selectedSheetIndex] || characterSheetVersionPaths[characterSheetVersionPaths.length - 1] || null;
     }
 
@@ -1342,8 +1342,11 @@ export const loadProjectFromFolder = async (folderPath: string) => {
       .filter((value) => /^(https?:|data:|file:)/i.test(value))
       .map((value) => resolveAssetUrl(value) || null)
       .filter((value): value is string => Boolean(value));
-    const characterSheetUrl = resolveAssetUrl(ref.characterSheetPath || null)
-      || (characterSheetVersions.length > 0 ? characterSheetVersions[characterSheetVersions.length - 1] : legacyCharacterSheetUrl);
+    const characterSheetUrl = resolveCharacterSheetUrl({
+      selectedUrl: resolveAssetUrl(ref.characterSheetPath || null),
+      versionUrls: characterSheetVersions,
+      legacyUrl: legacyCharacterSheetUrl,
+    });
     const multiAngleUrls = (ref.multiAnglePaths || [])
       .map((path) => resolveAssetUrl(path) || null)
       .filter((value): value is string => Boolean(value));
