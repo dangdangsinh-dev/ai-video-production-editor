@@ -118,6 +118,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     }
 
     if (manifest.phase === 'committed') {
+      const committedEntries = [];
       for (const entry of manifest.entries) {
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
@@ -129,9 +130,26 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         if (digest(targetBytes) !== entry.sha256) {
           throw new Error('Committed project transaction target changed; cleanup stopped.');
         }
-        await fs.unlink(stage).catch((error) => { if (!missing(error)) throw error; });
-        await fs.unlink(backup).catch((error) => { if (!missing(error)) throw error; });
+        committedEntries.push({ stage, backup });
       }
+
+      // Once the committed manifest is durable, cleanup is housekeeping, not rollback.
+      // Keep the journal until every artifact has been removed so a later recovery can retry.
+      const cleanupErrors = [];
+      for (const { stage, backup } of committedEntries) {
+        for (const artifact of [stage, backup]) {
+          try { await fs.unlink(artifact); } catch (error) {
+            if (!missing(error)) cleanupErrors.push(error);
+          }
+        }
+      }
+      if (cleanupErrors.length > 0) {
+        return { recovered: true, phase: 'committed', cleanupPending: true };
+      }
+      try { await fs.unlink(journalPath); } catch (error) {
+        if (!missing(error)) return { recovered: true, phase: 'committed', cleanupPending: true };
+      }
+      return { recovered: true, phase: 'committed', cleanupPending: false };
     } else {
       for (const entry of [...manifest.entries].reverse()) {
         const target = path.resolve(root, entry.target);
@@ -164,7 +182,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       }
     }
     await fs.unlink(journalPath);
-    return { recovered: true, phase: manifest.phase };
+    return { recovered: true, phase: manifest.phase, cleanupPending: false };
   };
 
   const write = async (assets) => {
@@ -248,7 +266,12 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     }
 
     const recovery = await recover();
-    return { written: entries.length, committed: true, cleanupRecovered: recovery.recovered };
+    return {
+      written: entries.length,
+      committed: true,
+      cleanupRecovered: recovery.recovered && !recovery.cleanupPending,
+      cleanupPending: Boolean(recovery.cleanupPending),
+    };
   };
 
   return { recover, write, journalPath };

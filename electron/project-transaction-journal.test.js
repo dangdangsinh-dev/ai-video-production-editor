@@ -160,3 +160,48 @@ test('rejects a staging file changed before installation and restores the origin
     assert.deepEqual((await fs.readdir(root)).sort(), ['existing.bin']);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+
+for (const failingArtifact of ['.backup', '.stage', JOURNAL_NAME]) {
+  test(`returns committed success when cleanup of ${failingArtifact} is temporarily unavailable`, async () => {
+    const { root } = await fixture();
+    const target = path.join(root, 'saved.json');
+    await fs.writeFile(target, 'old');
+    let failed = false;
+    const wrappedFs = new Proxy(fs, {
+      get(object, property) {
+        if (property === 'unlink') {
+          return async (targetPath) => {
+            const value = String(targetPath);
+            const shouldFail = !failed && (
+              failingArtifact === JOURNAL_NAME
+                ? value.endsWith(JOURNAL_NAME)
+                : value.endsWith(failingArtifact)
+            );
+            if (shouldFail) {
+              failed = true;
+              const error = new Error('simulated temporary cleanup failure');
+              error.code = 'EACCES';
+              throw error;
+            }
+            return fs.unlink(targetPath);
+          };
+        }
+        const value = object[property];
+        return typeof value === 'function' ? value.bind(object) : value;
+      },
+    });
+    const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+    try {
+      const result = await journal.write([{ targetPath: target, data: 'committed-value' }]);
+      assert.equal(result.committed, true);
+      assert.equal(result.cleanupRecovered, false);
+      assert.equal(result.cleanupPending, true);
+      assert.equal(await fs.readFile(target, 'utf8'), 'committed-value');
+      assert.equal(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8').then((raw) => JSON.parse(raw).phase), 'committed');
+      assert.deepEqual(await journal.recover(), { recovered: true, phase: 'committed', cleanupPending: false });
+      assert.equal(await fs.readFile(target, 'utf8'), 'committed-value');
+      assert.deepEqual((await fs.readdir(root)).sort(), ['saved.json']);
+    } finally { await fs.rm(root, { recursive: true, force: true }); }
+  });
+}
