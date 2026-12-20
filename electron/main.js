@@ -75,6 +75,20 @@ const resolveApprovedProjectPath = async (rootPath, relativePath, options = {}) 
   return resolveProjectPath(approvedRoot, relativePath, { fs, ...options });
 };
 
+const runApprovedProjectProcessing = async (payload, processor) => {
+  const request = payload || {};
+  if (!request.projectPath) {
+    return processor(request);
+  }
+
+  const approvedRoot = await requireApprovedProjectRoot(request.projectPath);
+  const safeRequest = { ...request, projectPath: approvedRoot };
+  return runProjectOperation(approvedRoot, async () => {
+    await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+    return processor(safeRequest);
+  });
+};
+
 // Wrap both renderer-to-main IPC APIs once. This also covers handlers registered
 // by feature modules that receive the shared ipcMain instance.
 const isTrustedStudioIpcSender = (event) => isTrustedIpcSender(event, {
@@ -661,7 +675,29 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
       preferCSSPageSize: true,
     });
 
-    await fs.writeFile(saveResult.filePath, pdfBuffer);
+    if (folderPath) {
+      const approvedRoot = await requireApprovedProjectRoot(folderPath);
+      const relativeOutputPath = path.relative(approvedRoot, path.resolve(saveResult.filePath));
+      const isInsideProject = relativeOutputPath !== ''
+        && relativeOutputPath !== '..'
+        && !relativeOutputPath.startsWith(`..${path.sep}`)
+        && !path.isAbsolute(relativeOutputPath);
+
+      if (isInsideProject) {
+        const targetPath = await resolveProjectPath(approvedRoot, relativeOutputPath, {
+          fs,
+          createParents: true,
+        });
+        await runProjectOperation(approvedRoot, async () => {
+          await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+          await writeProjectTransaction(approvedRoot, [{ targetPath, data: pdfBuffer }]);
+        });
+      } else {
+        await fs.writeFile(saveResult.filePath, pdfBuffer);
+      }
+    } else {
+      await fs.writeFile(saveResult.filePath, pdfBuffer);
+    }
     return { ok: true, outputPath: saveResult.filePath };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -685,10 +721,7 @@ ipcMain.handle('audioRemaster:setup', async () => {
 });
 
 ipcMain.handle('audioRemaster:process', async (_event, payload = {}) => {
-  const safePayload = payload.projectPath
-    ? { ...payload, projectPath: await requireApprovedProjectRoot(payload.projectPath) }
-    : payload;
-  return runAudioRemasterProcess(safePayload);
+  return runApprovedProjectProcessing(payload, runAudioRemasterProcess);
 });
 
 ipcMain.handle('audioMastering:status', async () => {
@@ -700,10 +733,7 @@ ipcMain.handle('audioMastering:setup', async () => {
 });
 
 ipcMain.handle('audioMastering:process', async (_event, payload = {}) => {
-  const safePayload = payload.projectPath
-    ? { ...payload, projectPath: await requireApprovedProjectRoot(payload.projectPath) }
-    : payload;
-  return runAudioMasteringProcess(safePayload);
+  return runApprovedProjectProcessing(payload, runAudioMasteringProcess);
 });
 
 ipcMain.handle('corridorKey:status', async (_event, payload) => {
@@ -714,8 +744,8 @@ ipcMain.handle('corridorKey:setup', async (_event, payload) => {
   return setupCorridorKeyEnvironment(payload);
 });
 
-ipcMain.handle('corridorKey:process', async (_event, payload) => {
-  return runCorridorKeyProcess(payload);
+ipcMain.handle('corridorKey:process', async (_event, payload = {}) => {
+  return runApprovedProjectProcessing(payload, runCorridorKeyProcess);
 });
 
 // Local coding agents over ACP (see local-agents.js); the editor's tools reach them through studio-mcp-server.js
@@ -752,8 +782,8 @@ ipcMain.handle('surfaceMaps:setup', async (_event, payload) => {
   return setupSurfaceMapEnvironment(payload);
 });
 
-ipcMain.handle('surfaceMaps:process', async (_event, payload) => {
-  return runSurfaceMapProcess(payload);
+ipcMain.handle('surfaceMaps:process', async (_event, payload = {}) => {
+  return runApprovedProjectProcessing(payload, runSurfaceMapProcess);
 });
 
 
