@@ -59,3 +59,11 @@ test('matches character names as whole names rather than substrings', () => {
   ];
   assert.deepEqual(selectCharacterReferencesForPrompt(characters, 'An Bình bước vào phòng.'), [characters[1]]);
 });
+
+
+test('PixVerse marks character identity sheets as subjects, not backgrounds', () => {
+  const { getPixverseReferenceType } = require('./characterContinuity.ts') as typeof import('./characterContinuity.ts');
+  assert.equal(getPixverseReferenceType('file:///sheet-dinh.png', 2, 'file:///start.png', ['file:///sheet-dinh.png']), 'subject');
+  assert.equal(getPixverseReferenceType('file:///storyboard.png', 1, 'file:///start.png', ['file:///sheet-dinh.png']), 'background');
+  assert.equal(getPixverseReferenceType('file:///start.png', 0, 'file:///start.png', []), 'subject');
+});
