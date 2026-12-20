@@ -3324,6 +3324,7 @@ function App() {
     const pullProjectFromCloud = useCallback(async () => {
         if (!projectPath || !projectSync.provider) return;
         try {
+            const localManifest = await readProjectMetaFile(projectPath, 'project.json');
             const download = await downloadProjectJsonFromCloud(
                 projectSync.provider,
                 projectSync,
@@ -3336,7 +3337,7 @@ function App() {
             const restore = await prepareCloudProjectRestore({
                 content: download.content,
                 sync: download.sync,
-                localManifest: await readProjectMetaFile(projectPath, 'project.json'),
+                localManifest,
                 mergeSync: mergeProjectSyncIntoRaw,
                 collectAssetPaths: collectAssetPathsFromProjectJson,
                 downloadAsset: (path, sync) => downloadProjectAssetFromCloud(
@@ -3351,6 +3352,7 @@ function App() {
                     folderPath: projectPath,
                     project,
                     assets,
+                    expectedManifest: localManifest,
                 }),
                 onProgress: (completed, total) => setProjectSyncStatus(prev => ({
                     ...prev,

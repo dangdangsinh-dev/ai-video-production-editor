@@ -17,4 +17,23 @@ const prepareProjectSave = ({ project, assets, resolveTargetPath }) => {
   return { serializedProject, assets, resolveTargetPath };
 };
 
-module.exports = { prepareProjectSave };
+// Optional optimistic concurrency check for cloud restoration. Call only while
+// holding the project write lock, before preparing or persisting new assets.
+const assertProjectManifestUnchanged = async ({ fs, targetPath, expectedManifest }) => {
+  if (expectedManifest === undefined) return;
+  if (expectedManifest !== null && typeof expectedManifest !== 'string') {
+    throw new Error('Expected project manifest must be a string or null.');
+  }
+  let currentManifest = null;
+  try {
+    // Match the renderer's TextDecoder semantics (including UTF-8 BOM).
+    currentManifest = new TextDecoder().decode(await fs.readFile(targetPath));
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  if (currentManifest !== expectedManifest) {
+    throw new Error('Local project changed during cloud restore. No restore was committed; retry after reviewing local changes.');
+  }
+};
+
+module.exports = { prepareProjectSave, assertProjectManifestUnchanged };
