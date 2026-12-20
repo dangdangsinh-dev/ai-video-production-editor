@@ -276,31 +276,49 @@ module.exports = async (req, res) => {
     });
   }
 
-  const now = new Date().toISOString();
-  const { error: usageError } = await supabase.from('usage_events').insert({
-    team_id: teamId,
-    type: usageType,
-    quantity,
-    created_at: now,
+  const idempotencyKey = cleanText(
+    entry.idempotencyKey || req.headers?.['idempotency-key'] || req.headers?.['Idempotency-Key'],
+    200,
+  );
+  if (!idempotencyKey || idempotencyKey.length < 8) {
+    return res.status(400).json({
+      error: 'A stable idempotencyKey (at least 8 characters) is required for hosted usage charges',
+    });
+  }
+
+  const { data: charge, error: chargeError } = await supabase.rpc('apply_hosted_usage_charge', {
+    p_team_id: teamId,
+    p_idempotency_key: idempotencyKey,
+    p_usage_type: usageType,
+    p_quantity: quantity,
+    p_delta_cents: deltaCents,
   });
-  if (usageError) return res.status(500).json({ error: usageError.message });
 
-  const { error: ledgerError } = await supabase.from('credit_ledger').insert({
-    team_id: teamId,
-    delta_cents: deltaCents,
-    reason: 'usage',
-    source: 'app',
-    created_at: now,
+  if (chargeError) {
+    return res.status(500).json({ error: chargeError.message });
+  }
+
+  if (!charge?.ok && charge?.blocked) {
+    return res.status(402).json({
+      ok: false,
+      billed: false,
+      blocked: true,
+      deltaCents: 0,
+      balanceCents: current,
+      projectedBalanceCents: nextBalance,
+      message: charge.message || 'Insufficient credits',
+    });
+  }
+
+  if (!charge?.ok) {
+    return res.status(500).json({ error: 'Usage charge did not complete' });
+  }
+
+  return res.status(200).json({
+    ok: true,
+    billed: true,
+    replayed: Boolean(charge.replayed),
+    deltaCents: charge.deltaCents,
+    balanceCents: charge.balanceCents,
   });
-  if (ledgerError) return res.status(500).json({ error: ledgerError.message });
-
-  const { error: upsertError } = await supabase.from('team_billing').upsert({
-    team_id: teamId,
-    credit_balance_cents: nextBalance,
-    last_usage_at: now,
-    updated_at: now,
-  }, { onConflict: 'team_id' });
-  if (upsertError) return res.status(500).json({ error: upsertError.message });
-
-  return res.status(200).json({ ok: true, billed: true, deltaCents, balanceCents: nextBalance });
 };
