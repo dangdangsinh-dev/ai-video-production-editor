@@ -250,20 +250,20 @@ module.exports = async (req, res) => {
   const current = billing.credit_balance_cents || 0;
   const nextBalance = current + deltaCents;
 
-  if (nextBalance < 0) {
-    return res.status(402).json({
-      ok: false,
-      billed: false,
-      blocked: true,
-      dryRun: Boolean(dryRun),
-      deltaCents: 0,
-      balanceCents: current,
-      projectedBalanceCents: nextBalance,
-      message: 'Insufficient credits',
-    });
-  }
-
   if (dryRun) {
+    if (nextBalance < 0) {
+      return res.status(402).json({
+        ok: false,
+        billed: false,
+        blocked: true,
+        dryRun: true,
+        deltaCents: 0,
+        balanceCents: current,
+        projectedBalanceCents: nextBalance,
+        message: 'Insufficient credits',
+      });
+    }
+
     return res.status(200).json({
       ok: true,
       billed: false,
@@ -275,6 +275,10 @@ module.exports = async (req, res) => {
       message: 'Preflight passed',
     });
   }
+
+  // Do not reject a real charge from this preflight balance snapshot.
+  // The RPC first resolves an existing idempotency key, then atomically
+  // checks and debits the authoritative balance under the database lock.
 
   const idempotencyKey = cleanText(
     entry.idempotencyKey || req.headers?.['idempotency-key'] || req.headers?.['Idempotency-Key'],
