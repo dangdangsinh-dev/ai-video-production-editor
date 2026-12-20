@@ -129,3 +129,36 @@ test('rejects external symlink aliases that resolve into an approved project', a
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+test('revalidates output directory components after lock acquisition', async (t) => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-output-swap-'));
+  const root = path.join(temp, 'project');
+  const outside = path.join(temp, 'outside');
+  const output = path.join(root, 'exports', 'nested');
+  await fs.mkdir(root);
+  await fs.mkdir(outside);
+  try {
+    const match = await findApprovedProjectOutputDirectory({
+      outputDirectory: output,
+      approvedRoots: [root],
+      fs,
+    });
+    assert.equal(match.rootPath, root);
+
+    // Simulate an external filesystem actor swapping a previously checked
+    // parent directory before the locked write phase starts.
+    await fs.symlink(outside, path.join(root, 'exports'), process.platform === 'win32' ? 'junction' : 'dir');
+    await assert.rejects(
+      ensureApprovedProjectOutputDirectory({ outputDirectory: output, rootPath: root, fs }),
+      /Symbolic links/,
+    );
+  } catch (error) {
+    if (process.platform === 'win32' && ['EPERM', 'EACCES'].includes(error.code)) {
+      t.skip('Symlink creation is not permitted in this Windows runner.');
+      return;
+    }
+    throw error;
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
