@@ -332,12 +332,15 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
     await ensureProjectFolders(approvedRoot);
     const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
     const backupPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs });
-    await writeProjectTransaction(approvedRoot, [
+    const transactionResult = await writeProjectTransaction(approvedRoot, [
       ...preparedAssets,
       { targetPath: primaryPath, data: savePreflight.serializedProject, encoding: 'utf8' },
       { targetPath: backupPath, data: savePreflight.serializedProject, encoding: 'utf8' },
     ]);
-    return { ok: true };
+    return {
+      ok: true,
+      cleanupPending: Boolean(transactionResult.cleanupPending),
+    };
   });
 });
 
@@ -453,16 +456,16 @@ ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relative
     if (normalizedRelativePath === PROJECT_FILE_NAME && resolvedEncoding === 'utf8' && typeof data === 'string') {
       const parsedProject = parseProjectJson(data, PROJECT_FILE_NAME);
       const serialized = JSON.stringify(parsedProject, null, 2);
-      await writeProjectTransaction(approvedRoot, [
+      const transactionResult = await writeProjectTransaction(approvedRoot, [
         { targetPath, data: serialized, encoding: 'utf8' },
         { targetPath: await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs }), data: serialized, encoding: 'utf8' },
       ]);
-      return { ok: true };
+      return { ok: true, cleanupPending: Boolean(transactionResult.cleanupPending) };
     }
-    await writeProjectTransaction(approvedRoot, [
+    const transactionResult = await writeProjectTransaction(approvedRoot, [
       { targetPath, data, encoding: resolvedEncoding },
     ]);
-    return { ok: true };
+    return { ok: true, cleanupPending: Boolean(transactionResult.cleanupPending) };
   });
 });
 

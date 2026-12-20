@@ -1296,7 +1296,7 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
   if (!saveResult?.ok) {
     throw new Error('Project save was not confirmed by desktop storage.');
   }
-  return { savedAt };
+  return { savedAt, cleanupPending: Boolean(saveResult.cleanupPending) };
 };
 
 export const loadProjectFromFolder = async (folderPath: string) => {

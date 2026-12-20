@@ -28,7 +28,8 @@ declare global {
                 selectFile: () => Promise<string | null>;
                 probeFolder: (payload: { folderPath: string }) => Promise<{ exists: boolean }>;
                 initFolder: (payload: { folderPath: string }) => Promise<{ ok: boolean }>;
-                saveProject: (payload: { folderPath: string; project: any; assets?: any[] }) => Promise<{ ok: boolean }>;
+                saveProject: (payload: { folderPath: string; project: any; assets?: any[] }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
+                writeProjectFile?: (payload: { folderPath: string; relativePath: string; data: string | Uint8Array; encoding?: string }) => Promise<{ ok: boolean; cleanupPending?: boolean }>;
                 loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
                 readFile: (payload: { filePath: string }) => Promise<Uint8Array>;
                 prepareVideoForEditing?: (payload: { filePath: string; fileName?: string }) => Promise<{
