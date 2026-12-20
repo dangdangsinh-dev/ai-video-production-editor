@@ -2,6 +2,7 @@ type ProjectRecord = {
   storyBible?: {
     posterUrl?: string;
     moodboard?: Array<{ url?: string }>;
+    categorizedMoodboard?: { items?: Array<{ url?: string }> };
   };
   mediaItems?: Array<{ path?: string }>;
   references?: Array<{
@@ -86,6 +87,10 @@ export const collectAssetPathsFromProjectJson = (raw: string) => {
   }
   pushPath(set, project.storyBible?.posterUrl);
   asArray<{ url?: string }>(project.storyBible?.moodboard).forEach((entry) => pushPath(set, entry?.url || null));
+  // Categorized moodboard items are converted from URLs to project-relative
+  // paths during save; retain them to prevent live assets being marked orphaned.
+  asArray<{ url?: string }>(project.storyBible?.categorizedMoodboard?.items)
+    .forEach((item) => pushPath(set, item?.url || null));
 
   asArray<{ path?: string }>(project.mediaItems).forEach((item) => pushPath(set, item?.path || null));
   asArray<NonNullable<ProjectRecord['references']>[number]>(project.references).forEach((ref) => {

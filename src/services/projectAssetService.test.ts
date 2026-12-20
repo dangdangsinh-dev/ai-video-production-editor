@@ -125,3 +125,25 @@ test('project asset scan safely ignores valid JSON with an invalid root or colle
     'media/annotation.png',
   ]);
 });
+
+test('project asset scan retains categorized moodboard image paths and ignores non-asset entries', () => {
+  const paths = collectAssetPathsFromProjectJson(JSON.stringify({
+    storyBible: {
+      categorizedMoodboard: {
+        items: [
+          { id: 'image-1', kind: 'image', url: 'media/images/moodboard/lighting/key-light.png' },
+          { id: 'note-1', kind: 'note', text: 'Soft key light' },
+          { id: 'remote-1', kind: 'image', url: 'https://example.invalid/reference.png' },
+          { id: 'unsafe-1', kind: 'image', url: '../outside.png' },
+          null,
+          { id: 'image-2', kind: 'image', url: 'media/images/moodboard/costume/wardrobe.png' },
+        ],
+      },
+    },
+  }));
+
+  assert.deepEqual(paths, [
+    'media/images/moodboard/lighting/key-light.png',
+    'media/images/moodboard/costume/wardrobe.png',
+  ]);
+});
