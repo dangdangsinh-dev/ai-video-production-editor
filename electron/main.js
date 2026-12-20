@@ -3,7 +3,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
-const { pathToFileURL } = require('url');
+const { pathToFileURL, fileURLToPath } = require('url');
 const { spawn } = require('child_process');
 const { renderTimeline, prepareVideoProxy, resolveSourcePath, ffmpegBinaryPath } = require('./ffmpeg-handler');
 const { registerFxBakeIpc } = require('./fx-bake');
@@ -378,14 +378,26 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
     imageUrl: ref.imagePath ? await toFileUrl(approvedRoot, ref.imagePath) : null,
   })));
 
-  const storyBible = project.storyBible
-    ? {
-      ...project.storyBible,
-      posterUrl: project.storyBible.posterUrl && !/^https?:|^data:|^file:/.test(project.storyBible.posterUrl)
-        ? await toFileUrl(approvedRoot, project.storyBible.posterUrl)
-        : project.storyBible.posterUrl,
+  let storyBible = project.storyBible;
+  if (project.storyBible) {
+    const posterValue = project.storyBible.posterUrl;
+    let posterUrl = '';
+    if (typeof posterValue === 'string' && posterValue) {
+      if (/^https?:\/\//i.test(posterValue) || /^data:/i.test(posterValue)) {
+        posterUrl = posterValue;
+      } else if (/^file:/i.test(posterValue)) {
+        try {
+          const posterPath = fileURLToPath(posterValue);
+          posterUrl = await toFileUrl(approvedRoot, path.relative(approvedRoot, posterPath));
+        } catch (_error) {
+          posterUrl = '';
+        }
+      } else {
+        posterUrl = await toFileUrl(approvedRoot, posterValue);
+      }
     }
-    : project.storyBible;
+    storyBible = { ...project.storyBible, posterUrl };
+  }
 
   return {
     project: {
