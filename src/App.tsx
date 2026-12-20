@@ -2559,7 +2559,15 @@ function App() {
                             'Content-Type': 'application/json',
                             Authorization: `Bearer ${token}`,
                         },
-                        body: JSON.stringify({ teamId, entry }),
+                        body: JSON.stringify({
+                            teamId,
+                            entry: {
+                                ...entry,
+                                // The usage entry ID is created once at the operation boundary and
+                                // is reused by every retry of this same charge request.
+                                idempotencyKey: entry.id,
+                            },
+                        }),
                     });
                     const payload = await response.json().catch(() => null);
                     if (payload && typeof payload.balanceCents === 'number') {
