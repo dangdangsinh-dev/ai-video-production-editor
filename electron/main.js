@@ -44,6 +44,7 @@ const { createProjectJsonStore } = require('./project-json-store');
 const { parseProjectJson } = require('./project-json-validation');
 const { writeProjectAssetAtomic } = require('./project-asset-store');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
+const { prepareProjectSave } = require('./project-save-preflight');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -336,12 +337,13 @@ ipcMain.handle('project:init', async (_event, { folderPath }) => {
 
 ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
-  await ensureProjectFolders(approvedRoot);
-
+  const savePreflight = prepareProjectSave({ project, assets });
   const preparedAssets = await prepareProjectAssetWrites({
-    assets,
+    assets: savePreflight.assets,
     resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
   });
+
+  await ensureProjectFolders(approvedRoot);
 
   for (const asset of preparedAssets) {
     await writeProjectAssetAtomic({
