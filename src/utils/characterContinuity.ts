@@ -111,3 +111,17 @@ export const prioritizeCharacterReferenceItems = <T extends { url: string }>(
   }
   return ordered;
 };
+
+
+/** Assigns stable, semantically correct PixVerse reference names. */
+export const getPixverseReferenceName = (
+  url: string,
+  index: number,
+  primaryReferenceUrl: string,
+  characterSheetUrls: string[],
+): string => {
+  if (primaryReferenceUrl && url === primaryReferenceUrl) return 'subject';
+  const characterIndex = characterSheetUrls.indexOf(url);
+  if (characterIndex >= 0) return `character_${characterIndex + 1}`;
+  return `background_${index + 1}`;
+};
