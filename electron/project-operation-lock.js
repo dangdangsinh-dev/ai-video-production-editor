@@ -198,7 +198,35 @@ const createProjectOperationLock = ({
                 throw error;
               });
               if (!current || current.token !== owner.token) return;
-              await fs.rm(lockPath, { recursive: true });
+              // Remove the canonical lock with one atomic rename. Recursive
+              // deletion in-place exposes a window where the directory still
+              // exists but owner.json has already disappeared; contenders
+              // correctly fail closed on that state, so never delete in-place.
+              const releasePath = path.join(
+                root,
+                `.creative-studio-operation.lock.pending.release.${pid}.${owner.token}`,
+              );
+              try {
+                await fs.rename(lockPath, releasePath);
+              } catch (error) {
+                if (missing(error)) return;
+                throw error;
+              }
+
+              // Verify the moved directory still belongs to this lease before
+              // deleting it. If ownership changed unexpectedly, restore it
+              // when possible and fail closed rather than deleting another
+              // process's lock.
+              const movedOwner = await readOwner(releasePath);
+              if (!movedOwner || movedOwner.token !== owner.token) {
+                const canonical = await fs.lstat(lockPath).catch((error) => {
+                  if (missing(error)) return null;
+                  throw error;
+                });
+                if (!canonical) await fs.rename(releasePath, lockPath).catch(() => undefined);
+                throw new Error('Project operation lock ownership changed during release; refusing to remove it.');
+              }
+              await fs.rm(releasePath, { recursive: true });
               await syncDirectory(root);
             };
           }
