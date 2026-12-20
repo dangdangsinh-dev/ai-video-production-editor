@@ -27,31 +27,53 @@ const kindFromName = (name) => {
   return 'other';
 };
 
-async function listDir(dirPath, { showHidden = false, limit = MAX_ENTRIES } = {}) {
-  if (!dirPath || typeof dirPath !== 'string') throw new Error('A folder path is required.');
-  const resolved = path.resolve(dirPath);
+const isWithinRoot = (root, target) => {
+  const relative = path.relative(root, target);
+  return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+};
+
+async function listDir(dirPath, { showHidden = false, limit = MAX_ENTRIES, allowedRoots = [] } = {}) {
+  if (!dirPath || typeof dirPath !== 'string' || !path.isAbsolute(dirPath)) throw new Error('An absolute folder path is required.');
+  if (!Array.isArray(allowedRoots) || allowedRoots.length === 0) throw new Error('No approved media folders are available.');
+  const canonicalRoots = [];
+  for (const candidate of allowedRoots) {
+    try {
+      const root = await fs.realpath(candidate);
+      const info = await fs.lstat(root);
+      if (info.isDirectory() && !info.isSymbolicLink()) canonicalRoots.push(root);
+    } catch { /* stale or inaccessible approved roots are ignored */ }
+  }
+  const resolved = await fs.realpath(dirPath);
+  const dirInfo = await fs.lstat(resolved);
+  if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) throw new Error('Only real directories can be browsed.');
+  if (!canonicalRoots.some((root) => isWithinRoot(root, resolved))) {
+    throw new Error('Folder is outside the approved media and project folders.');
+  }
   const dirents = await fs.readdir(resolved, { withFileTypes: true });
   const entries = [];
   let truncated = false;
   for (const dirent of dirents) {
     if (!showHidden && dirent.name.startsWith('.')) continue;
+    if (dirent.isSymbolicLink()) continue;
     if (entries.length >= limit) { truncated = true; break; }
     const fullPath = path.join(resolved, dirent.name);
     let stats = null;
-    try { stats = await fs.stat(fullPath); } catch { /* broken link or no permission */ }
-    const isDir = stats ? stats.isDirectory() : dirent.isDirectory();
+    try { stats = await fs.lstat(fullPath); } catch { /* removed or inaccessible entry */ }
+    if (!stats || stats.isSymbolicLink() || (!stats.isDirectory() && !stats.isFile())) continue;
+    const isDir = stats.isDirectory();
     entries.push({
       name: dirent.name,
       path: fullPath,
       isDir,
-      size: stats && !isDir ? stats.size : 0,
-      mtime: stats ? stats.mtimeMs : 0,
+      size: !isDir ? stats.size : 0,
+      mtime: stats.mtimeMs,
       kind: isDir ? 'folder' : kindFromName(dirent.name),
       url: isDir ? undefined : pathToFileURL(fullPath).href,
     });
   }
   const parent = path.dirname(resolved);
-  return { ok: true, path: resolved, parent: parent === resolved ? null : parent, entries, truncated };
+  const visibleParent = parent !== resolved && canonicalRoots.some((root) => isWithinRoot(root, parent)) ? parent : null;
+  return { ok: true, path: resolved, parent: visibleParent, entries, truncated };
 }
 
 function places({ getPath } = {}) {
@@ -74,10 +96,10 @@ function places({ getPath } = {}) {
   };
 }
 
-function registerMediaBrowseIpc(ipcMain, { getPath } = {}) {
+function registerMediaBrowseIpc(ipcMain, { getPath, getAllowedRoots = () => [] } = {}) {
   ipcMain.handle('media:listDir', async (_event, payload = {}) => {
     try {
-      return await listDir(payload.dirPath, { showHidden: Boolean(payload.showHidden) });
+      return await listDir(payload.dirPath, { showHidden: Boolean(payload.showHidden), allowedRoots: getAllowedRoots() });
     } catch (error) {
       return { ok: false, path: payload && payload.dirPath, entries: [], error: error instanceof Error ? error.message : String(error) };
     }
