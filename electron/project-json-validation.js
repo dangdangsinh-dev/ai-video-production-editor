@@ -16,4 +16,12 @@ const parseProjectJson = (raw, sourceLabel = 'project.json') => {
   return project;
 };
 
-module.exports = { parseProjectJson };
+const classifyProjectJsonPath = (relativePath) => {
+  if (typeof relativePath !== 'string') return null;
+  const normalized = relativePath.replace(/\\/g, '/').toLowerCase();
+  if (normalized === 'project.json') return 'primary';
+  if (normalized === 'project.backup.json') return 'backup';
+  return null;
+};
+
+module.exports = { parseProjectJson, classifyProjectJsonPath };

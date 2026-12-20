@@ -42,7 +42,7 @@ const localAi = require('./local-ai');
 const { isTrustedStudioUrl, isTrustedIpcSender } = require('./ipc-security');
 const { isWithinRoot, resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
-const { parseProjectJson } = require('./project-json-validation');
+const { parseProjectJson, classifyProjectJsonPath } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
@@ -510,9 +510,15 @@ ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relative
   return runProjectOperation(approvedRoot, async () => {
     await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true });
-    const normalizedRelativePath = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const projectJsonPathKind = classifyProjectJsonPath(relativePath);
     const resolvedEncoding = encoding || 'utf8';
-    if (normalizedRelativePath === PROJECT_FILE_NAME && resolvedEncoding === 'utf8' && typeof data === 'string') {
+    if (projectJsonPathKind === 'backup') {
+      throw new Error('The project backup file is managed automatically; write project.json instead.');
+    }
+    if (projectJsonPathKind === 'primary') {
+      if (resolvedEncoding !== 'utf8' || typeof data !== 'string') {
+        throw new Error('The project JSON file must be written as UTF-8 text.');
+      }
       const parsedProject = parseProjectJson(data, PROJECT_FILE_NAME);
       const serialized = JSON.stringify(parsedProject, null, 2);
       const transactionResult = await writeProjectTransaction(approvedRoot, [
