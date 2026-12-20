@@ -63,4 +63,34 @@ const resolveProjectPath = async (rootPath, relativePath, {
   return target;
 };
 
-module.exports = { isWithinRoot, normalizeProjectRelativePath, resolveProjectPath };
+
+const resolveProjectPathSync = (rootPath, relativePath, { fs } = {}) => {
+  if (!fs) throw new Error('Synchronous filesystem adapter is required.');
+  if (typeof rootPath !== 'string' || !path.isAbsolute(rootPath)) {
+    throw new Error('Project root must be an absolute path.');
+  }
+  const root = fs.realpathSync(rootPath);
+  const rootInfo = fs.lstatSync(root);
+  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
+    throw new Error('Project root must be a real directory.');
+  }
+  const segments = normalizeProjectRelativePath(relativePath);
+  const target = path.resolve(root, ...segments);
+  if (!isWithinRoot(root, target)) throw new Error('Project path escapes its root.');
+  let current = root;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    let info;
+    try {
+      info = fs.lstatSync(current);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') return target;
+      throw error;
+    }
+    if (info.isSymbolicLink()) throw new Error('Symbolic links are not allowed in project paths.');
+  }
+  if (!fs.statSync(target).isFile()) throw new Error('Project media path must be a regular file.');
+  return target;
+};
+
+module.exports = { isWithinRoot, normalizeProjectRelativePath, resolveProjectPath, resolveProjectPathSync };
