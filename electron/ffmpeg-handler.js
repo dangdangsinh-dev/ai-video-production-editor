@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const delivery = require('./export-settings');
+const { resolveProjectPathSync } = require('./project-path-security');
 // Shared with the renderer (preview, timeline, MCP) so export and preview map time identically.
 const speedRamp = require('../src/playback/speedRamp.ts');
 
@@ -272,21 +273,36 @@ const fileUrlToPath = (value) => {
 };
 
 const resolveSourcePath = (folderPath, mediaItem) => {
-    if (!mediaItem) return null;
-    if (mediaItem.path) {
-        const projectPath = path.join(folderPath, mediaItem.path);
-        if (fs.existsSync(projectPath)) {
-            return projectPath;
+    if (!mediaItem || typeof folderPath !== 'string') return null;
+
+    const resolveInsideProject = (candidate) => {
+        if (typeof candidate !== 'string' || !candidate) return null;
+        try {
+            const root = fs.realpathSync(folderPath);
+            const absoluteCandidate = path.resolve(candidate);
+            const relative = path.relative(root, absoluteCandidate);
+            if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+                return null;
+            }
+            return resolveProjectPathSync(root, relative.split(path.sep).join('/'), { fs });
+        } catch (_error) {
+            return null;
         }
+    };
+
+    if (mediaItem.path) {
+        const projectPath = resolveInsideProject(path.resolve(folderPath, mediaItem.path));
+        if (projectPath) return projectPath;
     }
+
     const localUrlPath = fileUrlToPath(mediaItem.url);
-    if (localUrlPath && fs.existsSync(localUrlPath)) {
-        return localUrlPath;
-    }
+    const safeLocalUrlPath = resolveInsideProject(localUrlPath);
+    if (safeLocalUrlPath) return safeLocalUrlPath;
+
     const sourcePath = fileUrlToPath(mediaItem.sourceUrl);
-    if (sourcePath && fs.existsSync(sourcePath)) {
-        return sourcePath;
-    }
+    const safeSourcePath = resolveInsideProject(sourcePath);
+    if (safeSourcePath) return safeSourcePath;
+
     return null;
 };
 
