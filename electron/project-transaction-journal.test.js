@@ -132,3 +132,30 @@ test('preserves an unexpected external file during rollback of a new target', as
     assert.equal(await fs.readFile(target, 'utf8'), 'external-content');
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('rejects a staging file changed before installation and restores the original', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'existing.bin');
+  await fs.writeFile(target, 'original');
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'rename') {
+        return async (from, to) => {
+          if (String(from).endsWith('.stage')) await fs.writeFile(from, 'tampered');
+          return fs.rename(from, to);
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    await assert.rejects(
+      journal.write([{ targetPath: target, data: 'expected-new-content' }]),
+      /Staged project file changed before installation/,
+    );
+    assert.equal(await fs.readFile(target, 'utf8'), 'original');
+    assert.deepEqual((await fs.readdir(root)).sort(), ['existing.bin']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

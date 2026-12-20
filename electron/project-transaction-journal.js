@@ -229,6 +229,10 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
         await assertRegularOrMissing(stage, 'staging file');
+        const stagedBytes = await fs.readFile(stage);
+        if (digest(stagedBytes) !== entry.sha256) {
+          throw new Error('Staged project file changed before installation; transaction stopped.');
+        }
         await assertRegularOrMissing(target, 'target');
         if (entry.hadOriginal) await fs.rename(target, backup);
         await fs.rename(stage, target);

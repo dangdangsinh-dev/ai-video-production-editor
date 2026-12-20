@@ -389,7 +389,7 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
       await writeProjectTransaction(approvedRoot, [
         { targetPath: primaryPath, data: serialized, encoding: 'utf8' },
         { targetPath: backupPath, data: serialized, encoding: 'utf8' },
-      ]).catch(() => undefined);
+]);
     } catch (backupError) {
       const primaryReason = primaryError instanceof Error ? primaryError.message : String(primaryError);
       const backupReason = backupError instanceof Error ? backupError.message : String(backupError);
