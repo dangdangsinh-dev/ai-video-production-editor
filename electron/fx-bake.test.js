@@ -4,6 +4,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { EventEmitter } = require('node:events');
+const { PassThrough, Writable } = require('node:stream');
 
 const { registerFxBakeIpc } = require('./fx-bake');
 const { resolveProjectPath } = require('./project-path-security');
@@ -118,4 +120,44 @@ test('fx bake enforces frame resource limits and exposes shutdown cleanup', asyn
 
   lifecycle.dispose();
   fs.rmSync(folderPath, { recursive: true, force: true });
+});
+
+test('FX bake reserves an output name until the encoder has exited', async () => {
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-lock-'));
+  const ipc = makeIpc();
+  let child;
+  const spawnProcess = () => {
+    child = new EventEmitter();
+    child.stderr = new PassThrough();
+    child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    child.kill = () => true;
+    return child;
+  };
+  const lifecycle = registerFxBakeIpc(ipc, {
+    getFfmpegPath: () => '/fake/ffmpeg',
+    resolveSourcePath: () => null,
+    resolveApprovedProjectPath,
+    spawnProcess,
+  });
+  try {
+    const first = await ipc.invoke('fx:bakeVideoBegin', { folderPath, name: 'same output', width: 64, height: 36, fps: 24 });
+    assert.equal(first.ok, true, first.error);
+    const duplicate = await ipc.invoke('fx:bakeVideoBegin', { folderPath, name: 'same output', width: 64, height: 36, fps: 24 });
+    assert.equal(duplicate.ok, false);
+    assert.match(duplicate.error, /already active/i);
+    const ending = ipc.invoke('fx:bakeVideoEnd', { sessionId: first.sessionId, cancel: true });
+    const stillLocked = await ipc.invoke('fx:bakeVideoBegin', { folderPath, name: 'same output', width: 64, height: 36, fps: 24 });
+    assert.equal(stillLocked.ok, false);
+    child.emit('close', 0);
+    const canceled = await ending;
+    assert.equal(canceled.ok, true, canceled.error);
+    const next = await ipc.invoke('fx:bakeVideoBegin', { folderPath, name: 'same output', width: 64, height: 36, fps: 24 });
+    assert.equal(next.ok, true, next.error);
+    const cancelNext = ipc.invoke('fx:bakeVideoEnd', { sessionId: next.sessionId, cancel: true });
+    child.emit('close', 0);
+    await cancelNext;
+  } finally {
+    lifecycle.dispose();
+    fs.rmSync(folderPath, { recursive: true, force: true });
+  }
 });
