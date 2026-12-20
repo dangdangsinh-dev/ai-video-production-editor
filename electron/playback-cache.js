@@ -18,7 +18,7 @@ const { pathToFileURL } = require('url');
 const sessions = new Map();
 let sessionCounter = 0;
 
-const CACHE_KEY_PATTERN = /^[a-z0-9-]{6,80}$/;
+const CACHE_KEY_PATTERN = /^[a-z0-9-]{6,80}$/;\nconst MAX_ACTIVE_SESSIONS = 2;\nconst MAX_FRAME_BYTES = 20 * 1024 * 1024;
 
 const toBuffer = (bytes) => {
   if (!bytes) throw new Error('Missing frame data.');
@@ -149,7 +149,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
   });
 
   /** Editing proxy (1280 px) or Optimized Media (full resolution) for a local video file. */
-  ipcMain.handle('playback:prepareMedia', async (_event, { filePath, fileName, variant }) => {
+  ipcMain.handle('playback:prepareMedia', async (_event, { filePath, fileName, variant } = {}) => {
     try {
       if (typeof resolveSourcePath !== 'function') throw new Error('Approved media path resolver is required.');
       const sourcePath = await resolveSourcePath(filePath);
