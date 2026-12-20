@@ -40,6 +40,7 @@ const localAi = require('./local-ai');
 const { isTrustedStudioUrl, isTrustedIpcSender } = require('./ipc-security');
 const { resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
+const { createProjectJsonStore } = require('./project-json-store');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -149,20 +150,13 @@ const safeUnlink = async (targetPath) => {
   }
 };
 
-const writeProjectJsonAtomic = async (rootPath, project) => {
-  const payload = JSON.stringify(project, null, 2);
-  const tempPath = projectTempFilePath(rootPath);
-  const primaryPath = projectFilePath(rootPath);
-  const backupPath = projectBackupFilePath(rootPath);
-  try {
-    await fs.writeFile(tempPath, payload, 'utf8');
-    await fs.rename(tempPath, primaryPath);
-  } finally {
-    await safeUnlink(tempPath).catch(() => undefined);
-  }
-  await fs.writeFile(backupPath, payload, 'utf8');
-  return payload;
-};
+const projectJsonStore = createProjectJsonStore({
+  fs,
+  primaryPath: projectFilePath(app.getPath('userData')),
+  backupPath: projectBackupFilePath(app.getPath('userData')),
+});
+
+const writeProjectJsonAtomic = async (_rootPath, project) => projectJsonStore.write(project);
 
 const toFileUrl = async (rootPath, relativePath) => {
   try {
