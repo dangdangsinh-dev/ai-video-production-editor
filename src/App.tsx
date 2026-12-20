@@ -215,6 +215,7 @@ import { loginWithEmail, loginWithProvider, logoutStudio, onStudioAuthChange, re
 import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonToCloud, uploadProjectAssetToCloud, downloadProjectAssetFromCloud } from './services/cloudSyncService';
 import { collectAssetPathsFromProjectJson } from './services/projectAssetService';
 import { prepareCloudProjectRestore } from './services/cloudProjectRestore';
+import { publishCloudProject } from './services/cloudProjectUpload';
 import { createDefaultCategorizedMoodboard } from './data/moodboardTypes';
 import {
     buildSceneWallFromProjectContext,
@@ -3260,59 +3261,40 @@ function App() {
     const pushProjectToCloud = useCallback(async (folderPath: string) => {
         if (!projectSync.provider) return;
         try {
-            const raw = await readProjectMetaFile(folderPath, 'project.json');
-            if (!raw) {
-                throw new Error('Project file not found.');
+            const projectApi = window.electron?.project;
+            if (!projectApi?.saveProject) {
+                throw new Error('Safe cloud upload requires the desktop project transaction API.');
             }
-            const assetPaths = collectAssetPathsFromProjectJson(raw);
-            // Validate every referenced local asset before publishing any manifest.
-            for (const path of assetPaths) {
-                const stat = await statProjectAsset(folderPath, path);
-                if (!stat?.exists) {
-                    throw new Error(`Cannot sync project: referenced asset is missing: ${path}`);
-                }
-            }
-
-            // Upload assets first and publish project.json last. A failed asset
-            // upload may leave an unused remote object, but never a manifest that
-            // points at an asset that this sync attempt did not upload.
-            let nextSync = projectSync;
-            for (let i = 0; i < assetPaths.length; i++) {
-                const path = assetPaths[i];
-                const data = await readProjectBinaryFile(folderPath, path);
-                if (!data) {
-                    throw new Error(`Cannot sync project: referenced asset became unavailable: ${path}`);
-                }
-                setProjectSyncStatus(prev => ({
+            const result = await publishCloudProject({
+                sync: projectSync,
+                readManifest: () => readProjectMetaFile(folderPath, 'project.json'),
+                collectAssetPaths: collectAssetPathsFromProjectJson,
+                statAsset: path => statProjectAsset(folderPath, path),
+                readAsset: path => readProjectBinaryFile(folderPath, path),
+                uploadAsset: (path, data, sync) => uploadProjectAssetToCloud(
+                    projectSync.provider!, sync, getProjectDisplayName(), path, data,
+                ),
+                uploadManifest: (raw, sync) => uploadProjectJsonToCloud(
+                    projectSync.provider!, sync, getProjectDisplayName(), raw,
+                ),
+                mergeSync: mergeProjectSyncIntoRaw,
+                saveManifest: (project, expectedManifest) => projectApi.saveProject!({
+                    folderPath,
+                    project,
+                    expectedManifest,
+                }),
+                onProgress: (index, total) => setProjectSyncStatus(prev => ({
                     ...prev,
                     state: 'checking',
-                    message: `Uploading assets ${i + 1}/${assetPaths.length}...`,
-                }));
-                nextSync = await uploadProjectAssetToCloud(
-                    projectSync.provider,
-                    nextSync,
-                    getProjectDisplayName(),
-                    path,
-                    data,
-                );
-            }
-            const result = await uploadProjectJsonToCloud(
-                projectSync.provider,
-                nextSync,
-                getProjectDisplayName(),
-                raw,
-            );
-            nextSync = result.sync;
-            const mergedRaw = mergeProjectSyncIntoRaw(raw, nextSync);
-            if (mergedRaw !== raw) {
-                await writeProjectMetaFile(folderPath, 'project.json', mergedRaw);
-                refreshProjectFileMtime(folderPath);
-            }
-            setProjectSync(nextSync);
+                    message: `Uploading assets ${index}/${total}...`,
+                })),
+            });
+            refreshProjectFileMtime(folderPath);
+            setProjectSync(result.sync);
             setProjectSyncStatus(prev => ({
                 ...prev,
                 state: 'up-to-date',
-                message: assetPaths.length ? 'Project and assets uploaded.' : 'Project uploaded.',
+                message: result.assetCount ? 'Project and assets uploaded.' : 'Project uploaded.',
                 incoming: undefined,
             }));
         } catch (e) {
