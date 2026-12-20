@@ -98,10 +98,11 @@ function registerFxBakeIpc(ipcMain, {
   ipcMain.handle('fx:bakeVideoBegin', async (_event, options) => {
     let reserved = false;
     let outputKey = null;
+    let lease = null;
+    let keepLease = false;
     try {
       const { folderPath, name, width, height, fps, audioMedia, audioStart, audioDuration } = options || {};
-      const lease = await acquireApprovedProjectOperation(folderPath);
-      let keepLease = false;
+      lease = await acquireApprovedProjectOperation(folderPath);
       const w = Math.round(Number(width));
       const h = Math.round(Number(height));
       const rate = Number(fps);
