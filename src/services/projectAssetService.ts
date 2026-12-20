@@ -4,7 +4,7 @@ type ProjectRecord = {
     moodboard?: Array<{ url?: string }>;
   };
   mediaItems?: Array<{ path?: string }>;
-  references?: Array<{ imagePath?: string | null; imageVersionPaths?: string[]; multiAnglePaths?: string[] }>;
+  references?: Array<{ imagePath?: string | null; imageVersionPaths?: string[]; characterSheetPath?: string | null; characterSheetVersionPaths?: string[]; multiAnglePaths?: string[] }>;
   avatars?: Array<{ imagePath?: string | null }>;
   projectHub?: {
     shotPrompts?: Array<{
@@ -52,6 +52,8 @@ export const collectAssetPathsFromProjectJson = (raw: string) => {
   project.references?.forEach((ref) => {
     pushPath(set, ref.imagePath || null);
     ref.imageVersionPaths?.forEach((path) => pushPath(set, path || null));
+    pushPath(set, ref.characterSheetPath || null);
+    ref.characterSheetVersionPaths?.forEach((path) => pushPath(set, path || null));
     ref.multiAnglePaths?.forEach((path) => pushPath(set, path || null));
   });
   project.avatars?.forEach((avatar) => pushPath(set, avatar.imagePath || null));
