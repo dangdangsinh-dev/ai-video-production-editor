@@ -1,6 +1,9 @@
 function acquireSingleInstance({ app, BrowserWindow }) {
   const hasLock = app.requestSingleInstanceLock();
-  if (!hasLock) return false;
+  if (!hasLock) {
+    app.quit();
+    return false;
+  }
 
   app.on('second-instance', () => {
     const mainWindow = BrowserWindow.getAllWindows().find((window) => !window.isDestroyed());

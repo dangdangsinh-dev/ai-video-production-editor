@@ -2,7 +2,6 @@
 const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const { acquireSingleInstance } = require('./single-instance');
 const isPrimaryInstance = acquireSingleInstance({ app, BrowserWindow });
-if (!isPrimaryInstance) app.quit();
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
