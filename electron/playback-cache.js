@@ -71,10 +71,10 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     return dir;
   };
 
-  const startEncoder = (key, fps, encoder) => {
+  const startEncoder = (key, fps, encoder, uniqueId) => {
     const dir = renderCacheDir();
     const outputPath = path.join(dir, cacheFileName(key));
-    const tempPath = path.join(dir, `.${key}-${Date.now()}.partial.mp4`);
+    const tempPath = path.join(dir, `.${key}-${uniqueId}.partial.mp4`);
     const child = spawn(getFfmpegPath(), buildCacheEncodeArgs({ fps, outputPath: tempPath, encoder }), { stdio: ['pipe', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-4000); });
@@ -91,12 +91,13 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     try {
       if (!CACHE_KEY_PATTERN.test(String(key))) throw new Error('Invalid cache key.');
       if (sessions.size + pendingSessions >= MAX_ACTIVE_SESSIONS) throw new Error('Playback render cache is busy; finish or cancel an active render first.');
+      if ([...sessions.values()].some((session) => session.key === key)) throw new Error('A render-cache session for this key is already active.');
       pendingSessions += 1;
       reserved = true;
       const encoder = process.platform === 'darwin' ? 'h264_videotoolbox' : 'libx264';
       sessionCounter += 1;
       const id = `cache-${Date.now()}-${sessionCounter}`;
-      sessions.set(id, { ...startEncoder(key, fps, encoder), key, fps });
+      sessions.set(id, { ...startEncoder(key, fps, encoder, sessionCounter), key, fps });
       return { ok: true, sessionId: id, encoder };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
