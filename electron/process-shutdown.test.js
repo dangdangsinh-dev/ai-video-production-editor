@@ -31,3 +31,21 @@ test('child shutdown does not escalate after graceful exit', async () => {
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(calls, ['SIGTERM']);
 });
+
+test('child shutdown escalates when the graceful signal throws', async () => {
+  const calls = [];
+  let resolveExit;
+  const exited = new Promise((resolve) => { resolveExit = resolve; });
+  const child = {
+    kill: (signal) => {
+      calls.push(signal);
+      if (signal === 'SIGTERM') throw new Error('simulated graceful-signal failure');
+      resolveExit({ code: null, signal });
+      return true;
+    },
+  };
+  requestChildShutdown(child, exited, 10);
+  const result = await exited;
+  assert.deepEqual(calls, ['SIGTERM', 'SIGKILL']);
+  assert.equal(result.signal, 'SIGKILL');
+});
