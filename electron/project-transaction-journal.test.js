@@ -205,3 +205,39 @@ for (const failingArtifact of ['.backup', '.stage', JOURNAL_NAME]) {
     } finally { await fs.rm(root, { recursive: true, force: true }); }
   });
 }
+
+
+test('reports committed success when the committed journal rename takes effect but reports an error', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'saved.json');
+  await fs.writeFile(target, 'old');
+  let simulated = false;
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'rename') {
+        return async (sourcePath, destinationPath) => {
+          if (!simulated && String(destinationPath).endsWith(JOURNAL_NAME)) {
+            const raw = await fs.readFile(sourcePath, 'utf8');
+            if (JSON.parse(raw).phase === 'committed') {
+              await fs.rename(sourcePath, destinationPath);
+              simulated = true;
+              throw new Error('simulated lost acknowledgement after durable rename');
+            }
+          }
+          return fs.rename(sourcePath, destinationPath);
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    const result = await journal.write([{ targetPath: target, data: 'committed-value' }]);
+    assert.equal(simulated, true);
+    assert.equal(result.committed, true);
+    assert.equal(result.cleanupPending, false);
+    assert.equal(await fs.readFile(target, 'utf8'), 'committed-value');
+    assert.deepEqual((await fs.readdir(root)).sort(), ['saved.json']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

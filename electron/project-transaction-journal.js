@@ -259,8 +259,20 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       }
       await persist({ ...manifest, phase: 'committed' });
     } catch (error) {
-      try { await recover(); } catch (recoveryError) {
+      let recovery;
+      try { recovery = await recover(); } catch (recoveryError) {
         throw new AggregateError([error, recoveryError], 'Project transaction failed and recovery was incomplete.');
+      }
+      // A filesystem operation can report an error after its rename has taken effect.
+      // If the durable journal proves the transaction committed, report that outcome
+      // rather than inviting callers to retry an already-applied save.
+      if (recovery.phase === 'committed') {
+        return {
+          written: entries.length,
+          committed: true,
+          cleanupRecovered: !recovery.cleanupPending,
+          cleanupPending: Boolean(recovery.cleanupPending),
+        };
       }
       throw error;
     }
