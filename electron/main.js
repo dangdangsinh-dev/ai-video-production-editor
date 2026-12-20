@@ -47,6 +47,7 @@ const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation } = require('./project-operation-queue');
 const { createProjectTransactionJournal } = require('./project-transaction-journal');
+const { deleteProjectFile } = require('./project-file-operations');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -521,13 +522,11 @@ ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativ
   return runProjectOperation(approvedRoot, async () => {
     await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
-    try {
-      const transactionResult = await writeProjectTransaction(approvedRoot, [{ targetPath, delete: true }]);
-      return { ok: true, cleanupPending: Boolean(transactionResult.cleanupPending) };
-    } catch (error) {
-      if (error && error.code === 'ENOENT') return { ok: true };
-      throw error;
-    }
+    return deleteProjectFile({
+      fs,
+      targetPath,
+      writeTransaction: (assets) => writeProjectTransaction(approvedRoot, assets),
+    });
   });
 });
 
