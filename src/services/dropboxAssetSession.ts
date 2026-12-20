@@ -70,11 +70,56 @@ export async function uploadDropboxAssetSession(
     await append(sessionId, offset, body);
     offset += length;
   }
-  const finished = await (await call('finish', {
+  const finishArgs = {
     cursor: { session_id: sessionId, offset },
     commit: { path, mode: 'add', autorename: false, mute: true, strict_conflict: true },
-  }, empty)).json();
-  if (finished?.size !== size || finished?.content_hash !== expectedContentHash) {
-    throw new Error('Dropbox asset session finished with unexpected size or content hash. Manifest not published.');
+  };
+  // A lost finish response is not evidence that the file was committed.
+  // Never resend finish or overwrite the destination: inspect only its metadata.
+  async function confirmCommittedAsset(): Promise<void> {
+    for (let attempt = 0; attempt < MAX_APPEND_ATTEMPTS; attempt++) {
+      let response: Response | undefined;
+      try {
+        response = await request('https://api.dropboxapi.com/2/files/get_metadata', {
+          method: 'POST', redirect: 'error',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, include_deleted: false }),
+        });
+      } catch { /* Read-only probe may be retried. */ }
+      if (response?.ok) {
+        const metadata = await response.json().catch(() => null);
+        if (metadata?.['.tag'] === 'file' && metadata.path_lower === path.toLowerCase() &&
+            typeof metadata.id === 'string' && metadata.id && typeof metadata.rev === 'string' && metadata.rev &&
+            metadata.size === size && metadata.content_hash === expectedContentHash) return;
+        throw new Error('Dropbox asset session finish failed: remote identity, size or content hash not confirmed. Manifest not published.');
+      }
+      let retryable = !response || response.status >= 500;
+      if (response?.status === 409) {
+        const payload = await response.json().catch(() => null);
+        retryable = payload?.error?.['.tag'] === 'path' && payload.error.path?.['.tag'] === 'not_found';
+      } else {
+        await response?.body?.cancel().catch(() => {});
+      }
+      if (!retryable || attempt + 1 === MAX_APPEND_ATTEMPTS) break;
+      await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt));
+    }
+    throw new Error('Dropbox asset session finish failed: remote commit could not be confirmed. Manifest not published.');
+  }
+  let finishResponse: Response | undefined;
+  try { finishResponse = await send('finish', finishArgs, empty); }
+  catch { /* Commit may already have succeeded. Confirm using the exact destination. */ }
+  if (!finishResponse || finishResponse.status >= 500) {
+    await finishResponse?.body?.cancel().catch(() => {});
+    return confirmCommittedAsset();
+  }
+  if (!finishResponse.ok) {
+    throw new Error(`Dropbox asset session finish failed (${finishResponse.status}): ${await finishResponse.text().catch(() => '')}`);
+  }
+  let finished;
+  try { finished = await finishResponse.json(); }
+  catch { return confirmCommittedAsset(); }
+  if (finished?.size !== size || finished?.content_hash !== expectedContentHash ||
+      (finished.path_lower !== undefined && finished.path_lower !== path.toLowerCase())) {
+    throw new Error('Dropbox asset session finished with unexpected size or content hash or destination. Manifest not published.');
   }
 }

@@ -127,8 +127,96 @@ test('authorization failure and ambiguous finish are not retried blindly', async
         calls.push(endpoint);
         if (endpoint === 'start') return Response.json({ session_id: 's' });
         if (endpoint === failAt) return new Response(null, { status: endpoint === 'finish' ? 503 : 401 });
+        if (endpoint === 'get_metadata') return new Response(null, { status: 403 });
         return new Response(null);
       }), new RegExp(failAt + ' failed'));
     assert.equal(calls.filter(call => call === failAt).length, 1);
+  }
+});
+
+const metadata = (overrides: Record<string, unknown> = {}) => ({
+  '.tag': 'file', path_lower: path, id: 'id:asset', rev: '123456789', size: 3, content_hash: hash, ...overrides,
+});
+
+test('lost finish response is recovered via exact verified destination without a second commit', async () => {
+  for (const failure of ['network', '503', 'invalid-json']) {
+    const calls: string[] = [];
+    await uploadDropboxAssetSession(path, 'token', 3, hash, async () => new Uint8Array(3),
+      async (url, init) => {
+        const endpoint = String(url).split('/').pop()!;
+        calls.push(endpoint);
+        if (endpoint === 'start') return Response.json({ session_id: 's' });
+        if (endpoint === 'finish') {
+          if (failure === 'network') throw new TypeError('connection reset after commit');
+          if (failure === 'invalid-json') return new Response('invalid json');
+          return new Response(null, { status: 503 });
+        }
+        if (endpoint === 'get_metadata') {
+          assert.equal(url, 'https://api.dropboxapi.com/2/files/get_metadata');
+          assert.equal(init?.redirect, 'error');
+          assert.equal(init?.method, 'POST');
+          assert.deepEqual(JSON.parse(init?.body as string), { path, include_deleted: false });
+          assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer token');
+          return Response.json(metadata());
+        }
+        return new Response(null);
+      });
+    assert.deepEqual(calls, ['start', 'append_v2', 'finish', 'get_metadata']);
+  }
+});
+
+test('ambiguous commit rejects metadata with wrong identity, path, size, hash or revision', async () => {
+  for (const overrides of [
+    { '.tag': 'folder' }, { path_lower: '/different/path' }, { size: 4 },
+    { content_hash: 'b'.repeat(64) }, { id: '' }, { rev: '' },
+  ]) {
+    let finishCalls = 0, probes = 0;
+    await assert.rejects(uploadDropboxAssetSession(path, 'token', 3, hash, async () => new Uint8Array(3),
+      async url => {
+        const endpoint = String(url).split('/').pop()!;
+        if (endpoint === 'start') return Response.json({ session_id: 's' });
+        if (endpoint === 'finish') { finishCalls++; return new Response(null, { status: 502 }); }
+        if (endpoint === 'get_metadata') { probes++; return Response.json(metadata(overrides)); }
+        return new Response(null);
+      }), /remote identity, size or content hash not confirmed/);
+    assert.equal(finishCalls, 1);
+    assert.equal(probes, 1);
+  }
+});
+
+test('read-only confirmation is bounded; missing files or transient errors never trigger another finish', async () => {
+  for (const recover of [true, false]) {
+    let probes = 0, finishes = 0;
+    const upload = uploadDropboxAssetSession(path, 'token', 3, hash, async () => new Uint8Array(3),
+      async url => {
+        const endpoint = String(url).split('/').pop()!;
+        if (endpoint === 'start') return Response.json({ session_id: 's' });
+        if (endpoint === 'finish') { finishes++; return new Response(null, { status: 503 }); }
+        if (endpoint === 'get_metadata') {
+          probes++;
+          if (recover && probes === 3) return Response.json(metadata());
+          return probes === 1 ? new Response(null, { status: 503 }) :
+            Response.json({ error: { '.tag': 'path', path: { '.tag': 'not_found' } } }, { status: 409 });
+        }
+        return new Response(null);
+      });
+    if (recover) await upload; else await assert.rejects(upload, /remote commit could not be confirmed/);
+    assert.equal(probes, 3);
+    assert.equal(finishes, 1);
+  }
+});
+
+test('explicit finish conflict or wrong checksum is never overridden with a metadata probe', async () => {
+  for (const status of [409, 200]) {
+    let probes = 0;
+    await assert.rejects(uploadDropboxAssetSession(path, 'token', 3, hash, async () => new Uint8Array(3),
+      async url => {
+        const endpoint = String(url).split('/').pop()!;
+        if (endpoint === 'start') return Response.json({ session_id: 's' });
+        if (endpoint === 'finish') return Response.json(metadata({ content_hash: 'b'.repeat(64) }), { status });
+        if (endpoint === 'get_metadata') { probes++; return Response.json(metadata()); }
+        return new Response(null);
+      }), /finish/);
+    assert.equal(probes, 0);
   }
 });
