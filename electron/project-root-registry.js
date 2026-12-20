@@ -17,16 +17,31 @@ const createProjectRootRegistry = ({ fs, registryFile }) => {
     return canonical;
   };
 
+  const syncDirectory = async (directory) => {
+    // Node does not expose a portable directory-fsync API on Windows.
+    // Atomic rename remains in place there, without a power-loss durability guarantee.
+    if (process.platform === 'win32') return;
+    const handle = await fs.open(directory, 'r');
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  };
+
   const persist = async (nextRoots) => {
     await fs.mkdir(path.dirname(registryFile), { recursive: true });
     const temp = `${registryFile}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      await fs.writeFile(temp, JSON.stringify([...nextRoots].sort(), null, 2), {
-        encoding: 'utf8',
-        mode: 0o600,
-        flag: 'wx',
-      });
+      const handle = await fs.open(temp, 'wx', 0o600);
+      try {
+        await handle.writeFile(JSON.stringify([...nextRoots].sort(), null, 2), { encoding: 'utf8' });
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       await fs.rename(temp, registryFile);
+      await syncDirectory(path.dirname(registryFile));
     } finally {
       await fs.unlink(temp).catch((error) => {
         if (!error || error.code !== 'ENOENT') throw error;

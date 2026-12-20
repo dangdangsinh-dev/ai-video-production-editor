@@ -99,7 +99,7 @@ test('does not grant in-memory approval when persistence fails', async () => {
     mkdir: fs.mkdir.bind(fs),
     realpath: fs.realpath.bind(fs),
     lstat: fs.lstat.bind(fs),
-    writeFile: async () => { throw new Error('simulated registry write failure'); },
+    open: async () => { throw new Error('simulated registry write failure'); },
     unlink: fs.unlink.bind(fs),
   };
   try {
@@ -110,6 +110,56 @@ test('does not grant in-memory approval when persistence fails', async () => {
     await assert.rejects(registry.approve(root), /simulated registry write failure/);
     await assert.rejects(registry.requireApproved(root), /not been approved/);
     assert.deepEqual(registry.listApprovedRoots(), []);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+
+test('flushes approval contents before atomic publication and syncs the registry directory', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-roots-durable-'));
+  const root = path.join(temp, 'project');
+  const registryFile = path.join(temp, 'state', 'approved.json');
+  await fs.mkdir(root);
+  const events = [];
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'open') {
+        return async (targetPath, ...args) => {
+          const handle = await fs.open(targetPath, ...args);
+          return new Proxy(handle, {
+            get(target, key) {
+              if (key === 'sync') {
+                return async () => {
+                  events.push(String(targetPath) === path.dirname(registryFile) ? 'directory-sync' : 'file-sync');
+                  return target.sync();
+                };
+              }
+              const value = Reflect.get(target, key, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+        };
+      }
+      if (property === 'rename') {
+        return async (...args) => {
+          events.push('rename');
+          return fs.rename(...args);
+        };
+      }
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  try {
+    const registry = createProjectRootRegistry({ fs: wrappedFs, registryFile });
+    await registry.approve(root);
+    if (process.platform !== 'win32') {
+      assert.deepEqual(events, ['file-sync', 'rename', 'directory-sync']);
+    } else {
+      assert.deepEqual(events, ['file-sync', 'rename']);
+    }
+    assert.deepEqual(JSON.parse(await fs.readFile(registryFile, 'utf8')), [root]);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
