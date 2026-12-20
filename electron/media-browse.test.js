@@ -31,7 +31,7 @@ test('media:listDir lists files and folders read-only, skipping hidden entries',
   assert.ok(byName['still.png'].url.startsWith('file://'));
   assert.equal(byName.Sub.isDir, true);
   assert.equal(byName.Sub.kind, 'folder');
-  assert.equal(result.parent, path.dirname(path.resolve(dir)));
+  assert.equal(result.parent, null); // The approved root is the navigation boundary.
   const hidden = await ipc.invoke('media:listDir', { dirPath: dir, showHidden: true });
   assert.ok(hidden.entries.some((entry) => entry.name === '.hidden'));
   fs.rmSync(dir, { recursive: true, force: true });
