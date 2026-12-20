@@ -114,7 +114,7 @@ test('cut detection on a real H.264 burst video made with ffmpeg', { skip: !ffmp
     const render = (counts: number[], name: string) => {
       const inputs = counts.flatMap((_, i) => ['-f', 'lavfi', '-i', `color=c=${colors[i]}:s=160x90:r=24:d=2`]);
       const parts = counts.map((count, i) => `[${i}:v]trim=end_frame=${count},setpts=PTS-STARTPTS[v${i}]`).join(';');
-      const filter = `${parts};${counts.map((_, i) => `[v${i}]`).join('')}concat=n=${counts.length}:v=1:a=0,noise=alls=6:allf=t+u[v]`;
+      const filter = `${parts};${counts.map((_, i) => `[v${i}]`).join('')}concat=n=${counts.length}:v=1:a=0,setpts=N/(24*TB),noise=alls=6:allf=t+u[v]`;
       const file = join(dir, name);
       const encode = spawnSync(ffmpegPath!, ['-hide_banner', '-loglevel', 'error', ...inputs, '-filter_complex', filter, '-map', '[v]', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-crf', '28', '-y', file]);
       assert.equal(encode.status, 0, String(encode.stderr));
