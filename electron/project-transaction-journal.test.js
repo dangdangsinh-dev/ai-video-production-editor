@@ -317,7 +317,8 @@ test('preserves a file created externally after transaction preparation', async 
   try {
     await assert.rejects(
       journal.write([{ targetPath: target, data: 'transaction-content' }]),
-      /Unexpected file appeared before a new transaction target was installed/,
+      (error) => error instanceof AggregateError && error.errors.some((cause) =>
+        /Unexpected file appeared before a new transaction target was installed/.test(cause.message)),
     );
     assert.equal(await fs.readFile(target, 'utf8'), 'external-content');
     assert.deepEqual((await fs.readdir(root)).sort(), ['created-externally.bin']);
@@ -344,7 +345,8 @@ test('stops if an original target disappears before transaction installation', a
   try {
     await assert.rejects(
       journal.write([{ targetPath: target, data: 'new-content' }]),
-      /Original project file disappeared before transaction installation/,
+      (error) => error instanceof AggregateError && error.errors.some((cause) =>
+        /Original project file disappeared before transaction installation/.test(cause.message)),
     );
     assert.deepEqual((await fs.readdir(root)).sort(), ['original.bin']);
     assert.equal(await fs.readFile(target, 'utf8'), 'original-content');
