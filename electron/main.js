@@ -42,7 +42,7 @@ const { resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
 const { createProjectJsonStore } = require('./project-json-store');
 const { parseProjectJson } = require('./project-json-validation');
-const { writeProjectAssetAtomic } = require('./project-asset-store');
+const { writeProjectAssetsBatch } = require('./project-asset-batch-store');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
 
@@ -351,14 +351,7 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
 
   await ensureProjectFolders(approvedRoot);
 
-  for (const asset of preparedAssets) {
-    await writeProjectAssetAtomic({
-      fs,
-      targetPath: asset.targetPath,
-      data: asset.data,
-      encoding: asset.encoding,
-    });
-  }
+  await writeProjectAssetsBatch({ fs, assets: preparedAssets });
 
   await writeProjectJsonPayloadAtomic(approvedRoot, savePreflight.serializedProject);
   return { ok: true };
