@@ -133,6 +133,13 @@ test('applyProfileOverrides handles ProRes variants and x264 profile/level', () 
     assert.deepEqual(ds.applyProfileOverrides(x264, { codec: 'libx264', profile: 'main', level: '5.1' }), ['-c:v libx264', '-profile:v main', '-level 5.1']);
 });
 
+test('fileStem prevents path traversal and strips unsafe filename characters', () => {
+    assert.equal(ds.fileStem('../outside/movie'), '-..-outside-movie');
+    assert.equal(ds.fileStem('..\\\\..\\\\outside\\\\movie'), '-..-..-outside-movie');
+    assert.equal(ds.fileStem('   ...   '), 'export');
+    assert.equal(ds.fileStem('my:movie?.final'), 'my-movie-');
+});
+
 test('metadata args and output paths', () => {
     assert.deepEqual(ds.buildMetadataArgs({ title: 'A\nB', author: '', comment: 'c' }), ['-metadata', 'title=A B', '-metadata', 'comment=c']);
     const root = path.join(path.sep, 'proj');

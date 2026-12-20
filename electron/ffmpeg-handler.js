@@ -1764,7 +1764,7 @@ const renderTimeline = async (folderPath, project, settings, onProgress) => {
     outputSettings.container = normalizeOutputContainer(outputSettings.container, outputSettings.codec);
 
     const filename = ensureFilenameExtension(
-        String(settings?.filename || `export.${outputSettings.container}`),
+        delivery.fileStem(settings?.filename || `export.${outputSettings.container}`),
         outputSettings.container,
     );
     const outputPath = path.join(folderPath, 'exports', filename);

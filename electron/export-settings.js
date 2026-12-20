@@ -399,6 +399,7 @@ const fileStem = (filename) => String(filename || 'export')
     .replace(/\.[^/.]+$/, '')
     .replace(/[/\\]+/g, '-')
     .replace(/[^a-z0-9._ -]+/gi, '-')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
     .trim() || 'export';
 
 /**
@@ -457,6 +458,7 @@ module.exports = {
     stripVideoOnlyFlags,
     buildMetadataArgs,
     buildImageOutputOptions,
+    fileStem,
     resolveDeliveryOutputPath,
     parseTimemark,
     cancelSentinelName,
