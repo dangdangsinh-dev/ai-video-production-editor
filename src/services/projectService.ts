@@ -81,6 +81,9 @@ type ProjectReferenceRecord = Omit<ReferenceItem, 'imageUrl' | 'imageVersions' |
   imagePath: string | null;
   characterSheetPath?: string | null;
   characterSheetVersionPaths?: string[];
+  /** Legacy projects may still store remote/data URLs directly. */
+  characterSheetUrl?: string | null;
+  characterSheetVersions?: string[];
   imageVersionPaths?: string[];
   multiAnglePaths?: string[];
   swimsuitBasePath?: string | null;
@@ -1332,8 +1335,15 @@ export const loadProjectFromFolder = async (folderPath: string) => {
     const characterSheetVersions = (ref.characterSheetVersionPaths || [])
       .map((path) => resolveAssetUrl(path) || null)
       .filter((value): value is string => Boolean(value));
+    const legacyCharacterSheetUrl = ref.characterSheetUrl && /^(https?:|data:|file:)/i.test(ref.characterSheetUrl)
+      ? resolveAssetUrl(ref.characterSheetUrl)
+      : null;
+    const legacyCharacterSheetVersions = (ref.characterSheetVersions || [])
+      .filter((value) => /^(https?:|data:|file:)/i.test(value))
+      .map((value) => resolveAssetUrl(value) || null)
+      .filter((value): value is string => Boolean(value));
     const characterSheetUrl = resolveAssetUrl(ref.characterSheetPath || null)
-      || (characterSheetVersions.length > 0 ? characterSheetVersions[characterSheetVersions.length - 1] : resolveAssetUrl(ref.characterSheetUrl || null));
+      || (characterSheetVersions.length > 0 ? characterSheetVersions[characterSheetVersions.length - 1] : legacyCharacterSheetUrl);
     const multiAngleUrls = (ref.multiAnglePaths || [])
       .map((path) => resolveAssetUrl(path) || null)
       .filter((value): value is string => Boolean(value));
@@ -1362,7 +1372,7 @@ export const loadProjectFromFolder = async (folderPath: string) => {
       imageUrl,
       imageVersions: imageVersions.length > 0 ? imageVersions : undefined,
       characterSheetUrl: characterSheetUrl || undefined,
-      characterSheetVersions: characterSheetVersions.length > 0 ? characterSheetVersions : (ref.characterSheetVersions || undefined),
+      characterSheetVersions: characterSheetVersions.length > 0 ? characterSheetVersions : (legacyCharacterSheetVersions.length > 0 ? legacyCharacterSheetVersions : undefined),
       multiAngleUrls: multiAngleUrls.length > 0 ? multiAngleUrls : undefined,
       swimsuitBaseUrl: resolveAssetUrl(ref.swimsuitBasePath || null) || undefined,
       outfits,
