@@ -38,8 +38,10 @@ const createProjectJsonStore = ({ fs, primaryPath, backupPath }) => {
     }
   };
 
-  const write = async (project) => {
-    const payload = JSON.stringify(project, null, 2);
+  const writeSerialized = async (payload) => {
+    if (typeof payload !== 'string') {
+      throw new Error('Serialized project JSON must be a string.');
+    }
     return enqueueProjectWrite(primaryPath, async () => {
       await writeAtomic(primaryPath, payload);
       await writeAtomic(backupPath, payload);
@@ -47,7 +49,12 @@ const createProjectJsonStore = ({ fs, primaryPath, backupPath }) => {
     });
   };
 
-  return { write };
+  const write = async (project) => {
+    const payload = JSON.stringify(project, null, 2);
+    return writeSerialized(payload);
+  };
+
+  return { write, writeSerialized };
 };
 
 module.exports = { createProjectJsonStore };
