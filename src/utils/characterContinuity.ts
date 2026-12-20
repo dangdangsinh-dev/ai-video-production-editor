@@ -63,7 +63,7 @@ export const selectCharacterReferencesForPrompt = <T extends Pick<ReferenceItem,
       if (index < 0) return false;
       const before = Array.from(normalizedPrompt.slice(0, index)).at(-1) || '';
       const after = Array.from(normalizedPrompt.slice(index + name.length))[0] || '';
-      const isWordCharacter = (value: string) => Boolean(value && /[\\p{L}\\p{N}]/u.test(value));
+      const isWordCharacter = (value: string) => Boolean(value && /[\p{L}\p{N}]/u.test(value));
       if (!isWordCharacter(before) && !isWordCharacter(after)) return true;
       searchFrom = index + name.length;
     }
