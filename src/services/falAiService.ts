@@ -1,3 +1,4 @@
+import { buildPixverseReferenceInput, buildSeedanceReferenceInput, toReferenceDataUri } from './falVideoReferencePayload.ts';
 import { MediaItem } from '../types';
 import { getVideoDuration } from '../utils/helpers';
 import { recordUsage } from '../utils/usageTracker';
@@ -1764,22 +1765,16 @@ export const generateVideoWithFalSeedanceReference = async (
     }
 
     const duration = normalizeFalSeedanceDuration(opts?.duration);
-    const input: Record<string, any> = {
+    const input = buildSeedanceReferenceInput({
         prompt,
-        resolution: opts?.resolution || '720p',
+        images,
+        videos,
+        audios,
         duration,
-        aspect_ratio: opts?.aspectRatio || 'auto',
-        generate_audio: opts?.generateAudio ?? true,
-    };
-    if (images.length > 0) {
-        input.image_urls = images.map((image) => toDataUri(image));
-    }
-    if (videos.length > 0) {
-        input.video_urls = videos.map((video) => toDataUri(video));
-    }
-    if (audios.length > 0) {
-        input.audio_urls = audios.map((audio) => toDataUri(audio));
-    }
+        aspectRatio: opts?.aspectRatio || 'auto',
+        resolution: opts?.resolution || '720p',
+        generateAudio: opts?.generateAudio ?? true,
+    });
 
     const output = await runFalQueue(MODELS.SEEDANCE_2_REFERENCE, input, {
         pollIntervalMs: 5000,
@@ -1832,26 +1827,15 @@ export const generateVideoWithFalPixverseC1Reference = async (
         generateAudio?: boolean;
     }
 ): Promise<MediaItem> => {
-    const refs = imageReferences
-        .map((entry) => ({
-            ref_name: String(entry?.refName || '').trim(),
-            type: entry?.type || 'background',
-            image_url: entry?.image ? toDataUri(entry.image) : undefined,
-        }))
-        .filter((entry) => entry.ref_name && entry.image_url);
-    if (refs.length === 0) {
-        throw new Error('PixVerse C1 reference mode needs at least one image reference.');
-    }
-
     const duration = clampDurationRange(opts?.duration, 5, 1, 15);
-    const input: Record<string, any> = {
+    const input = buildPixverseReferenceInput({
         prompt,
-        aspect_ratio: opts?.aspectRatio || '16:9',
+        references: imageReferences,
+        aspectRatio: opts?.aspectRatio || '16:9',
         resolution: opts?.resolution || '720p',
         duration,
-        generate_audio_switch: opts?.generateAudio ?? false,
-        image_references: refs,
-    };
+        generateAudio: opts?.generateAudio ?? false,
+    });
 
     const output = await runFalQueue(MODELS.PIXVERSE_C1_REFERENCE_TO_VIDEO, input, {
         pollIntervalMs: 5000,
