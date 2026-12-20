@@ -111,39 +111,66 @@ const createProjectOperationLock = ({
     const deadline = Date.now() + timeoutMs;
 
     while (true) {
+      // Fully prepare ownership metadata in a unique staging directory before
+      // publishing the canonical lock with one atomic rename. A crash during
+      // preparation can therefore leave only an ignored staging directory,
+      // never an ownerless canonical lock that blocks the project forever.
+      const stagingPath = path.join(
+        root,
+        `.creative-studio-operation.lock.pending.${pid}.${owner.token}`,
+      );
       try {
-        await fs.mkdir(lockPath, { mode: 0o700 });
+        await fs.mkdir(stagingPath, { mode: 0o700 });
+        const ownerPath = path.join(stagingPath, OWNER_FILE);
+        const handle = await fs.open(ownerPath, 'wx', 0o600);
         try {
-          const ownerPath = path.join(lockPath, OWNER_FILE);
-          const handle = await fs.open(ownerPath, 'wx', 0o600);
-          try {
-            await handle.writeFile(JSON.stringify(owner), { encoding: 'utf8' });
-            await handle.sync();
-          } finally {
-            await handle.close();
-          }
-          await syncDirectory(lockPath);
-          await syncDirectory(root);
-        } catch (error) {
-          await fs.rm(lockPath, { recursive: true, force: true }).catch(() => undefined);
-          throw error;
+          await handle.writeFile(JSON.stringify(owner), { encoding: 'utf8' });
+          await handle.sync();
+        } finally {
+          await handle.close();
         }
-
-        let released = false;
-        return async () => {
-          if (released) return;
-          released = true;
-          let current;
-          try { current = await readOwner(lockPath); } catch (error) {
-            if (missing(error)) return;
-            throw error;
+        await syncDirectory(stagingPath);
+        try {
+          // Directory rename is atomic. If another process already published
+          // the canonical directory, the platform rejects this rename.
+          await fs.rename(stagingPath, lockPath);
+        } catch (error) {
+          await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
+          if (!error || !['EEXIST', 'ENOTEMPTY'].includes(error.code)) throw error;
+        }
+        const published = await fs.lstat(lockPath).catch((error) => {
+          if (missing(error)) return null;
+          throw error;
+        });
+        if (published) {
+          if (published.isSymbolicLink() || !published.isDirectory()) {
+            throw new Error('Project operation lock path is not a real directory; refusing access.');
           }
-          if (current.token !== owner.token) return;
-          await fs.rm(lockPath, { recursive: true });
-          await syncDirectory(root);
-        };
+          const publishedOwner = await readOwner(lockPath);
+          if (publishedOwner.token === owner.token) {
+            try {
+              await syncDirectory(root);
+            } catch (error) {
+              await fs.rm(lockPath, { recursive: true, force: true }).catch(() => undefined);
+              throw error;
+            }
+            let released = false;
+            return async () => {
+              if (released) return;
+              released = true;
+              const current = await readOwner(lockPath).catch((error) => {
+                if (missing(error)) return null;
+                throw error;
+              });
+              if (!current || current.token !== owner.token) return;
+              await fs.rm(lockPath, { recursive: true });
+              await syncDirectory(root);
+            };
+          }
+        }
       } catch (error) {
-        if (!error || error.code !== 'EEXIST') throw error;
+        await fs.rm(stagingPath, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
       }
 
       const lockInfo = await fs.lstat(lockPath).catch((error) => {
