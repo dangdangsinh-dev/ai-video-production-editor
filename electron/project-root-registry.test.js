@@ -53,3 +53,19 @@ test('limits absolute file access to files beneath approved project folders', as
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+test('fails closed without crashing when the persisted approval registry is malformed', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-roots-corrupt-'));
+  const root = path.join(temp, 'project');
+  const registryFile = path.join(temp, 'approved.json');
+  await fs.mkdir(root);
+  await fs.writeFile(registryFile, '{not valid json');
+  try {
+    const registry = createProjectRootRegistry({ fs, registryFile });
+    await assert.doesNotReject(registry.load());
+    await assert.rejects(registry.requireApproved(root), /not been approved/);
+    assert.equal(await registry.approve(root), root);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
