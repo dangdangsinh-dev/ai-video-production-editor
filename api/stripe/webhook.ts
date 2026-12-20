@@ -54,6 +54,22 @@ const upsertTeamBilling = async (payload: {
     if (error) throw new Error(`Could not update team billing: ${error.message}`);
 };
 
+const ensureTeamBillingRow = async (teamId: string) => {
+    if (!supabaseAdmin) throw new Error('Supabase billing is not configured.');
+    const { error } = await supabaseAdmin
+        .from('team_billing')
+        .upsert({
+            team_id: teamId,
+            mode: 'hosted_lite',
+            plan_id: 'lite',
+            status: 'active',
+            byo_entitled: false,
+            trial_active: false,
+            updated_at: new Date().toISOString(),
+        }, { onConflict: 'team_id', ignoreDuplicates: true });
+    if (error) throw new Error(`Could not initialize team billing wallet: ${error.message}`);
+};
+
 const grantStripeCredits = async (payload: {
     teamId: string;
     deltaCents: number;
@@ -147,13 +163,10 @@ const handleCheckoutSessionCompleted = async (event: Stripe.Event, session: Stri
     if (accountError) throw new Error(`Could not update Stripe billing account: ${accountError.message}`);
 
     if (plan.mode === 'credit_pack') {
-        await upsertTeamBilling({
-            teamId,
-            mode: 'hosted_plan',
-            planId: 'credits',
-            status: 'active',
-            trialActive: false,
-        });
+        // Delayed payment methods complete the Checkout session before funds settle.
+        // Grant credits only on the paid completion event.
+        if (session.payment_status !== 'paid') return;
+        await ensureTeamBillingRow(teamId);
         await grantStripeCredits({
             teamId,
             deltaCents: plan.includedCreditsCents,
@@ -282,6 +295,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
         switch (event.type) {
             case 'checkout.session.completed':
+            case 'checkout.session.async_payment_succeeded':
                 await handleCheckoutSessionCompleted(event, event.data.object as Stripe.Checkout.Session);
                 break;
             case 'customer.subscription.updated':
