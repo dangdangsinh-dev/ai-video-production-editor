@@ -452,30 +452,37 @@ ipcMain.handle('project:readProjectFile', async (_event, { folderPath, relativeP
 
 ipcMain.handle('project:writeProjectFile', async (_event, { folderPath, relativePath, data, encoding }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
-  const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true });
-  const normalizedRelativePath = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
-  const resolvedEncoding = encoding || 'utf8';
-  if (normalizedRelativePath === PROJECT_FILE_NAME && resolvedEncoding === 'utf8' && typeof data === 'string') {
-    const parsedProject = parseProjectJson(data, PROJECT_FILE_NAME);
-    await writeProjectJsonAtomic(approvedRoot, parsedProject);
+  return runProjectOperation(approvedRoot, async () => {
+    const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs, createParents: true });
+    const normalizedRelativePath = String(relativePath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    const resolvedEncoding = encoding || 'utf8';
+    if (normalizedRelativePath === PROJECT_FILE_NAME && resolvedEncoding === 'utf8' && typeof data === 'string') {
+      const parsedProject = parseProjectJson(data, PROJECT_FILE_NAME);
+      await writeProjectJsonAtomic(approvedRoot, parsedProject);
+      return { ok: true };
+    }
+    await writeProjectAssetsBatch({
+      fs,
+      assets: [{ targetPath, data, encoding: resolvedEncoding }],
+    });
     return { ok: true };
-  }
-  await fs.mkdir(path.dirname(targetPath), { recursive: true });
-  await fs.writeFile(targetPath, data, resolvedEncoding);
-  return { ok: true };
+  });
 });
 
 ipcMain.handle('project:deleteProjectFile', async (_event, { folderPath, relativePath }) => {
-  const targetPath = await resolveApprovedProjectPath(folderPath, relativePath);
-  try {
-    await fs.unlink(targetPath);
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      return { ok: true };
+  const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(approvedRoot, async () => {
+    const targetPath = await resolveProjectPath(approvedRoot, relativePath, { fs });
+    try {
+      await fs.unlink(targetPath);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        return { ok: true };
+      }
+      throw error;
     }
-    throw error;
-  }
-  return { ok: true };
+    return { ok: true };
+  });
 });
 
 ipcMain.handle('project:statPath', async (_event, { folderPath, relativePath }) => {
