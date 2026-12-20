@@ -29,7 +29,10 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
     if (asset.relativePath.includes('\0')) {
       throw new Error(`Project asset at index ${index} contains an invalid path.`);
     }
-    if (typeof asset.data !== 'string' && !Buffer.isBuffer(asset.data) && !ArrayBuffer.isView(asset.data) && !(asset.data instanceof ArrayBuffer)) {
+    const fileBacked = asset.sourceRelativePath !== undefined;
+    if (fileBacked ? (asset.data !== undefined || typeof asset.sourceRelativePath !== 'string' || !asset.sourceRelativePath.trim() ||
+        !Number.isSafeInteger(asset.sourceSize) || asset.sourceSize < 0 || typeof asset.sourceSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(asset.sourceSha256))
+        : (typeof asset.data !== 'string' && !Buffer.isBuffer(asset.data) && !ArrayBuffer.isView(asset.data) && !(asset.data instanceof ArrayBuffer))) {
       throw new Error(`Project asset at index ${index} has an unsupported data payload.`);
     }
 
@@ -55,6 +58,18 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
     }
     seen.add(duplicateKey);
     resolvedTargets.push(duplicateKey);
+
+    if (fileBacked) {
+      const sourceBase = path.posix.basename(asset.sourceRelativePath.replace(/\\/g, '/')).toLowerCase();
+      if (RESERVED_PROJECT_FILES.has(sourceBase)) throw new Error('Project asset source is reserved.');
+      const sourcePath = await resolveTargetPath(asset.sourceRelativePath);
+      const sourceNormalized = path.resolve(sourcePath).replace(/\\/g, '/');
+      if ((platform === 'win32' || platform === 'darwin' ? sourceNormalized.toLowerCase() : sourceNormalized) === duplicateKey) {
+        throw new Error('Project asset source equals its target.');
+      }
+      writes.push({ targetPath, sourcePath, sourceSize: asset.sourceSize, sourceSha256: asset.sourceSha256 });
+      continue;
+    }
 
     const data = typeof asset.data === 'string'
       ? asset.data

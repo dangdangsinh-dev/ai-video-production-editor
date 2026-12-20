@@ -196,7 +196,7 @@ test('matching large local file is reused even when it exceeds buffer budget; di
 
 test('changed large asset fails budget preflight before backups or downloading', async () => {
   const { options, saved } = base({
-    content: snapshotContent(100), localManifest: null, maxBufferedBytes: 150,
+    content: snapshotContent(100), localManifest: null, maxBufferedBytes: 99,
     statLocalAsset: async () => ({ exists: true, isFile: true, size: 100, mtimeMs: 1, ctimeMs: 2 }),
     hashLocalAsset: async asset => ({ relativePath: asset.relativePath, size: 100, sha256: 'b'.repeat(64) }),
     readLocalAsset: async () => { throw new Error('unexpected local full read'); },
@@ -216,4 +216,28 @@ test('legacy download receives remaining byte budget and oversized result is rej
   });
   await assert.rejects(prepareCloudProjectRestore(options), /buffer budget/);
   assert.equal(saved.length, 0);
+});
+
+test('changed large local original is backed up by file reference, not a renderer buffer', async () => {
+  const remote = new Uint8Array([9, 8, 7]);
+  const { digestCloudAsset } = await import('./cloudAssetSnapshot.ts');
+  const digest = await digestCloudAsset('media/clip.mp4', remote);
+  const localSize = 1024 * 1024 * 1024;
+  const { options } = base({
+    content: snapshotContent(remote.byteLength, digest.sha256), localManifest: null, maxBufferedBytes: 3,
+    statLocalAsset: async () => ({ exists: true, isFile: true, size: localSize, mtimeMs: 1, ctimeMs: 2 }),
+    hashLocalAsset: async asset => ({ relativePath: asset.relativePath, size: localSize, sha256: 'b'.repeat(64) }),
+    readLocalAsset: async () => { throw new Error('unexpected renderer full read'); },
+    downloadAsset: async (_path, sync, maxBytes) => { assert.equal(maxBytes, 3); return { data: remote, sync }; },
+    saveProject: async (_project, assets, expectedAssets, expectedDigests) => {
+      assert.equal(assets.length, 2);
+      assert.equal('data' in assets[0], false);
+      assert.deepEqual(assets[0], { relativePath: assets[0].relativePath, sourceRelativePath: 'media/clip.mp4', sourceSize: localSize, sourceSha256: 'b'.repeat(64) });
+      assert.equal(assets[1].relativePath, 'media/clip.mp4');
+      assert.deepEqual(expectedAssets, []);
+      assert.deepEqual(expectedDigests, [{ relativePath: 'media/clip.mp4', size: localSize, mtimeMs: 1, ctimeMs: 2, sha256: 'b'.repeat(64) }]);
+      return { ok: true };
+    },
+  });
+  await prepareCloudProjectRestore(options);
 });

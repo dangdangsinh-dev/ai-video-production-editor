@@ -140,3 +140,14 @@ test('does not confuse similarly prefixed sibling paths', async () => {
   });
   assert.equal(writes.length, 2);
 });
+
+test('file-backed asset resolves both source and target and preserves expected checksum', async () => {
+  const path = require('node:path');
+  const root = path.resolve('project');
+  const descriptor = { relativePath: 'conflicts/clip.bin', sourceRelativePath: 'media/clip.bin', sourceSize: 17, sourceSha256: 'a'.repeat(64) };
+  const writes = await prepareProjectAssetWrites({ assets: [descriptor], resolveTargetPath: async p => path.resolve(root, p) });
+  assert.deepEqual(writes, [{ targetPath: path.resolve(root, descriptor.relativePath), sourcePath: path.resolve(root, descriptor.sourceRelativePath), sourceSize: 17, sourceSha256: 'a'.repeat(64) }]);
+  for (const asset of [{ ...descriptor, data: 'also' }, { ...descriptor, sourceRelativePath: 'project.json' }, { ...descriptor, sourceRelativePath: descriptor.relativePath }]) {
+    await assert.rejects(prepareProjectAssetWrites({ assets: [asset], resolveTargetPath: async p => path.resolve(root, p) }), /unsupported|reserved|equals/);
+  }
+});

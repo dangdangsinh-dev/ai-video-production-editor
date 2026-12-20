@@ -1,10 +1,8 @@
 import { cloudAssetPath, digestCloudAsset, getCloudAssetDigests, getCloudAssetGeneration, sameCloudAssetDigest, withoutCloudAssetGeneration } from './cloudAssetSnapshot.ts';
 
-export type CloudRestoreAsset = {
-  relativePath: string;
-  data: Uint8Array;
-  encoding?: 'utf8';
-};
+export type CloudRestoreAsset =
+  | { relativePath: string; data: Uint8Array; encoding?: 'utf8' }
+  | { relativePath: string; sourceRelativePath: string; sourceSize: number; sourceSha256: string };
 
 export type CloudRestoreAssetPrecondition = {
   relativePath: string;
@@ -88,7 +86,7 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
   // Determine which local files can be retained before allocating any large buffers.
   const expectedAssets: CloudRestoreAssetPrecondition[] = [];
   const expectedAssetDigests: CloudRestoreAssetDigestPrecondition[] = [];
-  const changed: Array<{ index: number; stat: AssetStat }> = [];
+  const changed: Array<{ index: number; stat: AssetStat; backupDigest?: CloudRestoreAssetDigestPrecondition }> = [];
   let estimated = buffered;
   for (let index = 0; index < assetPaths.length; index++) {
     const path = assetPaths[index];
@@ -97,8 +95,9 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
       throw new Error(`Cannot safely replace local asset because its status could not be verified: ${path}`);
     }
     const remoteDigest = digests?.get(path);
-    if (hashLocalAsset && remoteDigest && stat.exists && stat.isFile === true &&
-        typeof stat.size === 'number' && stat.size === remoteDigest.size &&
+    let backupDigest: CloudRestoreAssetDigestPrecondition | undefined;
+    if (hashLocalAsset && stat.exists && stat.isFile === true &&
+        typeof stat.size === 'number' && Number.isSafeInteger(stat.size) && stat.size >= 0 &&
         typeof stat.mtimeMs === 'number' && Number.isFinite(stat.mtimeMs) &&
         typeof stat.ctimeMs === 'number' && Number.isFinite(stat.ctimeMs)) {
       const expected = { relativePath: path, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
@@ -107,12 +106,14 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
           typeof actual.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(actual.sha256)) {
         throw new Error(`Invalid local asset digest: ${path}`);
       }
+      const verified = { ...expected, sha256: actual.sha256 };
       if (sameCloudAssetDigest(actual, remoteDigest)) {
-        expectedAssetDigests.push({ ...expected, sha256: actual.sha256 });
+        expectedAssetDigests.push(verified);
         continue;
       }
+      backupDigest = verified;
     }
-    if (stat.exists && maxBufferedBytes !== undefined) {
+    if (stat.exists && !backupDigest && maxBufferedBytes !== undefined) {
       if (stat.isFile !== true || typeof stat.size !== 'number' || !Number.isSafeInteger(stat.size) || stat.size < 0) {
         throw new Error(`Cannot verify local backup size: ${path}`);
       }
@@ -120,13 +121,19 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
     }
     if (remoteDigest) estimated += remoteDigest.size;
     assertBudget(estimated);
-    changed.push({ index, stat });
+    changed.push({ index, stat, backupDigest });
   }
 
   // Capture backups only for files that must actually be replaced.
-  for (const { index, stat } of changed) {
+  for (const { index, stat, backupDigest } of changed) {
     const path = assetPaths[index];
-    if (stat.exists) {
+    if (backupDigest) {
+      expectedAssetDigests.push(backupDigest);
+      transactionAssets.push({
+        relativePath: `conflicts/assets_${conflictStamp}/${path}`,
+        sourceRelativePath: path, sourceSize: backupDigest.size, sourceSha256: backupDigest.sha256,
+      });
+    } else if (stat.exists) {
       const localData = await readLocalAsset(path);
       if (!localData) throw new Error(`Cannot safely replace local asset because its backup could not be read: ${path}`);
       buffered += localData.byteLength;

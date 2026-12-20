@@ -524,3 +524,76 @@ test('journal rejects an original that disappears before its digest is captured'
     assert.deepEqual(await fs.readdir(root), []);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('file-backed backup copies the original before replacing it in the same journal transaction', async () => {
+  const { root } = await fixture();
+  const { createHash } = require('node:crypto');
+  const source = path.join(root, 'clip.bin'), backup = path.join(root, 'conflicts', 'clip.bin');
+  const original = Buffer.alloc(1024 * 1024 + 19, 42);
+  await fs.writeFile(source, original);
+  let largestRead = 0, largestWrite = 0;
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'readFile') return async (candidate, ...args) => {
+        assert.equal(path.basename(candidate), JOURNAL_NAME);
+        return fs.readFile(candidate, ...args);
+      };
+      if (property === 'open') return async (...args) => {
+        const handle = await fs.open(...args);
+        return new Proxy(handle, {
+          get(h, key) {
+            if (key === 'read') return (buffer, start, length, position) => {
+              largestRead = Math.max(largestRead, length);
+              return h.read(buffer, start, length, position);
+            };
+            if (key === 'write') return (buffer, start, length, position) => {
+              largestWrite = Math.max(largestWrite, length);
+              return h.write(buffer, start, Math.max(1, Math.floor(length / 2)), position);
+            };
+            const value = h[key]; return typeof value === 'function' ? value.bind(h) : value;
+          },
+        });
+      };
+      const value = object[property]; return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    const result = await journal.write([
+      { targetPath: source, data: 'replacement' },
+      { targetPath: backup, sourcePath: source, sourceSize: original.length, sourceSha256: createHash('sha256').update(original).digest('hex') },
+    ]);
+    assert.equal(result.committed, true);
+    assert.deepEqual(await fs.readFile(backup), original);
+    assert.equal(await fs.readFile(source, 'utf8'), 'replacement');
+    assert.ok(largestRead <= 256 * 1024);
+    assert.ok(largestWrite > 0 && largestWrite <= 256 * 1024);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('file-backed source checksum mismatch rolls back all stages without changing original files', async () => {
+  const { root, journal } = await fixture();
+  const source = path.join(root, 'source.bin'), target = path.join(root, 'target.bin');
+  await fs.writeFile(source, 'abc'); await fs.writeFile(target, 'original');
+  try {
+    await assert.rejects(journal.write([
+      { targetPath: target, data: 'replacement' },
+      { targetPath: path.join(root, 'backup.bin'), sourcePath: source, sourceSize: 3, sourceSha256: '0'.repeat(64) },
+    ]), /checksum did not match/);
+    assert.equal(await fs.readFile(target, 'utf8'), 'original');
+    assert.equal(await fs.readFile(source, 'utf8'), 'abc');
+    assert.deepEqual((await fs.readdir(root)).sort(), ['source.bin', 'target.bin']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('file-backed source rejects outside-project and same-target paths', async () => {
+  const { root, journal } = await fixture();
+  const source = path.join(root, 'source.bin');
+  await fs.writeFile(source, 'abc');
+  try {
+    for (const sourcePath of [path.join(root, '..', 'outside.bin'), source]) {
+      await assert.rejects(journal.write([{ targetPath: source, sourcePath, sourceSize: 3, sourceSha256: 'a'.repeat(64) }]), /Unsafe project transaction source/);
+    }
+    assert.equal(await fs.readFile(source, 'utf8'), 'abc');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

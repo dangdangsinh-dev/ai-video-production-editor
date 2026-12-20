@@ -73,6 +73,47 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     }
   };
 
+  // Copy a verified on-disk source into the normal journal stage, without
+  // materializing all bytes. Source is never renamed or deleted.
+  const copyAndSync = async (source, stage, expectedSize, expectedSha256) => {
+    await assertSafeParents(source);
+    const before = await fs.lstat(source);
+    if (!before.isFile() || before.isSymbolicLink() || before.size !== expectedSize) {
+      throw new Error('Transaction source is not the expected regular file.');
+    }
+    const input = await fs.open(source, 'r');
+    try {
+      const initial = await input.stat();
+      const same = (stat) => stat.isFile() && stat.size === before.size &&
+        stat.dev === before.dev && stat.ino === before.ino &&
+        stat.mtimeMs === before.mtimeMs && stat.ctimeMs === before.ctimeMs;
+      if (!same(initial)) throw new Error('Transaction source changed before copying.');
+      const output = await fs.open(stage, 'wx', 0o600);
+      try {
+        const hash = createHash('sha256');
+        const buffer = Buffer.allocUnsafe(Math.min(FILE_HASH_CHUNK_BYTES, expectedSize));
+        let offset = 0;
+        while (offset < expectedSize) {
+          const length = Math.min(buffer.length, expectedSize - offset);
+          const { bytesRead } = await input.read(buffer, 0, length, offset);
+          if (!Number.isInteger(bytesRead) || bytesRead <= 0 || bytesRead > length) throw new Error('Transaction source changed while copying.');
+          hash.update(buffer.subarray(0, bytesRead));
+          let written = 0;
+          while (written < bytesRead) {
+            const { bytesWritten } = await output.write(buffer, written, bytesRead - written, offset + written);
+            if (!Number.isInteger(bytesWritten) || bytesWritten <= 0 || bytesWritten > bytesRead - written) throw new Error('Transaction stage write failed.');
+            written += bytesWritten;
+          }
+          offset += bytesRead;
+        }
+        if (!same(await input.stat()) || !same(await fs.lstat(source)) || hash.digest('hex') !== expectedSha256) {
+          throw new Error('Transaction source changed or checksum did not match.');
+        }
+        await output.sync();
+      } finally { await output.close(); }
+    } finally { await input.close(); }
+  };
+
   const assertSafeParents = async (target) => {
     const relativeParent = path.relative(root, path.dirname(target));
     let current = root;
@@ -311,7 +352,12 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
     const entries = [];
     for (const asset of assets) {
       const isDelete = Boolean(asset && asset.delete === true);
-      if (!asset || typeof asset.targetPath !== 'string' || (!isDelete && !Buffer.isBuffer(asset.data) && typeof asset.data !== 'string')) {
+      const fileBacked = asset && asset.sourcePath !== undefined;
+      if (!asset || typeof asset.targetPath !== 'string' ||
+          (fileBacked ? (isDelete || asset.data !== undefined || typeof asset.sourcePath !== 'string' || !path.isAbsolute(asset.sourcePath) ||
+            !Number.isSafeInteger(asset.sourceSize) || asset.sourceSize < 0 ||
+            typeof asset.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(asset.sourceSha256))
+            : (!isDelete && !Buffer.isBuffer(asset.data) && typeof asset.data !== 'string'))) {
         throw new Error('Project transaction asset is invalid.');
       }
       const target = path.resolve(asset.targetPath);
@@ -320,6 +366,14 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         throw new Error('Project transaction target is outside the project or duplicated.');
       }
       seen.add(target);
+      let source;
+      if (fileBacked) {
+        source = path.resolve(asset.sourcePath);
+        if (!withinRoot(root, source) || source === target || source === journalPath) throw new Error('Unsafe project transaction source.');
+        await assertSafeParents(source);
+        const info = await fs.lstat(source);
+        if (!info.isFile() || info.isSymbolicLink() || info.size !== asset.sourceSize) throw new Error('Invalid project transaction source.');
+      }
       await assertSafeParents(target);
       if (!isDelete) await fs.mkdir(path.dirname(target), { recursive: true });
       await assertSafeParents(target);
@@ -341,7 +395,9 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         backup: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.backup`)),
         hadOriginal: previous,
         originalSha256,
-        sha256: isDelete ? digest(Buffer.alloc(0)) : digest(typeof asset.data === 'string' ? Buffer.from(asset.data, asset.encoding || 'utf8') : asset.data),
+        sha256: fileBacked ? asset.sourceSha256 : isDelete ? digest(Buffer.alloc(0)) : digest(typeof asset.data === 'string' ? Buffer.from(asset.data, asset.encoding || 'utf8') : asset.data),
+        source,
+        sourceSize: asset.sourceSize,
         remove: isDelete,
         data: asset.data,
         encoding: asset.encoding || 'utf8',
@@ -363,7 +419,9 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const entry = entries[index];
         if (entry.remove) continue;
         const stagePath = path.resolve(root, entry.stage);
-        if (typeof entry.data === 'string') {
+        if (entry.source) {
+          await copyAndSync(entry.source, stagePath, entry.sourceSize, entry.sha256);
+        } else if (typeof entry.data === 'string') {
           await writeAndSync(stagePath, entry.data, { encoding: entry.encoding, flag: 'wx', mode: 0o600 });
         } else {
           await writeAndSync(stagePath, entry.data, { flag: 'wx', mode: 0o600 });
