@@ -16,6 +16,7 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
   }
 
   const seen = new Set();
+  const resolvedTargets = [];
   const writes = [];
 
   for (const [index, asset] of assets.entries()) {
@@ -44,7 +45,19 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
     if (seen.has(duplicateKey)) {
       throw new Error(`Duplicate project asset path: ${asset.relativePath}`);
     }
+    for (const previousPath of resolvedTargets) {
+      const relativeFromPrevious = path.relative(previousPath, duplicateKey);
+      const relativeFromCurrent = path.relative(duplicateKey, previousPath);
+      const previousIsParent = relativeFromPrevious !== '' && relativeFromPrevious !== '..'
+        && !relativeFromPrevious.startsWith('..' + path.sep) && !path.isAbsolute(relativeFromPrevious);
+      const currentIsParent = relativeFromCurrent !== '' && relativeFromCurrent !== '..'
+        && !relativeFromCurrent.startsWith('..' + path.sep) && !path.isAbsolute(relativeFromCurrent);
+      if (previousIsParent || currentIsParent) {
+        throw new Error(`Conflicting project asset paths: ${asset.relativePath}`);
+      }
+    }
     seen.add(duplicateKey);
+    resolvedTargets.push(duplicateKey);
 
     const data = typeof asset.data === 'string'
       ? asset.data
