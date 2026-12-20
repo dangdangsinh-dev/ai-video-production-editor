@@ -35,6 +35,14 @@ const createProjectOperationLock = ({
       info = await fs.lstat(ownerPath);
     } catch (error) {
       if (missing(error)) {
+        // A legitimate owner may release the lock after a contender observes
+        // the directory but before it reads owner.json. Distinguish that
+        // disappearance from a still-present, malformed ownerless lock.
+        const lockInfo = await fs.lstat(lockPath).catch((lockError) => {
+          if (missing(lockError)) return null;
+          throw lockError;
+        });
+        if (!lockInfo) return null;
         throw new Error('Project lock has no owner record; automatic takeover is unsafe. Inspect and remove the stale lock manually.');
       }
       throw error;
@@ -68,6 +76,7 @@ const createProjectOperationLock = ({
 
   const reclaimIfStale = async (lockPath) => {
     const owner = await readOwner(lockPath);
+    if (!owner) return true;
     if (isOwnerAlive(owner)) return false;
 
     // Rename is the atomic claim operation: only one contender can move this
@@ -158,7 +167,7 @@ const createProjectOperationLock = ({
             throw new Error('Project operation lock path is not a real directory; refusing access.');
           }
           const publishedOwner = await readOwner(lockPath);
-          if (publishedOwner.token === owner.token) {
+          if (publishedOwner && publishedOwner.token === owner.token) {
             try {
               await syncDirectory(root);
             } catch (error) {
