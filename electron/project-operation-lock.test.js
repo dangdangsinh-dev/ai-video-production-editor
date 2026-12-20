@@ -211,7 +211,7 @@ test('serializes independent Node processes against the same project root', asyn
     });
     await new Promise((resolve) => setTimeout(resolve, 40));
     assert.equal(secondAcquired, false);
-    child.stdin.write('release\\n');
+    child.stdin.end('release\\n');
     await waitForOutput('RELEASED');
     await exited;
     const releaseSecond = await second;
