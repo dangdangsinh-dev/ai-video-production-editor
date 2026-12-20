@@ -151,6 +151,12 @@ const writeProjectJsonAtomic = async (rootPath, project) => createProjectJsonSto
   backupPath: projectBackupFilePath(rootPath),
 }).write(project);
 
+const writeProjectJsonPayloadAtomic = async (rootPath, payload) => createProjectJsonStore({
+  fs,
+  primaryPath: projectFilePath(rootPath),
+  backupPath: projectBackupFilePath(rootPath),
+}).writeSerialized(payload);
+
 const toFileUrl = async (rootPath, relativePath) => {
   try {
     const targetPath = await resolveProjectPath(rootPath, relativePath, { fs });
@@ -354,7 +360,7 @@ ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) =
     });
   }
 
-  await writeProjectJsonAtomic(approvedRoot, project);
+  await writeProjectJsonPayloadAtomic(approvedRoot, savePreflight.serializedProject);
   return { ok: true };
 });
 
