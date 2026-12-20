@@ -161,3 +161,42 @@ test('FX bake reserves an output name until the encoder has exited', async () =>
     fs.rmSync(folderPath, { recursive: true, force: true });
   }
 });
+
+test('FX bake shutdown keeps the project lease until the encoder exits', async () => {
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-shutdown-'));
+  const ipc = makeIpc();
+  let child;
+  let releases = 0;
+  const spawnProcess = () => {
+    child = new EventEmitter();
+    child.stderr = new PassThrough();
+    child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+    child.kill = () => true;
+    return child;
+  };
+  const lifecycle = registerFxBakeIpc(ipc, {
+    getFfmpegPath: () => '/fake/ffmpeg',
+    resolveSourcePath: () => null,
+    resolveApprovedProjectPath,
+    acquireApprovedProjectOperation: async () => ({ release: () => { releases += 1; } }),
+    spawnProcess,
+  });
+  try {
+    const begin = await ipc.invoke('fx:bakeVideoBegin', {
+      folderPath, name: 'shutdown-case', width: 64, height: 36, fps: 24,
+    });
+    assert.equal(begin.ok, true, begin.error);
+    const outputDir = path.join(folderPath, 'renders', 'fx');
+    const partialName = fs.readdirSync(outputDir).find((name) => name.startsWith('.shutdown-case-') && name.endsWith('.partial.mov'));
+    assert.ok(partialName, 'the encoder has a temporary output while active');
+    lifecycle.dispose();
+    assert.equal(releases, 0, 'project lease remains held while the encoder may still be writing');
+    child.emit('close', 0);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(releases, 1, 'project lease is released after the child has exited');
+    assert.equal(fs.existsSync(path.join(outputDir, partialName)), false, 'shutdown removes the partial output after child exit');
+  } finally {
+    lifecycle.dispose();
+    fs.rmSync(folderPath, { recursive: true, force: true });
+  }
+});
