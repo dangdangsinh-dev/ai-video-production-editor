@@ -11,6 +11,10 @@ const { pathToFileURL } = require('url');
 
 const sessions = new Map();
 let sessionCounter = 0;
+const MAX_ACTIVE_BAKE_SESSIONS = 2;
+const MAX_FRAME_WIDTH = 7680;
+const MAX_FRAME_HEIGHT = 4320;
+const MAX_FRAME_BYTES = MAX_FRAME_WIDTH * MAX_FRAME_HEIGHT * 4;
 
 const safeName = (value) => String(value || 'fx').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 96) || 'fx';
 
@@ -64,8 +68,13 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       const { folderPath, name, width, height, fps, audioMedia, audioStart, audioDuration } = options || {};
       const w = Math.round(Number(width));
       const h = Math.round(Number(height));
-      const rate = Number(fps) || 24;
-      if (!(w > 0 && h > 0) || w % 2 || h % 2) throw new Error(`Invalid bake size ${w}x${h} (must be even).`);
+      const rate = Number(fps);
+      if (sessions.size >= MAX_ACTIVE_BAKE_SESSIONS) throw new Error('FX bake is busy; finish or cancel an active bake first.');
+      if (!(w > 0 && h > 0) || w % 2 || h % 2 || w > MAX_FRAME_WIDTH || h > MAX_FRAME_HEIGHT) {
+        throw new Error(`Invalid bake size ${w}x${h} (must be even and no larger than ${MAX_FRAME_WIDTH}x${MAX_FRAME_HEIGHT}).`);
+      }
+      if (!Number.isFinite(rate) || rate < 1 || rate > 120) throw new Error('Invalid bake frame rate (expected 1–120 fps).');
+      if (w * h * 4 > MAX_FRAME_BYTES) throw new Error('FX bake frame exceeds the memory limit.');
       const dir = await ensureBakeDir(folderPath, resolveApprovedProjectPath);
       const outputPath = path.join(dir, `${safeName(name)}.mov`);
       const audioPath = audioMedia && resolveSourcePath ? resolveSourcePath(folderPath, audioMedia) : null;
@@ -83,7 +92,10 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       child.stderr.on('data', (chunk) => {
         stderr = (stderr + chunk.toString()).slice(-4000);
       });
-      const exited = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+      const exited = new Promise((resolve) => {
+        child.once('error', () => resolve(-1));
+        child.once('close', (code) => resolve(code));
+      });
       child.stdin.on('error', () => {});
       sessionCounter += 1;
       const id = `bake-${Date.now()}-${sessionCounter}`;
@@ -121,12 +133,33 @@ function registerFxBakeIpc(ipcMain, { getFfmpegPath, resolveSourcePath, resolveA
       }
       session.child.stdin.end();
       const code = await session.exited;
-      if (code !== 0) throw new Error(`ffmpeg exited with ${code}: ${session.getStderr()}`);
+      if (code !== 0) {
+        fs.rmSync(session.outputPath, { force: true });
+        throw new Error(`ffmpeg exited with ${code}: ${session.getStderr()}`);
+      }
       return { ok: true, path: session.outputPath, url: pathToFileURL(session.outputPath).href };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
+
+  const dispose = () => {
+    for (const [id, session] of sessions) {
+      sessions.delete(id);
+      try { session.child.kill('SIGTERM'); } catch { /* process may already have exited */ }
+      session.exited.finally(() => {
+        try { fs.rmSync(session.outputPath, { force: true }); } catch { /* best-effort shutdown cleanup */ }
+      });
+    }
+  };
+
+  return { dispose };
 }
 
-module.exports = { registerFxBakeIpc };
+module.exports = {
+  registerFxBakeIpc,
+  MAX_ACTIVE_BAKE_SESSIONS,
+  MAX_FRAME_WIDTH,
+  MAX_FRAME_HEIGHT,
+  MAX_FRAME_BYTES,
+};
