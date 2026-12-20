@@ -122,3 +122,10 @@ Implemented on `creative-studio/integration-work`:
 - Symlink checks are performed immediately before path operations; they reduce path escape risk but are not a complete defence against a hostile process racing filesystem mutations. A descriptor-relative, no-follow implementation would be needed for stronger race resistance across all supported operating systems.
 - GitHub Actions for the latest branch head must complete before claiming unit-test or build success. No local test/build execution is claimed here.
 
+### Follow-up hardening — CI fixture and corrupt local approval state (2026-12-20)
+
+- The GitHub Actions run at commit `053bc4c` completed with 1 failing test out of 1,330: the encoded H.264 burst fixture produced 124 decoded frames instead of the intended 120 because concatenated fixture segments retained timestamp gaps/rounding.
+- The fixture now resets the concatenated video timestamps to a continuous 24 fps sequence before encoding. This is a test-fixture determinism change; it does not change production cut-detection behavior.
+- The project-root approval registry now fails closed when its JSON is malformed: startup continues with no trusted roots, and the user must approve folders again. A regression test covers this case.
+- The follow-up commits are on `creative-studio/integration-work`; CI for the new head must complete before these changes are considered validated.
+- Remaining IPC audit item: `project:prepareVideoForEditing` still accepts a renderer-supplied absolute source path. It must be reconciled with the media-import UX before adding an approval gate, so valid external media imports are not broken. Likewise, legacy `file:` poster URLs need a project-root-aware conversion rather than being passed through unchanged.
