@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   buildCharacterSheetVersionList,
   resolveCharacterSheetUrl,
+  restoreCharacterSheetPersistence,
   selectCharacterSheetVersionIndex,
 } from './characterSheetPersistence.ts';
 
@@ -47,4 +48,39 @@ test('load prefers the selected sheet, then newest saved version, then legacy UR
     versionUrls: [],
     legacyUrl: 'file:///legacy.png',
   }), 'file:///legacy.png');
+});
+
+
+test('save and reopen restores the selected Character Sheet and ordered version history', () => {
+  const savedPaths = ['references/dinh/sheet-v1.png', 'references/dinh/sheet-v2.png'];
+  const selectedPath = savedPaths[0];
+  const restored = restoreCharacterSheetPersistence({
+    selectedPath,
+    versionPaths: savedPaths,
+    resolveAssetUrl: (path) => path ? `file:///project/${path}` : null,
+  });
+  assert.equal(restored.characterSheetUrl, 'file:///project/references/dinh/sheet-v1.png');
+  assert.deepEqual(restored.characterSheetVersions, [
+    'file:///project/references/dinh/sheet-v1.png',
+    'file:///project/references/dinh/sheet-v2.png',
+  ]);
+});
+
+test('reopen falls back to newest saved sheet when selected path is missing', () => {
+  const restored = restoreCharacterSheetPersistence({
+    selectedPath: 'references/missing.png',
+    versionPaths: ['references/v1.png', 'references/v2.png'],
+    resolveAssetUrl: (path) => path?.includes('missing') ? null : (path ? `file:///project/${path}` : null),
+  });
+  assert.equal(restored.characterSheetUrl, 'file:///project/references/v2.png');
+});
+
+test('reopen preserves legacy Character Sheet URLs when path-based fields are absent', () => {
+  const restored = restoreCharacterSheetPersistence({
+    legacyUrl: 'https://cdn.example.test/legacy-sheet.png',
+    legacyVersions: ['https://cdn.example.test/v1.png', 'invalid-relative-path'],
+    resolveAssetUrl: (path) => path || null,
+  });
+  assert.equal(restored.characterSheetUrl, 'https://cdn.example.test/legacy-sheet.png');
+  assert.deepEqual(restored.characterSheetVersions, ['https://cdn.example.test/v1.png']);
 });
