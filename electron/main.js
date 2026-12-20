@@ -3,7 +3,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const fsSync = require('fs');
-const { pathToFileURL, fileURLToPath } = require('url');
+const { pathToFileURL } = require('url');
 const { spawn } = require('child_process');
 const { renderTimeline, prepareVideoProxy, resolveSourcePath, ffmpegBinaryPath } = require('./ffmpeg-handler');
 const { registerFxBakeIpc } = require('./fx-bake');
@@ -37,44 +37,28 @@ const localAgents = require('./local-agents');
 const studioMcp = require('./studio-mcp-server');
 const agentConnect = require('./agent-connect');
 const localAi = require('./local-ai');
+const { isTrustedStudioUrl, isTrustedIpcSender } = require('./ipc-security');
 
-// Only the top-level Creative Studio document may invoke privileged IPC handlers.
-// Keep this allowlist aligned with the development URLs in createWindow() and the
-// packaged dist/studio.html entry point.
-const isTrustedStudioUrl = (rawUrl) => {
-  try {
-    const url = new URL(rawUrl);
-    if (app.isPackaged) {
-      return url.protocol === 'file:'
-        && path.resolve(fileURLToPath(url)) === path.resolve(__dirname, '../dist/studio.html');
-    }
+// Wrap both renderer-to-main IPC APIs once. This also covers handlers registered
+// by feature modules that receive the shared ipcMain instance.
+const isTrustedStudioIpcSender = (event) => isTrustedIpcSender(event, {
+  isPackaged: app.isPackaged,
+  packagedEntryPath: path.join(__dirname, '../dist/studio.html'),
+});
 
-    const trustedHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
-    return url.protocol === 'http:'
-      && trustedHosts.has(url.hostname)
-      && ['5173', '5174'].includes(url.port)
-      && url.pathname === '/studio.html';
-  } catch (_error) {
-    return false;
-  }
-};
-
-const isTrustedStudioIpcSender = (event) => {
-  const frame = event && event.senderFrame;
-  return Boolean(
-    frame
-    && event.sender
-    && frame === event.sender.mainFrame
-    && isTrustedStudioUrl(frame.url)
-  );
-};
-
-// Wrap Electron's handler registration once so handlers registered by the main
-// process and its IPC modules receive the same sender validation.
 const registerIpcHandler = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, listener) => registerIpcHandler(channel, async (event, ...args) => {
   if (!isTrustedStudioIpcSender(event)) {
     throw new Error(`Blocked IPC call from an untrusted renderer: ${channel}`);
+  }
+  return listener(event, ...args);
+});
+
+const registerIpcListener = ipcMain.on.bind(ipcMain);
+ipcMain.on = (channel, listener) => registerIpcListener(channel, (event, ...args) => {
+  if (!isTrustedStudioIpcSender(event)) {
+    console.warn(`Blocked IPC event from an untrusted renderer: ${channel}`);
+    return;
   }
   return listener(event, ...args);
 });
@@ -265,7 +249,7 @@ function createWindow() {
   // Keep the application window on its trusted document. External destinations
   // are opened explicitly in the system browser; no new renderer windows are allowed.
   win.webContents.on('will-navigate', (event, navigationUrl) => {
-    if (!isTrustedStudioUrl(navigationUrl)) {
+    if (!isTrustedStudioUrl(navigationUrl, {\n      isPackaged: app.isPackaged,\n      packagedEntryPath: path.join(__dirname, '../dist/studio.html'),\n    })) {
       event.preventDefault();
     }
   });
