@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const { EventEmitter } = require('node:events');
+const { PassThrough, Writable } = require('node:stream');
 const { buildCacheEncodeArgs } = require('./playback-cache');
 
 test('render cache encode args: JPEG pipe in, short-GOP H.264 out', () => {
@@ -130,6 +132,50 @@ test('render cache prevents overlapping sessions from publishing the same key', 
         assert.match(duplicate.error, /already active/i);
         const canceled = await handlers.get('playback:cacheEnd')(null, { sessionId: first.sessionId, cancel: true });
         assert.equal(canceled.ok, true, canceled.error);
+    } finally {
+        lifecycle.dispose();
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+});
+
+test('render cache retains key lock while an encoder is shutting down', async () => {
+    const handlers = new Map();
+    const ipcMain = { handle: (channel, handler) => handlers.set(channel, handler) };
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'creative-studio-cache-shutdown-'));
+    let child;
+    const spawnProcess = () => {
+        child = new EventEmitter();
+        child.stderr = new PassThrough();
+        child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+        child.kill = () => true;
+        return child;
+    };
+    const { registerPlaybackCacheIpc } = require('./playback-cache');
+    const lifecycle = registerPlaybackCacheIpc(ipcMain, {
+        getFfmpegPath: () => '/fake/ffmpeg',
+        getCacheRoot: () => root,
+        prepareVideoProxy: async () => ({ proxyPath: path.join(root, 'proxy.mp4') }),
+        resolveSourcePath: async (candidate) => candidate,
+        spawnProcess,
+    });
+    try {
+        const first = await handlers.get('playback:cacheBegin')(null, { key: 'locked-cache-key', fps: 24 });
+        assert.equal(first.ok, true, first.error);
+        const ending = handlers.get('playback:cacheEnd')(null, { sessionId: first.sessionId, cancel: true });
+        const duplicate = await handlers.get('playback:cacheBegin')(null, { key: 'locked-cache-key', fps: 24 });
+        assert.equal(duplicate.ok, false);
+        assert.match(duplicate.error, /already active/i);
+        const frame = await handlers.get('playback:cacheFrame')(null, { sessionId: first.sessionId, jpeg: Buffer.from([1, 2, 3]) });
+        assert.equal(frame.ok, false);
+        assert.match(frame.error, /already ending/i);
+        child.emit('close', 0);
+        const canceled = await ending;
+        assert.equal(canceled.ok, true, canceled.error);
+        const next = await handlers.get('playback:cacheBegin')(null, { key: 'locked-cache-key', fps: 24 });
+        assert.equal(next.ok, true, next.error);
+        const cancelNext = handlers.get('playback:cacheEnd')(null, { sessionId: next.sessionId, cancel: true });
+        child.emit('close', 0);
+        await cancelNext;
     } finally {
         lifecycle.dispose();
         fs.rmSync(root, { recursive: true, force: true });
