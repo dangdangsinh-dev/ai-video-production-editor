@@ -38,11 +38,12 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build web and Electron application
-        run: npm run build
-
       - name: Check icon registry
         run: npm run check:icons
 
+      # Run the source-tree artifact gate before the build creates ignored dist-electron output.
       - name: Check public repository artifacts
         run: npm run check:public-release:strict
+
+      - name: Build web and Electron application
+        run: npm run build
