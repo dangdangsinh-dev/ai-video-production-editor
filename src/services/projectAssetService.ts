@@ -40,7 +40,16 @@ const normalizeRelativeAssetPath = (value?: string | null): string | null => {
   ) return null;
 
   const segments = normalized.split('/');
-  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) return null;
+  if (segments.some((segment) =>
+    !segment ||
+    segment === '.' ||
+    segment === '..' ||
+    segment === '.creative-studio-operation.lock' ||
+    segment === '.creative-studio-transaction.json' ||
+    segment.startsWith('..creative-studio-transaction.json.') ||
+    segment.startsWith('.creative-studio-operation.lock.pending.') ||
+    segment.startsWith('.creative-studio-stale-lock')
+  )) return null;
   return segments.join('/');
 };
 

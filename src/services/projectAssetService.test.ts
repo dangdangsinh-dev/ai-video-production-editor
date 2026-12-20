@@ -48,6 +48,11 @@ test('project asset scan rejects absolute, URL, and traversal paths', () => {
       { path: 'media//broken.mp4' },
       { path: 'media/./broken.mp4' },
       { path: 'media/../outside.mp4' },
+      { path: '.creative-studio-operation.lock/owner.json' },
+      { path: 'media/.creative-studio-transaction.json' },
+      { path: '..creative-studio-transaction.json.123.token.tmp' },
+      { path: '.creative-studio-operation.lock.pending.123.token/owner.json' },
+      { path: '.creative-studio-stale-lock.123.token/owner.json' },
       { path: 'media\\videos\\clip.mp4' },
     ],
   }));
