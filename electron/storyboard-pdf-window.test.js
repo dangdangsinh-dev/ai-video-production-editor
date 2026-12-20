@@ -13,10 +13,11 @@ test('creates a sandboxed PDF renderer without Node or web security bypasses', (
       on: (event, handler) => handlers.set(event, handler),
     },
   };
-  const created = createStoryboardPdfWindow((value) => {
+  function StubBrowserWindow(value) {
     options = value;
     return window;
-  });
+  }
+  const created = createStoryboardPdfWindow(StubBrowserWindow);
 
   assert.equal(created, window);
   assert.equal(options.show, false);
@@ -40,7 +41,10 @@ test('blocks page navigation and redirects from the print document', () => {
       on: (event, handler) => handlers.set(event, handler),
     },
   };
-  createStoryboardPdfWindow(() => window);
+  function StubBrowserWindow() {
+    return window;
+  }
+  createStoryboardPdfWindow(StubBrowserWindow);
 
   for (const eventName of ['will-navigate', 'will-redirect']) {
     let prevented = false;
