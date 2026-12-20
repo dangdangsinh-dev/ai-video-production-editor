@@ -13,6 +13,8 @@ test('normalizes safe relative project paths and rejects traversal or absolute p
     '..creative-studio-transaction.json.123.550e8400-e29b-41d4-a716-446655440000.tmp',
     '.creative-studio-operation.lock.pending.123.token/owner.json',
     '.creative-studio-stale-lock.123.token/owner.json',
+    '.CREATIVE-STUDIO-OPERATION.LOCK/owner.json',
+    'media/.CREATIVE-STUDIO-TRANSACTION.JSON',
     'exports/.creative-studio-operation.lock/owner.json',
   ]) {
     assert.throws(() => normalizeProjectRelativePath(internalPath), /internal files/);

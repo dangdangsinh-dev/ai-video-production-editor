@@ -1,11 +1,13 @@
 const path = require('path');
 
-const isReservedProjectPathSegment = (segment) =>
-  segment === '.creative-studio-operation.lock' ||
-  segment === '.creative-studio-transaction.json' ||
-  segment.startsWith('..creative-studio-transaction.json.') ||
-  segment.startsWith('.creative-studio-operation.lock.pending.') ||
-  segment.startsWith('.creative-studio-stale-lock');
+const isReservedProjectPathSegment = (segment) => {
+  const normalized = segment.toLowerCase();
+  return normalized === '.creative-studio-operation.lock' ||
+    normalized === '.creative-studio-transaction.json' ||
+    normalized.startsWith('..creative-studio-transaction.json.') ||
+    normalized.startsWith('.creative-studio-operation.lock.pending.') ||
+    normalized.startsWith('.creative-studio-stale-lock');
+};
 
 const isWithinRoot = (root, target) => {
   const relative = path.relative(root, target);

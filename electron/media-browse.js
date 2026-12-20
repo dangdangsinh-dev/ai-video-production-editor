@@ -18,12 +18,14 @@ const AUDIO_EXT = new Set(['mp3', 'wav', 'm4a', 'aac', 'ogg', 'flac', 'aif', 'ai
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'tif', 'tiff', 'heic', 'avif']);
 const MAX_ENTRIES = 5000;
 
-const isInternalProjectEntry = (name) =>
-  name === '.creative-studio-operation.lock' ||
-  name === '.creative-studio-transaction.json' ||
-  name.startsWith('..creative-studio-transaction.json.') ||
-  name.startsWith('.creative-studio-operation.lock.pending.') ||
-  name.startsWith('.creative-studio-stale-lock');
+const isInternalProjectEntry = (name) => {
+  const normalized = name.toLowerCase();
+  return normalized === '.creative-studio-operation.lock' ||
+    normalized === '.creative-studio-transaction.json' ||
+    normalized.startsWith('..creative-studio-transaction.json.') ||
+    normalized.startsWith('.creative-studio-operation.lock.pending.') ||
+    normalized.startsWith('.creative-studio-stale-lock');
+};
 
 const kindFromName = (name) => {
   const dot = name.lastIndexOf('.');

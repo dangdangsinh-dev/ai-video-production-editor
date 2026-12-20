@@ -52,6 +52,7 @@ test('media:listDir lists files and folders read-only, skipping hidden entries',
     '..creative-studio-transaction.json.123.token.tmp',
     '.creative-studio-operation.lock.pending.123.token',
     '.creative-studio-stale-lock.123.token',
+    '.CREATIVE-STUDIO-OPERATION.LOCK',
   ]) {
     assert.equal(hidden.entries.some((entry) => entry.name === internalName), false, internalName);
   }
