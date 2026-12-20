@@ -395,12 +395,16 @@ const buildImageOutputOptions = (imageFormat, outputKind) => {
     return options;
 };
 
-const fileStem = (filename) => String(filename || 'export')
-    .replace(/\.[^/.]+$/, '')
-    .replace(/[/\\]+/g, '-')
-    .replace(/[^a-z0-9._ -]+/gi, '-')
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-    .trim() || 'export';
+const fileStem = (filename) => {
+    // Treat both POSIX and Windows separators as path boundaries and retain
+    // only the final component; never turn an untrusted path into a filename.
+    const leaf = String(filename || 'export').replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'export';
+    return leaf
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[^a-z0-9._ -]+/gi, '-')
+        .replace(/^[.\s]+|[.\s]+$/g, '')
+        .trim() || 'export';
+};
 
 /**
  * Where a delivery job writes. Video → <dir>/<stem>.<container>, audio → codec extension,
