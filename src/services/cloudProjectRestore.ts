@@ -28,9 +28,13 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
     statLocalAsset, readLocalAsset, saveProject, onProgress,
   } = options;
   const conflictStamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const mergedContent = mergeSync(content, sync);
+  let mergedContent: string;
   let parsed: unknown;
   try {
+    // The sync metadata merger may parse the manifest itself; keep that parse
+    // inside the same validation boundary so malformed remote JSON is reported
+    // consistently and cannot escape as an implementation-specific SyntaxError.
+    mergedContent = mergeSync(content, sync);
     parsed = JSON.parse(mergedContent);
   } catch {
     throw new Error('Cloud project manifest is not valid JSON; local project was not changed.');
