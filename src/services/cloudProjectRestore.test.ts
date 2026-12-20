@@ -1,0 +1,88 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { prepareCloudProjectRestore } from './cloudProjectRestore.ts';
+
+const base = (overrides: Partial<Parameters<typeof prepareCloudProjectRestore<{ revision: number }>>[0]> = {}) => {
+  const saved: Array<{ project: Record<string, unknown>; assets: Array<{ relativePath: string; data: Uint8Array }> }> = [];
+  const options = {
+    content: JSON.stringify({ title: 'Cloud project', mediaItems: [{ path: 'media/clip.mp4' }] }),
+    sync: { revision: 1 },
+    localManifest: '{"title":"Local project"}',
+    mergeSync: (raw: string, sync: { revision: number }) => {
+      const value = JSON.parse(raw);
+      value.sync = sync;
+      return JSON.stringify(value);
+    },
+    collectAssetPaths: () => ['media/clip.mp4'],
+    downloadAsset: async (_path: string, sync: { revision: number }) => ({
+      sync: { revision: sync.revision + 1 },
+      data: new Uint8Array([9, 8, 7]),
+    }),
+    statLocalAsset: async () => ({ exists: false }),
+    readLocalAsset: async () => null,
+    saveProject: async (project: Record<string, unknown>, assets: Array<{ relativePath: string; data: Uint8Array }>) => {
+      saved.push({ project, assets });
+      return { ok: true };
+    },
+    ...overrides,
+  };
+  return { options, saved };
+};
+
+test('cloud restore downloads and stages all data before one successful transaction', async () => {
+  const { options, saved } = base({
+    statLocalAsset: async () => ({ exists: true }),
+    readLocalAsset: async () => new Uint8Array([1, 2, 3]),
+  });
+  const result = await prepareCloudProjectRestore(options);
+  assert.equal(saved.length, 1);
+  assert.equal(result.sync.revision, 2);
+  assert.equal(result.assetCount, 1);
+  assert.equal(saved[0].project.title, 'Cloud project');
+  assert.equal(saved[0].assets.length, 3);
+  assert.match(saved[0].assets[0].relativePath, /^conflicts\\/project_conflict_/);
+  assert.match(saved[0].assets[1].relativePath, /^conflicts\\/assets_/);
+  assert.equal(saved[0].assets[1].data[0], 1);
+  assert.equal(saved[0].assets[2].relativePath, 'media/clip.mp4');
+  assert.equal(saved[0].assets[2].data[0], 9);
+});
+
+test('invalid cloud JSON never invokes the local transaction', async () => {
+  const { options, saved } = base({ content: '{broken' });
+  await assert.rejects(prepareCloudProjectRestore(options), /not valid JSON/);
+  assert.equal(saved.length, 0);
+});
+
+test('a non-object cloud manifest never invokes the local transaction', async () => {
+  const { options, saved } = base({ content: '[]' });
+  await assert.rejects(prepareCloudProjectRestore(options), /must be a JSON object/);
+  assert.equal(saved.length, 0);
+});
+
+test('failed remote asset download never invokes the local transaction', async () => {
+  const { options, saved } = base({
+    downloadAsset: async () => { throw new Error('network unavailable'); },
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /network unavailable/);
+  assert.equal(saved.length, 0);
+});
+
+test('an unreadable existing local asset prevents destructive replacement', async () => {
+  const { options, saved } = base({
+    statLocalAsset: async () => ({ exists: true }),
+    readLocalAsset: async () => null,
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /backup could not be read/);
+  assert.equal(saved.length, 0);
+});
+
+test('an unconfirmed desktop transaction is reported as failure', async () => {
+  const { options, saved } = base({
+    saveProject: async (project, assets) => {
+      saved.push({ project, assets });
+      return { ok: false };
+    },
+  });
+  await assert.rejects(prepareCloudProjectRestore(options), /not confirmed by desktop storage/);
+  assert.equal(saved.length, 1);
+});
