@@ -129,3 +129,11 @@ Implemented on `creative-studio/integration-work`:
 - The project-root approval registry now fails closed when its JSON is malformed: startup continues with no trusted roots, and the user must approve folders again. A regression test covers this case.
 - The follow-up commits are on `creative-studio/integration-work`; CI for the new head must complete before these changes are considered validated.
 - Remaining IPC audit item: `project:prepareVideoForEditing` still accepts a renderer-supplied absolute source path. It must be reconciled with the media-import UX before adding an approval gate, so valid external media imports are not broken. Likewise, legacy `file:` poster URLs need a project-root-aware conversion rather than being passed through unchanged.
+
+### Additional IPC boundary findings — pending capability design (2026-12-20)
+
+- Project load now converts legacy `storyBible.posterUrl` values with the `file:` scheme through a project-root-relative path check. HTTP(S) and data URLs remain supported; malformed, missing, or out-of-project local poster paths resolve to an empty URL.
+- The media browser's `media:listDir` handler accepts an arbitrary renderer-supplied directory and returns file URLs. It is read-only, but it exposes a broad local filesystem browsing capability; the UX needs a user-selected directory capability before tightening it.
+- FX bake handlers accept `folderPath` directly and create/write under `renders/fx`; they need to be bound to the approved project root. The source resolver is already injected from the FFmpeg path resolver, but the output root is not yet validated here.
+- Playback `prepareMedia` accepts a renderer-supplied source path for proxy creation. The separate `project:prepareVideoForEditing` handler has the same unresolved import-path trust issue. These require coordinated changes with media import so user-selected external media remains usable while arbitrary renderer paths are rejected.
+- No changes have yet been made to those three IPC areas. The current IPC sender-origin guard does not replace per-operation filesystem authorization.
