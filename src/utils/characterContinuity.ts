@@ -88,3 +88,26 @@ export const getPixverseReferenceType = (
     ? 'subject'
     : 'background'
 );
+
+
+/**
+ * Builds a bounded provider reference list without allowing optional storyboard
+ * images to displace the start frame or explicitly selected character identities.
+ */
+export const prioritizeCharacterReferenceItems = <T extends { url: string }>(
+  primary: T[],
+  identities: T[],
+  storyboards: T[],
+  limit: number,
+): T[] => {
+  const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  const seen = new Set<string>();
+  const ordered: T[] = [];
+  for (const item of [...primary, ...identities, ...storyboards]) {
+    const url = clean(item?.url);
+    if (!url || seen.has(url) || ordered.length >= max) continue;
+    seen.add(url);
+    ordered.push(item);
+  }
+  return ordered;
+};
