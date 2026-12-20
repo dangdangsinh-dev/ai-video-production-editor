@@ -1,0 +1,172 @@
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
+
+const JOURNAL_NAME = '.creative-studio-transaction.json';
+const missing = (error) => error && error.code === 'ENOENT';
+const exists = async (fs, target) => {
+  try { await fs.lstat(target); return true; } catch (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+};
+
+const withinRoot = (root, target) => {
+  const relative = path.relative(root, target);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+};
+
+const createProjectTransactionJournal = ({ fs, rootPath }) => {
+  if (!fs || !path.isAbsolute(rootPath)) throw new Error('Filesystem and absolute project root are required.');
+  const root = path.resolve(rootPath);
+  const journalPath = path.join(root, JOURNAL_NAME);
+
+  const persist = async (manifest) => {
+    const tempPath = path.join(root, `.${JOURNAL_NAME}.${process.pid}.${randomUUID()}.tmp`);
+    try {
+      await fs.writeFile(tempPath, JSON.stringify(manifest), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      await fs.rename(tempPath, journalPath);
+    } finally {
+      await fs.unlink(tempPath).catch((error) => { if (!missing(error)) throw error; });
+    }
+  };
+
+  const validateManifest = (manifest) => {
+    if (!manifest || manifest.version !== 1 || !/^[0-9a-f-]{36}$/i.test(manifest.id) ||
+        !['prepared', 'committed'].includes(manifest.phase) || !Array.isArray(manifest.entries) ||
+        manifest.entries.length > 10000) {
+      throw new Error('Project transaction journal has an unsupported or invalid format.');
+    }
+    const seen = new Set();
+    for (const entry of manifest.entries) {
+      if (!entry || typeof entry.target !== 'string' || typeof entry.stage !== 'string' ||
+          typeof entry.backup !== 'string' || typeof entry.hadOriginal !== 'boolean') {
+        throw new Error('Project transaction journal contains an invalid entry.');
+      }
+      const target = path.resolve(root, entry.target);
+      const stage = path.resolve(root, entry.stage);
+      const backup = path.resolve(root, entry.backup);
+      const base = path.basename(target);
+      const expectedStage = `.${base}.${manifest.id}.stage`;
+      const expectedBackup = `.${base}.${manifest.id}.backup`;
+      if (!withinRoot(root, target) || target === journalPath ||
+          path.dirname(stage) !== path.dirname(target) || path.dirname(backup) !== path.dirname(target) ||
+          path.basename(stage) !== expectedStage || path.basename(backup) !== expectedBackup ||
+          seen.has(target)) {
+        throw new Error('Project transaction journal contains an unsafe path.');
+      }
+      seen.add(target);
+    }
+    return manifest;
+  };
+
+  const recover = async () => {
+    if (!await exists(fs, journalPath)) return { recovered: false, phase: null };
+    const raw = await fs.readFile(journalPath, 'utf8');
+    let manifest;
+    try { manifest = validateManifest(JSON.parse(raw)); } catch (error) {
+      throw new Error(`Project transaction journal cannot be trusted; recovery stopped: ${error.message}`);
+    }
+
+    if (manifest.phase === 'committed') {
+      for (const entry of manifest.entries) {
+        const stage = path.resolve(root, entry.stage);
+        const backup = path.resolve(root, entry.backup);
+        await fs.unlink(stage).catch((error) => { if (!missing(error)) throw error; });
+        await fs.unlink(backup).catch((error) => { if (!missing(error)) throw error; });
+      }
+    } else {
+      for (const entry of [...manifest.entries].reverse()) {
+        const target = path.resolve(root, entry.target);
+        const stage = path.resolve(root, entry.stage);
+        const backup = path.resolve(root, entry.backup);
+        if (entry.hadOriginal && await exists(fs, backup)) {
+          if (await exists(fs, target)) await fs.unlink(target);
+          await fs.rename(backup, target);
+        } else if (!entry.hadOriginal && !(await exists(fs, stage)) && await exists(fs, target)) {
+          await fs.unlink(target);
+        }
+        await fs.unlink(stage).catch((error) => { if (!missing(error)) throw error; });
+        await fs.unlink(backup).catch((error) => { if (!missing(error)) throw error; });
+      }
+    }
+    await fs.unlink(journalPath);
+    return { recovered: true, phase: manifest.phase };
+  };
+
+  const write = async (assets) => {
+    if (!Array.isArray(assets)) throw new Error('Project transaction assets must be an array.');
+    await recover();
+    if (assets.length === 0) return { written: 0 };
+
+    const id = randomUUID();
+    const seen = new Set();
+    const entries = [];
+    for (const asset of assets) {
+      if (!asset || typeof asset.targetPath !== 'string' || (!Buffer.isBuffer(asset.data) && typeof asset.data !== 'string')) {
+        throw new Error('Project transaction asset is invalid.');
+      }
+      const target = path.resolve(asset.targetPath);
+      if (!withinRoot(root, target) || target === journalPath || seen.has(target)) {
+        throw new Error('Project transaction target is outside the project or duplicated.');
+      }
+      seen.add(target);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      let previous = false;
+      try {
+        const info = await fs.lstat(target);
+        if (info.isSymbolicLink() || !info.isFile()) throw new Error(`Project transaction target is not a regular file: ${target}`);
+        previous = true;
+      } catch (error) {
+        if (!missing(error)) throw error;
+      }
+      const base = path.basename(target);
+      entries.push({
+        target: path.relative(root, target),
+        stage: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.stage`)),
+        backup: path.relative(root, path.join(path.dirname(target), `.${base}.${id}.backup`)),
+        hadOriginal: previous,
+        data: asset.data,
+        encoding: asset.encoding || 'utf8',
+      });
+    }
+
+    const manifest = {
+      version: 1,
+      id,
+      phase: 'prepared',
+      entries: entries.map(({ target, stage, backup, hadOriginal }) => ({ target, stage, backup, hadOriginal })),
+    };
+    await persist(manifest);
+    try {
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        const stagePath = path.resolve(root, entry.stage);
+        if (typeof entry.data === 'string') {
+          await fs.writeFile(stagePath, entry.data, { encoding: entry.encoding, flag: 'wx', mode: 0o600 });
+        } else {
+          await fs.writeFile(stagePath, entry.data, { flag: 'wx', mode: 0o600 });
+        }
+      }
+      for (const entry of entries) {
+        const target = path.resolve(root, entry.target);
+        const stage = path.resolve(root, entry.stage);
+        const backup = path.resolve(root, entry.backup);
+        if (entry.hadOriginal) await fs.rename(target, backup);
+        await fs.rename(stage, target);
+      }
+      await persist({ ...manifest, phase: 'committed' });
+    } catch (error) {
+      try { await recover(); } catch (recoveryError) {
+        throw new AggregateError([error, recoveryError], 'Project transaction failed and recovery was incomplete.');
+      }
+      throw error;
+    }
+
+    const recovery = await recover();
+    return { written: entries.length, committed: true, cleanupRecovered: recovery.recovered };
+  };
+
+  return { recover, write, journalPath };
+};
+
+module.exports = { createProjectTransactionJournal, JOURNAL_NAME };

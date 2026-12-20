@@ -1,0 +1,113 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { createProjectTransactionJournal, JOURNAL_NAME } = require('./project-transaction-journal');
+
+const fixture = async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-transaction-'));
+  return { root, journal: createProjectTransactionJournal({ fs, rootPath: root }) };
+};
+
+test('commits assets as one recoverable journaled transaction', async () => {
+  const { root, journal } = await fixture();
+  try {
+    const first = path.join(root, 'media', 'first.bin');
+    const second = path.join(root, 'project.json');
+    await fs.mkdir(path.dirname(first), { recursive: true });
+    await fs.writeFile(first, 'old-first');
+    await fs.writeFile(second, 'old-project');
+    const result = await journal.write([
+      { targetPath: first, data: Buffer.from('new-first') },
+      { targetPath: second, data: 'new-project' },
+    ]);
+    assert.equal(result.committed, true);
+    assert.equal(await fs.readFile(first, 'utf8'), 'new-first');
+    assert.equal(await fs.readFile(second, 'utf8'), 'new-project');
+    assert.deepEqual((await fs.readdir(root)).sort(), ['media', 'project.json']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('recovery rolls back an interrupted replacement and is idempotent', async () => {
+  const { root, journal } = await fixture();
+  const id = randomUUID();
+  try {
+    const target = path.join(root, 'clip.bin');
+    const backup = path.join(root, `.clip.bin.${id}.backup`);
+    const stage = path.join(root, `.clip.bin.${id}.stage`);
+    await fs.writeFile(backup, 'old');
+    await fs.writeFile(target, 'new');
+    const manifest = {
+      version: 1, id, phase: 'prepared',
+      entries: [{ target: 'clip.bin', stage: path.basename(stage), backup: path.basename(backup), hadOriginal: true }],
+    };
+    await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify(manifest));
+    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'prepared' });
+    assert.equal(await fs.readFile(target, 'utf8'), 'old');
+    assert.deepEqual(await journal.recover(), { recovered: false, phase: null });
+    assert.deepEqual((await fs.readdir(root)).sort(), ['clip.bin']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('recovery removes a newly installed target when no original existed', async () => {
+  const { root, journal } = await fixture();
+  const id = randomUUID();
+  try {
+    const target = path.join(root, 'new.bin');
+    await fs.writeFile(target, 'partially-installed');
+    const manifest = {
+      version: 1, id, phase: 'prepared',
+      entries: [{ target: 'new.bin', stage: `.new.bin.${id}.stage`, backup: `.new.bin.${id}.backup`, hadOriginal: false }],
+    };
+    await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify(manifest));
+    await journal.recover();
+    await assert.rejects(fs.lstat(target), { code: 'ENOENT' });
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('committed journal recovery keeps new files and only cleans transaction artifacts', async () => {
+  const { root, journal } = await fixture();
+  const id = randomUUID();
+  try {
+    const target = path.join(root, 'saved.json');
+    const backup = path.join(root, `.saved.json.${id}.backup`);
+    const stage = path.join(root, `.saved.json.${id}.stage`);
+    await fs.writeFile(target, 'new');
+    await fs.writeFile(backup, 'old');
+    await fs.writeFile(stage, 'unused');
+    await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify({
+      version: 1, id, phase: 'committed',
+      entries: [{ target: 'saved.json', stage: path.basename(stage), backup: path.basename(backup), hadOriginal: true }],
+    }));
+    assert.deepEqual(await journal.recover(), { recovered: true, phase: 'committed' });
+    assert.equal(await fs.readFile(target, 'utf8'), 'new');
+    assert.deepEqual((await fs.readdir(root)).sort(), ['saved.json']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('fails closed on a journal path that escapes the project root', async () => {
+  const { root, journal } = await fixture();
+  const id = randomUUID();
+  try {
+    const outside = path.join(path.dirname(root), 'outside-target');
+    await fs.writeFile(outside, 'preserve');
+    await fs.writeFile(path.join(root, JOURNAL_NAME), JSON.stringify({
+      version: 1, id, phase: 'prepared',
+      entries: [{ target: '../outside-target', stage: `../.outside-target.${id}.stage`, backup: `../.outside-target.${id}.backup`, hadOriginal: true }],
+    }));
+    await assert.rejects(journal.recover(), /cannot be trusted/);
+    assert.equal(await fs.readFile(outside, 'utf8'), 'preserve');
+    await fs.unlink(outside);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('does not silently overwrite an untrusted existing journal', async () => {
+  const { root, journal } = await fixture();
+  try {
+    await fs.writeFile(path.join(root, JOURNAL_NAME), '{broken');
+    await assert.rejects(journal.write([{ targetPath: path.join(root, 'file'), data: 'value' }]), /cannot be trusted/);
+    await assert.rejects(fs.lstat(path.join(root, 'file')), { code: 'ENOENT' });
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
