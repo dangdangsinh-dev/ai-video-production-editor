@@ -39,6 +39,7 @@
     "gen:types": "node scripts/generate-supabase-types.mjs > src/types/supabase.ts",
     "test": "node scripts/run-tests.mjs",
     "check:icons": "node scripts/check-icons.mjs",
+    "check:api": "tsc -p tsconfig.api.json",
     "check:public-release": "node scripts/check-public-release.mjs",
     "check:public-release:strict": "node scripts/check-public-release.mjs --strict-artifacts",
     "capture:screenshots": "node scripts/capture-screenshots.mjs"
