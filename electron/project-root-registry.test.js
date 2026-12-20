@@ -37,6 +37,7 @@ test('ignores stale paths from the persisted registry', async () => {
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
 test('limits absolute file access to files beneath approved project folders', async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-file-'));
   const root = path.join(temp, 'project');
@@ -65,6 +66,50 @@ test('fails closed without crashing when the persisted approval registry is malf
     await assert.doesNotReject(registry.load());
     await assert.rejects(registry.requireApproved(root), /not been approved/);
     assert.equal(await registry.approve(root), root);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('serializes concurrent approvals and persists every approved root', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-roots-concurrent-'));
+  const first = path.join(temp, 'first');
+  const second = path.join(temp, 'second');
+  const registryFile = path.join(temp, 'approved.json');
+  await fs.mkdir(first);
+  await fs.mkdir(second);
+  try {
+    const registry = createProjectRootRegistry({ fs, registryFile });
+    await Promise.all([registry.approve(first), registry.approve(second)]);
+    assert.deepEqual(new Set(registry.listApprovedRoots()), new Set([first, second]));
+    const persisted = JSON.parse(await fs.readFile(registryFile, 'utf8'));
+    assert.deepEqual(new Set(persisted), new Set([first, second]));
+    assert.equal((await fs.readdir(temp)).filter((name) => name.endsWith('.tmp')).length, 0);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('does not grant in-memory approval when persistence fails', async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'creative-studio-roots-failure-'));
+  const root = path.join(temp, 'project');
+  await fs.mkdir(root);
+  const failingFs = {
+    ...fs,
+    mkdir: fs.mkdir.bind(fs),
+    realpath: fs.realpath.bind(fs),
+    lstat: fs.lstat.bind(fs),
+    writeFile: async () => { throw new Error('simulated registry write failure'); },
+    unlink: fs.unlink.bind(fs),
+  };
+  try {
+    const registry = createProjectRootRegistry({
+      fs: failingFs,
+      registryFile: path.join(temp, 'approved.json'),
+    });
+    await assert.rejects(registry.approve(root), /simulated registry write failure/);
+    await assert.rejects(registry.requireApproved(root), /not been approved/);
+    assert.deepEqual(registry.listApprovedRoots(), []);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }

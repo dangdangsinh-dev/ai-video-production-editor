@@ -1,7 +1,9 @@
-const path = require('path');
+const { randomUUID } = require('node:crypto');
+const path = require('node:path');
 
 const createProjectRootRegistry = ({ fs, registryFile }) => {
   const roots = new Set();
+  let persistenceQueue = Promise.resolve();
 
   const canonicalDirectory = async (directoryPath) => {
     if (typeof directoryPath !== 'string' || !path.isAbsolute(directoryPath)) {
@@ -15,11 +17,27 @@ const createProjectRootRegistry = ({ fs, registryFile }) => {
     return canonical;
   };
 
-  const persist = async () => {
+  const persist = async (nextRoots) => {
     await fs.mkdir(path.dirname(registryFile), { recursive: true });
-    const temp = `${registryFile}.tmp`;
-    await fs.writeFile(temp, JSON.stringify([...roots].sort(), null, 2), { encoding: 'utf8', mode: 0o600 });
-    await fs.rename(temp, registryFile);
+    const temp = `${registryFile}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await fs.writeFile(temp, JSON.stringify([...nextRoots].sort(), null, 2), {
+        encoding: 'utf8',
+        mode: 0o600,
+        flag: 'wx',
+      });
+      await fs.rename(temp, registryFile);
+    } finally {
+      await fs.unlink(temp).catch((error) => {
+        if (!error || error.code !== 'ENOENT') throw error;
+      });
+    }
+  };
+
+  const enqueuePersistence = (operation) => {
+    const current = persistenceQueue.catch(() => undefined).then(operation);
+    persistenceQueue = current;
+    return current;
   };
 
   const load = async () => {
@@ -47,11 +65,16 @@ const createProjectRootRegistry = ({ fs, registryFile }) => {
 
   const approve = async (directoryPath) => {
     const canonical = await canonicalDirectory(directoryPath);
-    if (!roots.has(canonical)) {
-      roots.add(canonical);
-      await persist();
-    }
-    return canonical;
+    return enqueuePersistence(async () => {
+      if (!roots.has(canonical)) {
+        const nextRoots = new Set(roots);
+        nextRoots.add(canonical);
+        await persist(nextRoots);
+        roots.clear();
+        for (const root of nextRoots) roots.add(root);
+      }
+      return canonical;
+    });
   };
 
   const requireApproved = async (directoryPath) => {
