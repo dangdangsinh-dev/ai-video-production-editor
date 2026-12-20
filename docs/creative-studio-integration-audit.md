@@ -180,3 +180,11 @@ Implemented on `creative-studio/integration-work`:
 - FX bake tests cover frame-size and frame-rate rejection and verify that a shutdown cleanup function is exposed. They do not yet exercise a real active-child shutdown race or forced termination fallback.
 - Remaining reliability work: add injectable child-process tests for close/error/backpressure/quit races; decide whether shutdown needs a bounded SIGKILL escalation; and verify that an interrupted bake cannot leave a file that appears complete in the project UI.
 - CI for commit 506ef1b41b51a6a7d69d6ac0ebb713e71c1c9871 passed unit tests, API typecheck, icon registry, public artifact check and the web/Electron build. The newer FX bake lifecycle commits are awaiting their own CI result; this section is an implementation record, not a release certification.
+
+### Character Memory persistence follow-up (2026-12-20)
+
+- Project save/load now shares pure Character Sheet persistence helpers for version-list normalization, selected-version indexing, and current-sheet URL resolution.
+- Saving includes the current sheet in the persisted version history when it is not already present and maps the selected sheet to its corresponding stored asset path.
+- Loading prefers the explicitly stored selected sheet, then the newest stored version, then a legacy URL. Legacy version arrays are also used as the fallback version history when newer path-based fields are absent.
+- Added focused unit tests for current-sheet inclusion, duplicate avoidance, selection-index preservation, empty histories, and load fallback precedence.
+- These tests cover the pure persistence rules only. They do not yet prove an Electron save-close-reopen round trip, asset-byte integrity, or successful provider upload of local file URLs. Those remain integration-test requirements.
