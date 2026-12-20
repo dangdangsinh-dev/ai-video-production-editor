@@ -21,7 +21,7 @@ test('media:listDir lists files and folders read-only, skipping hidden entries',
   fs.writeFileSync(path.join(dir, '.hidden'), '');
   fs.mkdirSync(path.join(dir, 'Sub'));
   const ipc = makeIpc();
-  registerMediaBrowseIpc(ipc);
+  registerMediaBrowseIpc(ipc, { getAllowedRoots: () => [dir] });
   const result = await ipc.invoke('media:listDir', { dirPath: dir });
   assert.equal(result.ok, true);
   const byName = Object.fromEntries(result.entries.map((entry) => [entry.name, entry]));
@@ -38,11 +38,29 @@ test('media:listDir lists files and folders read-only, skipping hidden entries',
 });
 
 test('media:listDir reports errors instead of throwing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'media-browse-missing-'));
   const ipc = makeIpc();
-  registerMediaBrowseIpc(ipc);
-  const result = await ipc.invoke('media:listDir', { dirPath: path.join(os.tmpdir(), 'does-not-exist-' + Date.now()) });
+  registerMediaBrowseIpc(ipc, { getAllowedRoots: () => [root] });
+  const result = await ipc.invoke('media:listDir', { dirPath: path.join(root, 'does-not-exist') });
   assert.equal(result.ok, false);
   assert.ok(result.error);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('media:listDir rejects paths outside approved roots and skips symlinks', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'media-browse-root-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'media-browse-outside-'));
+  fs.writeFileSync(path.join(outside, 'secret.mov'), 'secret');
+  fs.symlinkSync(outside, path.join(root, 'outside-link'), 'dir');
+  const ipc = makeIpc();
+  registerMediaBrowseIpc(ipc, { getAllowedRoots: () => [root] });
+  const escaped = await ipc.invoke('media:listDir', { dirPath: outside });
+  assert.equal(escaped.ok, false);
+  const result = await ipc.invoke('media:listDir', { dirPath: root });
+  assert.equal(result.ok, true);
+  assert.equal(result.entries.some((entry) => entry.name === 'outside-link'), false);
+  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(outside, { recursive: true, force: true });
 });
 
 test('media:places falls back to home-relative folders', async () => {
