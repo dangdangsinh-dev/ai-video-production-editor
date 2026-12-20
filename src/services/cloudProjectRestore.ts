@@ -1,3 +1,5 @@
+import { cloudAssetPath, getCloudAssetGeneration, withoutCloudAssetGeneration } from './cloudAssetSnapshot.ts';
+
 export type CloudRestoreAsset = {
   relativePath: string;
   data: Uint8Array;
@@ -48,10 +50,13 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
 
   // Validate both the remote input and the metadata merger's output. A merger
   // must not accidentally turn a malformed manifest into a valid-looking one.
-  parseManifest(content);
-  const mergedContent = mergeSync(content, sync);
+  const remoteProject = parseManifest(content);
+  const generation = getCloudAssetGeneration(remoteProject);
+  const localContent = generation === null ? content : withoutCloudAssetGeneration(remoteProject);
+  const mergedContent = mergeSync(localContent, sync);
   const project = parseManifest(mergedContent);
   const assetPaths = collectAssetPaths(mergedContent);
+  const remotePaths = assetPaths.map(path => cloudAssetPath(path, generation));
   const transactionAssets: CloudRestoreAsset[] = [];
   if (localManifest) {
     transactionAssets.push({
@@ -90,7 +95,7 @@ export async function prepareCloudProjectRestore<TSync>(options: CloudRestoreOpt
   for (let index = 0; index < assetPaths.length; index += 1) {
     const path = assetPaths[index];
     onProgress?.(index + 1, assetPaths.length);
-    const remoteAsset = await downloadAsset(path, nextSync);
+    const remoteAsset = await downloadAsset(remotePaths[index], nextSync);
     nextSync = remoteAsset.sync;
     transactionAssets.push({
       relativePath: path,

@@ -13,7 +13,7 @@ const fixture = (overrides: Partial<Options> = {}) => {
     collectAssetPaths: () => ['media/a', 'media/b'],
     statAsset: async path => { events.push('stat:' + path); return { exists: true, isFile: true, size: 2, mtimeMs: 1, ctimeMs: 1 }; },
     readAsset: async () => new Uint8Array([1, 2]),
-    uploadAsset: async (path, _data, sync) => { events.push('asset:' + path); return { rev: sync.rev + 1 }; },
+    uploadAsset: async (path, _data, sync) => { events.push('asset:' + path.split('/').slice(-2).join('/')); return { rev: sync.rev + 1 }; },
     uploadManifest: async (_raw, sync) => { events.push('publish'); return { sync: { rev: sync.rev + 1 } }; },
     mergeSync: (raw, sync) => JSON.stringify({ ...JSON.parse(raw), sync }),
     saveManifest: async (project, expected) => {
@@ -78,7 +78,7 @@ test('asset changed after its upload stops manifest publication', async () => {
   const f = fixture();
   let changed = false;
   f.options.statAsset = async path => ({ exists: true, isFile: true, size: 2, mtimeMs: 1, ctimeMs: changed && path === 'media/a' ? 2 : 1 });
-  f.options.uploadAsset = async (path, _data, sync) => { if (path === 'media/a') changed = true; return sync; };
+  f.options.uploadAsset = async (path, _data, sync) => { if (path.endsWith('/media/a')) changed = true; return sync; };
   await assert.rejects(publishCloudProject(f.options), /asset changed during upload/);
   assert.ok(!f.events.includes('publish'));
 });

@@ -1,3 +1,5 @@
+import { cloudAssetPath, createCloudAssetGeneration, withCloudAssetGeneration } from './cloudAssetSnapshot.ts';
+
 export type CloudUploadAssetSnapshot = {
   relativePath: string;
   size: number;
@@ -29,14 +31,18 @@ const parseManifest = (raw: string): Record<string, unknown> => {
 };
 
 /**
- * Publish assets one at a time, then the captured manifest. Persist the sync
+ * Stage assets in a fresh cloud namespace, then publish the captured manifest.
+ * Previously published assets are never overwritten by this transfer. Persist the sync
  * metadata with an optimistic local write rather than overwriting a newer edit.
  */
 export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSync>) {
   const raw = await options.readManifest();
   if (!raw) throw new Error('Project file not found.');
-  parseManifest(raw);
+  const project = parseManifest(raw);
   const assetPaths = options.collectAssetPaths(raw);
+  const generation = createCloudAssetGeneration();
+  const remotePaths = assetPaths.map(path => cloudAssetPath(path, generation));
+  const remoteManifest = withCloudAssetGeneration(project, generation);
   const snapshots: CloudUploadAssetSnapshot[] = [];
   for (const path of assetPaths) {
     const stat = await options.statAsset(path);
@@ -67,7 +73,7 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
     }
     await verifyAsset(snapshot);
     options.onProgress?.(i + 1, assetPaths.length);
-    nextSync = await options.uploadAsset(path, data, nextSync);
+    nextSync = await options.uploadAsset(remotePaths[i], data, nextSync);
   }
   for (const snapshot of snapshots) await verifyAsset(snapshot);
   // This is a pre-publication check, not a remote conditional write. The
@@ -75,7 +81,7 @@ export async function publishCloudProject<TSync>(options: CloudUploadOptions<TSy
   if (await options.readManifest() !== raw) {
     throw new Error('Local project changed during upload; the remote manifest was not published. Retry after reviewing changes.');
   }
-  const published = await options.uploadManifest(raw, nextSync);
+  const published = await options.uploadManifest(remoteManifest, nextSync);
   nextSync = published.sync;
   try {
     const merged = parseManifest(options.mergeSync(raw, nextSync));

@@ -146,3 +146,15 @@ test('cloud restore snapshots every local target before downloading and forwards
   assert.equal(checked, true);
   assert.deepEqual(events, ['stat:media/a', 'stat:media/b', 'download:media/a', 'download:media/b']);
 });
+
+test('a malformed or unsupported snapshot descriptor never downloads or changes local data', async () => {
+  for (const descriptor of [null, {}, { version: 2, generation: 'abc' }, { version: 1, generation: '../escape' }]) {
+    const { options, saved } = base({
+      content: JSON.stringify({ cloudAssetSnapshot: descriptor }),
+      downloadAsset: async () => { throw new Error('unexpected download'); },
+      statLocalAsset: async () => { throw new Error('unexpected local stat'); },
+    });
+    await assert.rejects(prepareCloudProjectRestore(options), /cloud asset snapshot descriptor/);
+    assert.equal(saved.length, 0);
+  }
+});
