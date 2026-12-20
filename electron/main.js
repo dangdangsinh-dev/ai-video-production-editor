@@ -52,6 +52,7 @@ const { deleteProjectFile } = require('./project-file-operations');
 const { createStoryboardPdfWindow } = require('./storyboard-pdf-window');
 const { createStoryboardHtmlTempFile } = require('./storyboard-html-temp-file');
 const { findApprovedProjectOutput } = require('./project-output-target');
+const { finalizeStoryboardPdfResources } = require('./storyboard-pdf-finalizer');
 
 const projectOperationLock = createProjectOperationLock({ fs });
 configureProjectOperationLock((rootPath) => projectOperationLock.acquire(rootPath));
@@ -743,14 +744,16 @@ ipcMain.handle('project:exportStoryboardPdf', async (_event, { folderPath, defau
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, error: reason };
   } finally {
-    if (pdfWindow && !pdfWindow.isDestroyed()) {
-      pdfWindow.close();
-    }
-    if (tempHtml) {
-      await tempHtml.cleanup().catch((cleanupError) => {
+    await finalizeStoryboardPdfResources({
+      pdfWindow,
+      tempHtml,
+      onWindowCloseError: (closeError) => {
+        console.error('Failed to close storyboard PDF renderer:', closeError);
+      },
+      onTempCleanupError: (cleanupError) => {
         console.error('Failed to clean up storyboard PDF temporary directory:', cleanupError);
-      });
-    }
+      },
+    });
   }
 });
 
