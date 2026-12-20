@@ -40,21 +40,16 @@ const prepareProjectAssetWrites = async ({ assets, resolveTargetPath, platform =
     }
 
     const targetPath = await resolveTargetPath(asset.relativePath);
-    const normalizedPath = path.resolve(targetPath);
+    const normalizedPath = path.resolve(targetPath).replace(/\\/g, '/');
     const duplicateKey = platform === 'win32' || platform === 'darwin'
       ? normalizedPath.toLowerCase()
       : normalizedPath;
+    const isPathWithin = (parent, child) => child.startsWith(parent.endsWith('/') ? parent : `${parent}/`);
     if (seen.has(duplicateKey)) {
       throw new Error(`Duplicate project asset path: ${asset.relativePath}`);
     }
     for (const previousPath of resolvedTargets) {
-      const relativeFromPrevious = path.relative(previousPath, duplicateKey);
-      const relativeFromCurrent = path.relative(duplicateKey, previousPath);
-      const previousIsParent = relativeFromPrevious !== '' && relativeFromPrevious !== '..'
-        && !relativeFromPrevious.startsWith('..' + path.sep) && !path.isAbsolute(relativeFromPrevious);
-      const currentIsParent = relativeFromCurrent !== '' && relativeFromCurrent !== '..'
-        && !relativeFromCurrent.startsWith('..' + path.sep) && !path.isAbsolute(relativeFromCurrent);
-      if (previousIsParent || currentIsParent) {
+      if (isPathWithin(previousPath, duplicateKey) || isPathWithin(duplicateKey, previousPath)) {
         throw new Error(`Conflicting project asset paths: ${asset.relativePath}`);
       }
     }
