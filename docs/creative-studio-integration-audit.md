@@ -216,3 +216,10 @@ Implemented on `creative-studio/integration-work`:
 - A second bake targeting the same output name is rejected, including while the first encoder is shutting down; frame writes and duplicate end requests are rejected once finalization begins.
 - Added an injectable process boundary and fake-process regression coverage for duplicate output rejection, lock retention during cancellation, and safe reuse after process exit.
 - CI for this follow-up is pending.
+
+### Playback cache input and clear-operation guards (2026-12-20)
+
+- Cache session creation now rejects non-finite or out-of-range frame rates instead of silently coercing invalid values.
+- Cache clear rejects requests that would remove an active render's key, and full cache clear is blocked while any render session is active. This prevents a just-cleared cache entry from being republished by an encoder that was already running.
+- Regression coverage added for invalid frame rate and targeted clear while a render is active.
+- CI for this follow-up is pending.
