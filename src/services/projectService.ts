@@ -30,6 +30,7 @@ import {
 } from '../types';
 import { NamingTokens, renderNamingTemplate } from '../utils/naming';
 import { fileUrlToPath } from '../utils/localFileUrl';
+import { serializeSetDesignAssetUrls } from './projectAssetUrl';
 
 type ProjectSnapshot = {
   storyBible: StoryBible;
@@ -1285,7 +1286,7 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
     costSettings: snapshot.costSettings,
     nodeGraph: snapshot.nodeGraph,
     designCanvas: snapshot.designCanvas,
-    setDesign: snapshot.setDesign,
+    setDesign: serializeSetDesignAssetUrls(snapshot.setDesign, folderPath),
     sceneMap: snapshot.sceneMap,
     previs: snapshot.previs,
     sceneWall: snapshot.sceneWall,
