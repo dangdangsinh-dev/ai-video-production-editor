@@ -266,10 +266,14 @@ const buildClipBaseFilters = (rawFilters) => {
 
 const fileUrlToPath = (value) => {
     if (typeof value !== 'string' || !value.startsWith('file://')) return null;
-    const decoded = decodeURIComponent(value.replace('file://', ''));
-    return process.platform === 'win32' && decoded.startsWith('/')
-        ? decoded.slice(1)
-        : decoded;
+    try {
+        const decoded = decodeURIComponent(value.replace('file://', ''));
+        return process.platform === 'win32' && decoded.startsWith('/')
+            ? decoded.slice(1)
+            : decoded;
+    } catch (_error) {
+        return null;
+    }
 };
 
 const resolveSourcePath = (folderPath, mediaItem) => {
