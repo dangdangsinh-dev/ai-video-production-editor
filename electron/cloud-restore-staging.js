@@ -1,10 +1,10 @@
 const { createHash, randomUUID } = require('node:crypto');
 const path = require('node:path');
-const PREFIX = '.creative-studio-cloud-stage-';
+const { PREFIX } = require('./cloud-stage-ownership');
 const MAX_CHUNK = 4 * 1024 * 1024;
 
 /** The caller serializes operations per approved project root. */
-function createCloudRestoreStaging({ fs }) {
+function createCloudRestoreStaging({ fs, ownership }) {
   const sessions = new Map();
   const lookup = (root, id) => {
     const entry = sessions.get(id);
@@ -23,6 +23,13 @@ function createCloudRestoreStaging({ fs }) {
     let identity;
     try { identity = await handle.stat(); }
     catch (error) { await handle.close(); await fs.unlink(target).catch(() => {}); throw error; }
+    try { await ownership?.register(root, id, identity); }
+    catch (error) {
+      await handle.close();
+      const current = await fs.lstat(target).catch(() => null);
+      if (current && same(current, { identity })) await fs.unlink(target).catch(() => {});
+      throw error;
+    }
     sessions.set(id, { root, relative, target, handle, identity, size, sha256, offset: 0, hash: createHash('sha256'), ready: false });
     return id;
   }
@@ -77,7 +84,9 @@ function createCloudRestoreStaging({ fs }) {
     } catch (error) {
       if (error?.code !== 'ENOENT') throw error;
     } finally { sessions.delete(id); }
+    await ownership?.remove(id);
   }
-  return { begin, append, finish, resolve, discard };
+  const reapOwned = root => ownership?.reapOwned(root, new Set(sessions.keys())) ?? Promise.resolve({ removed: 0, retained: 0, errors: 0 });
+  return { begin, append, finish, resolve, discard, reapOwned };
 }
 module.exports = { createCloudRestoreStaging, PREFIX, MAX_CHUNK };

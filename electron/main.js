@@ -46,6 +46,7 @@ const { parseProjectJson, classifyProjectJsonPath } = require('./project-json-va
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { hashProjectAssetFile, readProjectAssetRange } = require('./project-asset-digest');
 const { createCloudRestoreStaging, PREFIX: CLOUD_STAGE_PREFIX } = require('./cloud-restore-staging');
+const { createCloudStageOwnership } = require('./cloud-stage-ownership');
 const { prepareProjectSave, assertProjectManifestUnchanged, assertProjectAssetsUnchanged, assertProjectAssetStatsUnchanged, assertProjectAssetDigestsUnchanged } = require('./project-save-preflight');
 const { runProjectOperation, acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
 const { createProjectOperationLock } = require('./project-operation-lock');
@@ -57,7 +58,9 @@ const { findApprovedProjectOutput, findApprovedProjectOutputDirectory, ensureApp
 const { normalizeDeliveryOptions, resolveDeliveryOutputPath } = require('./export-settings');
 const { finalizeStoryboardPdfResources } = require('./storyboard-pdf-finalizer');
 
-const cloudRestoreStaging = createCloudRestoreStaging({ fs });
+const cloudRestoreStaging = createCloudRestoreStaging({ fs, ownership: createCloudStageOwnership({
+  fs, registryDir: path.join(app.getPath('userData'), 'cloud-stage-ownership'),
+}) });
 const projectOperationLock = createProjectOperationLock({ fs });
 configureProjectOperationLock((rootPath) => projectOperationLock.acquire(rootPath));
 
@@ -423,6 +426,10 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(approvedRoot, async () => {
   await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
+  try {
+    const stagingCleanup = await cloudRestoreStaging.reapOwned(approvedRoot);
+    if (stagingCleanup.errors) console.warn('Cloud staging cleanup incomplete', stagingCleanup);
+  } catch (error) { console.warn('Cloud staging cleanup unavailable', error); }
   const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
   const backupPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs });
   let project;
