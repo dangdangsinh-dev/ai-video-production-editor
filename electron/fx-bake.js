@@ -163,7 +163,7 @@ function registerFxBakeIpc(ipcMain, {
     } finally {
       if (reserved) pendingSessions = Math.max(0, pendingSessions - 1);
       if (outputKey) pendingOutputKeys.delete(outputKey);
-      if (!keepLease) lease?.release?.();
+      if (!keepLease) await lease?.release?.();
     }
   });
 
@@ -223,19 +223,25 @@ function registerFxBakeIpc(ipcMain, {
       return { ok: false, error: message };
     } finally {
       sessions.delete(sessionId);
-      session.releaseProjectOperation?.();
+      await session.releaseProjectOperation?.();
     }
   });
 
   const dispose = () => {
+    const cleanup = [];
     for (const [id, session] of sessions) {
       sessions.delete(id);
-      requestChildShutdown(session.child, session.exited);
-      session.exited.finally(() => {
-        try { fs.rmSync(session.tempPath, { force: true }); } catch { /* best-effort shutdown cleanup */ }
-        session.releaseProjectOperation?.();
-      });
+      cleanup.push((async () => {
+        requestChildShutdown(session.child, session.exited);
+        await session.exited;
+        try {
+          fs.rmSync(session.tempPath, { force: true });
+        } finally {
+          await session.releaseProjectOperation?.();
+        }
+      })());
     }
+    return Promise.all(cleanup);
   };
 
   return { dispose };

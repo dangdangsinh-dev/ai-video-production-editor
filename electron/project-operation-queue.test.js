@@ -73,9 +73,34 @@ test('holds the project queue across a multi-step leased operation', async () =>
   await Promise.resolve();
   await Promise.resolve();
   assert.deepEqual(order, []);
-  release();
+  await release();
   await queued;
   assert.deepEqual(order, ['queued-operation']);
   const next = await acquireProjectOperation('/project/leased');
   next();
+});
+
+
+test('waits for asynchronous external lock release before starting the next operation', async () => {
+  const { acquireProjectOperation, configureProjectOperationLock } = require('./project-operation-queue');
+  const releaseGate = deferred();
+  const order = [];
+  configureProjectOperationLock(async () => async () => {
+    await releaseGate.promise;
+    order.push('external-release');
+  });
+  try {
+    const release = await acquireProjectOperation('/project/external-lock');
+    const queued = runProjectOperation('/project/external-lock', async () => { order.push('next-operation'); });
+    await Promise.resolve();
+    const releasing = release();
+    await Promise.resolve();
+    assert.deepEqual(order, [], 'the local queue stays held until the external lock is released');
+    releaseGate.resolve();
+    await releasing;
+    await queued;
+    assert.deepEqual(order, ['external-release', 'next-operation']);
+  } finally {
+    configureProjectOperationLock(null);
+  }
 });

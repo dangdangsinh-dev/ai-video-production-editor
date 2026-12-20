@@ -111,3 +111,21 @@ test('rejects a symbolic-link lock directory', async () => {
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
+
+
+test('does not reclaim a lock owned by another host and times out with holder details', async () => {
+  const { temp, root } = await makeProject();
+  const lockPath = path.join(root, LOCK_DIRECTORY);
+  try {
+    await fs.mkdir(lockPath);
+    await fs.writeFile(path.join(lockPath, 'owner.json'), JSON.stringify({
+      version: 1, token: 'remote-owner-token', pid: 4321, hostname: 'another-host',
+      createdAt: new Date(0).toISOString(),
+    }));
+    const manager = createProjectOperationLock({ fs, hostname: 'local-host', timeoutMs: 15, pollIntervalMs: 2 });
+    await assert.rejects(manager.acquire(root), /Timed out waiting.*PID 4321 on another-host/);
+    assert.equal(JSON.parse(await fs.readFile(path.join(lockPath, 'owner.json'), 'utf8')).token, 'remote-owner-token');
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});

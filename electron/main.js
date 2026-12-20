@@ -88,7 +88,7 @@ const acquireApprovedProjectOperation = async (rootPath) => {
     await createProjectTransactionJournal({ fs, rootPath: approvedRoot }).recover();
     return { approvedRoot, release };
   } catch (error) {
-    release();
+    await release();
     throw error;
   }
 };
@@ -96,7 +96,7 @@ const acquireApprovedProjectOperation = async (rootPath) => {
 const runApprovedProjectOperation = async (rootPath, operation) => {
   const lease = await acquireApprovedProjectOperation(rootPath);
   try { return await operation(lease.approvedRoot); }
-  finally { lease.release(); }
+  finally { await lease.release(); }
 };
 
 const writeApprovedProjectFile = async (approvedRoot, relativePath, data) => {
@@ -601,7 +601,9 @@ const fxBake = registerFxBakeIpc(ipcMain, {
   runApprovedProjectOperation,
   writeApprovedProjectFile,
 });
-app.on('will-quit', () => fxBake.dispose());
+app.on('will-quit', () => {
+  fxBake.dispose().catch((error) => console.error('FX bake shutdown cleanup failed:', error));
+});
 // Native OpenFX host sidecar (native/ofx-host): scan, proxy renders and bakes.
 const ofxIpc = registerOfxIpc(ipcMain, { getFfmpegPath: () => ffmpegBinaryPath });
 app.on('will-quit', () => ofxIpc.dispose());
