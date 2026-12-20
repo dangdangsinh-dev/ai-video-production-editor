@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { createProjectOperationLock, LOCK_DIRECTORY } = require('./project-operation-lock');
 
 const makeProject = async () => {
@@ -155,6 +156,72 @@ test('does not publish an ownerless canonical lock when owner metadata creation 
     assert.equal(names.includes(LOCK_DIRECTORY), false);
     assert.equal(names.some((name) => name.startsWith('.creative-studio-operation.lock.pending.')), false);
   } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('serializes independent Node processes against the same project root', async () => {
+  const { temp, root } = await makeProject();
+  const childScript = `
+    const { createProjectOperationLock } = require(${JSON.stringify(path.join(__dirname, 'project-operation-lock.js'))});
+    const fs = require('node:fs/promises');
+    (async () => {
+      const manager = createProjectOperationLock({ fs, timeoutMs: 1500, pollIntervalMs: 5 });
+      const release = await manager.acquire(process.argv[1]);
+      process.stdout.write('LOCKED\\n');
+      process.stdin.once('data', async () => {
+        await release();
+        process.stdout.write('RELEASED\\n');
+      });
+    })().catch((error) => {
+      process.stderr.write(error.stack || error.message);
+      process.exitCode = 1;
+    });
+  `;
+  let child;
+  try {
+    child = spawn(process.execPath, ['-e', childScript, root], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const exited = new Promise((resolve, reject) => {
+      child.once('error', reject);
+      child.once('exit', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Lock subprocess exited with code ${code}: ${stderr}`));
+      });
+    });
+    const waitForOutput = async (marker) => {
+      const deadline = Date.now() + 2000;
+      while (!stdout.includes(marker)) {
+        if (Date.now() >= deadline) throw new Error(`Timed out waiting for subprocess output ${marker}: ${stderr}`);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+
+    await waitForOutput('LOCKED');
+    const secondManager = createProjectOperationLock({ fs, timeoutMs: 1500, pollIntervalMs: 5 });
+    let secondAcquired = false;
+    const second = secondManager.acquire(root).then((release) => {
+      secondAcquired = true;
+      return release;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(secondAcquired, false);
+    child.stdin.write('release\\n');
+    await waitForOutput('RELEASED');
+    await exited;
+    const releaseSecond = await second;
+    assert.equal(secondAcquired, true);
+    await releaseSecond();
+  } finally {
+    if (child && child.exitCode === null) {
+      child.kill();
+      await new Promise((resolve) => child.once('exit', resolve));
+    }
     await fs.rm(temp, { recursive: true, force: true });
   }
 });
