@@ -21,6 +21,30 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
   const root = path.resolve(rootPath);
   const journalPath = path.join(root, JOURNAL_NAME);
 
+  // Flush file contents before publishing their directory entries. Directory
+  // fsync is available on POSIX; Windows does not expose a portable equivalent
+  // through Node's file-handle API, so Windows retains atomic-rename semantics
+  // without a power-loss durability guarantee for directory metadata.
+  const syncDirectory = async (directory) => {
+    if (process.platform === 'win32') return;
+    const handle = await fs.open(directory, 'r');
+    try { await handle.sync(); } finally { await handle.close(); }
+  };
+
+  const writeAndSync = async (target, data, options = {}) => {
+    const handle = await fs.open(target, options.flag || 'wx', options.mode || 0o600);
+    try {
+      if (typeof data === 'string') {
+        await handle.writeFile(data, { encoding: options.encoding || 'utf8' });
+      } else {
+        await handle.writeFile(data);
+      }
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  };
+
   const assertSafeParents = async (target) => {
     const relativeParent = path.relative(root, path.dirname(target));
     let current = root;
@@ -52,8 +76,9 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
   const persist = async (manifest) => {
     const tempPath = path.join(root, `.${JOURNAL_NAME}.${process.pid}.${randomUUID()}.tmp`);
     try {
-      await fs.writeFile(tempPath, JSON.stringify(manifest), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      await writeAndSync(tempPath, JSON.stringify(manifest), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
       await fs.rename(tempPath, journalPath);
+      await syncDirectory(root);
     } finally {
       await fs.unlink(tempPath).catch((error) => { if (!missing(error)) throw error; });
     }
@@ -138,7 +163,10 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       const cleanupErrors = [];
       for (const { stage, backup } of committedEntries) {
         for (const artifact of [stage, backup]) {
-          try { await fs.unlink(artifact); } catch (error) {
+          try {
+            await fs.unlink(artifact);
+            await syncDirectory(path.dirname(artifact));
+          } catch (error) {
             if (!missing(error)) cleanupErrors.push(error);
           }
         }
@@ -146,7 +174,10 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       if (cleanupErrors.length > 0) {
         return { recovered: true, phase: 'committed', cleanupPending: true };
       }
-      try { await fs.unlink(journalPath); } catch (error) {
+      try {
+        await fs.unlink(journalPath);
+        await syncDirectory(root);
+      } catch (error) {
         if (!missing(error)) return { recovered: true, phase: 'committed', cleanupPending: true };
       }
       return { recovered: true, phase: 'committed', cleanupPending: false };
@@ -239,10 +270,11 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const entry = entries[index];
         const stagePath = path.resolve(root, entry.stage);
         if (typeof entry.data === 'string') {
-          await fs.writeFile(stagePath, entry.data, { encoding: entry.encoding, flag: 'wx', mode: 0o600 });
+          await writeAndSync(stagePath, entry.data, { encoding: entry.encoding, flag: 'wx', mode: 0o600 });
         } else {
-          await fs.writeFile(stagePath, entry.data, { flag: 'wx', mode: 0o600 });
+          await writeAndSync(stagePath, entry.data, { flag: 'wx', mode: 0o600 });
         }
+        await syncDirectory(path.dirname(stagePath));
       }
       for (const entry of entries) {
         const target = path.resolve(root, entry.target);
@@ -254,8 +286,12 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
           throw new Error('Staged project file changed before installation; transaction stopped.');
         }
         await assertRegularOrMissing(target, 'target');
-        if (entry.hadOriginal) await fs.rename(target, backup);
+        if (entry.hadOriginal) {
+          await fs.rename(target, backup);
+          await syncDirectory(path.dirname(target));
+        }
         await fs.rename(stage, target);
+        await syncDirectory(path.dirname(target));
       }
       await persist({ ...manifest, phase: 'committed' });
     } catch (error) {
