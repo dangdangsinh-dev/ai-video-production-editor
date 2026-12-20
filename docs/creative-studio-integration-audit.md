@@ -86,3 +86,19 @@ The updated files were fetched back from the target branch and their current blo
 
 The idempotency key currently originates from the usage-entry ID created by `recordUsage`. It is stable across retries of that same HTTP submission. It is not yet proven to be a durable task/job identifier across a provider-level retry that creates a second usage entry; that call-site behavior still needs tracing and, where possible, correlation with provider task IDs.
 
+## Electron renderer trust boundary — 2026-12-20
+
+Implemented on the integration branch:
+
+- Added `electron/ipc-security.js` with a strict allowlist for the top-level `studio.html` document: loopback development origins on ports 5173/5174, or the exact packaged `dist/studio.html` file.
+- Wrapped renderer-to-main `ipcMain.handle` and `ipcMain.on` registration so IPC calls/events from untrusted origins and child frames are rejected. This applies to handlers registered by feature modules through the shared `ipcMain` instance.
+- Restricted top-level navigation to the trusted Studio document. New windows are denied; HTTPS destinations are opened in the system browser.
+- Added `electron/ipc-security.test.js` covering development URL allowlisting, packaged entry path matching, and top-level frame checks.
+
+### Remaining security boundary
+
+- `webSecurity: false` remains enabled for the primary renderer because Replicate and FAL still use direct renderer-origin provider requests in the current architecture. It has not been disabled blindly; those provider paths must be moved to a secure main-process or backend bridge first.
+- The hidden PDF export window also retains its current web security setting pending review of the generated HTML's local and remote asset loading.
+- IPC sender validation is not a substitute for payload/path authorization. Project filesystem handlers still need approved-root tracking, traversal/symlink protection, and input validation. The preload bridge also exposes powerful filesystem and agent capabilities that require a separate capability-by-capability audit.
+- Unit tests and build are pending GitHub Actions results; no local execution is claimed.
+
