@@ -45,6 +45,7 @@ const { parseProjectJson } = require('./project-json-validation');
 const { writeProjectAssetsBatch } = require('./project-asset-batch-store');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
 const { prepareProjectSave } = require('./project-save-preflight');
+const { runProjectOperation } = require('./project-operation-queue');
 
 const projectRootRegistry = createProjectRootRegistry({
   fs,
@@ -343,22 +344,23 @@ ipcMain.handle('project:init', async (_event, { folderPath }) => {
 
 ipcMain.handle('project:save', async (_event, { folderPath, project, assets }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
-  const savePreflight = prepareProjectSave({ project, assets });
-  const preparedAssets = await prepareProjectAssetWrites({
-    assets: savePreflight.assets,
-    resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
+  return runProjectOperation(approvedRoot, async () => {
+    const savePreflight = prepareProjectSave({ project, assets });
+    const preparedAssets = await prepareProjectAssetWrites({
+      assets: savePreflight.assets,
+      resolveTargetPath: (relativePath) => resolveProjectPath(approvedRoot, relativePath, { fs }),
+    });
+
+    await ensureProjectFolders(approvedRoot);
+    await writeProjectAssetsBatch({ fs, assets: preparedAssets });
+    await writeProjectJsonPayloadAtomic(approvedRoot, savePreflight.serializedProject);
+    return { ok: true };
   });
-
-  await ensureProjectFolders(approvedRoot);
-
-  await writeProjectAssetsBatch({ fs, assets: preparedAssets });
-
-  await writeProjectJsonPayloadAtomic(approvedRoot, savePreflight.serializedProject);
-  return { ok: true };
 });
 
 ipcMain.handle('project:load', async (_event, { folderPath }) => {
   const approvedRoot = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(approvedRoot, async () => {
   const primaryPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_NAME, { fs });
   const backupPath = await resolveProjectPath(approvedRoot, PROJECT_FILE_BACKUP_NAME, { fs });
   let project;
@@ -419,6 +421,7 @@ ipcMain.handle('project:load', async (_event, { folderPath }) => {
     },
     recoveredFromBackup,
   };
+  });
 });
 
 ipcMain.handle('project:stat', async (_event, { folderPath }) => {
