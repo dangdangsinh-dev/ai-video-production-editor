@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCharacterContinuityPrompt } from './characterContinuity';
+import { buildCharacterContinuityPrompt } from './characterContinuity.ts';
 
 test('returns no identity instructions when the project has no character references', () => {
   assert.equal(buildCharacterContinuityPrompt([
