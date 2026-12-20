@@ -75,12 +75,21 @@ test('reopen falls back to newest saved sheet when selected path is missing', ()
   assert.equal(restored.characterSheetUrl, 'file:///project/references/v2.png');
 });
 
-test('reopen preserves legacy Character Sheet URLs when path-based fields are absent', () => {
+test('reopen preserves the selected legacy Character Sheet when multiple legacy versions exist', () => {
   const restored = restoreCharacterSheetPersistence({
-    legacyUrl: 'https://cdn.example.test/legacy-sheet.png',
-    legacyVersions: ['https://cdn.example.test/v1.png', 'invalid-relative-path'],
+    legacyUrl: 'https://cdn.example.test/v2-selected.png',
+    legacyVersions: [
+      'https://cdn.example.test/v1.png',
+      'https://cdn.example.test/v2-selected.png',
+      'https://cdn.example.test/v3-newer.png',
+      'invalid-relative-path',
+    ],
     resolveAssetUrl: (path) => path || null,
   });
-  assert.equal(restored.characterSheetUrl, 'https://cdn.example.test/legacy-sheet.png');
-  assert.deepEqual(restored.characterSheetVersions, ['https://cdn.example.test/v1.png']);
+  assert.equal(restored.characterSheetUrl, 'https://cdn.example.test/v2-selected.png');
+  assert.deepEqual(restored.characterSheetVersions, [
+    'https://cdn.example.test/v1.png',
+    'https://cdn.example.test/v2-selected.png',
+    'https://cdn.example.test/v3-newer.png',
+  ]);
 });
