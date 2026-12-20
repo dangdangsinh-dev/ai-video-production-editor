@@ -40,7 +40,7 @@ const studioMcp = require('./studio-mcp-server');
 const agentConnect = require('./agent-connect');
 const localAi = require('./local-ai');
 const { isTrustedStudioUrl, isTrustedIpcSender } = require('./ipc-security');
-const { resolveProjectPath } = require('./project-path-security');
+const { isWithinRoot, resolveProjectPath } = require('./project-path-security');
 const { createProjectRootRegistry } = require('./project-root-registry');
 const { parseProjectJson } = require('./project-json-validation');
 const { prepareProjectAssetWrites } = require('./project-asset-batch');
@@ -553,8 +553,20 @@ ipcMain.handle('project:statPath', async (_event, { folderPath, relativePath }) 
 
 ipcMain.handle('project:readFile', async (_event, { filePath }) => {
   const approvedFilePath = await projectRootRegistry.requireApprovedFile(filePath);
-  const data = await fs.readFile(approvedFilePath);
-  return data;
+  const matchingRoots = projectRootRegistry.listApprovedRoots()
+    .filter((rootPath) => isWithinRoot(rootPath, approvedFilePath) && rootPath !== approvedFilePath)
+    .sort((left, right) => right.length - left.length);
+  const approvedRoot = matchingRoots[0];
+  if (!approvedRoot) {
+    throw new Error('File is not inside an approved project folder.');
+  }
+
+  return runApprovedProjectOperation(approvedRoot, async () => {
+    // Revalidate after acquiring the project lease so reads cannot follow a
+    // path that changed while waiting for another operation to finish.
+    const safeFilePath = await projectRootRegistry.requireApprovedFile(filePath);
+    return fs.readFile(safeFilePath);
+  });
 });
 
 ipcMain.handle('project:prepareVideoForEditing', async (_event, { filePath, fileName }) => {
