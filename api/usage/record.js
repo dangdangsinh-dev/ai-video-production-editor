@@ -308,7 +308,7 @@ module.exports = async (req, res) => {
       billed: false,
       blocked: true,
       deltaCents: 0,
-      balanceCents: current,
+      balanceCents: typeof charge.balanceCents === 'number' ? charge.balanceCents : current,
       projectedBalanceCents: nextBalance,
       message: charge.message || 'Insufficient credits',
     });
