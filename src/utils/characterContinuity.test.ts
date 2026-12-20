@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCharacterContinuityPrompt, getPixverseReferenceType, selectCharacterReferencesForPrompt } from './characterContinuity.ts';
+import { buildCharacterContinuityPrompt, getPixverseReferenceType, prioritizeCharacterReferenceItems, selectCharacterReferencesForPrompt } from './characterContinuity.ts';
 
 test('returns no identity instructions when the project has no character references', () => {
   assert.equal(buildCharacterContinuityPrompt([
@@ -65,4 +65,26 @@ test('PixVerse marks character identity sheets as subjects, not backgrounds', ()
   assert.equal(getPixverseReferenceType('file:///sheet-dinh.png', 2, 'file:///start.png', ['file:///sheet-dinh.png']), 'subject');
   assert.equal(getPixverseReferenceType('file:///storyboard.png', 1, 'file:///start.png', ['file:///sheet-dinh.png']), 'background');
   assert.equal(getPixverseReferenceType('file:///start.png', 0, 'file:///start.png', []), 'subject');
+});
+
+
+test('provider reference limits preserve start frame and selected character identities before optional storyboards', () => {
+  const primary = [{ url: 'start-frame' }];
+  const identities = [{ url: 'dinh-sheet' }, { url: 'ninh-sheet' }];
+  const storyboards = [{ url: 'board-1' }, { url: 'board-2' }, { url: 'board-3' }];
+  assert.deepEqual(
+    prioritizeCharacterReferenceItems(primary, identities, storyboards, 4).map((item) => item.url),
+    ['start-frame', 'dinh-sheet', 'ninh-sheet', 'board-1'],
+  );
+});
+
+test('provider reference prioritization deduplicates URLs and handles invalid limits', () => {
+  const primary = [{ url: 'start-frame' }];
+  const identities = [{ url: 'dinh-sheet' }, { url: 'start-frame' }];
+  const storyboards = [{ url: 'board-1' }];
+  assert.deepEqual(
+    prioritizeCharacterReferenceItems(primary, identities, storyboards, 9).map((item) => item.url),
+    ['start-frame', 'dinh-sheet', 'board-1'],
+  );
+  assert.deepEqual(prioritizeCharacterReferenceItems(primary, identities, storyboards, -1), []);
 });
