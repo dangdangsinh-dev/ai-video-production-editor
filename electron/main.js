@@ -249,7 +249,10 @@ function createWindow() {
   // Keep the application window on its trusted document. External destinations
   // are opened explicitly in the system browser; no new renderer windows are allowed.
   win.webContents.on('will-navigate', (event, navigationUrl) => {
-    if (!isTrustedStudioUrl(navigationUrl, {\n      isPackaged: app.isPackaged,\n      packagedEntryPath: path.join(__dirname, '../dist/studio.html'),\n    })) {
+    if (!isTrustedStudioUrl(navigationUrl, {
+      isPackaged: app.isPackaged,
+      packagedEntryPath: path.join(__dirname, '../dist/studio.html'),
+    })) {
       event.preventDefault();
     }
   });
