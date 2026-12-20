@@ -216,6 +216,7 @@ import { downloadProjectJsonFromCloud, fetchCloudProjectMeta, uploadProjectJsonT
 import { collectAssetPathsFromProjectJson } from './services/projectAssetService';
 import { prepareCloudProjectRestore } from './services/cloudProjectRestore';
 import { publishCloudProject } from './services/cloudProjectUpload';
+import { createCloudSyncGate } from './services/cloudSyncGate';
 import { createDefaultCategorizedMoodboard } from './data/moodboardTypes';
 import {
     buildSceneWallFromProjectContext,
@@ -1353,6 +1354,7 @@ function App() {
     const playheadRef = useRef(0);
     const projectFileMtimeRef = useRef<number | null>(null);
     const syncStatusRef = useRef<ProjectSyncStatus>({ state: 'idle' });
+    const cloudSyncGateRef = useRef(createCloudSyncGate());
     const sessionIdRef = useRef(`session-${Date.now()}-${Math.random().toString(16).slice(2)}`);
     const startupAppliedRef = useRef(false);
     const projectHubActivePhaseRef = useRef<ProjectHubPhase | null>(null);
@@ -3260,6 +3262,9 @@ function App() {
 
     const pushProjectToCloud = useCallback(async (folderPath: string) => {
         if (!projectSync.provider) return;
+        const release = cloudSyncGateRef.current.tryBeginTransfer();
+        if (!release) return;
+        setProjectSyncStatus(prev => ({ ...prev, state: 'checking', message: 'Preparing cloud upload...' }));
         try {
             const projectApi = window.electron?.project;
             if (!projectApi?.saveProject) {
@@ -3301,11 +3306,16 @@ function App() {
         } catch (e) {
             const msg = e instanceof Error ? e.message : 'Cloud upload failed.';
             setProjectSyncStatus(prev => ({ ...prev, state: 'error', message: msg }));
+        } finally {
+            release();
         }
     }, [projectSync, getProjectDisplayName, mergeProjectSyncIntoRaw, refreshProjectFileMtime]);
 
     const pullProjectFromCloud = useCallback(async () => {
         if (!projectPath || !projectSync.provider) return;
+        const release = cloudSyncGateRef.current.tryBeginTransfer();
+        if (!release) return;
+        setProjectSyncStatus(prev => ({ ...prev, state: 'checking', message: 'Preparing cloud download...' }));
         try {
             const localManifest = await readProjectMetaFile(projectPath, 'project.json');
             const download = await downloadProjectJsonFromCloud(
@@ -3350,6 +3360,8 @@ function App() {
         } catch (e) {
             const msg = e instanceof Error ? e.message : 'Cloud download failed.';
             setProjectSyncStatus(prev => ({ ...prev, state: 'error', message: msg }));
+        } finally {
+            release();
         }
     }, [projectPath, projectSync, getProjectDisplayName, handleLoadProject]);
 
@@ -3428,13 +3440,15 @@ function App() {
             setLastAutoSavedAt(null);
             suppressAutosaveRef.current = true;
             setProjectCollaboration(collaborationForSave);
-            setProjectSyncStatus(prev => ({
-                ...prev,
-                state: projectSync.provider ? 'up-to-date' : prev.state,
-                message: cleanupPending
-                    ? 'Project saved; temporary transaction cleanup is pending and will be retried.'
-                    : projectSync.provider ? 'Saved to disk.' : prev.message,
-            }));
+            if (!cloudSyncGateRef.current.hasActiveTransfer()) {
+                setProjectSyncStatus(prev => ({
+                    ...prev,
+                    state: projectSync.provider ? 'up-to-date' : prev.state,
+                    message: cleanupPending
+                        ? 'Project saved; temporary transaction cleanup is pending and will be retried.'
+                        : projectSync.provider ? 'Saved to disk.' : prev.message,
+                }));
+            }
             refreshProjectFileMtime(folderPath);
             if (projectSync.provider && projectSync.autoSync !== false && typeof window !== 'undefined' && window.electron?.project) {
                 await pushProjectToCloud(folderPath);
@@ -3548,13 +3562,15 @@ function App() {
             setLastAutoSavedAt(savedAt);
             suppressAutosaveRef.current = true;
             setProjectCollaboration(collaborationForSave);
-            setProjectSyncStatus(prev => ({
-                ...prev,
-                state: projectSync.provider ? 'up-to-date' : prev.state,
-                message: cleanupPending
-                    ? 'Project auto-saved; temporary transaction cleanup is pending and will be retried.'
-                    : projectSync.provider ? 'Auto-saved to disk.' : prev.message,
-            }));
+            if (!cloudSyncGateRef.current.hasActiveTransfer()) {
+                setProjectSyncStatus(prev => ({
+                    ...prev,
+                    state: projectSync.provider ? 'up-to-date' : prev.state,
+                    message: cleanupPending
+                        ? 'Project auto-saved; temporary transaction cleanup is pending and will be retried.'
+                        : projectSync.provider ? 'Auto-saved to disk.' : prev.message,
+                }));
+            }
             refreshProjectFileMtime(projectPath);
             if (projectSync.provider && projectSync.autoSync !== false && typeof window !== 'undefined' && window.electron?.project) {
                 await pushProjectToCloud(projectPath);
@@ -3701,10 +3717,14 @@ function App() {
         const poll = async () => {
             if (!isActive) return;
             if (syncStatusRef.current.state === 'incoming') return;
+            const ticket = cloudSyncGateRef.current.tryBeginPoll();
+            if (!ticket) return;
+            const isCurrent = () => isActive && ticket.isCurrent();
             const timestamp = new Date().toISOString();
             try {
                 setProjectSyncStatus(prev => ({ ...prev, state: 'checking', lastCheckedAt: timestamp }));
                 const stat = await statProjectFile(projectPath);
+                if (!isCurrent()) return;
                 if (!stat.exists || typeof stat.mtimeMs !== 'number') {
                     setProjectSyncStatus(prev => ({ ...prev, state: 'error', message: 'Project file not found.', incoming: undefined }));
                     return;
@@ -3712,7 +3732,7 @@ function App() {
                 const known = projectFileMtimeRef.current;
                 if (known && stat.mtimeMs > known + 2000 && !isProjectSaving && !isProjectLoading && !isAutoSaving) {
                     const remote = await loadProjectFromFolder(projectPath);
-                    if (!isActive) return;
+                    if (!isCurrent()) return;
                     setProjectSyncStatus(prev => ({
                         ...prev,
                         state: 'incoming',
@@ -3737,6 +3757,7 @@ function App() {
                 if (projectSync.provider) {
                     try {
                         const remote = await fetchCloudProjectMeta(projectSync.provider, projectSync, getProjectDisplayName());
+                        if (!isCurrent()) return;
                         if (remote) {
                             setProjectSync(remote.sync);
                             if (remote.modifiedAt && projectSync.remoteModifiedAt) {
@@ -3757,6 +3778,7 @@ function App() {
                             }
                         }
                     } catch (e) {
+                        if (!isCurrent()) return;
                         const msg = e instanceof Error ? e.message : 'Cloud sync check failed.';
                         const normalized = msg.toLowerCase();
                         const friendly = normalized.includes('not_found') || normalized.includes('not found')
@@ -3766,9 +3788,11 @@ function App() {
                     }
                 }
             } catch (e) {
-                if (!isActive) return;
+                if (!isCurrent()) return;
                 const msg = e instanceof Error ? e.message : 'Sync status failed.';
                 setProjectSyncStatus(prev => ({ ...prev, state: 'error', message: msg }));
+            } finally {
+                ticket.release();
             }
         };
 
