@@ -126,7 +126,8 @@ test('FX bake reserves an output name until the encoder has exited', async () =>
   const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'avpe-fx-lock-'));
   const ipc = makeIpc();
   let child;
-  const spawnProcess = () => {
+  const spawnProcess = (_command, args) => {
+    fs.writeFileSync(args[args.length - 1], 'partial render');
     child = new EventEmitter();
     child.stderr = new PassThrough();
     child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
