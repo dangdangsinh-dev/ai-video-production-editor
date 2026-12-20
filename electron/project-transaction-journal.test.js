@@ -140,10 +140,10 @@ test('rejects a staging file changed before installation and restores the origin
   await fs.writeFile(target, 'original');
   const wrappedFs = new Proxy(fs, {
     get(object, property) {
-      if (property === 'readFile') {
+      if (property === 'open') {
         return async (targetPath, ...args) => {
-          if (String(targetPath).endsWith('.stage')) await fs.writeFile(targetPath, 'tampered');
-          return fs.readFile(targetPath, ...args);
+          if (args[0] === 'r' && String(targetPath).endsWith('.stage')) await fs.writeFile(targetPath, 'tampered');
+          return fs.open(targetPath, ...args);
         };
       }
       const value = object[property];
@@ -301,12 +301,12 @@ test('preserves a file created externally after transaction preparation', async 
   const target = path.join(root, 'created-externally.bin');
   const wrappedFs = new Proxy(fs, {
     get(object, property) {
-      if (property === 'readFile') {
+      if (property === 'open') {
         return async (targetPath, ...args) => {
-          if (String(targetPath).endsWith('.stage')) {
+          if (args[0] === 'r' && String(targetPath).endsWith('.stage')) {
             await fs.writeFile(target, 'external-content', { flag: 'wx' });
           }
-          return fs.readFile(targetPath, ...args);
+          return fs.open(targetPath, ...args);
         };
       }
       const value = object[property];
@@ -332,10 +332,10 @@ test('stops if an original target disappears before transaction installation', a
   await fs.writeFile(target, 'original-content');
   const wrappedFs = new Proxy(fs, {
     get(object, property) {
-      if (property === 'readFile') {
+      if (property === 'open') {
         return async (targetPath, ...args) => {
-          if (String(targetPath).endsWith('.stage')) await fs.unlink(target);
-          return fs.readFile(targetPath, ...args);
+          if (args[0] === 'r' && String(targetPath).endsWith('.stage')) await fs.unlink(target);
+          return fs.open(targetPath, ...args);
         };
       }
       const value = object[property];
@@ -458,5 +458,69 @@ test('does not replace an original file changed after a write was prepared', asy
       error instanceof AggregateError && error.errors.some((cause) => /changed before transaction installation/.test(cause.message)));
     assert.equal(await fs.readFile(target, 'utf8'), 'external-replacement');
     assert.equal(JSON.parse(await fs.readFile(path.join(root, JOURNAL_NAME), 'utf8')).phase, 'prepared');
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('journal hashes large asset originals, stages and recovery targets in bounded reads', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'large.bin');
+  const oldData = Buffer.alloc(800000, 17);
+  const newData = Buffer.alloc(900000, 42);
+  await fs.writeFile(target, oldData);
+  let largestRead = 0;
+  let hashReads = 0;
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'readFile') return async (candidate, ...args) => {
+        assert.equal(path.basename(candidate), JOURNAL_NAME, 'only journal JSON may be read in full');
+        return fs.readFile(candidate, ...args);
+      };
+      if (property === 'open') return async (candidate, ...args) => {
+        const handle = await fs.open(candidate, ...args);
+        return new Proxy(handle, {
+          get(h, key) {
+            if (key === 'read') return async (buffer, start, length, position) => {
+              largestRead = Math.max(largestRead, length);
+              hashReads++;
+              return h.read(buffer, start, length, position);
+            };
+            const value = h[key];
+            return typeof value === 'function' ? value.bind(h) : value;
+          },
+        });
+      };
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    const result = await journal.write([{ targetPath: target, data: newData }]);
+    assert.equal(result.committed, true);
+    assert.deepEqual(await fs.readFile(target), newData);
+    assert.ok(hashReads > 4);
+    assert.ok(largestRead <= 256 * 1024);
+    assert.deepEqual(await fs.readdir(root), ['large.bin']);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('journal rejects an original that disappears before its digest is captured', async () => {
+  const { root } = await fixture();
+  const target = path.join(root, 'disappearing.bin');
+  await fs.writeFile(target, 'original');
+  const wrappedFs = new Proxy(fs, {
+    get(object, property) {
+      if (property === 'open') return async (candidate, ...args) => {
+        if (candidate === target && args[0] === 'r') await fs.unlink(target);
+        return fs.open(candidate, ...args);
+      };
+      const value = object[property];
+      return typeof value === 'function' ? value.bind(object) : value;
+    },
+  });
+  const journal = createProjectTransactionJournal({ fs: wrappedFs, rootPath: root });
+  try {
+    await assert.rejects(journal.write([{ targetPath: target, data: 'replacement' }]), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readdir(root), []);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
