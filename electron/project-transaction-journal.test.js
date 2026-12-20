@@ -394,3 +394,16 @@ test('prepared deletion recovery restores the original file and is idempotent', 
     assert.deepEqual((await fs.readdir(root)).sort(), ['clip.bin']);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
+
+
+test('deleting a missing nested project path does not create directories', async () => {
+  const { root, journal } = await fixture();
+  try {
+    const target = path.join(root, 'missing', 'nested', 'clip.bin');
+    const result = await journal.write([{ targetPath: target, delete: true }]);
+    assert.equal(result.committed, true);
+    assert.equal(result.deleted, 0);
+    await assert.rejects(fs.lstat(path.join(root, 'missing')), { code: 'ENOENT' });
+    assert.deepEqual((await fs.readdir(root)).sort(), []);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});

@@ -280,7 +280,7 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
       }
       seen.add(target);
       await assertSafeParents(target);
-      await fs.mkdir(path.dirname(target), { recursive: true });
+      if (!isDelete) await fs.mkdir(path.dirname(target), { recursive: true });
       await assertSafeParents(target);
       let previous = false;
       try {
@@ -329,11 +329,6 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
         const target = path.resolve(root, entry.target);
         const stage = path.resolve(root, entry.stage);
         const backup = path.resolve(root, entry.backup);
-        await assertRegularOrMissing(stage, 'staging file');
-        const stagedBytes = await fs.readFile(stage);
-        if (digest(stagedBytes) !== entry.sha256) {
-          throw new Error('Staged project file changed before installation; transaction stopped.');
-        }
         const targetExists = await assertRegularOrMissing(target, entry.remove ? 'deletion target' : 'target');
         if (entry.remove) {
           if (entry.hadOriginal) {
@@ -344,6 +339,11 @@ const createProjectTransactionJournal = ({ fs, rootPath }) => {
             throw new Error('Unexpected file appeared before a new transaction deletion; transaction stopped.');
           }
           continue;
+        }
+        await assertRegularOrMissing(stage, 'staging file');
+        const stagedBytes = await fs.readFile(stage);
+        if (digest(stagedBytes) !== entry.sha256) {
+          throw new Error('Staged project file changed before installation; transaction stopped.');
         }
         if (entry.hadOriginal) {
           if (!targetExists) {
