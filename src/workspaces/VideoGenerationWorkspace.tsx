@@ -1023,8 +1023,11 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
       setStatus('Connect your API keys to generate video.');
       return;
     }
-    if (modelOption?.requiresImage && !referenceFile && !referenceUrl && !(supportsStoryboardRefs && storyboardReferenceAssets.length > 0)) {
-      setStatus(`${modelOption.label} requires a reference image.`);
+    const hasCharacterIdentityReference = selectCharacterReferencesForPrompt(references || [], prompt)
+      .some((character) => Boolean(character.characterSheetUrl || character.imageUrl));
+    if (modelOption?.requiresImage && !referenceFile && !referenceUrl &&
+      !(supportsStoryboardRefs && storyboardReferenceAssets.length > 0) && !hasCharacterIdentityReference) {
+      setStatus(`${modelOption.label} requires a reference image or a selected character identity sheet.`);
       return;
     }
     if (isSeedanceI2V(modelId) && !referenceFile && !referenceUrl && storyboardReferenceAssets.length === 0) {
@@ -1035,8 +1038,9 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
       setStatus('Seedance 2.0 Omni requires at least one image or video reference.');
       return;
     }
-    if (modelId === 'pixverse-c1-ref-fal' && !referenceFile && !referenceUrl && storyboardReferenceAssets.length === 0) {
-      setStatus('PixVerse C1 Reference requires at least one image reference.');
+    if (modelId === 'pixverse-c1-ref-fal' && !referenceFile && !referenceUrl &&
+      storyboardReferenceAssets.length === 0 && !hasCharacterIdentityReference) {
+      setStatus('PixVerse C1 Reference requires a start frame, selected character identity sheet, or storyboard reference.');
       return;
     }
     if (needsAudio && !audioFile) {
