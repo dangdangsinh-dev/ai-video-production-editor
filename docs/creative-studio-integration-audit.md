@@ -223,3 +223,12 @@ Implemented on `creative-studio/integration-work`:
 - Cache clear rejects requests that would remove an active render's key, and full cache clear is blocked while any render session is active. This prevents a just-cleared cache entry from being republished by an encoder that was already running.
 - Regression coverage added for invalid frame rate and targeted clear while a render is active.
 - CI for this follow-up is pending.
+
+
+### Playback cache IPC payload-shape hardening (2026-12-20)
+
+- Cache session creation now requires a primitive string cache key; coercible objects are rejected rather than being accepted through implicit string conversion.
+- Cache-clear requests now distinguish an omitted key list (clear all, subject to active-session protection) from malformed non-array payloads, which are rejected instead of accidentally broadening into a full-cache clear.
+- Every supplied key must be a primitive string matching the cache-key allowlist.
+- Added regression tests for coercible object keys, scalar/object clear payloads, and non-string members in key arrays.
+- CI for this follow-up is pending.
