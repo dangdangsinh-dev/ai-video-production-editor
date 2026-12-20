@@ -237,6 +237,16 @@ const buildReferenceCandidates = (shot: ShotPrompt, references: ReferenceItem[])
       ref.tags?.length ? `Tags: ${ref.tags.join(', ')}` : '',
       ref.consistencyLocks?.length ? `Consistency locks: ${ref.consistencyLocks.join(', ')}` : '',
       ref.consistencyNotes ? `Consistency notes: ${truncate(normalizeText(ref.consistencyNotes), 180)}` : '',
+      ref.personalityNotes ? `Personality: ${truncate(normalizeText(ref.personalityNotes), 220)}` : '',
+      ref.voiceNotes ? `Voice: ${truncate(normalizeText(ref.voiceNotes), 180)}` : '',
+      ref.speechStyle ? `Speech style: ${truncate(normalizeText(ref.speechStyle), 140)}` : '',
+      ref.gestureNotes ? `Gestures: ${truncate(normalizeText(ref.gestureNotes), 180)}` : '',
+      ref.doDontRules ? `Character rules: ${truncate(normalizeText(ref.doDontRules), 220)}` : '',
+      ref.backstory ? `Backstory: ${truncate(normalizeText(ref.backstory), 180)}` : '',
+      ref.characterGoals ? `Goals: ${truncate(normalizeText(ref.characterGoals), 140)}` : '',
+      ref.characterArc ? `Character arc: ${truncate(normalizeText(ref.characterArc), 140)}` : '',
+      Number.isFinite(ref.baseAge) ? `Base age: ${ref.baseAge}` : '',
+      ref.characterSheetUrl ? 'Canonical character sheet: use as the primary identity and silhouette anchor.' : '',
     ]
       .filter(Boolean)
       .join('\n');
@@ -260,7 +270,7 @@ const buildReferenceCandidates = (shot: ShotPrompt, references: ReferenceItem[])
             ? 'Environment, lighting, and production design continuity.'
             : 'Product and prop continuity.',
       tag,
-      imageUrl: ref.imageUrl || undefined,
+      imageUrl: ref.characterSheetUrl || ref.imageUrl || undefined,
     };
   });
 };
