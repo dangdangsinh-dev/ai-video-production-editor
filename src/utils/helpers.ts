@@ -84,12 +84,50 @@ export const encode = (bytes: Uint8Array): string => {
   return btoa(binary);
 }
 
+const inferImageMimeType = (filePath: string): string => {
+  const extension = filePath.split('.').pop()?.toLowerCase();
+  const mimeTypes: Record<string, string> = {
+    avif: 'image/avif',
+    bmp: 'image/bmp',
+    gif: 'image/gif',
+    jpeg: 'image/jpeg',
+    jpg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+  };
+  return extension ? mimeTypes[extension] || 'application/octet-stream' : 'application/octet-stream';
+};
+
+const readLocalFileUrl = async (url: string): Promise<{ bytes: Uint8Array; mimeType: string }> => {
+  if (!url.startsWith('file://') || !window.electron?.project?.readFile) {
+    throw new Error('Local file access is unavailable for this reference image.');
+  }
+  const parsed = new URL(url);
+  if (parsed.hostname && parsed.hostname !== 'localhost') {
+    throw new Error('Network file URLs are not supported for reference images.');
+  }
+  let filePath = decodeURIComponent(parsed.pathname);
+  if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
+  const bytes = await window.electron.project.readFile({ filePath });
+  return { bytes, mimeType: inferImageMimeType(filePath) };
+};
+
 export const getBase64FromUrl = async (url: string): Promise<{ base64: string; mimeType: string; }> => {
-  const response = await fetch(url);
-  const blob = await response.blob();
-  // Use the existing fileToBase64 helper
-  const base64 = await fileToBase64(new File([blob], "reference", { type: blob.type }));
-  return { base64, mimeType: blob.type };
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Failed to fetch reference image: ${response.status}`);
+    const blob = await response.blob();
+    const base64 = await fileToBase64(new File([blob], 'reference', { type: blob.type }));
+    if (!base64) throw new Error('Reference image could not be encoded.');
+    return { base64, mimeType: blob.type || 'application/octet-stream' };
+  } catch (fetchError) {
+    if (!url.startsWith('file://')) throw fetchError;
+    const { bytes, mimeType } = await readLocalFileUrl(url);
+    const blob = new Blob([bytes], { type: mimeType });
+    const base64 = await fileToBase64(new File([blob], 'reference', { type: mimeType }));
+    if (!base64) throw new Error('Local reference image could not be encoded.');
+    return { base64, mimeType };
+  }
 };
 
 export const generateWaveformData = async (audioUrl: string): Promise<number[]> => {
