@@ -71,12 +71,12 @@ begin
   end if;
 
   update team_billing
-  set credit_balance_cents = credit_balance_cents + p_delta_cents,
+  set credit_balance_cents = coalesce(credit_balance_cents, 0) + p_delta_cents,
       last_usage_at = now(),
       updated_at = now()
   where team_id = p_team_id
     and mode in ('hosted_lite', 'hosted_plan')
-    and credit_balance_cents + p_delta_cents >= 0
+    and coalesce(credit_balance_cents, 0) + p_delta_cents >= 0
   returning credit_balance_cents into v_balance;
 
   get diagnostics v_rows = row_count;
