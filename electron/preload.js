@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('electron', {
     statProjectPath: (payload) => ipcRenderer.invoke('project:statPath', payload),
     hashProjectAsset: (payload) => ipcRenderer.invoke('project:hashAsset', payload),
     readAssetRange: (payload) => ipcRenderer.invoke('project:readAssetRange', payload),
+    cloudUploadDropboxSessionLoad: (payload) => ipcRenderer.invoke('project:cloudUploadDropboxSessionLoad', payload),
+    cloudUploadDropboxSessionSave: (payload) => ipcRenderer.invoke('project:cloudUploadDropboxSessionSave', payload),
     cloudUploadDriveSessionLoad: (payload) => ipcRenderer.invoke('project:cloudUploadDriveSessionLoad', payload),
     cloudUploadDriveSessionSave: (payload) => ipcRenderer.invoke('project:cloudUploadDriveSessionSave', payload),
     cloudUploadCheckpointBegin: (payload) => ipcRenderer.invoke('project:cloudUploadCheckpointBegin', payload),

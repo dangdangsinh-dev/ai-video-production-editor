@@ -1,7 +1,8 @@
 import { ProjectSyncConfig, ProjectSyncProvider } from '../types';
 import { getValidCloudAuth } from './cloudAuthService';
-import { uploadDropboxAssetSession } from './dropboxAssetSession.ts';
+import { uploadDropboxAssetSession, type DropboxSessionCheckpoint } from './dropboxAssetSession.ts';
 import { uploadDriveAssetSession, type DriveSessionCheckpoint } from './driveAssetSession.ts';
+import { createDropboxAsset, createDriveAsset } from './cloudAssetCreate.ts';
 import { readBoundedCloudResponse } from './boundedCloudResponse.ts';
 import { streamCloudAssetToStage } from './cloudStageDownload.ts';
 import { downloadDropboxProjectManifest, parseDropboxManifestMetadata, uploadDropboxProjectManifest } from './dropboxProjectManifest.ts';
@@ -280,25 +281,7 @@ const uploadDropboxAsset = async (
 ) => {
   const buffer = toArrayBuffer(data);
   const path = `${rootPath}/${relativePath}`.replace(/\\/g, '/');
-  const response = await fetch('https://content.dropboxapi.com/2/files/upload', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Dropbox-API-Arg': JSON.stringify({
-        path,
-        mode: 'overwrite',
-        autorename: false,
-        mute: true,
-      }),
-      'Content-Type': 'application/octet-stream',
-    },
-    body: buffer as any,
-  });
-  if (!response.ok) {
-    const msg = await response.text().catch(() => '');
-    throw new Error(`Dropbox asset upload failed: ${msg || response.statusText}`);
-  }
-  return response.json();
+  await createDropboxAsset(path, accessToken, buffer);
 };
 
 const fetchDropboxAssetResponse = async (rootPath: string, relativePath: string, accessToken: string, startOffset = 0) => {
@@ -329,27 +312,10 @@ const uploadDriveAsset = async (
   const parts = relativePath.split('/').filter(Boolean);
   const fileName = parts.pop() || 'asset';
   const folderId = await ensureDriveFolderPath(rootId, parts, accessToken, true, cache);
-  const existingId = await findDriveFile(fileName, folderId, accessToken);
-  const fileId = existingId
-    ? existingId
-    : (await driveRequest('files', accessToken, {
-      method: 'POST',
-      body: { name: fileName, parents: [folderId] },
-    })).id;
-
-  const response = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=media`, {
-    method: 'PATCH',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'application/octet-stream',
-    },
-    body: buffer as any,
-  });
-  if (!response.ok) {
-    const msg = await response.text().catch(() => '');
-    throw new Error(`Google Drive asset upload failed: ${msg || response.statusText}`);
+  if (await findDriveFile(fileName, folderId, accessToken)) {
+    throw new Error('Google Drive asset already exists in this snapshot. Refusing overwrite.');
   }
-  return fileId;
+  return createDriveAsset(folderId, fileName, accessToken, buffer);
 };
 
 const fetchDriveAssetResponse = async (
@@ -378,14 +344,14 @@ const fetchDriveAssetResponse = async (
 
 export const uploadProjectAssetToDropboxInChunks = async (
   sync: ProjectSyncConfig, projectName: string, relativePath: string, size: number,
-  expectedContentHash: string | undefined, readChunk: (offset: number, length: number) => Promise<Uint8Array>,
+  expectedContentHash: string | undefined, readChunk: (offset: number, length: number) => Promise<Uint8Array>, checkpoint?: DropboxSessionCheckpoint,
 ): Promise<ProjectSyncConfig> => {
   if (!expectedContentHash) throw new Error('Missing Dropbox asset content hash.');
   const auth = await getValidCloudAuth('dropbox');
   if (!auth?.accessToken) throw new Error('Dropbox is not connected.');
   const rootPath = getDropboxRootPath(sync, projectName);
   const path = `${rootPath}/${relativePath}`.replace(/\\/g, '/');
-  await uploadDropboxAssetSession(path, auth.accessToken, size, expectedContentHash, readChunk);
+  await uploadDropboxAssetSession(path, auth.accessToken, size, expectedContentHash, readChunk, fetch, checkpoint);
   return { ...sync, remotePath: ensureDropboxPath(sync, projectName) };
 };
 

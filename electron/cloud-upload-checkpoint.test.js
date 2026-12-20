@@ -103,3 +103,20 @@ test('existing encrypted checkpoint fails closed when the key store is unavailab
   const next = await restarted.begin(root, 'drive', hash);
   await assert.rejects(restarted.loadDriveSession(root, 'drive', next.lease, 'asset'), /requires the operating system encryption store/);
 });
+
+test('Dropbox cursor stays encrypted and isolated, persists across restart, and retains finishing marker', async t => {
+  const { root, directory } = await fixture(t);
+  const encryption = testEncryption();
+  const make = () => createCloudUploadCheckpoint({ fs, directory, encryption });
+  const first = make(), started = await first.begin(root, 'dropbox', hash);
+  const state = { sessionId: 'private-dropbox-session', offset: 4194304, finishing: true };
+  await first.saveDropboxSession(root, 'dropbox', started.lease, 'asset-A', state);
+  const raw = await fs.readFile(path.join(directory, (await fs.readdir(directory))[0]), 'utf8');
+  assert.ok(!raw.includes(state.sessionId));
+  const restarted = make(), next = await restarted.begin(root, 'dropbox', hash);
+  assert.deepEqual(await restarted.loadDropboxSession(root, 'dropbox', next.lease, 'asset-A'), state);
+  assert.equal(await restarted.loadDropboxSession(root, 'dropbox', next.lease, 'asset-B'), null);
+  await assert.rejects(restarted.saveDropboxSession(root, 'dropbox', next.lease, 'asset-A', { ...state, offset: -1 }), /Invalid Dropbox/);
+  await restarted.saveDropboxSession(root, 'dropbox', next.lease, 'asset-A', null);
+  assert.equal(await restarted.loadDropboxSession(root, 'dropbox', next.lease, 'asset-A'), null);
+});

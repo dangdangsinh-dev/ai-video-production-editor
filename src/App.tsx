@@ -3296,7 +3296,12 @@ function App() {
                     ? (path, snapshot, digest, sync) => {
                         const readChunk = (offset: number, length: number) => projectApi.readAssetRange!({ folderPath, ...snapshot, offset, length });
                         return projectSync.provider === 'dropbox'
-                            ? uploadProjectAssetToDropboxInChunks(sync, getProjectDisplayName(), path, snapshot.size, digest.dropboxContentHash, readChunk)
+                            ? uploadProjectAssetToDropboxInChunks(sync, getProjectDisplayName(), path, snapshot.size, digest.dropboxContentHash, readChunk,
+                                checkpointLease && projectApi.cloudUploadDropboxSessionLoad && projectApi.cloudUploadDropboxSessionSave
+                                    ? {
+                                        load: binding => projectApi.cloudUploadDropboxSessionLoad!({ folderPath, scope: checkpointScope, lease: checkpointLease, binding }),
+                                        save: (binding, value) => projectApi.cloudUploadDropboxSessionSave!({ folderPath, scope: checkpointScope, lease: checkpointLease, binding, value }),
+                                    } : undefined)
                             : uploadProjectAssetToDriveInChunks(sync, getProjectDisplayName(), path, snapshot.size, digest.sha256, readChunk,
                                 checkpointLease && projectApi.cloudUploadDriveSessionLoad && projectApi.cloudUploadDriveSessionSave
                                     ? {

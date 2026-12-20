@@ -33,6 +33,8 @@ declare global {
                 loadProject: (payload: { folderPath: string }) => Promise<{ project: any }>;
                 hashProjectAsset?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number }) => Promise<{ relativePath: string; size: number; sha256: string; dropboxContentHash?: string }>;
                 readAssetRange?: (payload: { folderPath: string; relativePath: string; size: number; mtimeMs: number; ctimeMs: number; offset: number; length: number }) => Promise<Uint8Array>;
+                cloudUploadDropboxSessionLoad?: (payload: { folderPath: string; scope: string; lease: string; binding: string }) => Promise<{ sessionId: string; offset: number; finishing: boolean } | null>;
+                cloudUploadDropboxSessionSave?: (payload: { folderPath: string; scope: string; lease: string; binding: string; value: { sessionId: string; offset: number; finishing: boolean } | null }) => Promise<void>;
                 cloudUploadDriveSessionLoad?: (payload: { folderPath: string; scope: string; lease: string; binding: string }) => Promise<string | null>;
                 cloudUploadDriveSessionSave?: (payload: { folderPath: string; scope: string; lease: string; binding: string; uri: string | null }) => Promise<void>;
                 cloudUploadCheckpointBegin?: (payload: { folderPath: string; scope: string; fingerprint: string }) => Promise<{ generation: string; resumed: boolean; lease: string }>;

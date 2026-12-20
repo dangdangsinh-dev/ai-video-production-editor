@@ -87,6 +87,38 @@ function createCloudUploadCheckpoint({ fs, directory, now = Date.now, encryption
     record.driveSession = { binding: key, ciphertext };
     await write(file, record);
   }
+  function validateDropboxState(value) {
+    if (!value || typeof value.sessionId !== 'string' || !value.sessionId || value.sessionId.length > 4096 ||
+        !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset > 2 ** 41 ||
+        typeof value.finishing !== 'boolean') throw new Error('Invalid Dropbox upload session state.');
+    return { sessionId: value.sessionId, offset: value.offset, finishing: value.finishing };
+  }
+  async function loadDropboxSession(root, scope, lease, binding) {
+    const { record } = await owned(root, scope, lease);
+    const key = validateBinding(binding);
+    if (record.dropboxSession?.binding !== key) return null;
+    if (!encrypted()) throw new Error('Stored Dropbox session requires the operating system encryption store.');
+    let protectedRecord;
+    try { protectedRecord = JSON.parse(encryption.decrypt(Buffer.from(record.dropboxSession.ciphertext, 'base64'))); }
+    catch { throw new Error('Stored Dropbox session could not be decrypted.'); }
+    if (protectedRecord?.generation !== record.generation || protectedRecord.binding !== key) throw new Error('Dropbox session binding changed.');
+    return validateDropboxState(protectedRecord.state);
+  }
+  async function saveDropboxSession(root, scope, lease, binding, value) {
+    const { file, record } = await owned(root, scope, lease);
+    const key = validateBinding(binding);
+    if (value === null) {
+      if (record.dropboxSession?.binding !== key) return;
+      delete record.dropboxSession;
+      await write(file, record);
+      return;
+    }
+    const state = validateDropboxState(value);
+    if (!encrypted()) return;
+    const ciphertext = encryption.encrypt(JSON.stringify({ generation: record.generation, binding: key, state })).toString('base64');
+    record.dropboxSession = { binding: key, ciphertext };
+    await write(file, record);
+  }
   async function begin(root, scope, fingerprint) {
     if (typeof fingerprint !== 'string' || !DIGEST.test(fingerprint)) throw new Error('Invalid upload checkpoint fingerprint.');
     const file = await location(root, scope);
@@ -118,6 +150,6 @@ function createCloudUploadCheckpoint({ fs, directory, now = Date.now, encryption
     const file = await location(root, scope);
     if (active.get(file)?.lease === lease) active.delete(file);
   }
-  return { begin, clear, release, loadDriveSession, saveDriveSession };
+  return { begin, clear, release, loadDriveSession, saveDriveSession, loadDropboxSession, saveDropboxSession };
 }
 module.exports = { createCloudUploadCheckpoint };

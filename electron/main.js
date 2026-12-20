@@ -613,6 +613,14 @@ ipcMain.handle('project:hashAsset', async (_event, { folderPath, relativePath, s
   });
 });
 
+ipcMain.handle('project:cloudUploadDropboxSessionLoad', async (_event, { folderPath, scope, lease, binding }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudUploadCheckpoint.loadDropboxSession(root, scope, lease, binding));
+});
+ipcMain.handle('project:cloudUploadDropboxSessionSave', async (_event, { folderPath, scope, lease, binding, value }) => {
+  const root = await requireApprovedProjectRoot(folderPath);
+  return runProjectOperation(root, () => cloudUploadCheckpoint.saveDropboxSession(root, scope, lease, binding, value));
+});
 ipcMain.handle('project:cloudUploadDriveSessionLoad', async (_event, { folderPath, scope, lease, binding }) => {
   const root = await requireApprovedProjectRoot(folderPath);
   return runProjectOperation(root, () => cloudUploadCheckpoint.loadDriveSession(root, scope, lease, binding));

@@ -220,3 +220,56 @@ test('explicit finish conflict or wrong checksum is never overridden with a meta
     assert.equal(probes, 0);
   }
 });
+
+test('restart resumes durable Dropbox cursor and accepts exactly one lost acknowledgement', async () => {
+  const reads: number[][] = [], calls: string[] = [], offsets: number[] = [];
+  let value: import('./dropboxAssetSession.ts').DropboxSessionState | null = { sessionId: 's', offset: CHUNK, finishing: false };
+  await uploadDropboxAssetSession(path, 'token', size, hash, async (offset, length) => {
+    reads.push([offset, length]); return new Uint8Array(length);
+  }, async (url, init) => {
+    const endpoint = String(url).split('/').pop()!;
+    calls.push(endpoint);
+    const args = JSON.parse(new Headers(init?.headers).get('Dropbox-API-Arg')!);
+    offsets.push(args.cursor.offset);
+    if (endpoint === 'finish') {
+      assert.equal(value?.finishing, true);
+      return Response.json({ size, content_hash: hash });
+    }
+    if (args.cursor.offset === CHUNK) return offsetError(CHUNK * 2);
+    return new Response(null);
+  }, { load: async () => value, save: async (_binding, next) => { value = next; } });
+  assert.deepEqual(reads, [[CHUNK, CHUNK], [CHUNK * 2, 17]]);
+  assert.deepEqual(calls, ['append_v2', 'append_v2', 'finish']);
+  assert.deepEqual(offsets, [CHUNK, CHUNK * 2, size]);
+  assert.equal(value, null);
+});
+test('checkpoint is saved before first byte and after each acknowledged append', async () => {
+  let value: import('./dropboxAssetSession.ts').DropboxSessionState | null = null;
+  let reads = 0;
+  await assert.rejects(uploadDropboxAssetSession(path, 'token', size, hash, async (offset, length) => {
+    assert.equal(value?.offset, offset);
+    if (++reads === 2) throw new Error('simulated restart');
+    return new Uint8Array(length);
+  }, async url => String(url).endsWith('/start') ? Response.json({ session_id: 's' }) : new Response(null),
+  { load: async () => value, save: async (_binding, next) => { value = next; } }), /simulated restart/);
+  assert.deepEqual(value, { sessionId: 's', offset: CHUNK, finishing: false });
+});
+test('persisted finishing marker confirms metadata without a second finish', async () => {
+  const calls: string[] = [];
+  let cleared = false;
+  await uploadDropboxAssetSession(path, 'token', 3, hash, async () => { throw new Error('unexpected read'); },
+    async url => { calls.push(String(url)); return Response.json(metadata()); }, {
+      load: async () => ({ sessionId: 's', offset: 3, finishing: true }),
+      save: async (_binding, value) => { assert.equal(value, null); cleared = true; },
+    });
+  assert.deepEqual(calls, ['https://api.dropboxapi.com/2/files/get_metadata']);
+  assert.equal(cleared, true);
+});
+test('expired resumed session clears checkpoint and stops without creating another session', async () => {
+  let calls = 0, cleared = false;
+  await assert.rejects(uploadDropboxAssetSession(path, 'token', size, hash, async (_offset, length) => new Uint8Array(length),
+    async url => { calls++; assert.ok(String(url).endsWith('/append_v2')); return Response.json({ error: { '.tag': 'not_found' } }, { status: 409 }); },
+    { load: async () => ({ sessionId: 's', offset: CHUNK, finishing: false }), save: async (_binding, value) => { assert.equal(value, null); cleared = true; } }), /expired or closed/);
+  assert.equal(calls, 1);
+  assert.equal(cleared, true);
+});
