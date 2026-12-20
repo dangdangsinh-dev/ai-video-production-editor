@@ -64,7 +64,7 @@ const buildCacheEncodeArgs = ({ fps, outputPath, encoder = 'libx264' }) => {
 
 const cacheFileName = (key) => `${key}.mp4`;
 
-function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepareVideoProxy, resolveSourcePath }) {
+function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepareVideoProxy, resolveSourcePath, spawnProcess = spawn }) {
   const renderCacheDir = () => {
     const dir = path.join(getCacheRoot(), 'render-cache');
     fs.mkdirSync(dir, { recursive: true });
@@ -75,7 +75,7 @@ function registerPlaybackCacheIpc(ipcMain, { getFfmpegPath, getCacheRoot, prepar
     const dir = renderCacheDir();
     const outputPath = path.join(dir, cacheFileName(key));
     const tempPath = path.join(dir, `.${key}-${uniqueId}.partial.mp4`);
-    const child = spawn(getFfmpegPath(), buildCacheEncodeArgs({ fps, outputPath: tempPath, encoder }), { stdio: ['pipe', 'ignore', 'pipe'] });
+    const child = spawnProcess(getFfmpegPath(), buildCacheEncodeArgs({ fps, outputPath: tempPath, encoder }), { stdio: ['pipe', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-4000); });
     const exited = new Promise((resolve) => {
