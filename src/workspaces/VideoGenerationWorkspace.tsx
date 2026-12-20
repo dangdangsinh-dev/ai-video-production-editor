@@ -67,7 +67,7 @@ import { useLivePage } from '../mcp/livePage';
 import { analyzeImage } from '../services/geminiService';
 import { BURST_ANALYSIS_INSTRUCTION, buildBurstFramePrompt, checkBurstFramePrompt, parseBurstAnalysis, type BurstLighting, type BurstSubjectKind } from '../services/burstFrame';
 import { buildBurstPromptForModel, getBurstModel, nearestBurstDuration } from '../services/burstModels';
-import { buildCharacterContinuityPrompt, selectCharacterReferencesForPrompt } from '../utils/characterContinuity';
+import { buildCharacterContinuityPrompt, getPixverseReferenceType, selectCharacterReferencesForPrompt } from '../utils/characterContinuity';
 
 interface VideoGenerationWorkspaceProps {
   onAddGeneratedMedia: (item: MediaItem) => void;
@@ -1456,7 +1456,7 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
             shapedPrompt,
             await Promise.all(pixverseImageReferences.map(async (entry, index) => ({
               refName: index === 0 ? 'subject' : `background_${index}`,
-              type: index === 0 ? 'subject' as const : 'background' as const,
+              type: getPixverseReferenceType(entry.url, index, primaryReferenceSourceUrl, characterSheetReferences.map((character) => character.url)),
               image: reference && entry.url === primaryReferenceSourceUrl
                 ? reference
                 : await getBase64FromUrl(entry.url),
