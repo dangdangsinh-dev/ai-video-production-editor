@@ -30,11 +30,10 @@ export const resolveCharacterSheetUrl = ({
   legacyUrl?: string | null;
 }): string | null => selectedUrl || versionUrls[versionUrls.length - 1] || legacyUrl || null;
 
-
 /**
  * Restores Character Sheet URLs from current project paths and legacy records.
- * The selected path is authoritative; otherwise use the newest saved version,
- * then legacy URLs for projects created before path-based asset persistence.
+ * Path-based selection/history takes precedence. For older records, the legacy
+ * URL is the selected sheet; legacy version history is only a fallback.
  */
 export const restoreCharacterSheetPersistence = ({
   selectedPath,
@@ -59,12 +58,15 @@ export const restoreCharacterSheetPersistence = ({
     .filter((value) => /^(https?:|data:|file:)/i.test(value))
     .map((value) => resolveAssetUrl(value))
     .filter((value): value is string => Boolean(value));
+  const hasPathBasedHistory = versionPaths.length > 0;
   const versionUrls = characterSheetVersions.length > 0
     ? characterSheetVersions
     : legacyCharacterSheetVersions;
+  const selectedUrl = resolveAssetUrl(selectedPath || null) ||
+    (!hasPathBasedHistory ? resolvedLegacyUrl : null);
   return {
     characterSheetUrl: resolveCharacterSheetUrl({
-      selectedUrl: resolveAssetUrl(selectedPath || null),
+      selectedUrl,
       versionUrls,
       legacyUrl: resolvedLegacyUrl,
     }),
