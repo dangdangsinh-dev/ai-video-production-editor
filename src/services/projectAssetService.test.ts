@@ -61,3 +61,50 @@ test('project asset scan rejects absolute, URL, and traversal paths', () => {
 
   assert.deepEqual(paths, ['media/videos/clip.mp4']);
 });
+
+test('project asset scan retains reference outfit and garment-piece assets', () => {
+  const paths = collectAssetPathsFromProjectJson(JSON.stringify({
+    references: [{
+      imagePath: 'media/references/character.png',
+      swimsuitBasePath: 'media/references/swimsuit-base.png',
+      outfits: [{
+        imagePath: 'media/outfits/casual.png',
+        clothingReferencePaths: ['media/outfits/casual-ref-1.png', 'media/outfits/casual-ref-2.png'],
+        multiAnglePaths: ['media/outfits/casual-angle.png'],
+        garmentPieces: [{
+          imagePath: 'media/outfits/jacket.png',
+          referencePaths: ['media/outfits/jacket-front.png', 'media/outfits/jacket-back.png'],
+        }],
+      }],
+    }],
+  }));
+
+  assert.deepEqual(paths, [
+    'media/references/character.png',
+    'media/references/swimsuit-base.png',
+    'media/outfits/casual.png',
+    'media/outfits/casual-ref-1.png',
+    'media/outfits/casual-ref-2.png',
+    'media/outfits/casual-angle.png',
+    'media/outfits/jacket.png',
+    'media/outfits/jacket-front.png',
+    'media/outfits/jacket-back.png',
+  ]);
+});
+
+test('project asset scan excludes unsafe paths inside nested outfit assets', () => {
+  const paths = collectAssetPathsFromProjectJson(JSON.stringify({
+    references: [{
+      outfits: [{
+        imagePath: '../outside.png',
+        clothingReferencePaths: ['https://example.invalid/ref.png'],
+        garmentPieces: [{
+          imagePath: '.creative-studio-transaction.json',
+          referencePaths: ['media/../outside.png', 'media/jacket-ref.png'],
+        }],
+      }],
+    }],
+  }));
+
+  assert.deepEqual(paths, ['media/jacket-ref.png']);
+});

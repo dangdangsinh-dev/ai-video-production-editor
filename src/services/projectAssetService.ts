@@ -4,7 +4,20 @@ type ProjectRecord = {
     moodboard?: Array<{ url?: string }>;
   };
   mediaItems?: Array<{ path?: string }>;
-  references?: Array<{ imagePath?: string | null; imageVersionPaths?: string[]; characterSheetPath?: string | null; characterSheetVersionPaths?: string[]; multiAnglePaths?: string[] }>;
+  references?: Array<{
+    imagePath?: string | null;
+    imageVersionPaths?: string[];
+    characterSheetPath?: string | null;
+    characterSheetVersionPaths?: string[];
+    multiAnglePaths?: string[];
+    swimsuitBasePath?: string | null;
+    outfits?: Array<{
+      imagePath?: string | null;
+      clothingReferencePaths?: string[];
+      multiAnglePaths?: string[];
+      garmentPieces?: Array<{ imagePath?: string | null; referencePaths?: string[] }>;
+    }>;
+  }>;
   avatars?: Array<{ imagePath?: string | null }>;
   projectHub?: {
     shotPrompts?: Array<{
@@ -77,6 +90,16 @@ export const collectAssetPathsFromProjectJson = (raw: string) => {
     pushPath(set, ref.characterSheetPath || null);
     ref.characterSheetVersionPaths?.forEach((path) => pushPath(set, path || null));
     ref.multiAnglePaths?.forEach((path) => pushPath(set, path || null));
+    pushPath(set, ref.swimsuitBasePath || null);
+    ref.outfits?.forEach((outfit) => {
+      pushPath(set, outfit.imagePath || null);
+      outfit.clothingReferencePaths?.forEach((path) => pushPath(set, path || null));
+      outfit.multiAnglePaths?.forEach((path) => pushPath(set, path || null));
+      outfit.garmentPieces?.forEach((piece) => {
+        pushPath(set, piece.imagePath || null);
+        piece.referencePaths?.forEach((path) => pushPath(set, path || null));
+      });
+    });
   });
   project.avatars?.forEach((avatar) => pushPath(set, avatar.imagePath || null));
 
