@@ -67,6 +67,7 @@ import { useLivePage } from '../mcp/livePage';
 import { analyzeImage } from '../services/geminiService';
 import { BURST_ANALYSIS_INSTRUCTION, buildBurstFramePrompt, checkBurstFramePrompt, parseBurstAnalysis, type BurstLighting, type BurstSubjectKind } from '../services/burstFrame';
 import { buildBurstPromptForModel, getBurstModel, nearestBurstDuration } from '../services/burstModels';
+import { buildCharacterContinuityPrompt } from '../utils/characterContinuity';
 
 interface VideoGenerationWorkspaceProps {
   onAddGeneratedMedia: (item: MediaItem) => void;
@@ -1094,6 +1095,10 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
         }
         : undefined;
       const primaryReferenceSourceUrl = allowFrameGuides ? (referencePreviewUrl || referenceUrl || '') : '';
+      const characterSheetReferences = (references || [])
+        .filter((entry) => entry.type === 'character' && Boolean(entry.characterSheetUrl || entry.imageUrl))
+        .map((entry) => ({ url: entry.characterSheetUrl || entry.imageUrl || '', name: `${entry.name} identity reference` }))
+        .filter((entry) => Boolean(entry.url));
       const storyboardSourceItems = supportsStoryboardRefs
         ? dedupeStoryboardSourceItems([
           ...(primaryReferenceSourceUrl ? [{ url: primaryReferenceSourceUrl, name: 'Start frame' }] : []),
@@ -1101,7 +1106,8 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
             url: item.url,
             name: item.name || `Storyboard ${index + 1}`,
           })),
-        ])
+          ...characterSheetReferences,
+        ]).slice(0, 9)
         : [];
       const storyboardReferencePayloads = storyboardSourceItems.length > 0
         ? await Promise.all(storyboardSourceItems.map((item) => (
@@ -1152,9 +1158,10 @@ const VideoGenerationWorkspace: React.FC<VideoGenerationWorkspaceProps> = ({
         ? structurePromptForModel(`${modelId} ${modelOption?.label || ''}`, prompt.trim(), 'video', { formatSuffix: activeFormat?.lookSuffix, appendDefaultStyle: !activeFormat })
         : null;
       // Burst Frame prompts carry their own numbered shot list: never append or reshape.
+      const characterContinuityPrompt = buildCharacterContinuityPrompt(references || []);
       const finalPrompt = burstMode
-        ? prompt.trim()
-        : [structured ? structured.prompt : [prompt.trim(), activeFormat?.lookSuffix].filter(Boolean).join('. '), elementHint, elementReferenceHint, endFrameHint].filter(Boolean).join(' ');
+        ? [prompt.trim(), characterContinuityPrompt].filter(Boolean).join('\n\n')
+        : [structured ? structured.prompt : [prompt.trim(), activeFormat?.lookSuffix].filter(Boolean).join('. '), characterContinuityPrompt, elementHint, elementReferenceHint, endFrameHint].filter(Boolean).join(' ');
       if (structured && structured.notes.length > 0) setStatus(structured.notes.join(' '));
       const veoStartReference = reference || veoElementReferences[0];
 
