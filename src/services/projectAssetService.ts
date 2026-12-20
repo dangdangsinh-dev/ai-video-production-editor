@@ -38,6 +38,10 @@ type ProjectRecord = {
   reviewData?: {
     shotAnnotations?: Array<{ imagePath?: string | null }>;
   };
+  setDesign?: {
+    assets?: Array<{ url?: string | null; material?: { maps?: Record<string, string | undefined> } }>;
+    world?: { hdriUrl?: string | null };
+  };
 };
 
 const normalizeRelativeAssetPath = (value?: string | null): string | null => {
@@ -137,6 +141,18 @@ export const collectAssetPathsFromProjectJson = (raw: string) => {
   asArray<NonNullable<NonNullable<ProjectRecord['reviewData']>['shotAnnotations']>[number]>(project.reviewData?.shotAnnotations).forEach((annotation) => {
     if (annotation && typeof annotation === 'object') pushPath(set, annotation.imagePath || null);
   });
+
+  // Set Design may persist imported models and local texture/HDRI paths.
+  // normalizeRelativeAssetPath excludes remote URLs, data URLs, and traversal.
+  asArray<NonNullable<NonNullable<ProjectRecord['setDesign']>['assets']>[number]>(project.setDesign?.assets)
+    .forEach((asset) => {
+      if (!asset || typeof asset !== 'object') return;
+      pushPath(set, asset.url || null);
+      if (asset.material?.maps && typeof asset.material.maps === 'object') {
+        Object.values(asset.material.maps).forEach((mapPath) => pushPath(set, mapPath || null));
+      }
+    });
+  pushPath(set, project.setDesign?.world?.hdriUrl || null);
 
   return Array.from(set);
 };

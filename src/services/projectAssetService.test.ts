@@ -147,3 +147,33 @@ test('project asset scan retains categorized moodboard image paths and ignores n
     'media/images/moodboard/costume/wardrobe.png',
   ]);
 });
+
+test('project asset scan retains local Set Design models, texture maps, and HDRI files', () => {
+  const paths = collectAssetPathsFromProjectJson(JSON.stringify({
+    setDesign: {
+      assets: [
+        {
+          id: 'model-1',
+          url: 'media/set-design/models/living-room.glb',
+          material: {
+            maps: {
+              baseColor: 'media/set-design/textures/wall-basecolor.png',
+              normal: 'media/set-design/textures/wall-normal.png',
+              roughness: 'https://cdn.example.invalid/roughness.png',
+            },
+          },
+        },
+        { id: 'remote-model', url: 'https://cdn.example.invalid/model.glb' },
+        { id: 'unsafe-model', url: '../outside.glb' },
+      ],
+      world: { hdriUrl: 'media/set-design/hdri/studio.exr' },
+    },
+  }));
+
+  assert.deepEqual(paths, [
+    'media/set-design/models/living-room.glb',
+    'media/set-design/textures/wall-basecolor.png',
+    'media/set-design/textures/wall-normal.png',
+    'media/set-design/hdri/studio.exr',
+  ]);
+});
