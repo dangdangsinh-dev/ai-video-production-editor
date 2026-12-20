@@ -1,5 +1,6 @@
 import { ProjectSyncConfig, ProjectSyncProvider } from '../types';
 import { getValidCloudAuth } from './cloudAuthService';
+import { downloadDropboxProjectManifest, parseDropboxManifestMetadata, uploadDropboxProjectManifest } from './dropboxProjectManifest.ts';
 
 type CloudSyncResult = {
   sync: ProjectSyncConfig;
@@ -48,43 +49,6 @@ const dropboxRequest = async (endpoint: string, accessToken: string, body?: any)
     throw new Error(`Dropbox API error: ${msg || response.statusText}`);
   }
   return response.json();
-};
-
-const uploadDropboxFile = async (path: string, accessToken: string, content: string) => {
-  const response = await fetch('https://content.dropboxapi.com/2/files/upload', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Dropbox-API-Arg': JSON.stringify({
-        path,
-        mode: 'overwrite',
-        autorename: false,
-        mute: true,
-      }),
-      'Content-Type': 'application/octet-stream',
-    },
-    body: content,
-  });
-  if (!response.ok) {
-    const msg = await response.text().catch(() => '');
-    throw new Error(`Dropbox upload failed: ${msg || response.statusText}`);
-  }
-  return response.json();
-};
-
-const downloadDropboxFile = async (path: string, accessToken: string) => {
-  const response = await fetch('https://content.dropboxapi.com/2/files/download', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      'Dropbox-API-Arg': JSON.stringify({ path }),
-    },
-  });
-  if (!response.ok) {
-    const msg = await response.text().catch(() => '');
-    throw new Error(`Dropbox download failed: ${msg || response.statusText}`);
-  }
-  return response.text();
 };
 
 const getDropboxMetadata = async (path: string, accessToken: string) => {
@@ -266,7 +230,7 @@ export const uploadProjectJsonToCloud = async (
 
   if (provider === 'dropbox') {
     const path = ensureDropboxPath(sync, projectName);
-    const payload = await uploadDropboxFile(path, auth.accessToken, content);
+    const payload = await uploadDropboxProjectManifest(path, auth.accessToken, content, sync.remoteRev);
     return {
       sync: {
         ...sync,
@@ -305,7 +269,7 @@ export const fetchCloudProjectMeta = async (
 
   if (provider === 'dropbox') {
     const path = ensureDropboxPath(sync, projectName);
-    const payload = await getDropboxMetadata(path, auth.accessToken);
+    const payload = parseDropboxManifestMetadata(await getDropboxMetadata(path, auth.accessToken));
     return {
       sync: { ...sync, remotePath: path, remoteRev: payload.rev, remoteModifiedAt: payload.server_modified },
       modifiedAt: payload.server_modified,
@@ -334,8 +298,7 @@ export const downloadProjectJsonFromCloud = async (
 
   if (provider === 'dropbox') {
     const path = ensureDropboxPath(sync, projectName);
-    const content = await downloadDropboxFile(path, auth.accessToken);
-    const meta = await getDropboxMetadata(path, auth.accessToken);
+    const { content, meta } = await downloadDropboxProjectManifest(path, auth.accessToken);
     return {
       content,
       sync: { ...sync, remotePath: path, remoteRev: meta.rev, remoteModifiedAt: meta.server_modified },

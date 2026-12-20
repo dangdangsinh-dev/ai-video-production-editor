@@ -217,6 +217,7 @@ import { collectAssetPathsFromProjectJson } from './services/projectAssetService
 import { prepareCloudProjectRestore } from './services/cloudProjectRestore';
 import { publishCloudProject } from './services/cloudProjectUpload';
 import { createCloudSyncGate } from './services/cloudSyncGate';
+import { hasIncomingCloudManifest } from './services/cloudManifestBaseline';
 import { createDefaultCategorizedMoodboard } from './data/moodboardTypes';
 import {
     buildSceneWallFromProjectContext,
@@ -3758,24 +3759,17 @@ function App() {
                     try {
                         const remote = await fetchCloudProjectMeta(projectSync.provider, projectSync, getProjectDisplayName());
                         if (!isCurrent()) return;
-                        if (remote) {
-                            setProjectSync(remote.sync);
-                            if (remote.modifiedAt && projectSync.remoteModifiedAt) {
-                                const remoteTime = new Date(remote.modifiedAt).getTime();
-                                const knownTime = new Date(projectSync.remoteModifiedAt).getTime();
-                                if (Number.isFinite(remoteTime) && Number.isFinite(knownTime) && remoteTime > knownTime + 2000) {
-                                    setProjectSyncStatus(prev => ({
-                                        ...prev,
-                                        state: 'incoming',
-                                        message: 'Incoming cloud update detected.',
-                                        lastCheckedAt: timestamp,
-                                        incoming: {
-                                            by: prev.incoming?.by,
-                                            at: remote.modifiedAt,
-                                        },
-                                    }));
-                                }
-                            }
+                        if (remote && hasIncomingCloudManifest(projectSync.provider, projectSync, remote)) {
+                            setProjectSyncStatus(prev => ({
+                                ...prev,
+                                state: 'incoming',
+                                message: 'Incoming cloud update detected. Pull to synchronize before uploading.',
+                                lastCheckedAt: timestamp,
+                                incoming: {
+                                    by: prev.incoming?.by,
+                                    at: remote.modifiedAt,
+                                },
+                            }));
                         }
                     } catch (e) {
                         if (!isCurrent()) return;
@@ -3808,6 +3802,10 @@ function App() {
         projectSync.rootPath,
         projectSync.autoSync,
         projectSync.remoteModifiedAt,
+        projectSync.remoteRev,
+        projectSync.remotePath,
+        projectSync.remoteFolderId,
+        projectSync.remoteFileId,
         isProjectSaving,
         isProjectLoading,
         isAutoSaving,
