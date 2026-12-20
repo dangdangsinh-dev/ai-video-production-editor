@@ -2553,23 +2553,44 @@ function App() {
                     const token = data.session?.access_token;
                     if (!token) return;
 
-                    const response = await fetch('/api/usage/record', {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            Authorization: `Bearer ${token}`,
+                    const chargeBody = JSON.stringify({
+                        teamId,
+                        entry: {
+                            ...entry,
+                            // Created once with the usage entry; keep it unchanged across retries.
+                            idempotencyKey: entry.id,
                         },
-                        body: JSON.stringify({
-                            teamId,
-                            entry: {
-                                ...entry,
-                                // The usage entry ID is created once at the operation boundary and
-                                // is reused by every retry of this same charge request.
-                                idempotencyKey: entry.id,
-                            },
-                        }),
                     });
+                    let response: Response | null = null;
+                    let lastNetworkError: unknown = null;
+
+                    for (let attempt = 0; attempt < 3; attempt += 1) {
+                        try {
+                            response = await fetch('/api/usage/record', {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    Authorization: `Bearer ${token}`,
+                                },
+                                body: chargeBody,
+                            });
+                            if (response.ok || (response.status < 500 && response.status !== 429)) break;
+                        } catch (error) {
+                            lastNetworkError = error;
+                        }
+
+                        if (attempt < 2) {
+                            await new Promise((resolve) => window.setTimeout(resolve, 250 * (2 ** attempt)));
+                        }
+                    }
+
+                    if (!response) {
+                        throw lastNetworkError || new Error('Usage charge request failed before receiving a response');
+                    }
                     const payload = await response.json().catch(() => null);
+                    if (!response.ok) {
+                        throw new Error(payload?.message || payload?.error || `Usage charge failed (${response.status})`);
+                    }
                     if (payload && typeof payload.balanceCents === 'number') {
                         setBillingStatus((prev) =>
                             prev
@@ -2577,7 +2598,9 @@ function App() {
                                 : prev,
                         );
                     }
-                })().catch(() => undefined);
+                })().catch((error) => {
+                    console.error('Hosted usage charge could not be confirmed', error);
+                });
             }
         });
         return () => { unsubscribe(); };
