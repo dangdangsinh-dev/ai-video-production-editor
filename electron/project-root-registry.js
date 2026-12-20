@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
+const { normalizeProjectRelativePath } = require('./project-path-security');
 
 const createProjectRootRegistry = ({ fs, registryFile }) => {
   const roots = new Set();
