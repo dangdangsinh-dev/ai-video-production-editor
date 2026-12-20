@@ -105,7 +105,9 @@ export const getBase64FromUrl = async (url: string): Promise<{ base64: string; m
   } catch (fetchError) {
     if (!url.startsWith('file://')) throw fetchError;
     const { bytes, mimeType } = await readLocalFileUrl(url);
-    const blob = new Blob([bytes], { type: mimeType });
+    const blobBytes = new Uint8Array(bytes.byteLength);
+    blobBytes.set(bytes);
+    const blob = new Blob([blobBytes.buffer as ArrayBuffer], { type: mimeType });
     const base64 = await fileToBase64(new File([blob], 'reference', { type: mimeType }));
     if (!base64) throw new Error('Local reference image could not be encoded.');
     return { base64, mimeType };
