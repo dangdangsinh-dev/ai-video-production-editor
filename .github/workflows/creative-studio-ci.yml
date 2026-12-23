@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - creative-studio/integration-work
+      - creative-studio/vietnamese-localization
   pull_request:
     branches:
       - main
@@ -54,7 +55,7 @@ jobs:
 
   windows-integration-installer:
     name: Windows integration installer and verified ZIP
-    if: github.event_name == 'push' && github.ref == 'refs/heads/creative-studio/integration-work'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/creative-studio/integration-work' || github.ref == 'refs/heads/creative-studio/vietnamese-localization')
     needs: quality-gates
     runs-on: windows-latest
     timeout-minutes: 45

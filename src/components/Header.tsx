@@ -1,3 +1,4 @@
+import { useDesktopLanguage } from '../i18n/useDesktopLanguage';
 import React, { useEffect, useRef, useState } from 'react';
 import { AppLogoIcon, UndoIcon, RedoIcon, InfoIcon, SettingsIcon, FolderIcon, ChevronRightIcon } from './icons';
 import { Theme, User, UserProfile } from '../types';
@@ -125,6 +126,7 @@ const Header: React.FC<HeaderProps> = ({
     projectMenuOpen,
     onProjectMenuOpenChange,
 }) => {
+    const { t } = useDesktopLanguage();
     const [showProfileMenu, setShowProfileMenu] = useState(false);
     const [internalProjectMenu, setInternalProjectMenu] = useState(false);
     const [newProfileName, setNewProfileName] = useState('');
@@ -180,13 +182,13 @@ const Header: React.FC<HeaderProps> = ({
                     <div className="app-toolbar__crumbs" aria-label="Current workspace">
                         {breadcrumb?.group && (
                             <>
-                                <span className="app-toolbar__crumb app-toolbar__crumb--muted">{breadcrumb.group}</span>
+                                <span className="app-toolbar__crumb app-toolbar__crumb--muted">{t(breadcrumb.group)}</span>
                                 <ChevronRightIcon className="app-toolbar__crumb-sep" />
                             </>
                         )}
-                        <span className="app-toolbar__crumb">{breadcrumb?.workspace || 'Workspace'}</span>
+                        <span className="app-toolbar__crumb">{t(breadcrumb?.workspace || 'Workspace')}</span>
                         {breadcrumb?.description && (
-                            <span className="app-toolbar__crumb-hint">{breadcrumb.description}</span>
+                            <span className="app-toolbar__crumb-hint">{t(breadcrumb.description)}</span>
                         )}
                     </div>
                 </div>
@@ -202,19 +204,19 @@ const Header: React.FC<HeaderProps> = ({
                             aria-expanded={showProjectMenu}
                         >
                             <FolderIcon className="w-4 h-4 toolbar-project__icon" />
-                            <span className="toolbar-project__name">{projectName || 'Choose project'}</span>
-                            <span className={`toolbar-project__status toolbar-project__status--${projectStatus.tone}`} title={projectStatus.label}>
+                            <span className="toolbar-project__name">{projectName || t('Choose project')}</span>
+                            <span className={`toolbar-project__status toolbar-project__status--${projectStatus.tone}`} title={t(projectStatus.label)}>
                                 <span className="toolbar-project__dot" />
-                                <span className="toolbar-project__status-text">{projectStatus.label}</span>
+                                <span className="toolbar-project__status-text">{t(projectStatus.label)}</span>
                             </span>
                         </button>
 
                         {showProjectMenu && (
                             <div className="app-menu app-menu--project toolbar-popover toolbar-popover--center animate-fadeIn" role="menu">
                                 <div className="app-menu__section">
-                                    <p className="app-menu-title">Project</p>
-                                    <p className="app-menu-strong truncate">{projectName || 'Untitled Project'}</p>
-                                    <p className="text-xs app-muted truncate">{projectPath || 'No project folder selected yet.'}</p>
+                                    <p className="app-menu-title">{t("Project")}</p>
+                                    <p className="app-menu-strong truncate">{projectName || t('Untitled Project')}</p>
+                                    <p className="text-xs app-muted truncate">{projectPath || t('No project folder selected yet.')}</p>
                                     {formattedSavedAt && (
                                         <p className="text-[11px] app-muted mt-1">Saved {formattedSavedAt}</p>
                                     )}
@@ -234,7 +236,7 @@ const Header: React.FC<HeaderProps> = ({
                                         disabled={!projectPath || isProjectSaving}
                                         className="app-menu-item"
                                     >
-                                        <span>Save Project</span>
+                                        <span>{t("Save Project")}</span>
                                         <kbd className="app-menu-item__kbd">⌘S</kbd>
                                     </button>
                                     <button
@@ -291,7 +293,7 @@ const Header: React.FC<HeaderProps> = ({
                                 onClick={() => onSelectUIMode(option.id)}
                                 title={option.description}
                             >
-                                {option.label}
+                                {t(option.label)}
                             </button>
                         ))}
                     </div>
@@ -305,7 +307,7 @@ const Header: React.FC<HeaderProps> = ({
                             title={activity.open ? 'Hide activity' : 'Show activity'}
                         >
                             <span className="toolbar-activity__dot" />
-                            <span className="toolbar-activity__label">{activity.label}</span>
+                            <span className="toolbar-activity__label">{t(activity.label)}</span>
                             {typeof activity.progress === 'number' && (
                                 <span className="toolbar-activity__progress" aria-hidden="true">
                                     <span style={{ width: `${Math.round(Math.min(1, Math.max(0.04, activity.progress)) * 100)}%` }} />
@@ -347,7 +349,7 @@ const Header: React.FC<HeaderProps> = ({
 
                                     {profiles && (
                                         <div className="app-menu__section">
-                                            <p className="app-menu-title">Profiles</p>
+                                            <p className="app-menu-title">{t("Profiles")}</p>
                                             <div className="mt-1 space-y-1 max-h-36 overflow-y-auto">
                                                 {profiles.map((p) => (
                                                     <div key={p.id} className="flex items-center gap-2">
@@ -365,8 +367,8 @@ const Header: React.FC<HeaderProps> = ({
                                                             title="Change role"
                                                             aria-label={`Role for ${p.name}`}
                                                         >
-                                                            <option value="artist">Artist</option>
-                                                            <option value="director">Director</option>
+                                                            <option value="artist">{t("Artist")}</option>
+                                                            <option value="director">{t("Director")}</option>
                                                         </select>
                                                     </div>
                                                 ))}
@@ -385,8 +387,8 @@ const Header: React.FC<HeaderProps> = ({
                                                     onChange={(e) => setNewProfileRole(e.target.value as UserProfile['role'])}
                                                     aria-label="New profile role"
                                                 >
-                                                    <option value="artist">Artist</option>
-                                                    <option value="director">Director</option>
+                                                    <option value="artist">{t("Artist")}</option>
+                                                    <option value="director">{t("Director")}</option>
                                                 </select>
                                                 <button
                                                     type="button"
@@ -407,14 +409,14 @@ const Header: React.FC<HeaderProps> = ({
 
                                     <div className="app-menu__section app-menu__section--list">
                                         <button onClick={() => { onOpenSettings?.(); setShowProfileMenu(false); }} className="app-menu-item">
-                                            <SettingsIcon className="w-4 h-4" /> <span>Settings & API Keys…</span>
+                                            <SettingsIcon className="w-4 h-4" /> <span>{t("Settings & API Keys…")}</span>
                                             <kbd className="app-menu-item__kbd">⌘,</kbd>
                                         </button>
                                         <button onClick={() => { onOpenPricing?.(); setShowProfileMenu(false); }} className="app-menu-item">
                                             Pricing & Usage
                                         </button>
                                         <button onClick={() => { onOpenAbout?.(); setShowProfileMenu(false); }} className="app-menu-item">
-                                            <InfoIcon className="w-4 h-4" /> <span>About & Updates</span>
+                                            <InfoIcon className="w-4 h-4" /> <span>{t("About & Updates")}</span>
                                         </button>
                                         {canOpenDesignSystem && (
                                             <button onClick={() => { onOpenDesignSystem?.(); setShowProfileMenu(false); }} className="app-menu-item">
@@ -424,9 +426,9 @@ const Header: React.FC<HeaderProps> = ({
                                     </div>
 
                                     <div className="app-menu__section">
-                                        <p className="app-menu-title">Appearance</p>
+                                        <p className="app-menu-title">{t("Appearance")}</p>
                                         <div className="app-menu__field">
-                                            <label>Theme</label>
+                                            <label>{t("Theme")}</label>
                                             <div className="toolbar-segmented" role="radiogroup" aria-label="Theme">
                                                 {themeOptions.map((option) => (
                                                     <button
@@ -437,13 +439,13 @@ const Header: React.FC<HeaderProps> = ({
                                                         className={`toolbar-segmented__item ${(theme === option.id) || (option.id === 'dark' && theme !== 'light') ? 'toolbar-segmented__item--active' : ''}`}
                                                         onClick={() => onSelectTheme?.(option.id)}
                                                     >
-                                                        {option.label}
+                                                        {t(option.label)}
                                                     </button>
                                                 ))}
                                             </div>
                                         </div>
                                         <div className="app-menu__field">
-                                            <label htmlFor="header-mode-select">Mode</label>
+                                            <label htmlFor="header-mode-select">{t("Mode")}</label>
                                             <select
                                                 id="header-mode-select"
                                                 className="app-select app-select--compact"
@@ -451,7 +453,7 @@ const Header: React.FC<HeaderProps> = ({
                                                 onChange={(event) => onSelectUIMode(event.target.value as UIMode)}
                                             >
                                                 {uiModeOptions.map((option) => (
-                                                    <option key={option.id} value={option.id}>{option.label}</option>
+                                                    <option key={option.id} value={option.id}>{t(option.label)}</option>
                                                 ))}
                                             </select>
                                         </div>
