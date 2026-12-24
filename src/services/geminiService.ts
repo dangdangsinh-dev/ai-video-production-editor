@@ -1,7 +1,7 @@
 import { GoogleGenAI, Modality, Type, GenerateContentResponse, Operation, Chat, FunctionDeclaration, GenerateImagesResponse } from "@google/genai";
 import { SHOT_VIDEO_PROMPT_GUIDE, buildShotVideoPromptRequest, type ShotVideoPromptRequest } from '../utils/shotVideoPrompt';
 import { withModelFallback } from './geminiModelFallback';
-import { discoverScriptAnalysisModels, runScriptAnalysisModels } from './scriptAnalysisModels';
+import { discoverScriptAnalysisModels, runScriptAnalysisModels, generateProductionGuidelinesText } from './scriptAnalysisModels';
 import { isLocalLlmReady, withLocalLlm } from './localLlmService';
 import { MediaItem, ScriptAnalysisResult, StoryBible, ChatMessage, ShotPrompt, ReviewFeedback, ScriptLength, CinematographyCritique, AudioScoreRequest, TimelineClip, ReferenceItem, AudioCue, ScriptQualityReport, ScriptDoctorImprovement, NeurocinematicsAnalysisResult, AudioPsychoacousticsResult, DirectorShot, DirectorTreatment, SubtitleWordTiming, ShotContinuityReview, ShotVideoReview } from '../types';
 import { getVideoDuration, fileToBase64, decode } from "../utils/helpers";
@@ -2331,12 +2331,8 @@ export const generateProductionGuidelines = async (bible: StoryBible): Promise<s
         return generateTextWithGemini3ProReplicate(content);
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-    }));
-    return response.text;
+    const ai = getAiClient(false);
+    return generateProductionGuidelinesText(ai, GEMINI_TEXT_MODEL_FLASH, content, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
 };
 
 export const generateReferenceDetails = async (

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scriptAnalysisCandidates, isZeroQuotaError, runScriptAnalysisModels } from './scriptAnalysisModels.ts';
+import { scriptAnalysisCandidates, isZeroQuotaError, runScriptAnalysisModels, generateProductionGuidelinesText } from './scriptAnalysisModels.ts';
 test('uses account model IDs, excludes non-text and prefers configured model', () => {
   const listed = ['models/gemini-3.8-flash','models/gemini-3.5-flash-lite','models/gemini-3.8-flash-tts','models/gemini-3.1-flash-image-preview','models/gemini-3-flash-preview','models/gemini-4-live','models/gemini-2.5-flash'];
   assert.deepEqual(scriptAnalysisCandidates(listed,'gemini-3-flash-preview'),['gemini-3-flash-preview','gemini-3.5-flash-lite','gemini-3.8-flash','gemini-2.5-flash']);
@@ -24,4 +24,34 @@ test('permission errors do not trigger alternative requests', async () => {
   let count=0;
   await assert.rejects(runScriptAnalysisModels(['a','b'],async () => { count++; throw new Error('403 Permission denied'); }), /403/);
   assert.equal(count,1);
+});
+
+test('production guidelines use catalog Flash candidates, never the unavailable Pro model', async () => {
+  const calls: string[] = [];
+  const prompt = 'Create production guidelines. Script: INT. CAFE - DAY';
+  const ai = { models: {
+    list: async () => [
+      { name: 'models/gemini-3.1-pro-preview', supportedActions: ['generateContent'] },
+      { name: 'models/gemini-3-flash-preview', supportedActions: ['generateContent'] },
+      { name: 'models/gemini-3.5-flash-lite', supportedActions: ['generateContent'] },
+      { name: 'models/gemini-3.6-flash-tts', supportedActions: ['generateContent'] },
+    ],
+    generateContent: async (params: { model: string; contents: string }) => {
+      calls.push(params.model);
+      assert.equal(params.contents, prompt);
+      if (params.model === 'gemini-3-flash-preview') throw new Error('429 Quota exceeded, limit: 0');
+      return { text: 'Production guidelines' };
+    }
+  }} as unknown as Parameters<typeof generateProductionGuidelinesText>[0];
+  assert.equal(await generateProductionGuidelinesText(ai, 'gemini-3-flash-preview', prompt), 'Production guidelines');
+  assert.deepEqual(calls, ['gemini-3-flash-preview', 'gemini-3.5-flash-lite']);
+});
+test('production guidelines stop on a temporary quota error', async () => {
+  let count = 0;
+  const ai = { models: {
+    list: async () => [{ name: 'models/gemini-3-flash-preview' }, { name: 'models/gemini-3.5-flash-lite' }],
+    generateContent: async () => { count++; throw new Error('429 Quota exceeded, limit: 5'); }
+  }} as unknown as Parameters<typeof generateProductionGuidelinesText>[0];
+  await assert.rejects(generateProductionGuidelinesText(ai, 'gemini-3-flash-preview', 'prompt'), /429/);
+  assert.equal(count, 1);
 });

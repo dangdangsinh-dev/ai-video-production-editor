@@ -56,3 +56,16 @@ export async function runScriptAnalysisModels<T>(candidates: string[], run: (mod
   if (last) throw last;
   throw new Error('Gemini: không tìm thấy mô hình Flash hỗ trợ phân tích văn bản. Kiểm tra quyền truy cập mô hình trong Google AI Studio.');
 }
+
+/** The first operation in Analyze Script uses the same quota-aware Flash
+ * catalog as the reference and scene-wall operations. Keep Gemini Pro out of
+ * this path, since a missing Pro entitlement must not block script analysis. */
+export async function generateProductionGuidelinesText(ai: GoogleGenAI, preferred: string, content: string, discover = true): Promise<string> {
+  const candidates = await discoverScriptAnalysisModels(ai, preferred, discover);
+  return runScriptAnalysisModels(candidates, async model => {
+    const response = await ai.models.generateContent({ model, contents: content });
+    const text = response.text?.trim();
+    if (!text) throw new Error('Gemini: không nhận được hướng dẫn sản xuất. Hãy thử lại.');
+    return text;
+  });
+}
