@@ -2,6 +2,8 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClipMetadata, filmSequentially, type FilmResult } from '../services/externalFilming';
 import ExternalFilmingTools from '../components/ExternalFilmingTools';
+import { buildHandoffPack, planBatchVideoImport, type ShotHandoff } from '../services/externalHandoffPack';
+import { encodeHandoffZip } from '../services/externalHandoffZip';
 import { checkMuseConnection, renderMuseVideo, type MuseRatio } from '../services/museVideoService';
 import BurstFrameShotModal, { shotStartFrame, type BurstSave } from '../components/BurstFrameShotModal';
 import { conceptReferenceToBurst, sceneConceptReferences, type BurstReference } from '../services/burstReferences';
@@ -12856,6 +12858,11 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     }, [setShotPrompts]);
 
     const filmingImportRef = useRef<HTMLInputElement>(null);
+    const filmingBatchImportRef = useRef<HTMLInputElement>(null);
+    const handoffExportBusyRef = useRef(false);
+    const handoffImportBusyRef = useRef(false);
+    const [externalPackBusy, setExternalPackBusy] = useState(false);
+    const [externalBatchBusy, setExternalBatchBusy] = useState(false);
     const filmingJobsRef = useRef(new Set<number>());
     const filmingContextRef = useRef({ projectPath, title: storyBible.title, shotPrompts });
     filmingContextRef.current = { projectPath, title: storyBible.title, shotPrompts };
@@ -12896,6 +12903,121 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         } finally {
             if (url) URL.revokeObjectURL(url);
             filmingJobsRef.current.delete(shotNumber);
+        }
+    };
+
+    const externalHandoffShot = (shot: ShotPrompt): ShotHandoff => {
+        const aligned = alignShotToConcept(shot, references);
+        const outfits = resolveOutfitSelectionsForShot(shot, aligned).selections;
+        const refs: ShotHandoff['references'] = resolveShotReferenceImages(shot, aligned, outfits).map(item => ({ ...item }));
+        const selectedFrame = shot.startFrameUrl || shot.imageUrl;
+        if (shot.endFrameUrl && shot.endFrameUrl !== selectedFrame) {
+            refs.push({ url: shot.endFrameUrl, label: 'End frame', kind: 'end-frame' });
+        }
+        for (const ref of shot.contextReferences || []) {
+            if (ref.imageUrl && !refs.some(item => item.url === ref.imageUrl) && ref.imageUrl !== selectedFrame) refs.push({ url: ref.imageUrl, label: ref.name, kind: 'context' });
+        }
+        for (const ref of shot.burstFrame?.references || []) {
+            if (ref.imageUrl && !refs.some(item => item.url === ref.imageUrl) && ref.imageUrl !== selectedFrame) refs.push({ url: ref.imageUrl, label: ref.name, kind: 'context' });
+        }
+        const cast = (aligned.characters || []).map(name => {
+            const item = references.find(ref => ref.type === 'character' && matchesRefName(ref.name, name));
+            const outfit = item?.outfits?.find(o => o.id === outfits[item.id]);
+            return [name, item?.consistencyNotes, (item?.consistencyLocks || []).join('; '), outfit ? `Wardrobe: ${outfit.name}. ${outfit.description || ''}` : ''].filter(Boolean).join(' — ');
+        });
+        const speaker = shot.voiceCharacterId ? references.find(ref => ref.id === shot.voiceCharacterId)?.name : undefined;
+        return {
+            ...shot,
+            label: formatShotLabel(shot),
+            aspect: resolveShotEffectiveAspectRatio(shot),
+            frameUrl: selectedFrame,
+            references: refs,
+            dialogue: shot.voiceoverText?.trim() ? [speaker, shot.voiceoverText.trim()].filter(Boolean).join(': ') : undefined,
+            continuity: [cast.length ? `Cast: ${cast.join(' | ')}` : '', aligned.environment ? `Location: ${aligned.environment}` : '', (aligned.products || []).join(', ')].filter(Boolean).join('\n'),
+        };
+    };
+
+    const handleExportExternalPack = async (shots: ShotPrompt[]) => {
+        if (handoffExportBusyRef.current || !shots.length) return;
+        handoffExportBusyRef.current = true;
+        setExternalPackBusy(true);
+        const task = startTask({ label: 'Xuất gói cảnh AI ngoài', kind: 'export' });
+        try {
+            const ordered = screenOrder(shots).map(externalHandoffShot);
+            const pack = await buildHandoffPack(storyBible.title, ordered, async url => {
+                const { base64, mimeType } = await getBase64FromUrl(url);
+                if (base64.length > 28 * 1024 * 1024) throw new Error('Ảnh quá lớn.');
+                const binary = atob(base64);
+                const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+                return { bytes, mimeType };
+            }, (done, total) => task.update({ message: `Đóng gói ${done}/${total} cảnh`, progress: done / total * 0.9 }));
+            const zipped = encodeHandoffZip(pack.entries);
+            const bytes = new Uint8Array(zipped.length);
+            bytes.set(zipped);
+            const url = URL.createObjectURL(new Blob([bytes.buffer], { type: 'application/zip' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `creative-studio-handoff-${ordered.length}-shots.zip`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            const message = `Đã chuẩn bị ZIP ${pack.shotCount} cảnh.${pack.warnings.length ? ` Có ${pack.warnings.length} cảnh báo ảnh; xem HUONG-DAN.txt.` : ''}`;
+            task.complete(message);
+            pushUiStatus(message);
+        } catch (error) {
+            task.fail(error);
+            setError(error instanceof Error ? error.message : String(error));
+        } finally {
+            handoffExportBusyRef.current = false;
+            setExternalPackBusy(false);
+        }
+    };
+
+    const handleImportExternalBatch = async (files: File[]) => {
+        if (handoffImportBusyRef.current || !files.length) return;
+        const context = filmingContextRef.current;
+        let plan: ReturnType<typeof planBatchVideoImport<File>>;
+        try {
+            plan = planBatchVideoImport(files, context.shotPrompts);
+        } catch (error) {
+            setError(error instanceof Error ? error.message : String(error));
+            return;
+        }
+        if (!plan.ready.length) {
+            pushUiStatus(`Không có cảnh mới cần nhập. ${plan.skipped.join(' ')}`);
+            return;
+        }
+        handoffImportBusyRef.current = true;
+        setExternalBatchBusy(true);
+        const task = startTask({ label: 'Nhập nhiều video cảnh', kind: 'upload' });
+        const sameProject = () => filmingContextRef.current.projectPath === context.projectPath && filmingContextRef.current.title === context.title;
+        let imported = 0;
+        const errors: string[] = [];
+        try {
+            for (const [index, item] of plan.ready.entries()) {
+                if (!sameProject()) { errors.push('Dự án đã thay đổi; dừng nhập các cảnh còn lại.'); break; }
+                const current = filmingContextRef.current.shotPrompts.find(s => s.shot === item.shot);
+                const initial = context.shotPrompts.find(s => s.shot === item.shot);
+                if (!current || current.description !== initial?.description || current.videoUrl) {
+                    plan.skipped.push(`Cảnh ${item.shot} đã thay đổi hoặc đã có video.`);
+                    continue;
+                }
+                task.update({ message: `Nhập cảnh ${item.shot}`, progress: index / plan.ready.length });
+                const result = await handleImportShotVideo(item.shot, item.file);
+                if (result.ok === false) errors.push(`Cảnh ${item.shot}: ${result.error}`);
+                else imported++;
+            }
+            const summary = `Đã nhập ${imported}/${plan.ready.length} video. Bỏ qua ${plan.skipped.length}. Lỗi ${errors.length}.`;
+            pushUiStatus(summary);
+            if (errors.length) {
+                const detail = `${summary} ${errors.join(' | ')}`;
+                task.fail(new Error(detail));
+                if (sameProject()) setError(detail);
+            } else task.complete(summary);
+        } finally {
+            handoffImportBusyRef.current = false;
+            setExternalBatchBusy(false);
         }
     };
 
@@ -19975,6 +20097,12 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </button>
                                         </div>
                                     </div>
+                                    <input ref={filmingBatchImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" multiple className="hidden"
+                                        onChange={event => {
+                                            const files = Array.from(event.currentTarget.files || []);
+                                            event.currentTarget.value = '';
+                                            void handleImportExternalBatch(files);
+                                        }} />
                                     {focusedFilmingShot && <ExternalFilmingTools key={`${projectPath || storyBible.title}:${focusedFilmingShot.shot}`}
                                         shotLabel={formatShotLabel(focusedFilmingShot)}
                                         ratio={resolveShotEffectiveAspectRatio(focusedFilmingShot)}
@@ -19983,6 +20111,12 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         apiEnabled={canGenerateFilming}
                                         onCopy={() => { void handleCopyExternalShotPrompt(focusedFilmingShot); }}
                                         onDownloadFrame={() => { void handleDownloadExternalFrame(focusedFilmingShot); }}
+                                        packBusy={externalPackBusy}
+                                        batchBusy={externalBatchBusy}
+                                        pendingCount={shotPrompts.filter(shot => !shot.videoUrl).length}
+                                        onPackShot={() => { void handleExportExternalPack([focusedFilmingShot]); }}
+                                        onPackRemaining={() => { void handleExportExternalPack(shotPrompts.filter(shot => !shot.videoUrl)); }}
+                                        onImportBatch={() => filmingBatchImportRef.current?.click()}
                                         onRenderMuse={(key, seconds, ratio) => { void handleMuseFilming(focusedFilmingShot.shot, key, seconds, ratio); }}
                                     />}
                                     <div className="phase-bar__tools">

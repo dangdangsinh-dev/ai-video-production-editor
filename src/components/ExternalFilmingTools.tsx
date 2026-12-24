@@ -5,10 +5,12 @@ import { MUSE_RATIOS, type MuseRatio } from '../services/museVideoService';
 type Props = {
     shotLabel: string; ratio: string; hasFrame: boolean; busy: boolean; apiEnabled: boolean;
     onCopy: () => void; onDownloadFrame: () => void;
+    packBusy: boolean; batchBusy: boolean; pendingCount: number;
+    onPackShot: () => void; onPackRemaining: () => void; onImportBatch: () => void;
     onRenderMuse: (key: string, duration: number, ratio: MuseRatio) => void;
 };
 
-export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy, apiEnabled, onCopy, onDownloadFrame, onRenderMuse }: Props) {
+export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy, apiEnabled, onCopy, onDownloadFrame, onRenderMuse, packBusy, batchBusy, pendingCount, onPackShot, onPackRemaining, onImportBatch }: Props) {
     const [selected, setSelected] = useState('muse');
     const [key, setKey] = useState('');
     const [seconds, setSeconds] = useState(5);
@@ -31,6 +33,12 @@ export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy,
                 {current && <a className="app-button app-secondary" href={current.url} target="_blank" rel="noopener noreferrer">Mở {current.label}</a>}
                 <button type="button" className="app-button app-secondary" onClick={onCopy}>Sao chép prompt</button>
                 <button type="button" className="app-button app-secondary" disabled={!hasFrame} onClick={onDownloadFrame}>Tải ảnh storyboard</button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="app-button app-secondary" disabled={packBusy || batchBusy || busy} onClick={onPackShot}>Xuất ZIP cảnh này</button>
+                <button type="button" className="app-button app-secondary" disabled={packBusy || batchBusy || busy || pendingCount === 0} onClick={onPackRemaining}>Xuất ZIP {pendingCount} cảnh chưa có video</button>
+                <button type="button" className="app-button app-secondary" disabled={batchBusy || packBusy || busy} onClick={onImportBatch}>Nhập nhiều video</button>
+                <span className="text-xs text-gray-400">Tên tệp: shot-001.mp4 / shot-001.webm</span>
             </div>
             {!isApi && <p className="text-xs text-gray-400">Mở công cụ, dán prompt và tải ảnh tham chiếu lên bằng tài khoản của bạn. Sau đó tải MP4/WebM về và bấm Nhập video cảnh. Các dịch vụ có thể giới hạn lượt sử dụng hoặc tính phí.</p>}
             {isApi && <div className="space-y-2">

@@ -5,14 +5,14 @@ export type ExternalShot = {
     filmingContinuityRefinedPrompt?: string; burstFrame?: { prompt: string };
 };
 
-export function buildExternalShotPrompt(shot: ExternalShot, aspect: string): string {
+export function buildExternalShotPrompt(shot: ExternalShot, aspect: string, hasFrame = true): string {
     const motion = shot.burstFrame?.prompt?.trim() || shot.filmingContinuityRefinedPrompt?.trim() || shot.motionPrompt?.trim();
     return [
         `SHOT ${shot.shot} — ${aspect}`,
         shot.description.trim(),
         shot.prompt.trim(),
         motion ? `Motion: ${motion}` : 'Animate only the described action, with natural movement.',
-        'Use the supplied storyboard frame as the visual reference. Preserve character identity, wardrobe, environment and composition.',
+        hasFrame ? 'Use the supplied storyboard frame as the visual reference. Preserve character identity, wardrobe, environment and composition.' : 'Preserve character identity, wardrobe, environment and composition using available references and the description.',
         `Deliver in ${aspect}. Do not add titles or watermarks.`,
     ].filter(Boolean).join('\n\n');
 }
