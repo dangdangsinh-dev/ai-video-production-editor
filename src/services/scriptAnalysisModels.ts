@@ -1,4 +1,4 @@
-import type { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI, GenerateContentConfig } from '@google/genai';
 
 /** Use only Gemini text Flash models returned by the account's model catalog. */
 export function scriptAnalysisCandidates(available: Iterable<string> | null, preferred: string): string[] {
@@ -68,4 +68,16 @@ export async function generateProductionGuidelinesText(ai: GoogleGenAI, preferre
     if (!text) throw new Error('Gemini: không nhận được hướng dẫn sản xuất. Hãy thử lại.');
     return text;
   });
+}
+
+
+/** Storyboard shot planning and reference matching are text/JSON operations.
+ * Keep image generation selection and paid-provider routing independent. */
+export async function generateStoryboardContent(
+  ai: GoogleGenAI, preferred: string, content: string, config: GenerateContentConfig, discover = true
+) {
+  const candidates = await discoverScriptAnalysisModels(ai, preferred, discover);
+  return runScriptAnalysisModels(candidates, model =>
+    ai.models.generateContent({ model, contents: content, config })
+  );
 }

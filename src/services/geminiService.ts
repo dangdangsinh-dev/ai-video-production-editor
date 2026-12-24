@@ -1,7 +1,7 @@
 import { GoogleGenAI, Modality, Type, GenerateContentResponse, Operation, Chat, FunctionDeclaration, GenerateImagesResponse } from "@google/genai";
 import { SHOT_VIDEO_PROMPT_GUIDE, buildShotVideoPromptRequest, type ShotVideoPromptRequest } from '../utils/shotVideoPrompt';
 import { withModelFallback } from './geminiModelFallback';
-import { discoverScriptAnalysisModels, runScriptAnalysisModels, generateProductionGuidelinesText } from './scriptAnalysisModels';
+import { discoverScriptAnalysisModels, runScriptAnalysisModels, generateProductionGuidelinesText, generateStoryboardContent } from './scriptAnalysisModels';
 import { isLocalLlmReady, withLocalLlm } from './localLlmService';
 import { MediaItem, ScriptAnalysisResult, StoryBible, ChatMessage, ShotPrompt, ReviewFeedback, ScriptLength, CinematographyCritique, AudioScoreRequest, TimelineClip, ReferenceItem, AudioCue, ScriptQualityReport, ScriptDoctorImprovement, NeurocinematicsAnalysisResult, AudioPsychoacousticsResult, DirectorShot, DirectorTreatment, SubtitleWordTiming, ShotContinuityReview, ShotVideoReview } from '../types';
 import { getVideoDuration, fileToBase64, decode } from "../utils/helpers";
@@ -325,11 +325,8 @@ ${JSON.stringify(shotSummaries)}
         };
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-        config: {
+    const ai = getAiClient(false);
+    const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, content, {
             responseMimeType: "application/json",
             responseSchema: {
                 type: Type.OBJECT,
@@ -351,8 +348,7 @@ ${JSON.stringify(shotSummaries)}
                 },
                 required: ["shots"],
             },
-        },
-    }));
+    }, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
 
     const jsonStr = response.text.trim();
     const parsed = JSON.parse(jsonStr) as {
@@ -2747,11 +2743,8 @@ export const generateShotImagePrompts = async (
         }
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-        config: {
+    const ai = getAiClient(false);
+    const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, content, {
             responseMimeType: "application/json",
             responseSchema: {
                 type: Type.OBJECT,
@@ -2774,8 +2767,7 @@ export const generateShotImagePrompts = async (
                 },
                 required: ['shots']
             },
-        },
-    }));
+    }, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
 
     try {
         const jsonStr = response.text.trim();
