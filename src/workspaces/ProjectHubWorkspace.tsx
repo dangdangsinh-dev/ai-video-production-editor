@@ -2,6 +2,8 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClipMetadata, filmSequentially, type FilmResult } from '../services/externalFilming';
 import ExternalFilmingTools from '../components/ExternalFilmingTools';
+import ReferenceVideoStudyPanel from '../components/ReferenceVideoStudyPanel';
+import { appendStudyDirection } from '../services/referenceVideoStudy';
 import { buildHandoffPack, planBatchVideoImport, type ShotHandoff } from '../services/externalHandoffPack';
 import { encodeHandoffZip } from '../services/externalHandoffZip';
 import { checkMuseConnection, renderMuseVideo, type MuseRatio } from '../services/museVideoService';
@@ -6863,7 +6865,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         return buildDirectorPersonaPrompt(directorPersonas, personaId, directorPersonaPromptOverride);
     };
     const buildShotStylePrompt = (shot: ShotPrompt) =>
-        [buildStylePrompt(visualStyle), getShotPersonaPrompt(shot)].filter(Boolean).join(', ');
+        appendStudyDirection([buildStylePrompt(visualStyle), getShotPersonaPrompt(shot)].filter(Boolean).join(', '), storyBible.referenceVideoDirection);
     const applyPersonaToPrompt = (prompt: string, shot: ShotPrompt) => {
         const personaPrompt = getShotPersonaPrompt(shot);
         if (!personaPrompt) return prompt;
@@ -10930,7 +10932,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         try {
             const prompts = await generateShotImagePrompts(
                 scriptForStoryboard,
-                storyBible.productionGuidelines,
+                appendStudyDirection(storyBible.productionGuidelines, storyBible.referenceVideoDirection),
                 stylePrompt,
                 referenceAspectRatio
             );
@@ -12933,7 +12935,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
             frameUrl: selectedFrame,
             references: refs,
             dialogue: shot.voiceoverText?.trim() ? [speaker, shot.voiceoverText.trim()].filter(Boolean).join(': ') : undefined,
-            continuity: [cast.length ? `Cast: ${cast.join(' | ')}` : '', aligned.environment ? `Location: ${aligned.environment}` : '', (aligned.products || []).join(', ')].filter(Boolean).join('\n'),
+            continuity: appendStudyDirection([cast.length ? `Cast: ${cast.join(' | ')}` : '', aligned.environment ? `Location: ${aligned.environment}` : '', (aligned.products || []).join(', ')].filter(Boolean).join('\n'), storyBible.referenceVideoDirection),
         };
     };
 
@@ -13047,7 +13049,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
             await checkMuseConnection(key);
             if (!stillCurrent()) throw new Error('Dự án đã thay đổi; chưa gửi yêu cầu tạo video.');
             const blob = await renderMuseVideo({
-                prompt: buildExternalShotPrompt(shot, ratio), image, ratio, duration: seconds,
+                prompt: appendStudyDirection(buildExternalShotPrompt(shot, ratio), storyBible.referenceVideoDirection), image, ratio, duration: seconds,
             }, key, (message, fraction) => task.update({ message, ...(fraction === undefined ? {} : { progress: fraction }) }));
             return new File([blob], `shot-${shotNumber}-muse.mp4`, { type: 'video/mp4' });
         });
@@ -13057,7 +13059,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
     const handleCopyExternalShotPrompt = async (shot: ShotPrompt) => {
         try {
-            await navigator.clipboard.writeText(buildExternalShotPrompt(shot, resolveShotEffectiveAspectRatio(shot)));
+            await navigator.clipboard.writeText(appendStudyDirection(buildExternalShotPrompt(shot, resolveShotEffectiveAspectRatio(shot)), storyBible.referenceVideoDirection));
             pushUiStatus(`Đã sao chép câu lệnh cảnh ${shot.shot}. Dùng cùng ảnh storyboard trong công cụ tạo video của bạn.`);
         } catch {
             setError('Không sao chép được câu lệnh. Hãy kiểm tra quyền clipboard.');
@@ -18535,6 +18537,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                         {/* Storyboard Phase */}
                         {activePhase === 'storyboard' && (
                             <div className="space-y-6">
+                                <ReferenceVideoStudyPanel key={projectPath || storyBible.title || 'unsaved-project'} direction={storyBible.referenceVideoDirection} onApply={direction => updateBible({ referenceVideoDirection: direction })} />
                                 {burstShotNumber !== null && (
                                     <BurstFrameShotModal
                                         shots={shotPrompts}

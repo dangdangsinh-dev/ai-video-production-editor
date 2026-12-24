@@ -1296,6 +1296,8 @@ export type WorldbuildingState = {
 };
 
 export type StoryBible = {
+  /** User-approved general filmmaking direction from local reference study; no source media stored. */
+  referenceVideoDirection?: string;
   title?: string;
   logline: string;
   characters: Array<{ name: string; description: string }>;
