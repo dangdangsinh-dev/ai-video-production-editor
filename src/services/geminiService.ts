@@ -1,6 +1,7 @@
 import { GoogleGenAI, Modality, Type, GenerateContentResponse, Operation, Chat, FunctionDeclaration, GenerateImagesResponse } from "@google/genai";
 import { SHOT_VIDEO_PROMPT_GUIDE, buildShotVideoPromptRequest, type ShotVideoPromptRequest } from '../utils/shotVideoPrompt';
 import { withModelFallback } from './geminiModelFallback';
+import { discoverScriptAnalysisModels, runScriptAnalysisModels } from './scriptAnalysisModels';
 import { isLocalLlmReady, withLocalLlm } from './localLlmService';
 import { MediaItem, ScriptAnalysisResult, StoryBible, ChatMessage, ShotPrompt, ReviewFeedback, ScriptLength, CinematographyCritique, AudioScoreRequest, TimelineClip, ReferenceItem, AudioCue, ScriptQualityReport, ScriptDoctorImprovement, NeurocinematicsAnalysisResult, AudioPsychoacousticsResult, DirectorShot, DirectorTreatment, SubtitleWordTiming, ShotContinuityReview, ShotVideoReview } from '../types';
 import { getVideoDuration, fileToBase64, decode } from "../utils/helpers";
@@ -127,7 +128,7 @@ const setVideoCacheEntry = (key: string, fileUri: string, mimeType: string) => {
 
 const buildVideoCacheKey = (file: File) => `file:${file.name}:${file.size}:${file.lastModified}`;
 
-const getAiClient = () => {
+const getAiClient = (enableModelFallback = true) => {
     // Check process.env first (for web dev), then LocalStorage (for desktop/user key)
     const envKey = process.env.API_KEY;
     const storageKey = localStorage.getItem('gemini_api_key');
@@ -138,7 +139,8 @@ const getAiClient = () => {
         throw new Error("API Key is missing. Please enter your Google Gemini API Key in the settings, or choose a local model in Local AI.");
     }
     // Without a key, text requests go to the local model and the rest explain what is missing.
-    return withLocalLlm(withModelFallback(new GoogleGenAI({ apiKey: apiKey || 'local-llm' })), Boolean(apiKey));
+    const ai = new GoogleGenAI({ apiKey: apiKey || 'local-llm' });
+    return withLocalLlm(enableModelFallback ? withModelFallback(ai) : ai, Boolean(apiKey));
 };
 
 const shouldUseReplicateForGoogleModels = () => getGoogleModelProvider() === 'replicate';
@@ -1934,7 +1936,7 @@ export const analyzeScriptForReferences = async (script: string): Promise<Script
         }
     }
 
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const config = {
         responseMimeType: "application/json",
         responseSchema: {
@@ -1978,37 +1980,11 @@ export const analyzeScriptForReferences = async (script: string): Promise<Script
         },
     } as const;
 
-    const modelCandidates = [
-        'gemini-2.5-flash',
-        GEMINI_TEXT_MODEL_FLASH,
-        'gemini-1.5-flash',
-        'gemini-2.5-pro',
-        GEMINI_TEXT_MODEL_PRO,
-    ];
-
-    let lastError: unknown;
-    for (const modelName of modelCandidates) {
-        try {
-            const isFastModel = /flash/i.test(modelName);
-            const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-                model: modelName,
-                contents: content,
-                config,
-            }), isFastModel ? 2 : 4, isFastModel ? 700 : 1500);
-            return parseJsonFromText<ScriptAnalysisResult>(response.text, 'ScriptAnalysisResult');
-        } catch (error) {
-            lastError = error;
-            if (isModelNotFoundError(error) || isHighDemandModelError(error)) {
-                continue;
-            }
-            const rawText = String((error as any)?.response?.text || '');
-            if (rawText) {
-                console.error("Script analysis raw response:", rawText);
-            }
-        }
-    }
-
-    throw new Error(`Could not understand the AI's analysis. ${String((lastError as any)?.message || '')}`.trim());
+    const modelCandidates = await discoverScriptAnalysisModels(ai, GEMINI_TEXT_MODEL_FLASH, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
+    return runScriptAnalysisModels(modelCandidates, async (modelName) => {
+        const response: GenerateContentResponse = await ai.models.generateContent({ model: modelName, contents: content, config });
+        return parseJsonFromText<ScriptAnalysisResult>(response.text, 'ScriptAnalysisResult');
+    });
 }
 
 export type SceneWallChunkAnalysisResult = {
@@ -2067,7 +2043,7 @@ ${excerpt}
         };
     }
 
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const config = {
         responseMimeType: "application/json",
         responseSchema: {
@@ -2092,36 +2068,12 @@ ${excerpt}
         },
     } as const;
 
-    const modelCandidates = [
-        'gemini-2.5-flash',
-        GEMINI_TEXT_MODEL_FLASH,
-        'gemini-1.5-flash',
-        'gemini-2.5-pro',
-        GEMINI_TEXT_MODEL_PRO,
-    ];
-
-    let lastError: unknown;
-    for (const modelName of modelCandidates) {
-        try {
-            const isFastModel = /flash/i.test(modelName);
-            const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-                model: modelName,
-                contents: content,
-                config,
-            }), isFastModel ? 2 : 4, isFastModel ? 700 : 1500);
-            const parsed = parseJsonFromText<SceneWallChunkAnalysisResult>(response.text, 'SceneWallChunkAnalysisResult');
-            return {
-                scenes: Array.isArray(parsed?.scenes) ? parsed.scenes : [],
-            };
-        } catch (error) {
-            lastError = error;
-            if (isModelNotFoundError(error) || isHighDemandModelError(error)) {
-                continue;
-            }
-        }
-    }
-
-    throw lastError || new Error('Scene wall chunk analysis failed.');
+    const modelCandidates = await discoverScriptAnalysisModels(ai, GEMINI_TEXT_MODEL_FLASH, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
+    return runScriptAnalysisModels(modelCandidates, async (modelName) => {
+        const response: GenerateContentResponse = await ai.models.generateContent({ model: modelName, contents: content, config });
+        const parsed = parseJsonFromText<SceneWallChunkAnalysisResult>(response.text, 'SceneWallChunkAnalysisResult');
+        return { scenes: Array.isArray(parsed?.scenes) ? parsed.scenes : [] };
+    });
 };
 
 const getScriptLengthInstruction = (length: ScriptLength): string => {
