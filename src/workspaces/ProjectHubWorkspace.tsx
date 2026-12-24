@@ -1,6 +1,8 @@
 
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClipMetadata, filmSequentially, type FilmResult } from '../services/externalFilming';
+import ExternalFilmingTools from '../components/ExternalFilmingTools';
+import { checkMuseConnection, renderMuseVideo, type MuseRatio } from '../services/museVideoService';
 import BurstFrameShotModal, { shotStartFrame, type BurstSave } from '../components/BurstFrameShotModal';
 import { conceptReferenceToBurst, sceneConceptReferences, type BurstReference } from '../services/burstReferences';
 import { BURST_ASPECT_RATIOS, BURST_FRAME_SETTINGS, BURST_REFERENCE_VIDEO_MODELS, burstPromptFromArgs, checkBurstFramePrompt } from '../services/burstFrame';
@@ -12858,21 +12860,23 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     const filmingContextRef = useRef({ projectPath, title: storyBible.title, shotPrompts });
     filmingContextRef.current = { projectPath, title: storyBible.title, shotPrompts };
 
-    const handleImportShotVideo = async (shotNumber: number, file: File) => {
-        if (filmingJobsRef.current.has(shotNumber)) return;
+    const handleImportShotVideo = async (shotNumber: number, source: File | ((original: ShotPrompt, stillCurrent: () => boolean) => Promise<File>)): Promise<FilmResult> => {
+        if (filmingJobsRef.current.has(shotNumber)) return { ok: false, error: 'Cảnh đang được xử lý.' };
         const context = filmingContextRef.current;
         const original = context.shotPrompts.find(s => s.shot === shotNumber);
-        if (!original || original.isFilming) return;
+        if (!original || original.isFilming) return { ok: false, error: 'Cảnh không tồn tại hoặc đang được xử lý.' };
         let url: string | undefined;
         filmingJobsRef.current.add(shotNumber);
         setError(null);
         setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: true } : s));
         const sameProject = () => filmingContextRef.current.projectPath === context.projectPath && filmingContextRef.current.title === context.title;
+        const stillCurrent = () => sameProject() && filmingContextRef.current.shotPrompts.some(s => s.shot === shotNumber && s.description === original.description);
         try {
+            const file = typeof source === 'function' ? await source(original, stillCurrent) : source;
             const mime = externalClipMime(file);
             url = URL.createObjectURL(file.slice(0, file.size, mime));
             const metadata = await readClipMetadata(url);
-            if (!sameProject() || !filmingContextRef.current.shotPrompts.some(s => s.shot === shotNumber && s.description === original.description)) {
+            if (!stillCurrent()) {
                 throw new Error('Dự án hoặc cảnh đã thay đổi trong khi nhập video.');
             }
             const importedUrl = url;
@@ -12882,15 +12886,51 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
             const mismatch = expected === '9:16' && metadata.width >= metadata.height;
             pushUiStatus(`Đã nhập video cho cảnh ${shotNumber} (${metadata.duration.toFixed(1)} giây).${mismatch ? ' Lưu ý: video không phải khung dọc 9:16.' : ''}`);
             if (mismatch) setError('Đã nhập video, nhưng khung hình không dọc 9:16. Hãy kiểm tra trước khi xuất phim.');
+            return { ok: true };
         } catch (error) {
             if (sameProject()) {
                 setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: false } : s));
                 setError(error instanceof Error ? error.message : String(error));
             }
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
         } finally {
             if (url) URL.revokeObjectURL(url);
             filmingJobsRef.current.delete(shotNumber);
         }
+    };
+
+    const handleDownloadExternalFrame = async (shot: ShotPrompt) => {
+        const image = shot.startFrameUrl || shot.imageUrl;
+        if (!image) return;
+        try {
+            const { base64, mimeType } = await getBase64FromUrl(image);
+            if (!/^image\/(png|jpeg|webp)$/i.test(mimeType)) throw new Error('Ảnh chưa phải PNG, JPEG hoặc WebP.');
+            const a = document.createElement('a');
+            a.href = `data:${mimeType};base64,${base64}`;
+            a.download = `shot-${shot.shot}-reference.${mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1]}`;
+            a.click();
+        } catch (error) {
+            setError(error instanceof Error ? error.message : String(error));
+        }
+    };
+
+    const handleMuseFilming = async (shotNumber: number, key: string, seconds: number, ratio: MuseRatio) => {
+        if (!canGenerateFilming) return;
+        const task = startTask({ label: `Muse Video 2 · Cảnh ${shotNumber}`, kind: 'video', provider: 'meta', estimatedMs: 180_000 });
+        const result = await handleImportShotVideo(shotNumber, async (shot, stillCurrent) => {
+            const frame = shot.startFrameUrl || shot.imageUrl;
+            if (!frame) throw new Error('Muse: cần ảnh storyboard.');
+            const image = await getBase64FromUrl(frame);
+            task.update({ message: 'Kiểm tra kết nối Meta (không tạo video).' });
+            await checkMuseConnection(key);
+            if (!stillCurrent()) throw new Error('Dự án đã thay đổi; chưa gửi yêu cầu tạo video.');
+            const blob = await renderMuseVideo({
+                prompt: buildExternalShotPrompt(shot, ratio), image, ratio, duration: seconds,
+            }, key, (message, fraction) => task.update({ message, ...(fraction === undefined ? {} : { progress: fraction }) }));
+            return new File([blob], `shot-${shotNumber}-muse.mp4`, { type: 'video/mp4' });
+        });
+        if (result.ok === false) task.fail(new Error(result.error));
+        else task.complete('Video Muse đã được nhập vào cảnh.');
     };
 
     const handleCopyExternalShotPrompt = async (shot: ShotPrompt) => {
@@ -19907,9 +19947,6 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                 <button type="button" className="app-button app-secondary" disabled={focusedFilmingShot.isFilming} onClick={() => filmingImportRef.current?.click()}>
                                                     <UploadIcon className="w-4 h-4" /> Nhập video cảnh {formatShotLabel(focusedFilmingShot)}
                                                 </button>
-                                                <button type="button" className="app-button app-secondary" onClick={() => { void handleCopyExternalShotPrompt(focusedFilmingShot); }}>
-                                                    Sao chép prompt cảnh
-                                                </button>
                                             </>
                                         )}
                                         {canGenerateFilming && (
@@ -19938,6 +19975,16 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </button>
                                         </div>
                                     </div>
+                                    {focusedFilmingShot && <ExternalFilmingTools key={`${projectPath || storyBible.title}:${focusedFilmingShot.shot}`}
+                                        shotLabel={formatShotLabel(focusedFilmingShot)}
+                                        ratio={resolveShotEffectiveAspectRatio(focusedFilmingShot)}
+                                        hasFrame={Boolean(focusedFilmingShot.startFrameUrl || focusedFilmingShot.imageUrl)}
+                                        busy={Boolean(focusedFilmingShot.isFilming)}
+                                        apiEnabled={canGenerateFilming}
+                                        onCopy={() => { void handleCopyExternalShotPrompt(focusedFilmingShot); }}
+                                        onDownloadFrame={() => { void handleDownloadExternalFrame(focusedFilmingShot); }}
+                                        onRenderMuse={(key, seconds, ratio) => { void handleMuseFilming(focusedFilmingShot.shot, key, seconds, ratio); }}
+                                    />}
                                     <div className="phase-bar__tools">
                                         <div className="flex items-center gap-2 bg-gray-800 p-1 rounded-lg border border-gray-700">
                                             <span className="text-xs font-bold text-gray-400 px-2">Video Model:</span>

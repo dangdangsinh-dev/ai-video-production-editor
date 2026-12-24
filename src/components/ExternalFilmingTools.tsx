@@ -1,0 +1,61 @@
+import React, { useState } from 'react';
+import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
+import { MUSE_RATIOS, type MuseRatio } from '../services/museVideoService';
+
+type Props = {
+    shotLabel: string; ratio: string; hasFrame: boolean; busy: boolean; apiEnabled: boolean;
+    onCopy: () => void; onDownloadFrame: () => void;
+    onRenderMuse: (key: string, duration: number, ratio: MuseRatio) => void;
+};
+
+export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy, apiEnabled, onCopy, onDownloadFrame, onRenderMuse }: Props) {
+    const [selected, setSelected] = useState('muse');
+    const [key, setKey] = useState('');
+    const [seconds, setSeconds] = useState(5);
+    const [approved, setApproved] = useState(false);
+    const current = externalVideoTool(selected);
+    const isApi = selected === 'muse-api';
+    const ratioSupported = MUSE_RATIOS.some(value => value === ratio);
+    const canSubmit = apiEnabled && !busy && approved && !!key.trim() && hasFrame && ratioSupported && Number.isInteger(seconds) && seconds >= 4 && seconds <= 30;
+    return (
+        <details className="w-full rounded-lg border border-gray-700 p-2 space-y-2">
+            <summary className="cursor-pointer text-xs font-bold">Công cụ AI ngoài · Cảnh {shotLabel} (Muse, Flow và các công cụ khác)</summary>
+            <div className="flex flex-wrap items-center gap-2">
+                <label className="text-xs font-bold" htmlFor="external-filming-tool">Công cụ AI ngoài · Cảnh {shotLabel}</label>
+                <select id="external-filming-tool" className="app-input" value={selected} disabled={busy} onChange={(event) => {
+                    setSelected(event.target.value); setKey(''); setApproved(false);
+                }}>
+                    {EXTERNAL_VIDEO_TOOLS.map(tool => <option key={tool.id} value={tool.id}>{tool.label} — Web</option>)}
+                    {apiEnabled && <option value="muse-api">Muse Video 2 — API (thử nghiệm)</option>}
+                </select>
+                {current && <a className="app-button app-secondary" href={current.url} target="_blank" rel="noopener noreferrer">Mở {current.label}</a>}
+                <button type="button" className="app-button app-secondary" onClick={onCopy}>Sao chép prompt</button>
+                <button type="button" className="app-button app-secondary" disabled={!hasFrame} onClick={onDownloadFrame}>Tải ảnh storyboard</button>
+            </div>
+            {!isApi && <p className="text-xs text-gray-400">Mở công cụ, dán prompt và tải ảnh tham chiếu lên bằng tài khoản của bạn. Sau đó tải MP4/WebM về và bấm Nhập video cảnh. Các dịch vụ có thể giới hạn lượt sử dụng hoặc tính phí.</p>}
+            {isApi && <div className="space-y-2">
+                <p className="text-xs text-gray-400">API riêng của Meta, không dùng khóa Gemini. Chỉ gửi prompt và ảnh storyboard của cảnh đang chọn tới Meta khi bạn bấm tạo. Meta có thể lưu dữ liệu và tính phí. Khóa không lưu trong dự án hoặc cài đặt.</p>
+                <div className="flex flex-wrap gap-2 items-center">
+                    <label className="text-xs" htmlFor="muse-session-key">Khóa Meta Model API</label>
+                    <input id="muse-session-key" className="app-input" type="password" autoComplete="off" spellCheck={false} disabled={busy} value={key} onChange={event => { setKey(event.target.value); setApproved(false); }} />
+                    <label className="text-xs" htmlFor="muse-seconds">Giây (4–30)</label>
+                    <input id="muse-seconds" className="app-input w-20" type="number" min={4} max={30} step={1} value={seconds} disabled={busy} onChange={event => { setSeconds(Number(event.target.value)); setApproved(false); }} />
+                    <span className="text-xs">720p · {ratio}</span>
+                    <a className="app-button app-secondary" href="https://dev.meta.ai/docs/muse-video" target="_blank" rel="noopener noreferrer">Tài liệu API</a>
+                </div>
+                {!hasFrame && <p className="text-xs text-amber-400">Cần ảnh storyboard trước khi gọi API.</p>}
+                {!ratioSupported && <p className="text-xs text-amber-400">Muse không hỗ trợ tỷ lệ hiện tại. Chọn 9:16, 16:9, 4:3, 3:4, 1:1 hoặc 21:9.</p>}
+                <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={approved} disabled={busy} onChange={event => setApproved(event.target.checked)} />
+                    Tôi đồng ý gửi ảnh/prompt cảnh {shotLabel} tới Meta và chấp nhận chi phí theo tài khoản.
+                </label>
+                <button type="button" className="app-button app-primary" disabled={!canSubmit} onClick={() => {
+                    if (!canSubmit) return;
+                    const token = key.trim();
+                    setKey(''); setApproved(false);
+                    onRenderMuse(token, seconds, ratio as MuseRatio);
+                }}>Tạo một video Muse (có thể tính phí)</button>
+            </div>}
+        </details>
+    );
+}
