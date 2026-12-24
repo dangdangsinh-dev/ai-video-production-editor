@@ -1,5 +1,6 @@
 
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClipMetadata, filmSequentially, type FilmResult } from '../services/externalFilming';
 import BurstFrameShotModal, { shotStartFrame, type BurstSave } from '../components/BurstFrameShotModal';
 import { conceptReferenceToBurst, sceneConceptReferences, type BurstReference } from '../services/burstReferences';
 import { BURST_ASPECT_RATIOS, BURST_FRAME_SETTINGS, BURST_REFERENCE_VIDEO_MODELS, burstPromptFromArgs, checkBurstFramePrompt } from '../services/burstFrame';
@@ -6833,6 +6834,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     const resolveShotEffectiveAspectRatio = (shot: ShotPrompt): AspectRatioOption =>
         resolveShotLensPreset(shot)?.aspectRatioOverride || referenceAspectRatio;
     const resolveFilmingDeliveryAspectRatio = () => {
+        if (videoModel.startsWith('veo-')) return referenceAspectRatio === '9:16' ? '9:16' : '16:9';
         if (isKlingFalVideoModel) return klingAspectRatio;
         if (videoModel === 'ltx-2.3-fast' || videoModel === 'ltx-2.3-pro') return ltxAspectRatio;
         if (videoModel === 'p-video') return pVideoAspectRatio;
@@ -12851,20 +12853,76 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
             : entry)));
     }, [setShotPrompts]);
 
-    const handleGenerateShotVideo = async (shotNumber: number) => {
+    const filmingImportRef = useRef<HTMLInputElement>(null);
+    const filmingJobsRef = useRef(new Set<number>());
+    const filmingContextRef = useRef({ projectPath, title: storyBible.title, shotPrompts });
+    filmingContextRef.current = { projectPath, title: storyBible.title, shotPrompts };
+
+    const handleImportShotVideo = async (shotNumber: number, file: File) => {
+        if (filmingJobsRef.current.has(shotNumber)) return;
+        const context = filmingContextRef.current;
+        const original = context.shotPrompts.find(s => s.shot === shotNumber);
+        if (!original || original.isFilming) return;
+        let url: string | undefined;
+        filmingJobsRef.current.add(shotNumber);
+        setError(null);
+        setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: true } : s));
+        const sameProject = () => filmingContextRef.current.projectPath === context.projectPath && filmingContextRef.current.title === context.title;
+        try {
+            const mime = externalClipMime(file);
+            url = URL.createObjectURL(file.slice(0, file.size, mime));
+            const metadata = await readClipMetadata(url);
+            if (!sameProject() || !filmingContextRef.current.shotPrompts.some(s => s.shot === shotNumber && s.description === original.description)) {
+                throw new Error('Dự án hoặc cảnh đã thay đổi trong khi nhập video.');
+            }
+            const importedUrl = url;
+            setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...attachExternalTake(s, importedUrl), isFilming: false } : s));
+            url = undefined; // Ownership passes to the project and its normal asset save flow.
+            const expected = resolveShotEffectiveAspectRatio(original);
+            const mismatch = expected === '9:16' && metadata.width >= metadata.height;
+            pushUiStatus(`Đã nhập video cho cảnh ${shotNumber} (${metadata.duration.toFixed(1)} giây).${mismatch ? ' Lưu ý: video không phải khung dọc 9:16.' : ''}`);
+            if (mismatch) setError('Đã nhập video, nhưng khung hình không dọc 9:16. Hãy kiểm tra trước khi xuất phim.');
+        } catch (error) {
+            if (sameProject()) {
+                setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: false } : s));
+                setError(error instanceof Error ? error.message : String(error));
+            }
+        } finally {
+            if (url) URL.revokeObjectURL(url);
+            filmingJobsRef.current.delete(shotNumber);
+        }
+    };
+
+    const handleCopyExternalShotPrompt = async (shot: ShotPrompt) => {
+        try {
+            await navigator.clipboard.writeText(buildExternalShotPrompt(shot, resolveShotEffectiveAspectRatio(shot)));
+            pushUiStatus(`Đã sao chép câu lệnh cảnh ${shot.shot}. Dùng cùng ảnh storyboard trong công cụ tạo video của bạn.`);
+        } catch {
+            setError('Không sao chép được câu lệnh. Hãy kiểm tra quyền clipboard.');
+        }
+    };
+
+    const handleGenerateShotVideo = async (shotNumber: number): Promise<FilmResult> => {
         const shot = shotPrompts.find(s => s.shot === shotNumber);
         const burstReferences = shot?.burstFrame?.prompt?.trim() ? (shot.burstFrame.references || []).filter((ref) => ref.imageUrl) : [];
         // A references-only burst has no start frame: the reference images carry the scene.
         const referenceImageUrl = shot?.burstFrame?.source === 'references' && burstReferences.length ? undefined : (shot?.startFrameUrl || shot?.imageUrl);
         const burstFromReferences = !referenceImageUrl && burstReferences.length > 0;
         const needsStoryboardFrame = !(isTextOnlyVideoModel || videoModel === 'ltx-audio-to-video');
-        if (!shot) return;
+        if (!shot) return { ok: false, error: 'Không tìm thấy cảnh.' };
+        if (shot.isFilming || filmingJobsRef.current.has(shotNumber)) return { ok: false, error: 'Cảnh đang được xử lý.' };
         if (burstFromReferences && !BURST_REFERENCE_VIDEO_MODELS.includes(videoModel)) {
             const message = `Burst Frame for shot ${shot.shot} has no start frame: pick a model that films from references (Seedance 2.5 Omni, MiniMax H3 Reference, PixVerse C1 Reference).`;
             setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, analysisNotes: [...(s.analysisNotes || []).filter((note) => !note.startsWith('Burst Frame')), message] } : s));
-            throw new Error(message);
+            setError(message);
+            return { ok: false, error: message };
         }
-        if (needsStoryboardFrame && !referenceImageUrl && !burstFromReferences) return;
+        if (needsStoryboardFrame && !referenceImageUrl && !burstFromReferences) {
+            const message = 'Cần ảnh storyboard trước khi tạo video; hoặc nhập video đã tạo bên ngoài.';
+            setError(message);
+            return { ok: false, error: message };
+        }
+        filmingJobsRef.current.add(shotNumber);
 
         setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: true } : s));
         // Burst Frame (Storyboard button): the prompt carries its own 20-shot list and is used verbatim, 5 s, no audio.
@@ -13104,7 +13162,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                     return generateVideoWithVeo(
                         [candidateMotionPrompt, veoElementsHint].filter(Boolean).join(' '),
                         (msg) => console.log(`Filming Shot ${shot.shot}: ${msg}`),
-                        '16:9',
+                        isPortraitAspect(resolveShotEffectiveAspectRatio(shot)) ? '9:16' : '16:9',
                         referencePayload,
                         activeVideoModel
                     );
@@ -13534,15 +13592,16 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                     pushUiStatus(`Shot ${formatShotLabel(shot)} ran ${attemptResults.length} filmed continuity passes.`);
                 }
             }
+            return { ok: true };
         } catch (e) {
             console.error(e);
             setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: false } : s));
             const msg = e instanceof Error ? e.message : String(e);
-            if (msg.includes('403') || msg.includes('PERMISSION_DENIED')) {
-                handleError(e);
-            } else {
-                setError(`Failed to film Shot ${shotNumber}: ${msg}`);
-            }
+            const message = `Không tạo được video cảnh ${shotNumber}: ${msg}`;
+            setError(message);
+            return { ok: false, error: message };
+        } finally {
+            filmingJobsRef.current.delete(shotNumber);
         }
     };
 
@@ -13848,18 +13907,13 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
         // We iterate and wait to avoid overwhelming the API if rate limits exist,
         // but also to provide progress updates.
-        let generatedCount = 0;
-        for (const shot of readyShots) {
-            try {
-                await handleGenerateShotVideo(shot.shot);
-                generatedCount += 1;
-            } catch (e) {
-                console.error("Batch filming interrupted", e);
-                break;
-            }
+        try {
+            const result = await filmSequentially(readyShots, shot => handleGenerateShotVideo(shot.shot));
+            if (result.error) setError(result.error);
+            return result;
+        } finally {
+            setIsLoading(false);
         }
-        setIsLoading(false);
-        return { generatedCount };
     };
 
     const handleRefilmContinuityPriorityShots = async (shots?: ShotPrompt[]) => {
@@ -13883,34 +13937,31 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         }
 
         setIsLoading(`Re-filming ${readyShots.length} continuity-priority shots...`);
-        let generatedCount = 0;
-        for (const shot of readyShots) {
-            try {
-                await handleGenerateShotVideo(shot.shot);
-                generatedCount += 1;
-            } catch (error) {
-                console.error('Continuity re-film queue interrupted', error);
-                break;
-            }
+        try {
+            const result = await filmSequentially(readyShots, shot => handleGenerateShotVideo(shot.shot));
+            if (result.error) setError(result.error);
+            return result;
+        } finally {
+            setIsLoading(false);
         }
-        setIsLoading(false);
-        return { generatedCount };
     };
 
-    const handleExportRoughCut = () => {
-        const videos = shotPrompts
-            .filter(s => s.videoUrl)
-            .map(s => ({
+    const handleExportRoughCut = async () => {
+        const filmed = shotPrompts.filter(s => s.videoUrl);
+        if (filmed.length === 0) return setError('Chưa có video cảnh để dựng phim.');
+        try {
+            const videos = await Promise.all(filmed.map(async s => ({
                 id: `video-shot-${s.shot}-${Date.now()}`,
                 name: `Shot ${s.shot}: ${s.description.slice(0, 20)}...`,
                 type: 'video' as const,
                 url: s.videoUrl!,
                 source: 'generated' as const,
-                duration: 5 // Default Veo duration usually ~5-6s, we can get actual metadata later
-            }));
-
-        if (videos.length === 0) return setError("No filmed content to export.");
-        onRoughCutReady(videos);
+                duration: (await readClipMetadata(s.videoUrl!)).duration,
+            })));
+            onRoughCutReady(videos);
+        } catch (error) {
+            setError(`Không thể dựng phim: ${error instanceof Error ? error.message : String(error)}`);
+        }
     };
 
     const findEnvironmentTargets = (environmentName?: string) => {
@@ -13988,7 +14039,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 return { detail: `Shot ${shot} rendered with ${REFERENCE_MODEL_LABELS[agentHandlersRef.current.referenceImageModel] || agentHandlersRef.current.referenceImageModel}.` };
             },
             generateShotVideo: async ({ shot }) => {
-                await runReportingErrors(() => agentHandlersRef.current.handleGenerateShotVideo(shot));
+                const result = await agentHandlersRef.current.handleGenerateShotVideo(shot);
+                if (result.ok === false) throw new Error(result.error);
                 return { detail: `Shot ${shot} filmed with ${FILMING_VIDEO_MODEL_OPTIONS.find((option) => option.id === agentHandlersRef.current.videoModel)?.label || agentHandlersRef.current.videoModel}.` };
             },
             reviewContinuity: async ({ shots }) => {
@@ -19844,6 +19896,22 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </div>
                                     </div>
                                         <div className="phase-bar__actions">
+                                        {focusedFilmingShot && (
+                                            <>
+                                                <input ref={filmingImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" className="hidden"
+                                                    onChange={(event) => {
+                                                        const file = event.currentTarget.files?.[0];
+                                                        event.currentTarget.value = '';
+                                                        if (file) void handleImportShotVideo(focusedFilmingShot.shot, file);
+                                                    }} />
+                                                <button type="button" className="app-button app-secondary" disabled={focusedFilmingShot.isFilming} onClick={() => filmingImportRef.current?.click()}>
+                                                    <UploadIcon className="w-4 h-4" /> Nhập video cảnh {formatShotLabel(focusedFilmingShot)}
+                                                </button>
+                                                <button type="button" className="app-button app-secondary" onClick={() => { void handleCopyExternalShotPrompt(focusedFilmingShot); }}>
+                                                    Sao chép prompt cảnh
+                                                </button>
+                                            </>
+                                        )}
                                         {canGenerateFilming && (
                                             <button
                                                 onClick={() => handleGenerateAllVideos(filmingVisibleShots)}

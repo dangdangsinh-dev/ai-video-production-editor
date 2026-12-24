@@ -1,5 +1,6 @@
 import { GoogleGenAI, Modality, Type, GenerateContentResponse, Operation, Chat, FunctionDeclaration, GenerateImagesResponse } from "@google/genai";
 import { SHOT_VIDEO_PROMPT_GUIDE, buildShotVideoPromptRequest, type ShotVideoPromptRequest } from '../utils/shotVideoPrompt';
+import { runSelectedMedia, mediaFailure } from './productionGateway';
 import { withModelFallback } from './geminiModelFallback';
 import { discoverScriptAnalysisModels, runScriptAnalysisModels, generateProductionGuidelinesText, generateStoryboardContent } from './scriptAnalysisModels';
 import { isLocalLlmReady, withLocalLlm } from './localLlmService';
@@ -39,7 +40,7 @@ const withRetry = async <T>(
             const isPermissionError = errorMessage.includes('403') || errorMessage.includes('PERMISSION_DENIED') || errorMessage.includes('The caller does not have permission');
             const isQuotaError = errorMessage.includes('429') || errorMessage.includes('RESOURCE_EXHAUSTED') || errorMessage.includes('quota');
 
-            if (isPermissionError) {
+            if (isPermissionError || mediaFailure(error) === 'zero-quota') {
                 throw error;
             }
 
@@ -513,7 +514,7 @@ const generateVideoWithVeoInner = async (
         return generateVideoWithVeoReplicate(prompt, aspectRatio, model, referenceImage, onProgress);
     }
     onProgress(`Initializing video generation (${model})...`);
-    const ai = getAiClient();
+    const ai = getAiClient(false);
 
     const requestPayload: any = {
         model: model,
@@ -533,7 +534,7 @@ const generateVideoWithVeoInner = async (
         }
     }
 
-    let operation: Operation<any> = await withRetry(() => ai.models.generateVideos(requestPayload));
+    let operation: Operation<any> = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'predictLongRunning', () => ai.models.generateVideos(requestPayload));
 
     onProgress("Video generation started. This may take a few minutes...");
     let checks = 0;
@@ -623,9 +624,9 @@ export const generateImageWithNano = async (
             config?.imageSize || '1K'
         );
     }
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const model = config?.model || GEMINI_NANO_BANANA_2_IMAGE_MODEL;
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
+    const response: GenerateContentResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'generateContent', () => ai.models.generateContent({
         model,
         contents: {
             parts: [{ text: prompt }],
@@ -673,9 +674,9 @@ export const generateImageWithGemini3Pro = async (prompt: string, aspectRatio: s
     if (shouldUseReplicateForGoogleModels()) {
         return generateImageWithGemini3ProReplicate(prompt, aspectRatio, imageSize);
     }
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const model = GEMINI_3_PRO_IMAGE_MODEL;
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
+    const response: GenerateContentResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'generateContent', () => ai.models.generateContent({
         model,
         contents: {
             parts: [{ text: prompt }],
@@ -722,8 +723,8 @@ export const generateImageWithImagen = async (prompt: string, aspectRatio: '1:1'
     if (shouldUseReplicateForGoogleModels()) {
         throw new Error('Imagen is only available via Gemini. Switch Google models to Gemini in settings.');
     }
-    const ai = getAiClient();
-    const response: GenerateImagesResponse = await withRetry(() => ai.models.generateImages({
+    const ai = getAiClient(false);
+    const response: GenerateImagesResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), 'imagen-4.0-generate-001', 'predict', () => ai.models.generateImages({
         model: 'imagen-4.0-generate-001',
         prompt: prompt,
         config: {
@@ -3582,7 +3583,7 @@ export const generateImageWithReferences = async (
             combinedReferences.length > 0 ? combinedReferences : undefined
         );
     }
-    const ai = getAiClient();
+    const ai = getAiClient(false);
 
     // Construct prompt parts
     const parts: any[] = [{ text: prompt }];
@@ -3621,7 +3622,7 @@ export const generateImageWithReferences = async (
         };
     }
 
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
+    const response: GenerateContentResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'generateContent', () => ai.models.generateContent({
         model: model,
         contents,
         config: modelConfig,
@@ -3653,21 +3654,7 @@ export const generateImageWithReferences = async (
         }
     }
 
-    // Fallback logic if the first attempt fails
-    console.warn("Image generation with references failed. Retrying without references as a fallback.");
-    try {
-        const fallbackImage = await generateImageWithNano(prompt, {
-            aspectRatio: config?.aspectRatio || '16:9',
-            imageSize: config?.imageSize || '1K',
-            model: model === GEMINI_NANO_BANANA_21_IMAGE_MODEL ? GEMINI_NANO_BANANA_21_IMAGE_MODEL : undefined,
-        });
-        // Prepend name to indicate it's a fallback
-        fallbackImage.name = `(fallback)_${fallbackImage.name}`;
-        return fallbackImage;
-    } catch (fallbackError) {
-        console.error("Fallback image generation also failed:", fallbackError);
-        throw new Error("Image generation failed.");
-    }
+    throw new Error('Gemini không trả về ảnh tham chiếu. Hãy thử lại hoặc nhập ảnh ngoài; không tự bỏ ảnh tham chiếu.');
 };
 
 export const generateMotionPromptForShot = async (
@@ -3684,12 +3671,8 @@ export const generateMotionPromptForShot = async (
         if (shouldUseReplicateForGoogleModels()) {
             return (await generateTextWithGemini3ProReplicate(`${SHOT_VIDEO_PROMPT_GUIDE}\n\n---\n\n${userText}`)).trim();
         }
-        const ai = getAiClient();
-        const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-            model: GEMINI_TEXT_MODEL_PRO,
-            contents: userText,
-            config: { systemInstruction: SHOT_VIDEO_PROMPT_GUIDE },
-        }));
+        const ai = getAiClient(false);
+        const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, userText, { systemInstruction: SHOT_VIDEO_PROMPT_GUIDE }, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
         return (response.text || '').replace(/^```[a-z]*\n?|```$/g, '').trim();
     }
     const resolvedStyle = stylePrompt?.trim();
@@ -3717,11 +3700,8 @@ export const generateMotionPromptForShot = async (
         return generateTextWithGemini3ProReplicate(content);
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-    }));
+    const ai = getAiClient(false);
+    const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, content, {}, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
     return response.text;
 };
 
