@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addShotTechnique, resolveShotStudyDirection, SHOT_TECHNIQUES } from './shotReferenceDirection.ts';
+import { addShotTechnique, resolveShotStudyDirection, suggestShotTechniqueIds, SHOT_TECHNIQUES } from './shotReferenceDirection.ts';
 import { appendStudyDirection } from './referenceVideoStudy.ts';
 
 test('legacy shots inherit project reference direction, without modifying shot', () => {
@@ -35,4 +35,11 @@ test('per-shot runtime prompts preserve original and neighboring shot settings',
     assert.doesNotMatch(a,/General pacing/);
     assert.equal(b,base);
     assert.match(c,/General pacing/);
+});
+
+test('local suggestions use explicit Vietnamese and English shot descriptions, with no arbitrary defaults', () => {
+    assert.deepEqual(suggestShotTechniqueIds('Cận cảnh ánh mắt của Đinh, ánh sáng tự nhiên'), ['reaction','detail','light']);
+    assert.deepEqual(suggestShotTechniqueIds('Wide shot with a static camera'), ['establish','steady']);
+    assert.deepEqual(suggestShotTechniqueIds('Đinh và Ninh trò chuyện'), []);
+    assert.deepEqual(suggestShotTechniqueIds(''), []);
 });
