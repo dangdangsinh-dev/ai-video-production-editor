@@ -1,4 +1,4 @@
-import { studyAiTimes, MAX_STUDY_AI_FRAME_BASE64 } from "./referenceStudyAi";
+import { studyAiTimes, MAX_STUDY_AI_FRAME_BASE64 } from "./referenceStudyAi.ts";
 export type StudyFrame = { time: number; rgba: Uint8ClampedArray };
 export type ReferenceVideoStudy = {
     duration: number; width: number; height: number; samples: number; interval: number;
