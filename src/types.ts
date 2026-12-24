@@ -1716,6 +1716,9 @@ export type CreativeDNAShotOverride = Partial<CreativeDNAProfile> & {
 };
 
 export type ShotPrompt = {
+  /** Optional per-shot reference study; absent mode inherits project direction. */
+  referenceVideoMode?: 'inherit' | 'off' | 'custom';
+  referenceVideoDirection?: string;
   shot: number;
   sceneNumber?: number;
   sceneShotNumber?: number;

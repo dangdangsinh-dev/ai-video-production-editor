@@ -4,6 +4,8 @@ import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClip
 import ExternalFilmingTools from '../components/ExternalFilmingTools';
 import ReferenceVideoStudyPanel from '../components/ReferenceVideoStudyPanel';
 import { appendStudyDirection } from '../services/referenceVideoStudy';
+import ShotReferenceDirection from '../components/ShotReferenceDirection';
+import { resolveShotStudyDirection } from '../services/shotReferenceDirection';
 import { buildHandoffPack, planBatchVideoImport, type ShotHandoff } from '../services/externalHandoffPack';
 import { encodeHandoffZip } from '../services/externalHandoffZip';
 import { checkMuseConnection, renderMuseVideo, type MuseRatio } from '../services/museVideoService';
@@ -6865,7 +6867,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         return buildDirectorPersonaPrompt(directorPersonas, personaId, directorPersonaPromptOverride);
     };
     const buildShotStylePrompt = (shot: ShotPrompt) =>
-        appendStudyDirection([buildStylePrompt(visualStyle), getShotPersonaPrompt(shot)].filter(Boolean).join(', '), storyBible.referenceVideoDirection);
+        [buildStylePrompt(visualStyle), getShotPersonaPrompt(shot)].filter(Boolean).join(', ');
+    const effectiveShotStudy = (shot: ShotPrompt) => resolveShotStudyDirection(storyBible.referenceVideoDirection, shot);
     const applyPersonaToPrompt = (prompt: string, shot: ShotPrompt) => {
         const personaPrompt = getShotPersonaPrompt(shot);
         if (!personaPrompt) return prompt;
@@ -11929,7 +11932,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                     ? pickImageModel({ prompt: rawPrompt, hasReferences: gptInputs.length > 0 }, REFERENCE_MODEL_OPTIONS.map((option) => option.id).filter((id) => id !== 'auto'), 'seedream-v5-pro-fal').model
                     : referenceImageModel;
                 if (referenceImageModel === 'auto') console.info(`Auto model: ${activeReferenceModel}`);
-                const fullPrompt = adaptPromptForModel(activeReferenceModel, rawPrompt, { kind: 'image', aspectRatio: effectiveAspectRatio, hasReferences: supplementalReferences.length > 0 });
+                const baseFullPrompt = adaptPromptForModel(activeReferenceModel, rawPrompt, { kind: 'image', aspectRatio: effectiveAspectRatio, hasReferences: supplementalReferences.length > 0 });
+                // Study guidance is runtime-only; never bake it into the saved shot prompt.
+                const fullPrompt = appendStudyDirection(baseFullPrompt, effectiveShotStudy(shot));
                 const seedreamInputs = compositionData ? [compositionData, ...supplementalReferences] : supplementalReferences;
                 const seedreamPrompt = compositionData
                     ? `${fullPrompt}\n\nUse the first input image as a strict composition reference${poseData ? ' (OpenPose pose map)' : ''}. Use remaining images as style/character/environment references.`
@@ -12151,7 +12156,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 }
 
                 return {
-                    promptText: fullPrompt,
+                    promptText: baseFullPrompt,
                     image: await applyCinemascopeCrop(imageMedia, effectiveAspectRatio),
                 };
             };
@@ -12935,7 +12940,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
             frameUrl: selectedFrame,
             references: refs,
             dialogue: shot.voiceoverText?.trim() ? [speaker, shot.voiceoverText.trim()].filter(Boolean).join(': ') : undefined,
-            continuity: appendStudyDirection([cast.length ? `Cast: ${cast.join(' | ')}` : '', aligned.environment ? `Location: ${aligned.environment}` : '', (aligned.products || []).join(', ')].filter(Boolean).join('\n'), storyBible.referenceVideoDirection),
+            continuity: appendStudyDirection([cast.length ? `Cast: ${cast.join(' | ')}` : '', aligned.environment ? `Location: ${aligned.environment}` : '', (aligned.products || []).join(', ')].filter(Boolean).join('\n'), effectiveShotStudy(shot)),
         };
     };
 
@@ -13049,7 +13054,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
             await checkMuseConnection(key);
             if (!stillCurrent()) throw new Error('Dự án đã thay đổi; chưa gửi yêu cầu tạo video.');
             const blob = await renderMuseVideo({
-                prompt: appendStudyDirection(buildExternalShotPrompt(shot, ratio), storyBible.referenceVideoDirection), image, ratio, duration: seconds,
+                prompt: appendStudyDirection(buildExternalShotPrompt(shot, ratio), effectiveShotStudy(shot)), image, ratio, duration: seconds,
             }, key, (message, fraction) => task.update({ message, ...(fraction === undefined ? {} : { progress: fraction }) }));
             return new File([blob], `shot-${shotNumber}-muse.mp4`, { type: 'video/mp4' });
         });
@@ -13059,7 +13064,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
     const handleCopyExternalShotPrompt = async (shot: ShotPrompt) => {
         try {
-            await navigator.clipboard.writeText(appendStudyDirection(buildExternalShotPrompt(shot, resolveShotEffectiveAspectRatio(shot)), storyBible.referenceVideoDirection));
+            await navigator.clipboard.writeText(appendStudyDirection(buildExternalShotPrompt(shot, resolveShotEffectiveAspectRatio(shot)), effectiveShotStudy(shot)));
             pushUiStatus(`Đã sao chép câu lệnh cảnh ${shot.shot}. Dùng cùng ảnh storyboard trong công cụ tạo video của bạn.`);
         } catch {
             setError('Không sao chép được câu lệnh. Hãy kiểm tra quyền clipboard.');
@@ -13265,6 +13270,10 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 : [];
 
             const renderVideoAttempt = async (candidateMotionPrompt: string) => {
+                // Preserve exact structured/Burst prompts and keep study guidance out of stored motion text.
+                if (!burstPrompt && !structuredPrompt && !isStructuredShotPrompt(candidateMotionPrompt)) {
+                    candidateMotionPrompt = appendStudyDirection(candidateMotionPrompt, effectiveShotStudy(shot));
+                }
                 const activeVideoModel = videoModel === 'auto'
                     ? pickVideoModel({
                         prompt: candidateMotionPrompt,
@@ -19309,6 +19318,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                 </select>
                                                             </div>
 
+                                                            <ShotReferenceDirection shot={shot} projectDirection={storyBible.referenceVideoDirection} disabled={shot.isGenerating || shot.isFilming}
+                                                                onChange={updates => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? { ...s, ...updates } : s))} />
                                                             {shot.isEditing ? (
                                                                 <div className="space-y-2 animate-fadeIn">
                                                                     <textarea
@@ -20602,6 +20613,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                             ))}
                                                                         </select>
                                                                     </div>
+                                                                    <ShotReferenceDirection shot={shot} projectDirection={storyBible.referenceVideoDirection} disabled={shot.isGenerating || shot.isFilming}
+                                                                        onChange={updates => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? { ...s, ...updates } : s))} />
                                                                     <p className="text-gray-400 text-xs line-clamp-3 mb-3">{shot.description}</p>
                                                                     {geminiFilmingContextNote && (
                                                                         <div className="mb-3 rounded-md border border-cyan-500/20 bg-cyan-500/10 px-2 py-1 text-[10px] text-cyan-100">
