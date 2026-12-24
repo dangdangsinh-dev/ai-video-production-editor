@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { analyzeReferenceVideo, suggestStudyDirection, type ReferenceVideoStudy } from '../services/referenceVideoStudy';
+import { analyzeReferenceVideo, suggestStudyDirection, buildReferenceAnalysisPrompt, type ReferenceVideoStudy } from '../services/referenceVideoStudy';
 
 type Props = { direction?: string; onApply: (direction: string) => void };
+const percent = (value: number | null) => value === null ? 'Không đủ mẫu' : Math.round(value * 100) + '%';
+const biasLabel = (value: number) => value > .10 ? 'Nghiêng đỏ/ấm' : value < -.10 ? 'Nghiêng xanh/lạnh' : 'Cân bằng đỏ–xanh';
 const seconds = (value: number) => value.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' giây';
 
 export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) {
@@ -10,6 +12,7 @@ export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) 
     const [busy, setBusy] = useState(false);
     const [progress, setProgress] = useState(0);
     const [error, setError] = useState('');
+    const [copyStatus, setCopyStatus] = useState('');
     const [authorized, setAuthorized] = useState(false);
     const active = useRef<AbortController | null>(null);
     useEffect(() => () => { const current = active.current; active.current = null; current?.abort(); }, []);
@@ -34,7 +37,7 @@ export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) 
         <details className="rounded-xl border border-gray-700 bg-gray-800/60 p-4 text-sm">
             <summary className="cursor-pointer font-bold text-white">Nghiên cứu video tham chiếu {direction?.trim() ? '· Đã áp dụng' : ''}</summary>
             <div className="mt-3 space-y-3">
-                <p className="text-gray-300">Học kỹ thuật dựng, nhịp cắt và ánh sáng từ video có quyền sử dụng. Phân tích hình ảnh tại máy, không gửi file lên AI, không phát hoặc trích âm thanh.</p>
+                <p className="text-gray-300">Học kỹ thuật dựng, nhịp cắt và ánh sáng từ video có quyền sử dụng. Phân tích hình ảnh tại máy, không gửi file lên AI, không phát hoặc trích âm thanh. Có thể kết hợp nhận xét từ AI bên ngoài bằng câu lệnh chuẩn bị sẵn.</p>
                 <label className="flex items-start gap-2 text-gray-300">
                     <input type="checkbox" checked={authorized} disabled={busy} onChange={event => setAuthorized(event.target.checked)} />
                     Tôi có quyền sử dụng video tham chiếu để nghiên cứu.
@@ -57,14 +60,44 @@ export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) 
                         <div>Mốc cắt nghi vấn: <strong>{result.cuts.length}</strong></div>
                         <div>Đoạn trung bình ước tính: <strong>{seconds(result.meanSegment)}</strong></div>
                         <div>Độ sáng trung bình: <strong>{Math.round(result.brightness * 100)}%</strong></div>
-                        <div>Biến đổi hình ngoài mốc cắt: <strong>{Math.round(result.visualChange * 100)}%</strong></div>
+                        <div>Biến đổi hình ngoài mốc cắt: <strong>{percent(result.visualChange)}</strong></div>
+                        <div>Độ bão hòa màu: <strong>{percent(result.saturation)}</strong></div>
+                        <div>Độ phân tán sáng tối: <strong>{percent(result.tonalContrast)}</strong></div>
+                        <div>Thiên hướng màu: <strong>{biasLabel(result.colorBias)}</strong></div>
                     </div>
                     <div className="relative h-3 rounded bg-gray-600" aria-hidden="true">
                         {result.cuts.map((time, i) => <span key={i} className="absolute top-0 h-3 w-px bg-amber-300" style={{ left: (time / result.duration * 100) + '%' }} />)}
                     </div>
                     <p className="break-words text-xs">{result.cuts.length ? 'Mốc ước tính: ' + result.cuts.map(seconds).join(' · ') : 'Không phát hiện thay đổi mạnh tại các mẫu.'}</p>
+                    <details className="rounded border border-gray-600 p-2">
+                        <summary className="cursor-pointer">Xem từng đoạn ước tính ({result.segments.length})</summary>
+                        <div className="mt-2 max-h-60 overflow-auto">
+                            <table className="w-full text-left text-xs">
+                                <thead><tr><th className="p-1">Mốc</th><th className="p-1">Sáng</th><th className="p-1">Bão hòa</th><th className="p-1">Sáng tối</th><th className="p-1">Thiên màu</th><th className="p-1">Biến đổi</th></tr></thead>
+                                <tbody>{result.segments.map((segment, i) => <tr key={i} className="border-t border-gray-700">
+                                    <td className="p-1">{seconds(segment.start)} – {seconds(segment.end)} ({segment.samples} mẫu)</td>
+                                    <td className="p-1">{percent(segment.brightness)}</td>
+                                    <td className="p-1">{percent(segment.saturation)}</td>
+                                    <td className="p-1">{percent(segment.tonalContrast)}</td>
+                                    <td className="p-1">{biasLabel(segment.colorBias)}</td>
+                                    <td className="p-1">{percent(segment.visualChange)}</td>
+                                </tr>)}</tbody>
+                            </table>
+                        </div>
+                    </details>
+                    <p className="text-xs text-gray-400">Thiên màu dựa trên chênh lệch trung bình kênh đỏ/xanh, không phải nhiệt độ màu hay nhận dạng nguồn sáng. Độ phân tán sáng tối là độ lệch chuẩn độ sáng của từng khung.</p>
                     <p className="text-xs text-gray-400">{result.samples} mẫu, khoảng cách {seconds(result.interval)}. Có thể bỏ sót cảnh ngắn hoặc nhầm chuyển động với cắt cảnh. Không tự nhận dạng góc máy, cốt truyện hay chuyển động camera.</p>
                 </div>}
+                <details className="rounded-lg border border-gray-600 p-3 text-gray-200">
+                    <summary className="cursor-pointer font-semibold">Phân tích chuyên sâu qua AI bên ngoài (tùy chọn)</summary>
+                    <p className="mt-2 text-xs text-gray-300">Sao chép câu lệnh và tự gửi cùng video có quyền sử dụng vào công cụ AI bạn chọn, nếu công cụ hỗ trợ video. Creative Studio không tự gửi dữ liệu, không gọi API và không bảo đảm hạn mức miễn phí của dịch vụ bên ngoài. Dán phần định hướng kỹ thuật vào ô bên dưới sau khi xem xét.</p>
+                    <textarea aria-label="Câu lệnh phân tích chuyên sâu" className="app-input mt-2 min-h-[96px] w-full p-2 text-xs" readOnly value={buildReferenceAnalysisPrompt(result || undefined)} />
+                    <button type="button" className="app-button app-secondary mt-2" onClick={async () => {
+                        try { await navigator.clipboard.writeText(buildReferenceAnalysisPrompt(result || undefined)); setCopyStatus('Đã sao chép câu lệnh.'); }
+                        catch { setCopyStatus('Không sao chép tự động được. Hãy chọn và sao chép nội dung trong ô.'); }
+                    }}>Sao chép câu lệnh phân tích</button>
+                    {copyStatus && <p className="mt-1 text-xs" role="status">{copyStatus}</p>}
+                </details>
                 <label className="block text-gray-300">
                     Định hướng cho dự án (có thể sửa, bổ sung kỹ thuật bố cục và camera quan sát được)
                     <textarea aria-label="Định hướng kỹ thuật tham chiếu" className="app-input mt-1 min-h-[96px] w-full p-2 text-sm" maxLength={2000}

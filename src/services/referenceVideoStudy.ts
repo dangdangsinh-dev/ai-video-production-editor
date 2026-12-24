@@ -1,7 +1,13 @@
 export type StudyFrame = { time: number; rgba: Uint8ClampedArray };
 export type ReferenceVideoStudy = {
     duration: number; width: number; height: number; samples: number; interval: number;
-    cuts: number[]; meanSegment: number; brightness: number; visualChange: number;
+    cuts: number[]; meanSegment: number; brightness: number; visualChange: number | null;
+    saturation: number; tonalContrast: number; colorBias: number;
+    segments: StudySegment[];
+};
+export type StudySegment = {
+    start: number; end: number; samples: number; brightness: number; saturation: number;
+    tonalContrast: number; colorBias: number; visualChange: number | null;
 };
 
 export function studySampleTimes(duration: number): number[] {
@@ -12,23 +18,45 @@ export function studySampleTimes(duration: number): number[] {
 
 function frameStats(rgba: Uint8ClampedArray) {
     if (rgba.length < 4 || rgba.length % 4) throw new Error('Khung hình không hợp lệ.');
-    let light = 0;
+    let light = 0, lightSquared = 0, saturation = 0, colorBias = 0;
     const histogram = Array<number>(48).fill(0);
     const count = rgba.length / 4;
     for (let i = 0; i < rgba.length; i += 4) {
-        light += (0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]) / 255;
+        const r = rgba[i] / 255, g = rgba[i + 1] / 255, b = rgba[i + 2] / 255;
+        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const high = Math.max(r, g, b), low = Math.min(r, g, b);
+        light += luma; lightSquared += luma * luma;
+        saturation += high ? (high - low) / high : 0;
+        colorBias += r - b;
         for (let c = 0; c < 3; c++) histogram[c * 16 + Math.floor(rgba[i + c] / 16)] += 1 / count;
     }
-    return { light: light / count, histogram };
+    return { light: light / count, histogram, saturation: saturation / count,
+        tonalContrast: Math.sqrt(Math.max(0, lightSquared / count - (light / count) ** 2)), colorBias: colorBias / count };
 }
 
 export function summarizeStudy(duration: number, width: number, height: number, frames: StudyFrame[]): ReferenceVideoStudy {
     if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(width) || !Number.isFinite(height) ||
         width <= 0 || height <= 0 || frames.length < 2) throw new Error('Video không đủ dữ liệu để phân tích.');
-    let brightness = 0, change = 0, nonCut = 0;
+    let brightness = 0, saturation = 0, tonalContrast = 0, colorBias = 0, change = 0, nonCut = 0;
+    const segments: StudySegment[] = [];
+    let segmentStart = 0;
+    let segmentFrames: ReturnType<typeof frameStats>[] = [];
+    let segmentChanges: number[] = [];
+    const addFrame = (stats: ReturnType<typeof frameStats>) => {
+        brightness += stats.light; saturation += stats.saturation; tonalContrast += stats.tonalContrast; colorBias += stats.colorBias;
+        segmentFrames.push(stats);
+    };
+    const closeSegment = (end: number) => {
+        const average = (key: 'light' | 'saturation' | 'tonalContrast' | 'colorBias') =>
+            segmentFrames.reduce((sum, item) => sum + item[key], 0) / segmentFrames.length;
+        segments.push({ start: segmentStart, end, samples: segmentFrames.length, brightness: average('light'),
+            saturation: average('saturation'), tonalContrast: average('tonalContrast'), colorBias: average('colorBias'),
+            visualChange: segmentChanges.length ? segmentChanges.reduce((sum, value) => sum + value, 0) / segmentChanges.length : null });
+        segmentStart = end; segmentFrames = []; segmentChanges = [];
+    };
     const cuts: number[] = [];
     let prior = frameStats(frames[0].rgba);
-    brightness += prior.light;
+    addFrame(prior);
     if (!Number.isFinite(frames[0].time) || frames[0].time < 0 || frames[0].time >= duration) throw new Error('Mốc thời gian không hợp lệ.');
     for (let i = 1; i < frames.length; i++) {
         const a = frames[i - 1], b = frames[i];
@@ -38,13 +66,18 @@ export function summarizeStudy(duration: number, width: number, height: number, 
         for (let p = 0; p < a.rgba.length; p += 4) for (let c = 0; c < 3; c++) pixel += Math.abs(a.rgba[p + c] - b.rgba[p + c]);
         pixel /= (a.rgba.length / 4 * 3 * 255);
         const hist = next.histogram.reduce((sum, value, j) => sum + Math.abs(value - prior.histogram[j]), 0) / 6;
-        if ((pixel >= 0.24 && hist >= 0.35) || pixel >= 0.48) cuts.push((a.time + b.time) / 2);
-        else { change += pixel; nonCut++; }
-        brightness += next.light;
+        if ((pixel >= 0.24 && hist >= 0.35) || pixel >= 0.48) {
+            const cut = (a.time + b.time) / 2;
+            cuts.push(cut); closeSegment(cut);
+        } else { change += pixel; nonCut++; segmentChanges.push(pixel); }
+        addFrame(next);
         prior = next;
     }
+    closeSegment(duration);
     return { duration, width, height, samples: frames.length, interval: (frames[frames.length - 1].time - frames[0].time) / (frames.length - 1), cuts,
-        meanSegment: duration / (cuts.length + 1), brightness: brightness / frames.length, visualChange: nonCut ? change / nonCut : 0 };
+        meanSegment: duration / (cuts.length + 1), brightness: brightness / frames.length, visualChange: nonCut ? change / nonCut : null,
+        saturation: saturation / frames.length, tonalContrast: tonalContrast / frames.length,
+        colorBias: colorBias / frames.length, segments };
 }
 
 export function suggestStudyDirection(study: ReferenceVideoStudy): string {
@@ -55,7 +88,23 @@ export function suggestStudyDirection(study: ReferenceVideoStudy): string {
     const lighting = study.brightness < 0.33 ? 'Consider restrained, low-key lighting while keeping important details readable.' :
         study.brightness > 0.66 ? 'Consider luminous, bright exposure while preserving highlight detail.' :
         'Consider balanced exposure with readable subjects and controlled highlights.';
-    return [pacing, lighting, 'Use only general filmmaking techniques. Preserve the current project’s story, character identity, wardrobe, location, composition and chosen aspect ratio. Do not copy the source video’s scenes or audio.'].join(' ');
+    const color = study.saturation < 0.18 ? 'Consider a restrained color palette.' :
+        study.saturation > 0.55 ? 'Consider richer colors in selected visual accents.' : 'Consider moderate color saturation.';
+    const bias = study.colorBias > 0.10 ? 'Consider warm accents if motivated by the current location.' :
+        study.colorBias < -0.10 ? 'Consider cool accents if motivated by the current location.' : '';
+    return [pacing, lighting, color, bias, 'Use only general filmmaking techniques. Preserve the current project’s story, character identity, wardrobe, location, composition and chosen aspect ratio. Do not copy the source video’s scenes or audio.'].filter(Boolean).join(' ');
+}
+
+/** Prompt is text-only; it does not transmit a reference asset or call an API. */
+export function buildReferenceAnalysisPrompt(study?: ReferenceVideoStudy): string {
+    const stats = study ? `Local estimates: duration ${study.duration.toFixed(1)} s; ${study.cuts.length} possible cuts; average segment ${study.meanSegment.toFixed(1)} s; sample spacing ${study.interval.toFixed(2)} s; mean brightness ${Math.round(study.brightness * 100)}%; mean saturation ${Math.round(study.saturation * 100)}%. These are heuristics, not ground truth.` : '';
+    return [
+        'Phân tích video tham chiếu mà tôi có quyền sử dụng, nhằm học các kỹ thuật làm phim tổng quát. Hãy trả lời bằng tiếng Việt.',
+        stats,
+        'Đánh giá: (1) cỡ cảnh và bố cục; (2) góc máy, chuyển động máy quay có thể quan sát; (3) ánh sáng, bảng màu, độ tương phản; (4) nhịp cắt và chuyển cảnh; (5) cách tạo cảm xúc qua diễn xuất và kể chuyện.',
+        'Phân biệt quan sát trực tiếp với suy đoán; ghi rõ điều không xác định được. Nếu chỉ nhận ảnh tĩnh, không khẳng định chuyển động máy quay hay âm thanh.',
+        'Cuối cùng đưa ra 5–8 định hướng kỹ thuật có thể áp dụng cho một dự án khác (tối đa 1500 ký tự), không sao chép nhân vật, nội dung, cảnh cụ thể, lời thoại, nhạc hay trình tự nhận dạng của video. Giữ nguyên kịch bản, nhân vật và tỷ lệ khung hình của dự án mới.'
+    ].filter(Boolean).join('\n\n');
 }
 
 export function appendStudyDirection(prompt: string, direction?: string): string {
