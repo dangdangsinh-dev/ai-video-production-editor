@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import ReferenceStudyAiPanel from './ReferenceStudyAiPanel';
 import { analyzeReferenceVideo, suggestStudyDirection, buildReferenceAnalysisPrompt, type ReferenceVideoStudy } from '../services/referenceVideoStudy';
 
 type Props = { direction?: string; onApply: (direction: string) => void };
@@ -8,6 +9,7 @@ const seconds = (value: number) => value.toLocaleString('vi-VN', { maximumFracti
 
 export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) {
     const [result, setResult] = useState<ReferenceVideoStudy | null>(null);
+    const [studyFile, setStudyFile] = useState<File | null>(null);
     const [draft, setDraft] = useState(direction || '');
     const [busy, setBusy] = useState(false);
     const [progress, setProgress] = useState(0);
@@ -20,13 +22,13 @@ export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) 
         if (!authorized || active.current) return;
         const controller = new AbortController();
         active.current = controller;
-        setBusy(true); setProgress(0); setError(''); setResult(null);
+        setBusy(true); setProgress(0); setError(''); setResult(null); setStudyFile(null);
         try {
             const study = await analyzeReferenceVideo(file, controller.signal, (done, total) => {
                 if (active.current === controller) setProgress(Math.round(done / total * 100));
             });
             if (active.current !== controller || controller.signal.aborted) return;
-            setResult(study); setDraft(suggestStudyDirection(study));
+            setResult(study); setStudyFile(file); setDraft(suggestStudyDirection(study));
         } catch (reason) {
             if (active.current === controller) setError(reason instanceof Error ? reason.message : String(reason));
         } finally {
@@ -39,7 +41,7 @@ export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) 
             <div className="mt-3 space-y-3">
                 <p className="text-gray-300">Học kỹ thuật dựng, nhịp cắt và ánh sáng từ video có quyền sử dụng. Phân tích hình ảnh tại máy, không gửi file lên AI, không phát hoặc trích âm thanh. Có thể kết hợp nhận xét từ AI bên ngoài bằng câu lệnh chuẩn bị sẵn.</p>
                 <label className="flex items-start gap-2 text-gray-300">
-                    <input type="checkbox" checked={authorized} disabled={busy} onChange={event => setAuthorized(event.target.checked)} />
+                    <input type="checkbox" checked={authorized} disabled={busy} onChange={event => { setAuthorized(event.target.checked); if (!event.target.checked) { setStudyFile(null); setResult(null); } }} />
                     Tôi có quyền sử dụng video tham chiếu để nghiên cứu.
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
@@ -88,9 +90,10 @@ export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) 
                     <p className="text-xs text-gray-400">Thiên màu dựa trên chênh lệch trung bình kênh đỏ/xanh, không phải nhiệt độ màu hay nhận dạng nguồn sáng. Độ phân tán sáng tối là độ lệch chuẩn độ sáng của từng khung.</p>
                     <p className="text-xs text-gray-400">{result.samples} mẫu, khoảng cách {seconds(result.interval)}. Có thể bỏ sót cảnh ngắn hoặc nhầm chuyển động với cắt cảnh. Không tự nhận dạng góc máy, cốt truyện hay chuyển động camera.</p>
                 </div>}
+                {authorized && studyFile && <ReferenceStudyAiPanel file={studyFile} disabled={busy} onUse={setDraft} />}
                 <details className="rounded-lg border border-gray-600 p-3 text-gray-200">
                     <summary className="cursor-pointer font-semibold">Phân tích chuyên sâu qua AI bên ngoài (tùy chọn)</summary>
-                    <p className="mt-2 text-xs text-gray-300">Sao chép câu lệnh và tự gửi cùng video có quyền sử dụng vào công cụ AI bạn chọn, nếu công cụ hỗ trợ video. Creative Studio không tự gửi dữ liệu, không gọi API và không bảo đảm hạn mức miễn phí của dịch vụ bên ngoài. Dán phần định hướng kỹ thuật vào ô bên dưới sau khi xem xét.</p>
+                    <p className="mt-2 text-xs text-gray-300">Sao chép câu lệnh và tự gửi cùng video có quyền sử dụng vào công cụ AI bạn chọn, nếu công cụ hỗ trợ video. Chế độ sao chép câu lệnh này không gửi dữ liệu hoặc gọi API. Không bảo đảm hạn mức miễn phí của dịch vụ bên ngoài. Dán phần định hướng kỹ thuật vào ô bên dưới sau khi xem xét.</p>
                     <textarea aria-label="Câu lệnh phân tích chuyên sâu" className="app-input mt-2 min-h-[96px] w-full p-2 text-xs" readOnly value={buildReferenceAnalysisPrompt(result || undefined)} />
                     <button type="button" className="app-button app-secondary mt-2" onClick={async () => {
                         try { await navigator.clipboard.writeText(buildReferenceAnalysisPrompt(result || undefined)); setCopyStatus('Đã sao chép câu lệnh.'); }

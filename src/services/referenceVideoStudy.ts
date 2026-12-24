@@ -1,3 +1,4 @@
+import { studyAiTimes, MAX_STUDY_AI_FRAME_BASE64 } from "./referenceStudyAi";
 export type StudyFrame = { time: number; rgba: Uint8ClampedArray };
 export type ReferenceVideoStudy = {
     duration: number; width: number; height: number; samples: number; interval: number;
@@ -161,4 +162,36 @@ export async function analyzeReferenceVideo(file: File, signal: AbortSignal, onP
     } finally {
         video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url);
     }
+}
+
+/** Prepare stills locally for optional explicit cloud analysis. No playback and no audio extraction. */
+export async function captureStudyAiFrames(file: File, signal: AbortSignal): Promise<Array<{ time: number; base64: string }>> {
+    if (!/\.(mp4|webm|mov)$/i.test(file.name) || !file.size || file.size > 500 * 1024 * 1024) throw new Error('Chọn video MP4, WebM hoặc MOV (tối đa 500 MB).');
+    const video = document.createElement('video');
+    video.muted = true; video.preload = 'auto'; video.playsInline = true;
+    const url = URL.createObjectURL(file);
+    try {
+        await waitForVideo(video, 'loadeddata', () => { video.src = url; video.load(); }, signal);
+        const { duration, videoWidth, videoHeight } = video;
+        const times = studyAiTimes(duration);
+        if (!videoWidth || !videoHeight) throw new Error('Video không có hình ảnh.');
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 512 / Math.max(videoWidth, videoHeight));
+        canvas.width = Math.max(1, Math.round(videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(videoHeight * scale));
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Không khởi tạo được bộ lấy khung hình.');
+        const frames: Array<{ time: number; base64: string }> = [];
+        for (const time of times) {
+            if (signal.aborted) throw new Error('Đã hủy chuẩn bị ảnh.');
+            if (Math.abs(video.currentTime - time) > 0.0001) await waitForVideo(video, 'seeked', () => { video.currentTime = time; }, signal);
+            context.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const data = canvas.toDataURL('image/jpeg', 0.72);
+            if (!data.startsWith('data:image/jpeg;base64,')) throw new Error('Không thể mã hóa ảnh JPEG.');
+            const base64 = data.slice('data:image/jpeg;base64,'.length);
+            if (base64.length > MAX_STUDY_AI_FRAME_BASE64) throw new Error('Ảnh chuẩn bị vượt giới hạn dung lượng.');
+            frames.push({ time, base64 });
+        }
+        return frames;
+    } finally { video.pause(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
 }
