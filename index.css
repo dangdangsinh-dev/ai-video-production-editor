@@ -7773,3 +7773,33 @@ body[data-theme="light"] .app-button.app-primary, body[data-theme="light"] .app-
 .shot-inspector__prompt-jump { padding: .3rem .55rem; border: 1px solid rgb(var(--app-muted-rgb) / .24); border-radius: .4rem; font-size: .75rem; color: var(--app-text); }
 .shot-inspector__prompt-jump:hover:not(:disabled) { background: rgb(var(--app-muted-rgb) / .15); }
 .shot-inspector__prompt-jump:disabled { opacity: .5; }
+
+/* Top-bar utilities must never reserve editor or timeline height. */
+.app-toolbar__drawer--popover {
+  position: absolute;
+  top: calc(100% + .35rem);
+  right: .75rem;
+  z-index: 3;
+  width: min(42rem, calc(100vw - 1.5rem));
+  max-height: min(55vh, 30rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: .55rem .7rem .75rem;
+  border: 1px solid var(--shell-hairline);
+  border-radius: .7rem;
+  background: var(--app-panel);
+  box-shadow: 0 12px 32px rgb(0 0 0 / .22);
+  -webkit-app-region: no-drag;
+  user-select: text;
+}
+.app-toolbar__drawer-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; color: var(--app-text); font-size: .85rem; }
+.app-toolbar__drawer--popover .app-activity-grid { grid-template-columns: minmax(0, 1fr); padding-top: .35rem; }
+.ai-tool-dock--toolbar { position: relative; inset: auto; z-index: auto; flex: 0 0 auto; max-width: none; -webkit-app-region: no-drag; }
+.ai-tool-dock--toolbar .ai-tool-dock__panel { position: relative; gap: 0; }
+.ai-tool-dock--toolbar .ai-tool-dock__trigger { width: auto; min-height: 1.85rem; padding: 0 .45rem; gap: .25rem; border-radius: .45rem; box-shadow: none; white-space: nowrap; }
+.ai-tool-dock--toolbar .ai-tool-dock__trigger:hover { transform: none; }
+.ai-tool-dock--toolbar .ai-tool-dock__trigger-icon { width: .95rem; height: .95rem; }
+.ai-tool-dock--toolbar .ai-tool-dock__trigger strong { font-size: .75rem; }
+.ai-tool-dock--toolbar .ai-tool-dock__menu { position: absolute; top: calc(100% + .55rem); right: 0; z-index: 4; width: min(13rem, calc(100vw - 1.5rem)); }
+@media (min-width: 901px) { .app-toolbar__row { grid-template-columns: minmax(0, 1fr) auto auto; } }
+@media (max-width: 900px) { .ai-tool-dock--toolbar .ai-tool-dock__trigger { padding: 0 .35rem; } }

@@ -40,8 +40,9 @@ interface HeaderProps {
     onUpdateProfileRole?: (id: string, role: UserProfile['role']) => void;
     planLabel?: string;
     creditBalance?: number | null;
-    /** Rendered in a collapsible drawer under the toolbar (presence + agent). */
+    /** Rendered in an on-demand popover anchored to the toolbar. */
     auxiliaryContent?: React.ReactNode;
+    toolbarTools?: React.ReactNode;
     sidebarCollapsed?: boolean;
     onToggleSidebar?: () => void;
     breadcrumb?: { group?: string; workspace?: string; description?: string };
@@ -119,6 +120,7 @@ const Header: React.FC<HeaderProps> = ({
     planLabel,
     creditBalance,
     auxiliaryContent,
+    toolbarTools,
     sidebarCollapsed = false,
     onToggleSidebar,
     breadcrumb,
@@ -140,6 +142,23 @@ const Header: React.FC<HeaderProps> = ({
 
     const projectMenuRef = useOutsideClose(showProjectMenu, () => setShowProjectMenu(false));
     const profileMenuRef = useOutsideClose(showProfileMenu, () => setShowProfileMenu(false));
+    const activityOpen = Boolean(activity?.open);
+    const toggleActivity = activity?.onToggle;
+    useEffect(() => {
+        if (!activityOpen || !toggleActivity) return;
+        const handlePointer = (event: MouseEvent) => {
+            if (!(event.target instanceof Element) || !event.target.closest('[data-toolbar-activity]')) toggleActivity();
+        };
+        const handleKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') toggleActivity();
+        };
+        document.addEventListener('mousedown', handlePointer);
+        document.addEventListener('keydown', handleKey);
+        return () => {
+            document.removeEventListener('mousedown', handlePointer);
+            document.removeEventListener('keydown', handleKey);
+        };
+    }, [activityOpen, toggleActivity]);
 
     const formattedSavedAt = lastSavedAt ? new Date(lastSavedAt).toLocaleString() : null;
     const formattedAutoSavedAt = lastAutoSavedAt ? new Date(lastAutoSavedAt).toLocaleString() : null;
@@ -298,12 +317,15 @@ const Header: React.FC<HeaderProps> = ({
                         ))}
                     </div>
 
+                    {toolbarTools}
                     {activity && (
                         <button
+                            data-toolbar-activity="trigger"
                             type="button"
                             className={`toolbar-activity toolbar-activity--${activity.tone} ${activity.open ? 'toolbar-activity--open' : ''}`}
                             onClick={activity.onToggle}
-                            aria-pressed={activity.open}
+                            aria-expanded={activity.open}
+                            aria-controls="app-activity-popover"
                             title={activity.open ? 'Hide activity' : 'Show activity'}
                         >
                             <span className="toolbar-activity__dot" />
@@ -474,7 +496,11 @@ const Header: React.FC<HeaderProps> = ({
                 </div>
             </div>
             {activity?.open && auxiliaryContent && (
-                <div className="app-toolbar__drawer">
+                <div id="app-activity-popover" className="app-toolbar__drawer app-toolbar__drawer--popover" data-toolbar-activity="panel" role="region" aria-label="Hoạt động" tabIndex={0}>
+                    <div className="app-toolbar__drawer-heading">
+                        <strong>Hoạt động</strong>
+                        <button type="button" className="toolbar-button" onClick={activity.onToggle} aria-label="Đóng bảng hoạt động">Đóng</button>
+                    </div>
                     {auxiliaryContent}
                 </div>
             )}

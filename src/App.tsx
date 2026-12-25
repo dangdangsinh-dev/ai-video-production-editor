@@ -7997,6 +7997,11 @@ function App() {
         }
     }, [sidebarCollapsed]);
 
+    // Close the activity popover on navigation; its status remains visible in the toolbar.
+    useEffect(() => {
+        setActivityDrawerOpen(false);
+    }, [activeWorkspace]);
+
     // Surface the activity drawer automatically when the Studio Agent needs attention.
     const studioAgentNeedsAttention =
         Boolean(studioAgentState.pendingApproval)
@@ -9419,6 +9424,14 @@ function App() {
                 }}
                 projectMenuOpen={projectMenuOpen}
                 onProjectMenuOpenChange={setProjectMenuOpen}
+                toolbarTools={(
+                    <FloatingActionButton
+                        placement="toolbar"
+                        onAssistantClick={() => setIsAssistantVisible(true)}
+                        onLiveClick={() => setIsLiveVisible(true)}
+                        showLiveAction={showLiveConversationTool}
+                    />
+                )}
                 auxiliaryContent={(
                     <div className="app-activity-grid">
                         <div className="app-activity-grid__full">
@@ -9541,12 +9554,6 @@ function App() {
                     </div>
                 </div>
             )}
-
-            <FloatingActionButton
-                onAssistantClick={() => setIsAssistantVisible(true)}
-                onLiveClick={() => setIsLiveVisible(true)}
-                showLiveAction={showLiveConversationTool}
-            />
 
             {isAssistantVisible && (
                 <>
