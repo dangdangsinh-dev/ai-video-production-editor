@@ -19020,6 +19020,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                     <button type="button" className="edit-icon-btn" aria-label="Next shot" title="Next shot" disabled={!focusedStoryboardShot || storyboardVisibleShots.findIndex((entry) => entry.shot === focusedStoryboardShot.shot) >= storyboardVisibleShots.length - 1} onClick={() => { const index = storyboardVisibleShots.findIndex((entry) => entry.shot === focusedStoryboardShot?.shot); if (index >= 0 && index < storyboardVisibleShots.length - 1) setStoryboardFocusShot(storyboardVisibleShots[index + 1].shot); }}>›</button>
                                                 </span>
                                             </div>
+                                            <div className="shot-page__inspector-scroll" role="region" tabIndex={0} aria-label="Chi tiết cảnh – cuộn lên xuống">
                                             {focusedStoryboardShot ? ((shot: ShotPrompt) => {
                                                 const cameraPreset = CAMERA_PRESETS.find(preset => preset.id === (shot.cameraPresetId || cameraPresetId));
                                                 const lensPreset = LENS_PRESETS.find(preset => preset.id === (shot.lensPresetId || lensPresetId));
@@ -19371,12 +19372,14 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                             {shot.isEditing ? (
                                                                 <div className="space-y-2 animate-fadeIn">
                                                                     <textarea
+                                                                        aria-label="Mô tả hành động"
                                                                         value={shot.description}
                                                                         onChange={e => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? { ...s, description: e.target.value } : s))}
-                                                                        className="w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-600 focus:border-indigo-500"
-                                                                        rows={2}
+                                                                        className="shot-prompt-input w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-600 focus:border-indigo-500"
+                                                                        rows={4}
                                                                     />
                                                                     <textarea
+                                                                        aria-label="Câu lệnh hình ảnh"
                                                                         value={shot.prompt}
                                                                         onChange={e => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? {
                                                                             ...s,
@@ -19386,8 +19389,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                             continuityRefinementPasses: undefined,
                                                                             continuityReview: undefined,
                                                                         } : s))}
-                                                                        className="w-full bg-gray-900 text-indigo-200 text-xs p-2 rounded border border-gray-600 focus:border-indigo-500 font-mono"
-                                                                        rows={3}
+                                                                        className="shot-prompt-input w-full bg-gray-900 text-indigo-200 text-xs p-2 rounded border border-gray-600 focus:border-indigo-500 font-mono"
+                                                                        rows={5}
                                                                         placeholder="Image Prompt..."
                                                                     />
                                                                     <PromptPreview modelId={referenceImageModel} modelLabel={REFERENCE_MODEL_LABELS[referenceImageModel as keyof typeof REFERENCE_MODEL_LABELS] || referenceImageModel} prompt={previewStoryboardPrompt(shot)} kind="image" aspectRatio={referenceAspectRatio} hasReferences={Boolean(shot.imageUrl || (shot.contextReferences || []).length)} />
@@ -20071,6 +20074,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                     </div>
                                                 );
                                             })(focusedStoryboardShot) : null}
+                                            </div>
                                             </aside>
                                         </div>
                                     ) : (
@@ -20600,10 +20604,12 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                             <div className="shot-page__inspector-head">
                                                 <span>{focusedFilmingShot ? `Shot ${formatShotLabel(focusedFilmingShot)}` : 'Inspector'}</span>
                                                 <span className="pk-actions">
+                                                    <button type="button" className="shot-inspector__prompt-jump" disabled={!focusedFilmingShot} onClick={() => document.getElementById(`filming-motion-prompt-${focusedFilmingShot?.shot}`)?.focus()} title="Đến ô câu lệnh chuyển động">Đến prompt</button>
                                                     <button type="button" className="edit-icon-btn" aria-label="Previous shot" title="Previous shot" disabled={!focusedFilmingShot || filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot.shot) <= 0} onClick={() => { const index = filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot?.shot); if (index > 0) setFilmingFocusShot(filmingVisibleShots[index - 1].shot); }}>‹</button>
                                                     <button type="button" className="edit-icon-btn" aria-label="Next shot" title="Next shot" disabled={!focusedFilmingShot || filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot.shot) >= filmingVisibleShots.length - 1} onClick={() => { const index = filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot?.shot); if (index >= 0 && index < filmingVisibleShots.length - 1) setFilmingFocusShot(filmingVisibleShots[index + 1].shot); }}>›</button>
                                                 </span>
                                             </div>
+                                            <div className="shot-page__inspector-scroll" role="region" tabIndex={0} aria-label="Chi tiết cảnh – cuộn lên xuống">
                                             {focusedFilmingShot ? ((shot: ShotPrompt) => {
                                                 const motionRefUploadId = `motion-ref-upload-${shot.shot}`;
                                                 const startFrameUploadId = `start-frame-upload-${shot.shot}`;
@@ -20649,9 +20655,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                         </div>
 
                                                         {/* Action/Video Area (Middle/Right) */}
-                                                        <div className="flex-grow flex flex-col md:flex-row">
+                                                        <div className="shot-inspector__filming-body flex-grow flex flex-col">
                                                             {/* Shot Details */}
-                                                            <div className="p-4 flex-grow flex flex-col justify-between border-r border-gray-700 min-w-[200px]">
+                                                            <div className="shot-inspector__filming-detail p-4 flex-grow flex flex-col justify-between">
                                                                 <div>
                                                                     <h4 className="font-bold text-white mb-2">Shot {formatShotLabel(shot)}</h4>
                                                                     <div className="mb-2">
@@ -20699,8 +20705,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                     )}
                                                                     <div className="bg-gray-900/60 border border-gray-700/60 rounded-lg p-3 space-y-3">
                                                                         <div className="space-y-1">
-                                                                            <span className="text-[10px] uppercase tracking-wider text-gray-500">Prompt</span>
+                                                                            <span className="text-[10px] uppercase tracking-wider text-gray-500">Câu lệnh hình ảnh (Prompt)</span>
                                                                             <textarea
+                                                                                aria-label="Câu lệnh hình ảnh"
                                                                                 value={shot.prompt}
                                                                                 onChange={(e) => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? {
                                                                                     ...s,
@@ -20710,13 +20717,13 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                                     continuityRefinementPasses: undefined,
                                                                                     continuityReview: undefined,
                                                                                 } : s))}
-                                                                                rows={2}
-                                                                                className="w-full bg-gray-900 text-indigo-200 text-xs font-mono p-2 rounded border border-indigo-500/20 focus:border-indigo-500"
+                                                                                rows={5}
+                                                                                className="shot-prompt-input w-full bg-gray-900 text-indigo-200 text-xs font-mono p-2 rounded border border-indigo-500/20 focus:border-indigo-500"
                                                                             />
                                                                         </div>
                                                                         <div className="space-y-2">
                                                                             <div className="flex items-center justify-between">
-                                                                                <span className="text-[10px] uppercase tracking-wider text-gray-500">Motion Prompt</span>
+                                                                                <span className="text-[10px] uppercase tracking-wider text-gray-500">Câu lệnh chuyển động (Motion Prompt)</span>
                                                                                 {canGenerateFilming && (
                                                                                     <button
                                                                                         onClick={() => handleGenerateMotionPrompt(shot.shot)}
@@ -20728,6 +20735,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                                 )}
                                                                             </div>
                                                                             <textarea
+                                                                                id={`filming-motion-prompt-${shot.shot}`}
+                                                                                aria-label="Câu lệnh chuyển động"
                                                                                 value={shot.motionPrompt || ''}
                                                                                 onChange={(e) => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? {
                                                                                     ...s,
@@ -20737,9 +20746,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                                     filmingContinuityRefinementPasses: undefined,
                                                                                     continuityReview: undefined,
                                                                                 } : s))}
-                                                                                placeholder="Edit or generate a motion prompt..."
-                                                                                rows={2}
-                                                                                className="w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-700 focus:border-indigo-500"
+                                                                                placeholder="Dán hoặc sửa câu lệnh chuyển động tại đây..."
+                                                                                rows={6}
+                                                                                className="shot-prompt-input w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-700 focus:border-indigo-500"
                                                                             />
                                                                                 <PromptPreview modelId={videoModel} modelLabel={FILMING_VIDEO_MODEL_OPTIONS.find((option) => option.id === videoModel)?.label} prompt={shot.filmingContinuityRefinedPrompt || shot.motionPrompt || ''} kind="video" aspectRatio={referenceAspectRatio} hasReferences={Boolean(shot.imageUrl || shot.startFrameUrl)} durationSeconds={videoDurationSeconds} emptyHint="The motion prompt is written automatically when you film this shot; Generate above writes it now." />
                                                                             {shot.motionPromptIsGenerating && (
@@ -21138,7 +21147,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                             </div>
 
                                                             {/* Video Result / Action Button */}
-                                                            <div className="w-full md:w-1/2 bg-black relative flex items-center justify-center">
+                                                            <div className="shot-inspector__video w-full bg-black relative flex items-center justify-center">
                                                                 {shot.videoUrl ? (
                                                                     <div className="w-full h-full relative group">
                                                                         <video src={shot.videoUrl} controls className="w-full h-full object-cover" />
@@ -21214,6 +21223,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                     </div>
                                                 );
                                             })(focusedFilmingShot) : null}
+                                            </div>
                                             </aside>
                                             </>
                                         ) : (
