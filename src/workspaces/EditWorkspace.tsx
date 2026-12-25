@@ -101,6 +101,7 @@ import { fullscreenKeyLabel, isFullscreenKeyEvent, loadFullscreenKey, normalizeF
 import { EDIT_SHORTCUT_DOCS, formatShuttleRate, nextShuttleRate, resolveEditShortcut, shuttleStepFrames } from './edit-pro/editShortcuts';
 
 interface EditWorkspaceProps {
+    initialPreviewAspectRatio?: string;
     mediaItems: MediaItem[];
     timelineClips: TimelineClip[];
     timelineTracks: TimelineTrack[];
@@ -745,8 +746,11 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
     const [panelWidths, setPanelWidths] = useState(getInitWidths);
     const [collapsed, setCollapsed] = useState(getInitCollapse);
     const [imageEditorOpen, setImageEditorOpen] = useState(false);
-    const [preview, setPreview] = useState({ presetId: '16:9', width: 1280, height: 720 });
-    const [customRatio, setCustomRatio] = useState('2.35:1');
+    const [preview, setPreview] = useState(() => {
+        const preset = PREVIEW_PRESETS.find(item => item.id === props.initialPreviewAspectRatio && item.id !== 'custom') || PREVIEW_PRESETS[0];
+        return { presetId: preset.id, width: preset.width, height: preset.height };
+    });
+    const [customRatio, setCustomRatio] = useState(props.initialPreviewAspectRatio || '16:9');
     const [tlHeight, setTlHeight] = useState(getInitTL);
     const [monView, setMonView] = useState<'program' | 'source' | 'split'>('program');
     const [focusMode, setFocusMode] = useState(false);
@@ -764,6 +768,7 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
     const sourcePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const sourcePreviewLastSampleRef = useRef(0);
     const [sourcePreviewFrame, setSourcePreviewFrame] = useState<string | null>(null);
+    const [sourcePlaybackError, setSourcePlaybackError] = useState<string | null>(null);
     const focusSnapRef = useRef<{ collapsed: typeof collapsed; tlHeight: number; monView: typeof monView } | null>(null);
     const timelineClipsRef = useRef(timelineClips);
     timelineClipsRef.current = timelineClips;
@@ -885,6 +890,7 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
         };
     }, [externalSourceAsset, projectSrcMedia, props.projectName]);
     const srcDur = Math.max(0.1, srcSource?.duration || 5);
+    useEffect(() => { setSourcePlaybackError(null); }, [srcSource?.url]);
 
     const captureSourcePreviewFrame = useCallback((force = false) => {
         if (!srcSource) {
@@ -1888,7 +1894,9 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
                         onLoadedMetadata={(e) => {
                             if (srcPlay > 0) e.currentTarget.currentTime = srcPlay;
                         }}
-                        onLoadedData={() => captureSourcePreviewFrame(true)}
+                        preload="auto"
+                        onLoadedData={() => { setSourcePlaybackError(null); captureSourcePreviewFrame(true); }}
+                        onError={() => { setSrcPlaying(false); setSourcePlaybackError('Không đọc được video nguồn. Kiểm tra tệp gốc hoặc nhập lại video.'); }}
                         onSeeked={() => captureSourcePreviewFrame(true)}
                         onPause={() => captureSourcePreviewFrame(true)}
                         onTimeUpdate={(e) => {
@@ -1901,6 +1909,12 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
                         }}
                         playsInline
                     />
+                )}
+                {srcSource?.type === 'video' && sourcePlaybackError && (
+                    <div className="edit-monitor-empty" role="alert">
+                        <strong>Không thể phát video</strong>
+                        <span>{sourcePlaybackError}</span>
+                    </div>
                 )}
                 {srcSource?.type === 'image' && <img src={srcSource.url} className="w-full h-full object-contain" alt={srcSource.name} />}
                 {srcSource?.type === 'audio' && (

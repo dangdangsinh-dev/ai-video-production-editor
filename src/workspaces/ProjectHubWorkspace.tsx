@@ -2,6 +2,7 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClipMetadata, filmSequentially, type FilmResult } from '../services/externalFilming';
 import ExternalFilmingTools from '../components/ExternalFilmingTools';
+import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import ReferenceVideoStudyPanel from '../components/ReferenceVideoStudyPanel';
 import { appendStudyDirection } from '../services/referenceVideoStudy';
 import ShotReferenceDirection from '../components/ShotReferenceDirection';
@@ -226,7 +227,7 @@ interface ProjectHubWorkspaceProps {
     onPullFromCloud: () => void;
     shotPrompts: ShotPrompt[];
     setShotPrompts: React.Dispatch<React.SetStateAction<ShotPrompt[]>>;
-    onRoughCutReady: (newMedia: MediaItem[]) => void;
+    onRoughCutReady: (newMedia: MediaItem[], previewAspectRatio: string) => void;
     apiKeyReady: boolean;
     setApiKeyReady: (isReady: boolean) => void;
     setMediaItems: React.Dispatch<React.SetStateAction<MediaItem[]>>;
@@ -6829,21 +6830,21 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         switch (status) {
             case 'drift':
                 return {
-                    pill: 'border-red-500/30 bg-red-500/10 text-red-100',
-                    text: 'text-red-200',
-                    accent: 'text-red-300',
+                    pill: 'review-tone review-tone--danger',
+                    text: 'status-ink status-ink--danger',
+                    accent: 'status-ink status-ink--danger',
                 };
             case 'watch':
                 return {
-                    pill: 'border-amber-500/30 bg-amber-500/10 text-amber-100',
-                    text: 'text-amber-200',
-                    accent: 'text-amber-300',
+                    pill: 'review-tone review-tone--warning',
+                    text: 'status-ink status-ink--warning',
+                    accent: 'status-ink status-ink--warning',
                 };
             default:
                 return {
-                    pill: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100',
-                    text: 'text-emerald-200',
-                    accent: 'text-emerald-300',
+                    pill: 'review-tone review-tone--success',
+                    text: 'status-ink status-ink--success',
+                    accent: 'status-ink status-ink--success',
                 };
         }
     };
@@ -12893,6 +12894,13 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     const filmingBatchImportRef = useRef<HTMLInputElement>(null);
     const handoffExportBusyRef = useRef(false);
     const handoffImportBusyRef = useRef(false);
+    const roughCutExportBusyRef = useRef(false);
+    const [roughCutExportBusy, setRoughCutExportBusy] = useState(false);
+    const roughCutMountedRef = useRef(true);
+    useEffect(() => {
+        roughCutMountedRef.current = true;
+        return () => { roughCutMountedRef.current = false; };
+    }, []);
     const [externalPackBusy, setExternalPackBusy] = useState(false);
     const [externalBatchBusy, setExternalBatchBusy] = useState(false);
     const filmingJobsRef = useRef(new Set<number>());
@@ -14145,20 +14153,41 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     };
 
     const handleExportRoughCut = async () => {
-        const filmed = shotPrompts.filter(s => s.videoUrl);
+        if (roughCutExportBusyRef.current) return;
+        const context = filmingContextRef.current;
+        const filmed = screenOrder(context.shotPrompts).filter(s => s.videoUrl);
         if (filmed.length === 0) return setError('Chưa có video cảnh để dựng phim.');
+        roughCutExportBusyRef.current = true;
+        setRoughCutExportBusy(true);
+        setError(null);
         try {
-            const videos = await Promise.all(filmed.map(async s => ({
-                id: `video-shot-${s.shot}-${Date.now()}`,
-                name: `Shot ${s.shot}: ${s.description.slice(0, 20)}...`,
-                type: 'video' as const,
-                url: s.videoUrl!,
-                source: 'generated' as const,
-                duration: (await readClipMetadata(s.videoUrl!)).duration,
-            })));
-            onRoughCutReady(videos);
+            const results = await Promise.all(filmed.map(async s => {
+                try {
+                    const metadata = await readClipMetadata(s.videoUrl!);
+                    const media: MediaItem = {
+                        id: `video-shot-${s.shot}-${Date.now()}`,
+                        name: `Shot ${formatShotLabel(s)}: ${s.description.slice(0, 40)}`,
+                        type: 'video',
+                        url: s.videoUrl!,
+                        source: 'generated',
+                        duration: metadata.duration,
+                    };
+                    return { media, metadata };
+                } catch (error) {
+                    throw new Error(`Cảnh ${formatShotLabel(s)}: ${error instanceof Error ? error.message : String(error)}`);
+                }
+            }));
+            if (!roughCutMountedRef.current) return;
+            const current = filmingContextRef.current;
+            if (current.projectPath !== context.projectPath || current.title !== context.title || filmed.some(s => !current.shotPrompts.some(item => item.shot === s.shot && item.videoUrl === s.videoUrl))) {
+                throw new Error('Dự án hoặc video cảnh đã thay đổi. Hãy thử lại.');
+            }
+            onRoughCutReady(results.map(result => result.media), chooseRoughCutAspectRatio(results.map(result => result.metadata), referenceAspectRatio));
         } catch (error) {
-            setError(`Không thể dựng phim: ${error instanceof Error ? error.message : String(error)}`);
+            if (roughCutMountedRef.current) setError(`Không thể dựng phim: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            roughCutExportBusyRef.current = false;
+            if (roughCutMountedRef.current) setRoughCutExportBusy(false);
         }
     };
 
@@ -21383,10 +21412,10 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         )}
                                         <button
                                             onClick={handleExportRoughCut}
-                                            disabled={shotPrompts.filter(s => s.videoUrl).length === 0}
+                                            disabled={roughCutExportBusy || shotPrompts.filter(s => s.videoUrl).length === 0}
                                             className="app-button app-secondary phase-next"
                                         >
-                                            <ListIcon className="w-5 h-5" /> Export to Timeline
+                                            <ListIcon className="w-5 h-5" /> {roughCutExportBusy ? 'Đang chuẩn bị…' : 'Export to Timeline'}
                                         </button>
                                         <button
                                             onClick={() => handleExportXml('premiere')}
@@ -21405,18 +21434,18 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                     </div>
                                 </div>
 
-                                <div className="pk-card pk-card--accent mb-6">
+                                <div className="pk-card pk-card--accent review-continuity mb-4">
                                     <div className="flex flex-wrap items-start justify-between gap-4">
                                         <div className="max-w-2xl">
-                                            <div className="flex items-center gap-2 text-cyan-100">
-                                                <BrainIcon className="w-5 h-5 text-cyan-300" />
+                                            <div className="flex items-center gap-2 status-ink status-ink--info">
+                                                <BrainIcon className="w-5 h-5 status-ink status-ink--info" />
                                                 <h3 className="text-lg font-bold">Gemini Continuity Review</h3>
                                             </div>
                                             <p className="mt-2 text-sm text-gray-300">
                                                 Uses Gemini Embedding 2 after render to compare each filmed shot against start frames, prior shots, motion refs, concept anchors, moodboard and research context.
                                             </p>
                                             {continuityReviewedShots.length > 0 ? (
-                                                <p className="mt-2 text-xs text-cyan-100/80">
+                                                <p className="mt-2 text-xs status-ink status-ink--info">
                                                     Reviewed {continuityReviewedShots.length} shots.
                                                     {continuityReviewStats.latestReviewedAt ? ` Last pass: ${new Date(continuityReviewStats.latestReviewedAt).toLocaleString()}.` : ''}
                                                 </p>
@@ -21427,36 +21456,36 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                             )}
                                         </div>
                                         <div className="flex flex-wrap gap-2">
-                                            <div className="rounded-xl border border-gray-700/60 bg-gray-900/70 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-gray-500">Average</div>
-                                                <div className="mt-1 text-xl font-black text-white">{continuityReviewStats.averageScore ?? '--'}</div>
+                                            <div className="review-metric review-tone review-tone--neutral">
+                                                <div className="review-metric__label">Average</div>
+                                                <div className="review-metric__value">{continuityReviewStats.averageScore ?? '--'}</div>
                                             </div>
-                                            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-emerald-200/70">Aligned</div>
-                                                <div className="mt-1 text-xl font-black text-emerald-100">{continuityReviewStats.aligned}</div>
+                                            <div className="review-metric review-tone review-tone--success">
+                                                <div className="review-metric__label">Aligned</div>
+                                                <div className="review-metric__value">{continuityReviewStats.aligned}</div>
                                             </div>
-                                            <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-amber-200/70">Watch</div>
-                                                <div className="mt-1 text-xl font-black text-amber-100">{continuityReviewStats.watch}</div>
+                                            <div className="review-metric review-tone review-tone--warning">
+                                                <div className="review-metric__label">Watch</div>
+                                                <div className="review-metric__value">{continuityReviewStats.watch}</div>
                                             </div>
-                                            <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-red-200/70">Drift</div>
-                                                <div className="mt-1 text-xl font-black text-red-100">{continuityReviewStats.drift}</div>
+                                            <div className="review-metric review-tone review-tone--danger">
+                                                <div className="review-metric__label">Drift</div>
+                                                <div className="review-metric__value">{continuityReviewStats.drift}</div>
                                             </div>
                                         </div>
                                     </div>
                                     {continuityPriorityQueue.length > 0 && (
                                         <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
                                             {continuityPriorityQueue.slice(0, 3).map((shot) => (
-                                                <div key={`continuity-priority-${shot.shot}`} className="rounded-xl border border-amber-500/20 bg-gray-900/70 px-4 py-3">
+                                                <div key={`continuity-priority-${shot.shot}`} className="review-priority-card">
                                                     <div className="flex items-center justify-between gap-2">
                                                         <span className="text-sm font-bold text-white">Shot {formatShotLabel(shot)}</span>
-                                                        <span className="text-[10px] font-bold uppercase text-amber-300">Priority #{continuityPriorityRankMap.get(shot.shot)}</span>
+                                                        <span className="text-xs font-bold uppercase status-ink status-ink--warning">Priority #{continuityPriorityRankMap.get(shot.shot)}</span>
                                                     </div>
-                                                    <div className="mt-2 text-xs text-amber-100">
+                                                    <div className="review-priority-card__summary">
                                                         {shot.continuityReview?.summary}
                                                     </div>
-                                                    <div className="mt-2 text-[10px] text-gray-400">
+                                                    <div className="mt-1 text-xs app-muted">
                                                         Score {shot.continuityReview?.score ?? '--'}% · Queue {shot.continuityReview?.priority ?? '--'}
                                                     </div>
                                                 </div>
@@ -21486,19 +21515,19 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
                                                 <div className="space-y-4">
                                                     <div>
-                                                        <span className="text-green-400 text-xs font-bold uppercase">Strengths</span>
+                                                        <span className="status-ink status-ink--success text-xs font-bold uppercase">Strengths</span>
                                                         <ul className="list-disc list-inside text-sm text-gray-300 mt-1 space-y-1">
                                                             {reviewFeedback.strengths.map((s, i) => <li key={i}>{s}</li>)}
                                                         </ul>
                                                     </div>
                                                     <div>
-                                                        <span className="text-red-400 text-xs font-bold uppercase">Weaknesses</span>
+                                                        <span className="status-ink status-ink--danger text-xs font-bold uppercase">Weaknesses</span>
                                                         <ul className="list-disc list-inside text-sm text-gray-300 mt-1 space-y-1">
                                                             {reviewFeedback.weaknesses.map((w, i) => <li key={i}>{w}</li>)}
                                                         </ul>
                                                     </div>
                                                     <div>
-                                                        <span className="text-yellow-400 text-xs font-bold uppercase">Continuity Issues</span>
+                                                        <span className="status-ink status-ink--warning text-xs font-bold uppercase">Continuity Issues</span>
                                                         <ul className="list-disc list-inside text-sm text-gray-300 mt-1 space-y-1">
                                                             {reviewFeedback.continuityIssues.length > 0 ? reviewFeedback.continuityIssues.map((c, i) => <li key={i}>{c}</li>) : <li className="text-gray-500 italic">None detected.</li>}
                                                         </ul>
@@ -21551,7 +21580,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </div>
                                     </div>
                                 ) : (
-                                    <div className="flex flex-col items-center justify-center py-16 border border-dashed border-gray-700/60 rounded-2xl bg-gradient-to-b from-gray-800/20 to-gray-900/40">
+                                    <div className="flex flex-col items-center justify-center py-8 border border-dashed rounded-2xl review-empty">
                                         <div className="pk-card pk-card--accent mb-5">
                                             <MagicWandIcon className="w-10 h-10 text-indigo-400/60" />
                                         </div>

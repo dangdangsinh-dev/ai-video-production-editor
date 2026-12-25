@@ -7824,3 +7824,49 @@ body[data-theme="light"] .app-button.app-primary, body[data-theme="light"] .app-
 .reference-study-dialog__head h2 { font-size: 1.05rem; font-weight: 700; }
 .reference-study-dialog__head p { margin-top: .2rem; font-size: .78rem; color: var(--app-muted); }
 .reference-study-dialog__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; }
+
+/* Semantic status ink: separate text from decorative accent colors on tinted surfaces. */
+:root {
+  --status-success-ink: #a7f3d0;
+  --status-warning-ink: #fde68a;
+  --status-danger-ink: #fecaca;
+  --status-info-ink: #a5f3fc;
+  --status-violet-ink: #ddd6fe;
+  --status-blue-ink: #bfdbfe;
+  --status-pink-ink: #fbcfe8;
+}
+body[data-theme="light"] {
+  --status-success-ink: #166534;
+  --status-warning-ink: #92400e;
+  --status-danger-ink: #991b1b;
+  --status-info-ink: #155e75;
+  --status-violet-ink: #5b21b6;
+  --status-blue-ink: #1e40af;
+  --status-pink-ink: #9d174d;
+}
+.status-ink--success { color: var(--status-success-ink); }
+.status-ink--warning { color: var(--status-warning-ink); }
+.status-ink--danger { color: var(--status-danger-ink); }
+.status-ink--info { color: var(--status-info-ink); }
+.review-tone { border: 1px solid; }
+.review-tone--neutral { color: var(--app-text); border-color: var(--app-border-strong); background: var(--app-panel); }
+.review-tone--success { color: var(--status-success-ink); border-color: rgb(16 185 129 / .32); background: rgb(16 185 129 / .11); }
+.review-tone--warning { color: var(--status-warning-ink); border-color: rgb(245 158 11 / .35); background: rgb(245 158 11 / .10); }
+.review-tone--danger { color: var(--status-danger-ink); border-color: rgb(239 68 68 / .30); background: rgb(239 68 68 / .09); }
+.review-metric { min-width: 5.2rem; border-radius: .6rem; padding: .5rem .65rem; text-align: center; }
+.review-metric__label { font-weight: 650; font-size: .72rem; text-transform: uppercase; letter-spacing: .025em; }
+.review-metric__value { font-size: 1.2rem; line-height: 1.35; font-weight: 750; margin-top: .15rem; }
+.review-priority-card { border: 1px solid var(--app-border); border-radius: .65rem; padding: .65rem .8rem; background: var(--app-panel); color: var(--app-text); }
+.review-priority-card__summary { margin-top: .35rem; font-size: .82rem; line-height: 1.5; overflow-wrap: anywhere; color: var(--app-text); }
+.review-empty { background: var(--app-panel); border-color: var(--app-border-strong); }
+body[data-theme="light"] .status-chip--success, body[data-theme="light"] .toolbar-project__status--ready, body[data-theme="light"] .app-sidebar__project-status--ready { color: var(--status-success-ink); }
+body[data-theme="light"] .status-chip--warm, body[data-theme="light"] .toolbar-project__status--attention, body[data-theme="light"] .app-sidebar__project-status--attention { color: var(--status-warning-ink); }
+body[data-theme="light"] .status-chip--danger { color: var(--status-danger-ink); }
+/* Older pastel utility text appears on light project surfaces; keep black preview overlays out of this scope. */
+body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-emerald-100,.text-emerald-200,.text-emerald-300,.text-green-300,.text-green-400,.text-emerald-200\/70) { color: var(--status-success-ink); }
+body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-amber-100,.text-amber-200,.text-amber-300,.text-amber-400,.text-yellow-200,.text-yellow-300,.text-yellow-400,.text-amber-200\/70) { color: var(--status-warning-ink); }
+body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-red-100,.text-red-200,.text-red-300,.text-red-400,.text-red-200\/70) { color: var(--status-danger-ink); }
+body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-cyan-100,.text-cyan-200,.text-cyan-300,.text-teal-200,.text-teal-300,.text-cyan-100\/80) { color: var(--status-info-ink); }
+body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-indigo-100,.text-indigo-200,.text-indigo-300,.text-indigo-400,.text-purple-200,.text-purple-300,.text-purple-400,.text-violet-200,.text-violet-300) { color: var(--status-violet-ink); }
+body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-blue-100,.text-blue-200,.text-blue-300,.text-blue-400) { color: var(--status-blue-ink); }
+body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-pink-100,.text-pink-200,.text-pink-300,.text-fuchsia-100,.text-fuchsia-200,.text-fuchsia-300) { color: var(--status-pink-ink); }

@@ -81,6 +81,7 @@ import ApiKeyModal from './components/ApiKeyModal';
 import OnboardingModal from './components/OnboardingModal';
 import FloatingActionButton from './components/FloatingActionButton';
 import ReferenceVideoStudyDialog from './components/ReferenceVideoStudyDialog';
+import { buildRoughCutPlan, isSameRoughCut } from './services/roughCutTimeline';
 import AIAssistant from './components/AIAssistant';
 import { registerStudioTools } from './services/localAgentsService';
 import { useSceneMapBridge } from './shotdesigner/useSceneMapBridge';
@@ -982,6 +983,8 @@ function App() {
     // A drag/trim in the timeline is one undo step (see hooks/timelineGesture).
     useEffect(() => setTimelineGestureListener(batchTimelineClips), [batchTimelineClips]);
     const [timelineTracks, setTimelineTracks] = useState<TimelineTrack[]>(INITIAL_TRACKS);
+    const roughCutStateRef = useRef({ mediaItems, timelineClips, timelineTracks });
+    roughCutStateRef.current = { mediaItems, timelineClips, timelineTracks };
     const [sequenceMarkers, setSequenceMarkers] = useState<SequenceMarker[]>([]);
     /** Module data published to MCP and saved with the project (compositions, soundMix …). */
     const [mcpExtras, setMcpExtras] = useState<Record<string, unknown>>({});
@@ -8936,8 +8939,29 @@ function App() {
                         }}
                         shotPrompts={shotPrompts}
                         setShotPrompts={setShotPrompts}
-                        onRoughCutReady={(newMedia) => {
-                            setMediaItems([...mediaItems, ...newMedia]);
+                        onRoughCutReady={(newMedia, previewAspectRatio) => {
+                            const current = roughCutStateRef.current;
+                            const videoTracks = current.timelineTracks.filter(item => item.type === 'video' && !item.isLocked && !item.isMuted);
+                            const track = videoTracks.find(item => item.isTargeted) || videoTracks[0];
+                            if (!track) throw new Error('Không có track video khả dụng. Hãy mở khóa và bật hiển thị một track video rồi thử lại.');
+                            const plan = buildRoughCutPlan(current.mediaItems, newMedia, track.id);
+                            const alreadyOnTimeline = isSameRoughCut(current.timelineClips, plan.clips);
+                            if (!alreadyOnTimeline && current.timelineClips.length > 0) {
+                                if (current.timelineClips.some(clip => current.timelineTracks.some(item => item.id === clip.trackId && item.isLocked))) {
+                                    throw new Error('Timeline chứa clip trên track đang khóa. Hãy mở khóa track trước khi tạo lại timeline.');
+                                }
+                                const confirmed = window.confirm(`Timeline đang có ${current.timelineClips.length} clip. Tạo lại timeline với ${plan.clips.length} cảnh sẽ thay thế các clip và chỉnh sửa hiện tại (kể cả âm thanh), nhưng giữ toàn bộ tệp media gốc. Bạn có muốn tiếp tục không?`);
+                                if (!confirmed) return;
+                            }
+                            if (plan.mediaItems.length !== current.mediaItems.length || plan.mediaItems.some((item, index) => item !== current.mediaItems[index])) setMediaItems(plan.mediaItems);
+                            if (!alreadyOnTimeline) {
+                                setTimelineClips(plan.clips);
+                                setSelectedClipId(plan.clips[0]?.id || null);
+                                setActiveTrackId(track.id);
+                                setPlayheadPosition(0);
+                                setIsPlaying(false);
+                            }
+                            setMcpExtras(previous => ({ ...previous, roughCutPreviewAspectRatio: previewAspectRatio }));
                             setActiveWorkspace('EDIT');
                         }}
                         apiKeyReady={apiKeyReady}
@@ -9096,6 +9120,7 @@ function App() {
             case 'EDIT': return (
                 <EditWorkspace
                     {...commonProps}
+                    initialPreviewAspectRatio={typeof mcpExtras.roughCutPreviewAspectRatio === 'string' ? mcpExtras.roughCutPreviewAspectRatio : undefined}
                     references={references}
                     setReferences={setReferences}
                     aiTools={assistantTools}
