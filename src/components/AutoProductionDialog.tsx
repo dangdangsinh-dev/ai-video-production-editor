@@ -6,6 +6,8 @@ import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
 import { planBatchVideoImport } from '../services/externalHandoffPack';
 import { fastPlanRequest, parseFastPlan, fastShotPrompt, type FastRatio } from '../services/fastProduction';
+import { ProductionCostControls, useProductionCostControls, confirmExternalCost } from './ProductionCostControls';
+import { assessProductionCost } from '../services/productionCostPolicy';
 import { getBase64FromUrl } from '../utils/helpers';
 
 type Props = {
@@ -37,6 +39,9 @@ export default function AutoProductionDialog(props: Props) {
     const [idea, setIdea] = useState(props.script);
     const [count, setCount] = useState(8);
     const [planInput, setPlanInput] = useState('');
+    const cost = useProductionCostControls();
+    const paidJobs = Math.max(1, shots.length ? readiness.missing.length : count);
+    const costDecision = assessProductionCost(cost.mode, cost.kind, cost.budget, cost.estimate, paidJobs);
     const [toolId, setToolId] = useState('flow');
     const [selectedShot, setSelectedShot] = useState<number | null>(null);
     const [importing, setImporting] = useState(false);
@@ -158,6 +163,7 @@ export default function AutoProductionDialog(props: Props) {
                 <button type="button" className="app-button app-secondary" disabled={busy} onClick={() => props.onGo('storyboard')}>Ảnh storyboard</button>
                 <button type="button" className="app-button app-secondary" disabled={busy || !canAssemble} onClick={() => props.onGo('edit')}>Biên tập / âm thanh / phụ đề</button>
             </div>
+            <ProductionCostControls cost={cost} busy={busy} jobs={paidJobs}/>
             {!shots.length && !timelineCount && <section className="space-y-2 border rounded-lg p-3">
                 <strong>Ý tưởng → danh sách cảnh</strong>
                 <textarea className="app-input w-full" rows={3} value={idea} disabled={busy} placeholder="Nhập ý tưởng hoặc kịch bản..." onChange={e => setIdea(e.target.value)} />
@@ -173,7 +179,7 @@ export default function AutoProductionDialog(props: Props) {
             {shots.length > 0 && <section className="space-y-2 border rounded-lg p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong>Tạo video từng cảnh</strong>
-                    <select className="app-input" value={toolId} disabled={busy} onChange={e=>setToolId(e.target.value)}>
+                    <select className="app-input" value={toolId} disabled={busy} onChange={e=>{setToolId(e.target.value);cost.setEstimate('');}}>
                         {EXTERNAL_VIDEO_TOOLS.map(t=><option key={t.id} value={t.id}>{t.label} — Web</option>)}
                     </select>
                 </div>
@@ -187,7 +193,8 @@ export default function AutoProductionDialog(props: Props) {
                     </div>
                     <div className="flex flex-wrap gap-2">
                         <button className="app-button app-primary" type="button" disabled={busy} onClick={()=>void copyShot()}>Sao chép prompt</button>
-                        {tool && <a className="app-button app-secondary" href={tool.url} target="_blank" rel="noopener noreferrer">Mở {tool.label}</a>}
+                        {tool && <a className="app-button app-secondary" href={tool.url} target="_blank" rel="noopener noreferrer" aria-disabled={busy || !costDecision.allowed} onClick={e=>{if(busy || !confirmExternalCost(cost,paidJobs)) e.preventDefault();}}>Mở {tool.label} để tạo</a>}
+                        {tool && cost.kind === 'paid' && <a className="app-button app-secondary" href={tool.url} target="_blank" rel="noopener noreferrer">Xem báo giá {tool.label}</a>}
                         <button className="app-button app-secondary" type="button" disabled={busy || !(selected.startFrameUrl || selected.imageUrl)} onClick={()=>void downloadFrame()}>Tải ảnh cảnh</button>
                         <button className="app-button app-secondary" type="button" disabled={busy} onClick={()=>props.onGo('filming')}>Thay video / quay nâng cao</button>
                     </div>
@@ -213,7 +220,7 @@ export default function AutoProductionDialog(props: Props) {
             <button type="button" className="app-button app-primary" disabled={busy || !canAssemble || readiness.state !== 'ready'} onClick={() => void run()}>Bắt đầu dựng tự động</button>
             {busy && <><progress className="w-full" value={progress} max={Math.max(1,readiness.total)} /><p role="status">{importing ? 'Đã kiểm tra tệp nhập: ' : 'Đã kiểm tra video: '}{progress}/{readiness.total}</p><button type="button" className="app-button app-secondary" onClick={stop}>Dừng</button></>}
             {status && <p role="status">{status}</p>}
-            <p className="text-xs">Tạo video trên tài khoản web của bạn; giới hạn miễn phí tùy dịch vụ. Chưa tự động gửi prompt hoặc tải video từ bên ngoài; âm thanh và phụ đề hoàn thiện ở Biên tập.</p>
+            <p className="text-xs">Lựa chọn chi phí áp dụng cho chuyển giao video web và Muse API ở Quay phim; không kiểm soát các API khác. Tạo video trên tài khoản web của bạn; giới hạn miễn phí tùy dịch vụ. Chưa tự động gửi prompt hoặc tải video từ bên ngoài; âm thanh và phụ đề hoàn thiện ở Biên tập.</p>
         </div>
     </dialog>;
 }
