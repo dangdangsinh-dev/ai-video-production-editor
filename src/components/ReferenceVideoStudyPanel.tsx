@@ -2,12 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import ReferenceStudyAiPanel from './ReferenceStudyAiPanel';
 import { analyzeReferenceVideo, suggestStudyDirection, buildReferenceAnalysisPrompt, type ReferenceVideoStudy } from '../services/referenceVideoStudy';
 
-type Props = { direction?: string; onApply: (direction: string) => void };
+type Props = { direction?: string; onApply: (direction: string) => void; initiallyOpen?: boolean };
 const percent = (value: number | null) => value === null ? 'Không đủ mẫu' : Math.round(value * 100) + '%';
 const biasLabel = (value: number) => value > .10 ? 'Nghiêng đỏ/ấm' : value < -.10 ? 'Nghiêng xanh/lạnh' : 'Cân bằng đỏ–xanh';
 const seconds = (value: number) => value.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' giây';
 
-export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) {
+export default function ReferenceVideoStudyPanel({ direction, onApply, initiallyOpen = false }: Props) {
     const [result, setResult] = useState<ReferenceVideoStudy | null>(null);
     const [studyFile, setStudyFile] = useState<File | null>(null);
     const [draft, setDraft] = useState(direction || '');
@@ -36,7 +36,7 @@ export default function ReferenceVideoStudyPanel({ direction, onApply }: Props) 
         }
     };
     return (
-        <details className="rounded-xl border border-gray-700 bg-gray-800/60 p-4 text-sm">
+        <details open={initiallyOpen || undefined} className="rounded-xl border border-gray-700 bg-gray-800/60 p-4 text-sm">
             <summary className="cursor-pointer font-bold text-white">Nghiên cứu video tham chiếu {direction?.trim() ? '· Đã áp dụng' : ''}</summary>
             <div className="mt-3 space-y-3">
                 <p className="text-gray-300">Học kỹ thuật dựng, nhịp cắt và ánh sáng từ video có quyền sử dụng. Phân tích hình ảnh tại máy, không gửi file lên AI, không phát hoặc trích âm thanh. Có thể kết hợp nhận xét từ AI bên ngoài bằng câu lệnh chuẩn bị sẵn.</p>

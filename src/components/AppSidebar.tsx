@@ -3,7 +3,7 @@ import React from 'react';
 import type { Workspace } from '../types';
 import type { UIMode } from '../config/uiModes';
 import type { ResolvedWorkspaceNav } from '../config/workspaceNav';
-import { FolderIcon, SettingsIcon } from './icons';
+import { FolderIcon, SettingsIcon, FilmIcon } from './icons';
 
 export type SidebarProjectStatus = {
   label: string;
@@ -20,6 +20,7 @@ interface AppSidebarProps {
   projectStatus: SidebarProjectStatus;
   onOpenProject?: () => void;
   onOpenSettings?: () => void;
+  onOpenReferenceStudy?: () => void;
 }
 
 /**
@@ -35,6 +36,7 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
   projectStatus,
   onOpenProject,
   onOpenSettings,
+  onOpenReferenceStudy,
 }) => {
     const { t } = useDesktopLanguage();
   return (
@@ -59,7 +61,8 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
                   const isActive = item.id === activeWorkspace;
                   const Icon = item.icon;
                   return (
-                    <li key={item.id}>
+                    <React.Fragment key={item.id}>
+                    <li>
                       <button
                         type="button"
                         onClick={() => onSwitch(item.id)}
@@ -72,6 +75,22 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
                         <span className="app-sidebar__text">{t(item.name)}</span>
                       </button>
                     </li>
+                      {item.id === 'PROJECT' && onOpenReferenceStudy && (
+                        <li>
+                          <button
+                            type="button"
+                            onClick={onOpenReferenceStudy}
+                            className="app-sidebar__item"
+                            aria-label="Học từ video mẫu"
+                            aria-haspopup="dialog"
+                            title="Học từ video mẫu – Phân tích và áp dụng kỹ thuật tham chiếu"
+                          >
+                            <FilmIcon className="app-sidebar__icon" />
+                            <span className="app-sidebar__text">Học từ video mẫu</span>
+                          </button>
+                        </li>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </ul>

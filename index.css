@@ -7803,3 +7803,24 @@ body[data-theme="light"] .app-button.app-primary, body[data-theme="light"] .app-
 .ai-tool-dock--toolbar .ai-tool-dock__menu { position: absolute; top: calc(100% + .55rem); right: 0; z-index: 4; width: min(13rem, calc(100vw - 1.5rem)); }
 @media (min-width: 901px) { .app-toolbar__row { grid-template-columns: minmax(0, 1fr) auto auto; } }
 @media (max-width: 900px) { .ai-tool-dock--toolbar .ai-tool-dock__trigger { padding: 0 .35rem; } }
+
+/* On-demand reference study: preserve the current workspace and all its controls. */
+.reference-study-dialog {
+  width: min(52rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+  max-height: calc(100vh - 2rem);
+  margin: auto;
+  padding: 0;
+  color: var(--app-text);
+  background: var(--app-panel);
+  border: 1px solid var(--shell-hairline);
+  border-radius: .8rem;
+  box-shadow: 0 24px 72px rgb(0 0 0 / .32);
+  overflow: hidden;
+}
+.reference-study-dialog::backdrop { background: rgb(0 0 0 / .45); }
+.reference-study-dialog[open] { display: flex; flex-direction: column; }
+.reference-study-dialog__head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1rem; border-bottom: 1px solid var(--shell-hairline); }
+.reference-study-dialog__head h2 { font-size: 1.05rem; font-weight: 700; }
+.reference-study-dialog__head p { margin-top: .2rem; font-size: .78rem; color: var(--app-muted); }
+.reference-study-dialog__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .8rem 1rem; }

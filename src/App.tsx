@@ -80,6 +80,7 @@ import { estimateProgress, startTask, summarizeTasks } from './services/taskCent
 import ApiKeyModal from './components/ApiKeyModal';
 import OnboardingModal from './components/OnboardingModal';
 import FloatingActionButton from './components/FloatingActionButton';
+import ReferenceVideoStudyDialog from './components/ReferenceVideoStudyDialog';
 import AIAssistant from './components/AIAssistant';
 import { registerStudioTools } from './services/localAgentsService';
 import { useSceneMapBridge } from './shotdesigner/useSceneMapBridge';
@@ -1056,6 +1057,7 @@ function App() {
     const [modalSubmitHandler, setModalSubmitHandler] = useState<((values: any, pricing?: PricingResult | null) => void | Promise<void>) | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
     const [isAssistantVisible, setIsAssistantVisible] = useState(false);
+    const [referenceStudyOpen, setReferenceStudyOpen] = useState(false);
     const [assistantPrefill, setAssistantPrefill] = useState<{ text: string; nonce: number } | null>(null);
     const handleAskAssistant = useCallback((text: string) => {
         setAssistantPrefill({ text, nonce: Date.now() });
@@ -1069,6 +1071,9 @@ function App() {
     const [isProjectSaving, setIsProjectSaving] = useState(false);
     const [isAutoSaving, setIsAutoSaving] = useState(false);
     const [isProjectLoading, setIsProjectLoading] = useState(false);
+    useEffect(() => {
+        setReferenceStudyOpen(false);
+    }, [projectPath, isProjectLoading]);
     const [showDesignSystem, setShowDesignSystem] = useState(false);
     const [uiMode, setUiMode] = useState<UIMode>(getInitialUIMode);
     const [theme, setTheme] = useState<Theme>(getInitialTheme);
@@ -9478,6 +9483,7 @@ function App() {
                     projectName={projectName || storyBible.title}
                     projectStatus={sidebarProjectStatus}
                     onOpenProject={() => setProjectMenuOpen(true)}
+                    onOpenReferenceStudy={canAccessWorkspace('PROJECT') && !isProjectLoading ? () => setReferenceStudyOpen(true) : undefined}
                     onOpenSettings={() => setShowSettings(true)}
                 />
                 <div className="app-frame__content">
@@ -9553,6 +9559,16 @@ function App() {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {referenceStudyOpen && canAccessWorkspace('PROJECT') && !isProjectLoading && (
+                <ReferenceVideoStudyDialog
+                    key={projectPath || 'unsaved-project'}
+                    projectName={projectName || storyBible.title}
+                    direction={storyBible.referenceVideoDirection}
+                    onApply={direction => setStoryBible(previous => ({ ...previous, referenceVideoDirection: direction }))}
+                    onClose={() => setReferenceStudyOpen(false)}
+                />
             )}
 
             {isAssistantVisible && (
