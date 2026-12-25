@@ -95,9 +95,9 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
                       {item.id === 'PROJECT' && onOpenAutoProduction && (
                         <li>
                           <button type="button" onClick={onOpenAutoProduction} className="app-sidebar__item"
-                            aria-label="Sản xuất tự động" aria-haspopup="dialog" title="Sản xuất tự động – Kiểm tra dữ liệu và dựng phim">
+                            aria-label="Sản xuất nhanh" aria-haspopup="dialog" title="Sản xuất nhanh – Chuẩn bị cảnh, nhập video và dựng phim">
                             <FilmIcon className="app-sidebar__icon" />
-                            <span className="app-sidebar__text">Sản xuất tự động</span>
+                            <span className="app-sidebar__text">Sản xuất nhanh</span>
                           </button>
                         </li>
                       )}

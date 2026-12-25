@@ -1,14 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { MediaItem } from '../types';
-import { productionReadiness, productionShotSignature, inspectProductionVideos, type ProductionShot } from '../services/autoProduction';
-import { readClipMetadata } from '../services/externalFilming';
+import type { MediaItem, ShotPrompt } from '../types';
+import { productionReadiness, productionShotSignature, inspectProductionVideos } from '../services/autoProduction';
+import { readClipMetadata, externalClipMime } from '../services/externalFilming';
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
+import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
+import { planBatchVideoImport } from '../services/externalHandoffPack';
+import { fastPlanRequest, parseFastPlan, fastShotPrompt, type FastRatio } from '../services/fastProduction';
+import { getBase64FromUrl } from '../utils/helpers';
 
 type Props = {
     projectName?: string | null;
     scriptReady: boolean;
     referenceReady: boolean;
-    shots: ProductionShot[];
+    shots: ShotPrompt[];
+    script: string;
+    referenceDirection: string;
+    onCreatePlan: (shots: ShotPrompt[]) => void;
+    onAttachVideos: (items: { shot: number; url: string }[]) => void;
     timelineCount: number;
     canAssemble: boolean;
     onReference: () => void;
@@ -25,12 +33,88 @@ export default function AutoProductionDialog(props: Props) {
     const [busy, setBusy] = useState(false);
     const [progress, setProgress] = useState(0);
     const [status, setStatus] = useState('');
-    const [ratio, setRatio] = useState('16:9');
+    const [ratio, setRatio] = useState<FastRatio>('9:16');
+    const [idea, setIdea] = useState(props.script);
+    const [count, setCount] = useState(8);
+    const [planInput, setPlanInput] = useState('');
+    const [toolId, setToolId] = useState('flow');
+    const [selectedShot, setSelectedShot] = useState<number | null>(null);
+    const [importing, setImporting] = useState(false);
+    const [dragging, setDragging] = useState(false);
+    const [autoAssemble, setAutoAssemble] = useState(false);
+    const assembleAfterImport = useRef(false);
+    const videoInput = useRef<HTMLInputElement>(null);
+    const selected = shots.find(s => s.shot === selectedShot) || shots.find(s => !s.videoUrl) || shots[0];
+    const tool = externalVideoTool(toolId);
+    const copy = async (value: string) => {
+        await navigator.clipboard.writeText(value);
+        setStatus('Đã sao chép câu lệnh.');
+    };
+    const preparePlan = async () => {
+        try { await copy(fastPlanRequest(idea, props.referenceDirection, count, ratio)); }
+        catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const createPlan = () => {
+        if (busy || shots.length || timelineCount) return;
+        try {
+            const plan = parseFastPlan(planInput);
+            props.onCreatePlan(plan);
+            setStatus('Đã tạo ' + plan.length + ' cảnh. Chọn công cụ tạo video.');
+        } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const copyShot = async () => {
+        if (!selected) return;
+        try { await copy(fastShotPrompt(selected, ratio, props.referenceDirection)); }
+        catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const downloadFrame = async () => {
+        const image = selected?.startFrameUrl || selected?.imageUrl;
+        if (!selected || !image) return;
+        try {
+            const { base64, mimeType } = await getBase64FromUrl(image);
+            if (!/^image\/(png|jpeg|webp)$/i.test(mimeType)) throw new Error('Ảnh chưa phải PNG, JPEG hoặc WebP.');
+            const a = document.createElement('a');
+            a.href = `data:${mimeType};base64,${base64}`;
+            a.download = `shot-${String(selected.shot).padStart(3,'0')}-reference.${mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1]}`;
+            a.click();
+        } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const importVideos = async (files: File[]) => {
+        if (active.current || !files.length || !canAssemble || timelineCount) return;
+        const token = {}; active.current = token; setBusy(true); setImporting(true); setProgress(0); setStatus('');
+        const signature = productionShotSignature(shots);
+        const valid = () => active.current === token && latest.current.canAssemble && !latest.current.timelineCount &&
+            productionShotSignature(latest.current.shots) === signature;
+        const staged: { shot: number; url: string }[] = [];
+        let committed = false;
+        try {
+            const plan = planBatchVideoImport(files, shots);
+            if (!plan.ready.length) { setStatus('Không có video mới. ' + plan.skipped.join(' ')); return; }
+            for (const item of plan.ready) {
+                if (!valid()) throw new Error('Dữ liệu đã thay đổi hoặc đã dừng.');
+                const url = URL.createObjectURL(item.file.slice(0, item.file.size, externalClipMime(item.file)));
+                staged.push({ shot: item.shot, url });
+                try { await readClipMetadata(url); } catch (error) { throw new Error('Cảnh ' + item.shot + ': ' + (error instanceof Error ? error.message : String(error))); }
+                if (!valid()) throw new Error('Dữ liệu đã thay đổi hoặc đã dừng.');
+                setProgress(staged.length);
+            }
+            latest.current.onAttachVideos(staged);
+            committed = true;
+            assembleAfterImport.current = autoAssemble;
+            setSelectedShot(null);
+            setStatus('Đã nhập ' + staged.length + ' video. Bỏ qua ' + plan.skipped.length + ' cảnh đã có video.');
+        } catch (error) {
+            if (active.current === token) setStatus(error instanceof Error ? error.message : String(error));
+        } finally {
+            if (!committed) for (const item of staged) URL.revokeObjectURL(item.url);
+            if (active.current === token) { active.current = null; setBusy(false); setImporting(false); }
+        }
+    };
     useEffect(() => {
         if (dialog.current && !dialog.current.open) dialog.current.showModal();
         return () => { active.current = null; };
     }, []);
-    const stop = () => { active.current = null; setBusy(false); setStatus('Đã dừng. Không thay đổi Timeline.'); };
+    const stop = () => { assembleAfterImport.current = false; active.current = null; setBusy(false); setImporting(false); setStatus('Đã dừng. Không thay đổi Timeline.'); };
     const close = () => { active.current = null; dialog.current?.close(); props.onClose(); };
     const run = async () => {
         if (active.current || readiness.state !== 'ready' || !canAssemble) return;
@@ -52,32 +136,84 @@ export default function AutoProductionDialog(props: Props) {
             if (active.current === token) setStatus(error instanceof Error ? error.message : String(error));
         } finally { if (active.current === token) { active.current = null; setBusy(false); } }
     };
+    useEffect(() => {
+        if (assembleAfterImport.current && !busy && readiness.state === 'ready' && canAssemble && autoAssemble) {
+            assembleAfterImport.current = false;
+            void run();
+        }
+    }, [busy, readiness.state, canAssemble, autoAssemble]);
     return <dialog ref={dialog} className="reference-study-dialog" aria-labelledby="auto-production-title" onCancel={event => {event.preventDefault(); close();}}>
         <header className="reference-study-dialog__head">
-            <div><h2 id="auto-production-title">Sản xuất tự động</h2><p>{props.projectName || 'Dự án chưa đặt tên'}</p></div>
+            <div><h2 id="auto-production-title">Sản xuất nhanh</h2><p>{props.projectName || 'Dự án chưa đặt tên'}</p></div>
             <button type="button" className="app-button app-secondary" onClick={close}>Đóng</button>
         </header>
         <div className="reference-study-dialog__body space-y-3">
-            <p>Chế độ miễn phí ưu tiên: kiểm tra dữ liệu và dựng phim từ video đã có, không gọi API tạo video hoặc thay thế Timeline hiện tại.</p>
-            <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2"><span>Video mẫu / định hướng kỹ thuật: {referenceReady ? 'Đã áp dụng' : 'Tùy chọn'}</span><button type="button" className="app-button app-secondary" disabled={busy} onClick={props.onReference}>Học từ video mẫu</button></div>
-                <div className="flex items-center justify-between gap-2"><span>Kịch bản: {scriptReady ? 'Đã có' : 'Chưa có'}</span><button type="button" className="app-button app-secondary" disabled={busy} onClick={() => props.onGo('script')}>Kịch bản</button></div>
-                <div className="flex items-center justify-between gap-2"><span>Storyboard: {readiness.total} cảnh · {readiness.frameCount} có khung hình</span><button type="button" className="app-button app-secondary" disabled={busy} onClick={() => props.onGo('storyboard')}>Storyboard</button></div>
-                <div className="flex items-center justify-between gap-2"><span>Video: {readiness.videoCount}/{readiness.total} · Flow, Muse, AI khác</span><button type="button" className="app-button app-secondary" disabled={busy} onClick={() => props.onGo('filming')}>Quay phim / nhập video</button></div>
-                <div className="flex items-center justify-between gap-2"><span>Timeline: {timelineCount} clip</span><button type="button" className="app-button app-secondary" disabled={busy || !canAssemble} onClick={() => props.onGo('edit')}>Biên tập / âm thanh / phụ đề</button></div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>Video {readiness.videoCount}/{readiness.total} · Timeline {timelineCount} clip</span>
+                <label>Tỷ lệ <select className="app-input ml-2" value={ratio} disabled={busy} onChange={event => setRatio(event.target.value as FastRatio)}><option>9:16</option><option>16:9</option><option>1:1</option><option>4:3</option><option>3:4</option></select></label>
             </div>
-            {readiness.state === 'needs-storyboard' && <p role="status">Cần tạo danh sách cảnh trước khi dựng tự động.</p>}
-            {readiness.state === 'needs-video' && <p role="status">Đang chờ video các cảnh: {readiness.missing.join(', ')}. Nhập video từ công cụ miễn phí rồi quay lại tiếp tục.</p>}
+            <div className="flex flex-wrap gap-2">
+                <button type="button" className="app-button app-secondary" disabled={busy} onClick={props.onReference}>Học từ video mẫu{referenceReady ? ' ✓' : ''}</button>
+                <button type="button" className="app-button app-secondary" disabled={busy} onClick={() => props.onGo('script')}>Kịch bản{scriptReady ? ' ✓' : ''}</button>
+                <button type="button" className="app-button app-secondary" disabled={busy} onClick={() => props.onGo('storyboard')}>Ảnh storyboard</button>
+                <button type="button" className="app-button app-secondary" disabled={busy || !canAssemble} onClick={() => props.onGo('edit')}>Biên tập / âm thanh / phụ đề</button>
+            </div>
+            {!shots.length && !timelineCount && <section className="space-y-2 border rounded-lg p-3">
+                <strong>Ý tưởng → danh sách cảnh</strong>
+                <textarea className="app-input w-full" rows={3} value={idea} disabled={busy} placeholder="Nhập ý tưởng hoặc kịch bản..." onChange={e => setIdea(e.target.value)} />
+                <div className="flex flex-wrap items-center gap-2">
+                    <label>Số cảnh <input className="app-input w-20" type="number" min={1} max={30} value={count} onChange={e=>setCount(Number(e.target.value))}/></label>
+                    <button className="app-button app-primary" type="button" disabled={!idea.trim() || busy} onClick={() => void preparePlan()}>Sao chép yêu cầu tạo cảnh</button>
+                    <a className="app-button app-secondary" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Mở Gemini Web</a>
+                </div>
+                <p className="text-xs">Dán yêu cầu vào AI web bạn chọn; sao chép mảng JSON trả về và dán bên dưới. Không gọi API.</p>
+                <textarea className="app-input w-full" rows={3} value={planInput} disabled={busy} placeholder="Dán JSON danh sách cảnh..." onChange={e=>setPlanInput(e.target.value)}/>
+                <button className="app-button app-primary" type="button" disabled={!planInput.trim() || busy || !canAssemble} onClick={createPlan}>Nhập danh sách cảnh</button>
+            </section>}
+            {shots.length > 0 && <section className="space-y-2 border rounded-lg p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong>Tạo video từng cảnh</strong>
+                    <select className="app-input" value={toolId} disabled={busy} onChange={e=>setToolId(e.target.value)}>
+                        {EXTERNAL_VIDEO_TOOLS.map(t=><option key={t.id} value={t.id}>{t.label} — Web</option>)}
+                    </select>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                    {shots.map(s=><button type="button" key={s.shot} className={'app-button ' + (selected?.shot===s.shot?'app-primary':'app-secondary')} disabled={busy} aria-pressed={selected?.shot===s.shot} onClick={()=>setSelectedShot(s.shot)} title={s.videoUrl?'Đã có video':'Chưa có video'}>{s.shot}{s.videoUrl?' ✓':''}</button>)}
+                </div>
+                {selected && <>
+                    <div className="flex gap-2 items-start">
+                        {(selected.startFrameUrl || selected.imageUrl) && <img className="h-20 w-14 object-contain rounded" src={selected.startFrameUrl || selected.imageUrl} alt={'Ảnh cảnh '+selected.shot}/>}
+                        <div><strong>Cảnh {selected.shot}</strong><p>{selected.description}</p><p className="text-xs">Tên video cần lưu: shot-{String(selected.shot).padStart(3,'0')}.mp4</p></div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                        <button className="app-button app-primary" type="button" disabled={busy} onClick={()=>void copyShot()}>Sao chép prompt</button>
+                        {tool && <a className="app-button app-secondary" href={tool.url} target="_blank" rel="noopener noreferrer">Mở {tool.label}</a>}
+                        <button className="app-button app-secondary" type="button" disabled={busy || !(selected.startFrameUrl || selected.imageUrl)} onClick={()=>void downloadFrame()}>Tải ảnh cảnh</button>
+                        <button className="app-button app-secondary" type="button" disabled={busy} onClick={()=>props.onGo('filming')}>Thay video / quay nâng cao</button>
+                    </div>
+                    <p className="text-xs">Prompt yêu cầu không tự sinh lời thoại hoặc nhạc; lồng tiếng Việt sau. Nếu chưa có ảnh, dùng prompt văn bản và ảnh nhân vật của bạn nếu công cụ hỗ trợ.</p>
+                </>}
+                <input ref={videoInput} type="file" accept=".mp4,.webm,video/mp4,video/webm" multiple className="hidden" onChange={event=>{const files=Array.from(event.currentTarget.files||[]);event.currentTarget.value='';void importVideos(files);}}/>
+                <button type="button" className="app-button app-secondary w-full" style={{borderStyle:'dashed',outline:dragging?'2px solid #0ea5e9':undefined}}
+                    aria-disabled={busy || !canAssemble || !!timelineCount}
+                    onClick={()=>{if(!busy && canAssemble && !timelineCount) videoInput.current?.click();}}
+                    onDragOver={e=>{if(!Array.from(e.dataTransfer.types).includes('Files'))return;e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect=busy||!canAssemble||timelineCount?'none':'copy';setDragging(!busy&&canAssemble&&!timelineCount);}}
+                    onDragLeave={()=>setDragging(false)}
+                    onDrop={e=>{e.preventDefault();e.stopPropagation();setDragging(false);void importVideos(Array.from(e.dataTransfer.files));}}>
+                    {importing?'Đang kiểm tra video…':'Nhập / kéo thả video theo số cảnh'} · {readiness.videoCount}/{readiness.total}
+                </button>
+                <p className="text-xs">Chỉ nhập MP4/WebM có tên shot-001…; không thay clip đã có. Không gửi video lên mạng.</p>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={autoAssemble} disabled={busy || !!timelineCount || !canAssemble} onChange={e=>{setAutoAssemble(e.target.checked);if(!e.target.checked)assembleAfterImport.current=false;}}/> Tự dựng khi nhập đủ video</label>
+            </section>}
+            {readiness.state === 'needs-storyboard' && <p role="status">Nhập ý tưởng hoặc kịch bản để tạo danh sách cảnh.</p>}
+            {readiness.state === 'needs-video' && <p role="status">Đang chờ video các cảnh: {readiness.missing.join(', ')}. Tạo video bằng công cụ web, sau đó kéo thả vào đây.</p>}
             {readiness.state === 'invalid-shots' && <p role="alert">Danh sách cảnh bị trùng số. Kiểm tra storyboard trước.</p>}
             {readiness.state === 'existing-timeline' && <p role="status">Timeline đã có dữ liệu. Bảo toàn bản dựng hiện tại; không tự ghi đè.</p>}
             {readiness.state === 'ready' && <p role="status">Đủ video để kiểm tra và dựng bản nháp.</p>}
-            <label className="block">Tỷ lệ khi video có kích thước hỗn hợp
-                <select className="app-input ml-2" value={ratio} disabled={busy} onChange={event => setRatio(event.target.value)}><option>16:9</option><option>9:16</option><option>1:1</option><option>4:3</option><option>3:4</option></select>
-            </label>
             <button type="button" className="app-button app-primary" disabled={busy || !canAssemble || readiness.state !== 'ready'} onClick={() => void run()}>Bắt đầu dựng tự động</button>
-            {busy && <><progress className="w-full" value={progress} max={Math.max(1,readiness.total)} /><p role="status">Đã kiểm tra {progress}/{readiness.total} video</p><button type="button" className="app-button app-secondary" onClick={stop}>Dừng</button></>}
+            {busy && <><progress className="w-full" value={progress} max={Math.max(1,readiness.total)} /><p role="status">{importing ? 'Đã kiểm tra tệp nhập: ' : 'Đã kiểm tra video: '}{progress}/{readiness.total}</p><button type="button" className="app-button app-secondary" onClick={stop}>Dừng</button></>}
             {status && <p role="status">{status}</p>}
-            <p className="text-xs">Tạo kịch bản, sinh ảnh/video, lồng tiếng và xuất phim vẫn sử dụng các công cụ hiện có; chưa chạy tự động xuyên suốt.</p>
+            <p className="text-xs">Tạo video trên tài khoản web của bạn; giới hạn miễn phí tùy dịch vụ. Chưa tự động gửi prompt hoặc tải video từ bên ngoài; âm thanh và phụ đề hoàn thiện ở Biên tập.</p>
         </div>
     </dialog>;
 }

@@ -82,6 +82,7 @@ import OnboardingModal from './components/OnboardingModal';
 import FloatingActionButton from './components/FloatingActionButton';
 import ReferenceVideoStudyDialog from './components/ReferenceVideoStudyDialog';
 import AutoProductionDialog from './components/AutoProductionDialog';
+import { attachExternalTake } from './services/externalFilming';
 import { buildRoughCutPlan, isSameRoughCut } from './services/roughCutTimeline';
 import AIAssistant from './components/AIAssistant';
 import { registerStudioTools } from './services/localAgentsService';
@@ -9600,6 +9601,21 @@ function App() {
                     scriptReady={!!(storyBible.script || '').trim()}
                     referenceReady={!!(storyBible.referenceVideoDirection || '').trim()}
                     shots={shotPrompts}
+                    script={storyBible.script || ''}
+                    referenceDirection={storyBible.referenceVideoDirection || ''}
+                    onCreatePlan={plan => {
+                        if (shotPrompts.length || timelineClips.length || studioAgentAssistantControlActive) throw new Error('Dự án đã có dữ liệu hoặc đang được điều khiển. Không ghi đè.');
+                        setShotPrompts(previous => previous.length ? previous : plan);
+                        setStoryBible(previous => ({ ...previous, script: previous.script?.trim() ? previous.script : plan.map(shot => 'CẢNH ' + shot.shot + '\n' + shot.description).join('\n\n') }));
+                    }}
+                    onAttachVideos={items => {
+                        if (timelineClips.length || studioAgentAssistantControlActive || items.some(item => !shotPrompts.some(shot => shot.shot === item.shot && !shot.videoUrl))) throw new Error('Dự án đã thay đổi. Không ghi đè video hoặc Timeline.');
+                        const byShot = new Map(items.map(item => [item.shot, item.url]));
+                        setShotPrompts(previous => previous.map(shot => {
+                            const url = byShot.get(shot.shot);
+                            return url && !shot.videoUrl ? attachExternalTake(shot, url) : shot;
+                        }));
+                    }}
                     timelineCount={timelineClips.length}
                     canAssemble={canAccessWorkspace('EDIT') && !studioAgentAssistantControlActive}
                     onReference={() => { setAutoProductionOpen(false); setReferenceStudyOpen(true); }}
