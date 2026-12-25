@@ -210,6 +210,8 @@ export type ProjectHubModelCatalog = {
 };
 
 interface ProjectHubWorkspaceProps {
+    appSidebarCollapsed?: boolean;
+    onSetAppSidebarCollapsed?: (collapsed: boolean) => void;
     storyBible: StoryBible;
     setStoryBible: React.Dispatch<React.SetStateAction<StoryBible>>;
     projectPath: string | null;
@@ -4201,6 +4203,8 @@ const StyleReferencePicker: React.FC<{
 };
 
 const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
+    appSidebarCollapsed = false,
+    onSetAppSidebarCollapsed,
     storyBible,
     setStoryBible,
     projectPath,
@@ -4371,6 +4375,15 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     const [isStoryboardModelDropdownOpen, setIsStoryboardModelDropdownOpen] = useState(false);
     const [isFilmingModelDropdownOpen, setIsFilmingModelDropdownOpen] = useState(false);
     // Layout preference only: keep the current project's data and provider selections untouched.
+    const [projectNavCollapsed, setProjectNavCollapsed] = useState(() => {
+        try { return localStorage.getItem('creative-studio:project-nav-collapsed') !== 'false'; }
+        catch { return true; }
+    });
+    const setProjectNavigationCompact = (next: boolean) => {
+        setProjectNavCollapsed(next);
+        try { localStorage.setItem('creative-studio:project-nav-collapsed', String(next)); }
+        catch { /* UI preference storage may be unavailable */ }
+    };
     const [filmingControlsCollapsed, setFilmingControlsCollapsed] = useState(() => {
         try { return localStorage.getItem('creative-studio:filming-controls-collapsed') !== 'false'; }
         catch { return true; }
@@ -15148,7 +15161,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 )}
 
                 <div className="h-full overflow-y-auto project-hub__scroll custom-scrollbar">
-                    <div className="project-hub__inner">
+                    <div className={`project-hub__inner ${projectNavCollapsed && !teamMode ? "project-hub__inner--compact" : ""}`}>
                         {error && (
                             <div className="pk-alert pk-alert--danger mb-4 flex justify-between items-start gap-3" role="alert">
                                 <span className="min-w-0 break-words">{error.length > 400 ? `${error.slice(0, 400)}…` : error}</span>
@@ -15156,7 +15169,16 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                             </div>
                         )}
 
-                        <aside className="project-hub__nav" aria-label="Project navigation">
+                        <aside className={`project-hub__nav ${projectNavCollapsed ? "project-hub__nav--compact" : ""}`} aria-label="Điều hướng dự án">
+                            <button type="button" className="project-hub__nav-toggle" aria-expanded={!projectNavCollapsed}
+                                aria-controls="project-navigation-details project-navigation-extras" title={projectNavCollapsed ? "Mở bảng tiến trình dự án" : "Thu gọn bảng tiến trình dự án"}
+                                aria-label={projectNavCollapsed ? "Mở bảng tiến trình dự án" : "Thu gọn bảng tiến trình dự án"}
+                                onClick={() => setProjectNavigationCompact(!projectNavCollapsed)}>
+                                <span aria-hidden="true">{projectNavCollapsed ? "»" : "«"}</span>
+                                {!projectNavCollapsed && <span>Thu gọn quy trình</span>}
+                            </button>
+                            {projectNavCollapsed && <div className="project-hub__compact-progress" title={`${projectLabel} · ${progressPercent}% hoàn thành`}>{progressPercent}%</div>}
+                            <div id="project-navigation-details" className="project-hub__nav-details" hidden={projectNavCollapsed}>
                             <div className="project-hub__nav-head">
                                 <div className="project-hub-kicker">Project</div>
                                 <h2 className="project-hub__title">{projectLabel}</h2>
@@ -15185,6 +15207,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                 </select>
                                 <span className="project-hub__format-hint">{getProductionFormat(storyBible.productionFormat).tagline} — {getProductionFormat(storyBible.productionFormat).description}</span>
                             </label>
+                            </div>
 
                             <ol className="project-hub__phases" role="list">
                                 {phases.map((phase, index) => {
@@ -15198,9 +15221,11 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                 onClick={() => setActivePhase(phase.id as ProductionPhase)}
                                                 data-studio-action={`project-phase:${phase.id}`}
                                                 className={`project-hub__phase ${isActive ? 'project-hub__phase--active' : ''} ${isPast && !isActive ? 'project-hub__phase--done' : ''}`}
-                                                title={PHASE_DESCRIPTIONS[phase.id]}
+                                                aria-current={isActive ? "step" : undefined}
+                                                aria-label={`${phase.label}${isPast ? " · Hoàn thành" : ""}`}
+                                                title={`${phase.label} · ${PHASE_DESCRIPTIONS[phase.id]}`}
                                             >
-                                                <span className="project-hub__phase-step">{isPast && !isActive ? '✓' : index + 1}</span>
+                                                <span className="project-hub__phase-step">{isPast && !isActive && !projectNavCollapsed ? '✓' : index + 1}</span>
                                                 <phase.icon className="project-hub__phase-icon" />
                                                 <span className="project-hub__phase-text">
                                                     <span className="project-hub__phase-label">{phase.label}</span>
@@ -15213,6 +15238,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                 })}
                             </ol>
 
+                            <div id="project-navigation-extras" className="project-hub__nav-details" hidden={projectNavCollapsed}>
                             <div className={`project-hub__next ${nextReadinessItem ? 'project-hub__next--attention' : 'project-hub__next--ready'}`}>
                                 <div className="project-hub-kicker">{nextReadinessItem ? 'Next step' : 'Ready to produce'}</div>
                                 <div className="project-hub__next-title">{nextReadinessItem ? nextReadinessItem.label : 'Foundation is ready'}</div>
@@ -15268,6 +15294,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                     <button type="button" className={`app-button app-tertiary text-xs ${activePhase === 'team' ? 'is-active' : ''}`} onClick={() => setActivePhase('team')}>Team &amp; sync</button>
                                 </div>
                             )}
+                            </div>
                         </aside>
 
                         <header className="project-hub__phase-head">
@@ -15277,6 +15304,15 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                 <p>{PHASE_DESCRIPTIONS[activePhase]}</p>
                             </div>
                             <div className="project-hub__phase-nav">
+                                {onSetAppSidebarCollapsed && <button type="button" className="toolbar-button project-hub__focus-toggle"
+                                    aria-pressed={projectNavCollapsed && appSidebarCollapsed}
+                                    onClick={() => {
+                                        const next = !(projectNavCollapsed && appSidebarCollapsed);
+                                        setProjectNavigationCompact(next);
+                                        onSetAppSidebarCollapsed(next);
+                                    }} title="Thu gọn hoặc mở lại cả hai cột bên trái">
+                                    {projectNavCollapsed && appSidebarCollapsed ? "Mở hai cột" : "Thu gọn hai cột"}
+                                </button>}
                                 {isToolPhase && activeToolParent ? (
                                     <button type="button" className="toolbar-button" onClick={() => setActivePhase(activeToolParent)}>‹ Back to {getPhaseLabel(activeToolParent)}</button>
                                 ) : (
@@ -18557,7 +18593,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
                         {/* Storyboard Phase */}
                         {activePhase === 'storyboard' && (
-                            <div className="space-y-6">
+                            <div className="space-y-6 project-hub__shot-workspace">
                                 <ReferenceVideoStudyPanel key={projectPath || storyBible.title || 'unsaved-project'} direction={storyBible.referenceVideoDirection} onApply={direction => updateBible({ referenceVideoDirection: direction })} />
                                 {burstShotNumber !== null && (
                                     <BurstFrameShotModal
@@ -20064,7 +20100,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
                         {/* Filming Phase */}
                         {activePhase === 'filming' && (
-                            <div className="space-y-6">
+                            <div className="space-y-6 project-hub__shot-workspace">
                                 <div className="phase-bar phase-bar--stack" style={filmingControlsCollapsed ? undefined : { position: 'static' }}>
                                     <div className="phase-bar__row">
                                     <div className="phase-bar__title">

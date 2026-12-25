@@ -8900,6 +8900,8 @@ function App() {
 
         const renderProjectHub = (teamMode: boolean) => (
             <ProjectHubWorkspace
+                        appSidebarCollapsed={sidebarCollapsed}
+                        onSetAppSidebarCollapsed={setSidebarCollapsed}
                         teamMode={teamMode}
                         storyBible={storyBible}
                         setStoryBible={setStoryBible}
