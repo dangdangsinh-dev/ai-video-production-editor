@@ -7749,7 +7749,16 @@ body[data-theme="light"] .app-button.app-primary, body[data-theme="light"] .app-
 .shot-page__inspector .shot-frame--portrait { height: 16rem; }
 .shot-inspector__filming-body { flex-direction: column !important; min-width: 0; }
 .shot-inspector__filming-detail { width: 100%; min-width: 0; padding: .8rem; }
-.shot-inspector__video { width: 100%; min-height: 8rem; border-top: 1px solid rgb(var(--app-muted-rgb) / .15); }
+.shot-inspector__video { width: 100%; min-height: 0; border-top: 1px solid rgb(var(--app-muted-rgb) / .15); }
+.shot-inspector__video--result { min-height: 8rem; }
+.shot-inspector__video--compact { background: transparent !important; height: auto !important; flex: 0 0 auto; }
+.shot-inspector__video--empty { display: none !important; }
+.shot-inspector__video-actions { display: flex; align-items: center; justify-content: flex-end; width: 100%; padding: .45rem .8rem; gap: .5rem; }
+.shot-inspector__film-button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; width: auto; min-height: 2rem; padding: .3rem .7rem; border: 1px solid rgb(var(--app-accent-rgb) / .42); border-radius: .45rem; color: var(--app-accent); background: rgb(var(--app-accent-rgb) / .10); font-size: .78rem; font-weight: 650; transition: background .15s, border-color .15s; }
+.shot-inspector__film-button:hover:not(:disabled) { background: rgb(var(--app-accent-rgb) / .20); border-color: var(--app-accent); }
+.shot-inspector__film-button:focus-visible { outline: 2px solid var(--app-accent); outline-offset: 2px; }
+.shot-inspector__film-button:disabled { opacity: .5; cursor: not-allowed; }
+.shot-inspector__render-status { display: inline-flex; align-items: center; gap: .5rem; min-height: 2rem; font-size: .78rem; color: var(--app-accent); }
 .shot-inspector__video video { max-height: 23rem; object-fit: contain; }
 .shot-page__inspector-scroll .shot-prompt-input,
 .shot-page__inspector-scroll textarea[aria-label="Định hướng riêng của cảnh"] {

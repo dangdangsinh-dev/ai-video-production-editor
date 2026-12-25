@@ -21147,7 +21147,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                             </div>
 
                                                             {/* Video Result / Action Button */}
-                                                            <div className="shot-inspector__video w-full bg-black relative flex items-center justify-center">
+                                                            <div className={`shot-inspector__video w-full relative flex items-center justify-center ${shot.videoUrl ? 'shot-inspector__video--result bg-black' : 'shot-inspector__video--compact'} ${!shot.videoUrl && !shot.isFilming && !canGenerateFilming ? 'shot-inspector__video--empty' : ''}`}>
                                                                 {shot.videoUrl ? (
                                                                     <div className="w-full h-full relative group">
                                                                         <video src={shot.videoUrl} controls className="w-full h-full object-cover" />
@@ -21196,23 +21196,23 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                         )}
                                                                     </div>
                                                                 ) : (
-                                                                    <div className="w-full h-full flex flex-col items-center justify-center bg-gray-900/50 p-6">
+                                                                    <div className="shot-inspector__video-actions">
                                                                         {shot.isFilming ? (
-                                                                            <div className="flex flex-col items-center">
-                                                                                <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-indigo-500 mb-2"></div>
-                                                                                <span className="text-xs text-indigo-400 font-mono">Generative Video Rendering...</span>
+                                                                            <div className="shot-inspector__render-status" role="status">
+                                                                                <div className="animate-spin rounded-full h-4 w-4 border-2 border-transparent border-t-current" aria-hidden="true"></div>
+                                                                                <span>Đang tạo video…</span>
                                                                             </div>
                                                                         ) : (
                                                                             canGenerateFilming ? (
                                                                                 <button
                                                                                     onClick={() => handleGenerateShotVideo(shot.shot)}
                                                                                     disabled={!isReadyToFilm}
-                                                                                    className="group flex flex-col items-center gap-2 text-gray-500 hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                                                    type="button"
+                                                                                    title={isReadyToFilm ? "Tạo video cho cảnh này" : "Cảnh chưa sẵn sàng để quay"}
+                                                                                    className="shot-inspector__film-button"
                                                                                 >
-                                                                                    <div className="w-16 h-16 rounded-full border-2 border-gray-600 group-hover:border-indigo-500 flex items-center justify-center transition-all group-hover:scale-110 group-hover:shadow-lg group-hover:shadow-indigo-500/20">
-                                                                                        <CameraIcon className="w-8 h-8" />
-                                                                                    </div>
-                                                                                    <span className="text-sm font-bold">Film Shot</span>
+                                                                                    <CameraIcon className="w-4 h-4" />
+                                                                                    <span>Quay cảnh</span>
                                                                                 </button>
                                                                             ) : null
                                                                         )}
