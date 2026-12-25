@@ -1,7 +1,7 @@
 
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClipMetadata, filmSequentially, type FilmResult } from '../services/externalFilming';
-import ExternalFilmingTools from '../components/ExternalFilmingTools';
+import ExternalFilmingTools, { BatchVideoDropButton } from '../components/ExternalFilmingTools';
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import ReferenceVideoStudyPanel from '../components/ReferenceVideoStudyPanel';
 import { appendStudyDirection } from '../services/referenceVideoStudy';
@@ -13015,7 +13015,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     };
 
     const handleImportExternalBatch = async (files: File[]) => {
-        if (handoffImportBusyRef.current || !files.length) return;
+        if (handoffImportBusyRef.current || handoffExportBusyRef.current || !files.length) return;
         const context = filmingContextRef.current;
         let plan: ReturnType<typeof planBatchVideoImport<File>>;
         try {
@@ -20160,6 +20160,19 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         <button type="button" className="app-button app-secondary" onClick={toggleFilmingControls} aria-expanded={!filmingControlsCollapsed} aria-controls="filming-control-panel" title={filmingControlsCollapsed ? "Hiện công cụ AI và cài đặt quay phim" : "Ẩn công cụ để xem thêm cảnh phim"}>
                                             <span aria-hidden="true">{filmingControlsCollapsed ? "▾" : "▴"}</span> {filmingControlsCollapsed ? "Mở rộng công cụ" : "Thu gọn công cụ"}
                                         </button>
+                                    <input ref={filmingBatchImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" multiple className="hidden"
+                                        onChange={event => {
+                                            const files = Array.from(event.currentTarget.files || []);
+                                            event.currentTarget.value = '';
+                                            void handleImportExternalBatch(files);
+                                        }} />
+                                        <BatchVideoDropButton
+                                            busy={externalBatchBusy || externalPackBusy || Boolean(focusedFilmingShot?.isFilming)}
+                                            completed={shotPrompts.filter(shot => Boolean(shot.videoUrl)).length}
+                                            total={shotPrompts.length}
+                                            onBrowse={() => filmingBatchImportRef.current?.click()}
+                                            onFiles={files => { void handleImportExternalBatch(files); }}
+                                        />
                                         {focusedFilmingShot && (
                                             <>
                                                 <input ref={filmingImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" className="hidden"
@@ -20169,7 +20182,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                         if (file) void handleImportShotVideo(focusedFilmingShot.shot, file);
                                                     }} />
                                                 <button type="button" className="app-button app-secondary" disabled={focusedFilmingShot.isFilming} onClick={() => filmingImportRef.current?.click()}>
-                                                    <UploadIcon className="w-4 h-4" /> Nhập video cảnh {formatShotLabel(focusedFilmingShot)}
+                                                    <UploadIcon className="w-4 h-4" /> Nhập riêng cảnh {formatShotLabel(focusedFilmingShot)}
                                                 </button>
                                             </>
                                         )}
@@ -20200,12 +20213,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </div>
                                     </div>
                                     <div id="filming-control-panel" style={{ display: filmingControlsCollapsed ? 'none' : 'contents' }}>
-                                    <input ref={filmingBatchImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" multiple className="hidden"
-                                        onChange={event => {
-                                            const files = Array.from(event.currentTarget.files || []);
-                                            event.currentTarget.value = '';
-                                            void handleImportExternalBatch(files);
-                                        }} />
+
                                     {focusedFilmingShot && <ExternalFilmingTools key={`${projectPath || storyBible.title}:${focusedFilmingShot.shot}`}
                                         shotLabel={formatShotLabel(focusedFilmingShot)}
                                         ratio={resolveShotEffectiveAspectRatio(focusedFilmingShot)}

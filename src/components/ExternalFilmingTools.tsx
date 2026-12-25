@@ -77,3 +77,38 @@ export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy,
         </details>
     );
 }
+
+
+/** Visible in the filming toolbar even when provider controls are collapsed. */
+export function BatchVideoDropButton({ busy, completed, total, onBrowse, onFiles }: {
+    busy: boolean; completed: number; total: number;
+    onBrowse: () => void; onFiles: (files: File[]) => void;
+}) {
+    const [dragging, setDragging] = useState(false);
+    const unavailable = busy || total === 0;
+    const hint = 'Kéo thả hoặc chọn nhiều MP4/WebM: shot-001.mp4, shot-002.mp4… Tự ghép theo số cảnh; bỏ qua cảnh đã có video.';
+    return (
+        <button type="button" className="app-button app-secondary"
+            style={{ borderStyle: 'dashed', ...(dragging && !unavailable ? { outline: '2px solid #0ea5e9', outlineOffset: 2 } : {}) }}
+            title={hint} aria-label={hint} aria-disabled={unavailable}
+            onClick={() => { if (!unavailable) onBrowse(); }}
+            onDragOver={event => {
+                if (!Array.from(event.dataTransfer.types).includes('Files')) return;
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = unavailable ? 'none' : 'copy';
+                setDragging(!unavailable);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={event => {
+                event.preventDefault();
+                event.stopPropagation();
+                setDragging(false);
+                if (unavailable) return;
+                const files = Array.from(event.dataTransfer.files);
+                if (files.length) onFiles(files);
+            }}>
+            {busy ? 'Đang nhập video…' : dragging && !unavailable ? 'Thả video tại đây' : 'Nhập / kéo thả video'} · {completed}/{total}
+        </button>
+    );
+}

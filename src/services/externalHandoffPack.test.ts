@@ -57,3 +57,15 @@ test('batch validates every filename and rejects ambiguous, unmatched and invali
     assert.throws(() => planBatchVideoImport([file('shot-003.mp4')],shots), /Không tìm thấy/);
     assert.throws(() => planBatchVideoImport([file('shot-002.mp4','video/mp4',0)],shots), /dung lượng/);
 });
+
+
+test('batch drop of all eight clips in arbitrary order maps by name, never selected shot', () => {
+    const filenames = [8, 3, 5, 1, 7, 2, 6, 4].map(n => file(`shot-${String(n).padStart(3, '0')}.mp4`));
+    const shots = Array.from({length: 8}, (_, i) => ({shot: i + 1}));
+    const plan = planBatchVideoImport(filenames, shots);
+    assert.equal(plan.ready.length, 8);
+    for (const entry of plan.ready) assert.equal(entry.file.name, `shot-${String(entry.shot).padStart(3, '0')}.mp4`);
+    const protectedPlan = planBatchVideoImport(filenames, shots.map(s => s.shot === 3 || s.shot === 8 ? {...s, videoUrl: 'existing'} : s));
+    assert.deepEqual(protectedPlan.ready.map(s => s.shot).sort((a,b) => a-b), [1,2,4,5,6,7]);
+    assert.equal(protectedPlan.skipped.length, 2);
+});
