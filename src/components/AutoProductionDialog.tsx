@@ -8,6 +8,8 @@ import { planBatchVideoImport } from '../services/externalHandoffPack';
 import { fastPlanRequest, parseFastPlan, fastShotPrompt, type FastRatio } from '../services/fastProduction';
 import { ProductionCostControls, useProductionCostControls, confirmExternalCost } from './ProductionCostControls';
 import { assessProductionCost } from '../services/productionCostPolicy';
+import FreeAiFinder, { loadSavedAiTools, saveAiTools } from './FreeAiFinder';
+import type { AiEntry } from '../services/freeAiDirectory';
 import { getBase64FromUrl } from '../utils/helpers';
 
 type Props = {
@@ -43,6 +45,14 @@ export default function AutoProductionDialog(props: Props) {
     const paidJobs = Math.max(1, shots.length ? readiness.missing.length : count);
     const costDecision = assessProductionCost(cost.mode, cost.kind, cost.budget, cost.estimate, paidJobs);
     const [toolId, setToolId] = useState('flow');
+    const [savedAi, setSavedAi] = useState(loadSavedAiTools);
+    const updateSavedAi = (entries: AiEntry[]) => {
+        setSavedAi(entries);
+        if (toolId.startsWith('saved:') && !entries.some(entry=>entry.id===toolId && entry.webVideo)) {
+            setToolId('flow'); cost.setEstimate('');
+        }
+        return saveAiTools(entries);
+    };
     const [selectedShot, setSelectedShot] = useState<number | null>(null);
     const [importing, setImporting] = useState(false);
     const [dragging, setDragging] = useState(false);
@@ -50,7 +60,7 @@ export default function AutoProductionDialog(props: Props) {
     const assembleAfterImport = useRef(false);
     const videoInput = useRef<HTMLInputElement>(null);
     const selected = shots.find(s => s.shot === selectedShot) || shots.find(s => !s.videoUrl) || shots[0];
-    const tool = externalVideoTool(toolId);
+    const tool = externalVideoTool(toolId) || savedAi.find(entry=>entry.id===toolId && entry.webVideo);
     const copy = async (value: string) => {
         await navigator.clipboard.writeText(value);
         setStatus('Đã sao chép câu lệnh.');
@@ -164,6 +174,7 @@ export default function AutoProductionDialog(props: Props) {
                 <button type="button" className="app-button app-secondary" disabled={busy || !canAssemble} onClick={() => props.onGo('edit')}>Biên tập / âm thanh / phụ đề</button>
             </div>
             <ProductionCostControls cost={cost} busy={busy} jobs={paidJobs}/>
+            <FreeAiFinder saved={savedAi} onChange={updateSavedAi} busy={busy} onSelectVideo={id=>{setToolId(id);cost.setEstimate('');}}/>
             {!shots.length && !timelineCount && <section className="space-y-2 border rounded-lg p-3">
                 <strong>Ý tưởng → danh sách cảnh</strong>
                 <textarea className="app-input w-full" rows={3} value={idea} disabled={busy} placeholder="Nhập ý tưởng hoặc kịch bản..." onChange={e => setIdea(e.target.value)} />
@@ -181,6 +192,7 @@ export default function AutoProductionDialog(props: Props) {
                     <strong>Tạo video từng cảnh</strong>
                     <select className="app-input" value={toolId} disabled={busy} onChange={e=>{setToolId(e.target.value);cost.setEstimate('');}}>
                         {EXTERNAL_VIDEO_TOOLS.map(t=><option key={t.id} value={t.id}>{t.label} — Web</option>)}
+                        {savedAi.filter(t=>t.webVideo).map(t=><option key={t.id} value={t.id}>{t.label} — Web (đã lưu)</option>)}
                     </select>
                 </div>
                 <div className="flex flex-wrap gap-1">
