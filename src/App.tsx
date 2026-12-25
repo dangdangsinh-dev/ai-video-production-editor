@@ -81,6 +81,7 @@ import ApiKeyModal from './components/ApiKeyModal';
 import OnboardingModal from './components/OnboardingModal';
 import FloatingActionButton from './components/FloatingActionButton';
 import ReferenceVideoStudyDialog from './components/ReferenceVideoStudyDialog';
+import AutoProductionDialog from './components/AutoProductionDialog';
 import { buildRoughCutPlan, isSameRoughCut } from './services/roughCutTimeline';
 import AIAssistant from './components/AIAssistant';
 import { registerStudioTools } from './services/localAgentsService';
@@ -1061,6 +1062,7 @@ function App() {
     const [isPlaying, setIsPlaying] = useState(false);
     const [isAssistantVisible, setIsAssistantVisible] = useState(false);
     const [referenceStudyOpen, setReferenceStudyOpen] = useState(false);
+    const [autoProductionOpen, setAutoProductionOpen] = useState(false);
     const [assistantPrefill, setAssistantPrefill] = useState<{ text: string; nonce: number } | null>(null);
     const handleAskAssistant = useCallback((text: string) => {
         setAssistantPrefill({ text, nonce: Date.now() });
@@ -1076,6 +1078,7 @@ function App() {
     const [isProjectLoading, setIsProjectLoading] = useState(false);
     useEffect(() => {
         setReferenceStudyOpen(false);
+        setAutoProductionOpen(false);
     }, [projectPath, isProjectLoading]);
     const [showDesignSystem, setShowDesignSystem] = useState(false);
     const [uiMode, setUiMode] = useState<UIMode>(getInitialUIMode);
@@ -8070,6 +8073,33 @@ function App() {
         );
     }
 
+    const applyPreparedRoughCut = (newMedia: MediaItem[], previewAspectRatio: string, automatic = false) => {
+        if (automatic && roughCutStateRef.current.timelineClips.length > 0) throw new Error('Timeline đã có dữ liệu. Không tự ghi đè.');
+        const current = roughCutStateRef.current;
+        const videoTracks = current.timelineTracks.filter(item => item.type === 'video' && !item.isLocked && !item.isMuted);
+        const track = videoTracks.find(item => item.isTargeted) || videoTracks[0];
+        if (!track) throw new Error('Không có track video khả dụng. Hãy mở khóa và bật hiển thị một track video rồi thử lại.');
+        const plan = buildRoughCutPlan(current.mediaItems, newMedia, track.id);
+        const alreadyOnTimeline = isSameRoughCut(current.timelineClips, plan.clips);
+        if (!alreadyOnTimeline && current.timelineClips.length > 0) {
+            if (current.timelineClips.some(clip => current.timelineTracks.some(item => item.id === clip.trackId && item.isLocked))) {
+                throw new Error('Timeline chứa clip trên track đang khóa. Hãy mở khóa track trước khi tạo lại timeline.');
+            }
+            const confirmed = window.confirm(`Timeline đang có ${current.timelineClips.length} clip. Tạo lại timeline với ${plan.clips.length} cảnh sẽ thay thế các clip và chỉnh sửa hiện tại (kể cả âm thanh), nhưng giữ toàn bộ tệp media gốc. Bạn có muốn tiếp tục không?`);
+            if (!confirmed) return;
+        }
+        if (plan.mediaItems.length !== current.mediaItems.length || plan.mediaItems.some((item, index) => item !== current.mediaItems[index])) setMediaItems(plan.mediaItems);
+        if (!alreadyOnTimeline) {
+            setTimelineClips(plan.clips);
+            setSelectedClipId(plan.clips[0]?.id || null);
+            setActiveTrackId(track.id);
+            setPlayheadPosition(0);
+            setIsPlaying(false);
+        }
+        setMcpExtras(previous => ({ ...previous, roughCutPreviewAspectRatio: previewAspectRatio }));
+        setActiveWorkspace('EDIT');
+    };
+
     const renderWorkspace = () => {
         const commonProps = {
             mediaItems,
@@ -8939,31 +8969,7 @@ function App() {
                         }}
                         shotPrompts={shotPrompts}
                         setShotPrompts={setShotPrompts}
-                        onRoughCutReady={(newMedia, previewAspectRatio) => {
-                            const current = roughCutStateRef.current;
-                            const videoTracks = current.timelineTracks.filter(item => item.type === 'video' && !item.isLocked && !item.isMuted);
-                            const track = videoTracks.find(item => item.isTargeted) || videoTracks[0];
-                            if (!track) throw new Error('Không có track video khả dụng. Hãy mở khóa và bật hiển thị một track video rồi thử lại.');
-                            const plan = buildRoughCutPlan(current.mediaItems, newMedia, track.id);
-                            const alreadyOnTimeline = isSameRoughCut(current.timelineClips, plan.clips);
-                            if (!alreadyOnTimeline && current.timelineClips.length > 0) {
-                                if (current.timelineClips.some(clip => current.timelineTracks.some(item => item.id === clip.trackId && item.isLocked))) {
-                                    throw new Error('Timeline chứa clip trên track đang khóa. Hãy mở khóa track trước khi tạo lại timeline.');
-                                }
-                                const confirmed = window.confirm(`Timeline đang có ${current.timelineClips.length} clip. Tạo lại timeline với ${plan.clips.length} cảnh sẽ thay thế các clip và chỉnh sửa hiện tại (kể cả âm thanh), nhưng giữ toàn bộ tệp media gốc. Bạn có muốn tiếp tục không?`);
-                                if (!confirmed) return;
-                            }
-                            if (plan.mediaItems.length !== current.mediaItems.length || plan.mediaItems.some((item, index) => item !== current.mediaItems[index])) setMediaItems(plan.mediaItems);
-                            if (!alreadyOnTimeline) {
-                                setTimelineClips(plan.clips);
-                                setSelectedClipId(plan.clips[0]?.id || null);
-                                setActiveTrackId(track.id);
-                                setPlayheadPosition(0);
-                                setIsPlaying(false);
-                            }
-                            setMcpExtras(previous => ({ ...previous, roughCutPreviewAspectRatio: previewAspectRatio }));
-                            setActiveWorkspace('EDIT');
-                        }}
+                        onRoughCutReady={applyPreparedRoughCut}
                         apiKeyReady={apiKeyReady}
                         setApiKeyReady={setApiKeyReady}
                         setMediaItems={setMediaItems}
@@ -9509,6 +9515,7 @@ function App() {
                     projectStatus={sidebarProjectStatus}
                     onOpenProject={() => setProjectMenuOpen(true)}
                     onOpenReferenceStudy={canAccessWorkspace('PROJECT') && !isProjectLoading ? () => setReferenceStudyOpen(true) : undefined}
+                    onOpenAutoProduction={canAccessWorkspace('PROJECT') && !isProjectLoading ? () => setAutoProductionOpen(true) : undefined}
                     onOpenSettings={() => setShowSettings(true)}
                 />
                 <div className="app-frame__content">
@@ -9584,6 +9591,26 @@ function App() {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {autoProductionOpen && canAccessWorkspace('PROJECT') && !isProjectLoading && (
+                <AutoProductionDialog
+                    key={projectPath || 'unsaved-project'}
+                    projectName={projectName || storyBible.title}
+                    scriptReady={!!(storyBible.script || '').trim()}
+                    referenceReady={!!(storyBible.referenceVideoDirection || '').trim()}
+                    shots={shotPrompts}
+                    timelineCount={timelineClips.length}
+                    canAssemble={canAccessWorkspace('EDIT') && !studioAgentAssistantControlActive}
+                    onReference={() => { setAutoProductionOpen(false); setReferenceStudyOpen(true); }}
+                    onGo={phase => {
+                        setAutoProductionOpen(false);
+                        if (phase === 'edit') { if (canAccessWorkspace('EDIT')) handleManualWorkspaceSwitch('EDIT'); }
+                        else { handleManualWorkspaceSwitch('PROJECT'); setProjectHubRequestedPhase(phase); }
+                    }}
+                    onAssemble={(media, ratio) => applyPreparedRoughCut(media, ratio, true)}
+                    onClose={() => setAutoProductionOpen(false)}
+                />
             )}
 
             {referenceStudyOpen && canAccessWorkspace('PROJECT') && !isProjectLoading && (

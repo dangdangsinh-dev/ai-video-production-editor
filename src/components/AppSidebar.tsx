@@ -21,6 +21,7 @@ interface AppSidebarProps {
   onOpenProject?: () => void;
   onOpenSettings?: () => void;
   onOpenReferenceStudy?: () => void;
+  onOpenAutoProduction?: () => void;
 }
 
 /**
@@ -37,6 +38,7 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
   onOpenProject,
   onOpenSettings,
   onOpenReferenceStudy,
+  onOpenAutoProduction,
 }) => {
     const { t } = useDesktopLanguage();
   return (
@@ -87,6 +89,15 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
                           >
                             <FilmIcon className="app-sidebar__icon" />
                             <span className="app-sidebar__text">Học từ video mẫu</span>
+                          </button>
+                        </li>
+                      )}
+                      {item.id === 'PROJECT' && onOpenAutoProduction && (
+                        <li>
+                          <button type="button" onClick={onOpenAutoProduction} className="app-sidebar__item"
+                            aria-label="Sản xuất tự động" aria-haspopup="dialog" title="Sản xuất tự động – Kiểm tra dữ liệu và dựng phim">
+                            <FilmIcon className="app-sidebar__icon" />
+                            <span className="app-sidebar__text">Sản xuất tự động</span>
                           </button>
                         </li>
                       )}
