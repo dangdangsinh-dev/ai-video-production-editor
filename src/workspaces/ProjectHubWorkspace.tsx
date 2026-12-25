@@ -4370,6 +4370,18 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     const [isReferenceModelDropdownOpen, setIsReferenceModelDropdownOpen] = useState(false);
     const [isStoryboardModelDropdownOpen, setIsStoryboardModelDropdownOpen] = useState(false);
     const [isFilmingModelDropdownOpen, setIsFilmingModelDropdownOpen] = useState(false);
+    // Layout preference only: keep the current project's data and provider selections untouched.
+    const [filmingControlsCollapsed, setFilmingControlsCollapsed] = useState(() => {
+        try { return localStorage.getItem('creative-studio:filming-controls-collapsed') !== 'false'; }
+        catch { return true; }
+    });
+    const toggleFilmingControls = () => {
+        const next = !filmingControlsCollapsed;
+        setFilmingControlsCollapsed(next);
+        if (next) setIsFilmingModelDropdownOpen(false);
+        try { localStorage.setItem('creative-studio:filming-controls-collapsed', String(next)); }
+        catch { /* UI preference storage may be unavailable */ }
+    };
     const [marketingImageModel, setMarketingImageModel] = useState<MarketingImageModel>(() => storedUiPrefs.marketingImageModel || 'nano-banana-pro');
     const [videoModel, setVideoModel] = useState<FilmingVideoModel>(() => storedUiPrefs.videoModel || 'veo-3.1-fast-generate-preview');
     const [videoDurationSeconds, setVideoDurationSeconds] = useState<number>(5);
@@ -20053,10 +20065,13 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                         {/* Filming Phase */}
                         {activePhase === 'filming' && (
                             <div className="space-y-6">
-                                <div className="phase-bar phase-bar--stack">
+                                <div className="phase-bar phase-bar--stack" style={filmingControlsCollapsed ? undefined : { position: 'static' }}>
                                     <div className="phase-bar__row">
                                     <div className="phase-bar__title">
-                                        <h2 className="text-2xl font-bold text-white">Principal Photography</h2>
+                                        <h2 className={filmingControlsCollapsed ? "text-base font-bold text-white" : "text-2xl font-bold text-white"}>Quay phim</h2>
+                                        {filmingControlsCollapsed ? (
+                                            <p className="text-xs text-gray-400">{focusedFilmingShot ? `Cảnh ${formatShotLabel(focusedFilmingShot)} · ` : ''}{FILMING_VIDEO_MODEL_OPTIONS.find(o => o.id === videoModel)?.label || videoModel}</p>
+                                        ) : <>
                                         <p className="text-gray-400 text-sm mt-1">Turn your storyboard visuals into high-quality video clips using Veo, Grok (text), Seedance, Wan, Kling, or LTX.</p>
                                         <div className="mt-2 flex items-center gap-2 text-[10px] text-gray-500 uppercase tracking-wider">
                                             <span>Director</span>
@@ -20070,8 +20085,12 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                 Edit
                                             </button>
                                         </div>
+                                        </>}
                                     </div>
                                         <div className="phase-bar__actions">
+                                        <button type="button" className="app-button app-secondary" onClick={toggleFilmingControls} aria-expanded={!filmingControlsCollapsed} aria-controls="filming-control-panel" title={filmingControlsCollapsed ? "Hiện công cụ AI và cài đặt quay phim" : "Ẩn công cụ để xem thêm cảnh phim"}>
+                                            <span aria-hidden="true">{filmingControlsCollapsed ? "▾" : "▴"}</span> {filmingControlsCollapsed ? "Mở rộng công cụ" : "Thu gọn công cụ"}
+                                        </button>
                                         {focusedFilmingShot && (
                                             <>
                                                 <input ref={filmingImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" className="hidden"
@@ -20085,7 +20104,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                 </button>
                                             </>
                                         )}
-                                        {canGenerateFilming && (
+                                        {!filmingControlsCollapsed && canGenerateFilming && (
                                             <button
                                                 onClick={() => handleGenerateAllVideos(filmingVisibleShots)}
                                                 disabled={filmingVisibleShots.filter(s => {
@@ -20111,6 +20130,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </button>
                                         </div>
                                     </div>
+                                    <div id="filming-control-panel" style={{ display: filmingControlsCollapsed ? 'none' : 'contents' }}>
                                     <input ref={filmingBatchImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" multiple className="hidden"
                                         onChange={event => {
                                             const files = Array.from(event.currentTarget.files || []);
@@ -20528,6 +20548,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                             </div>
                                         </div>
                                     </details>
+                                    </div>
                                 </div>
 
                                 <div className="shot-page">
