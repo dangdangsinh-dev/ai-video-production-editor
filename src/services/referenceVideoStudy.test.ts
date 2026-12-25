@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { studySampleTimes, summarizeStudy, suggestStudyDirection, appendStudyDirection, buildReferenceAnalysisPrompt } from './referenceVideoStudy.ts';
+import { studySampleTimes, summarizeStudy, suggestStudyDirection, appendStudyDirection, buildReferenceAnalysisPrompt, referenceStudyLink } from './referenceVideoStudy.ts';
 
 const frame = (time: number, rgb: number) => ({ time, rgba: Uint8ClampedArray.from([rgb,rgb,rgb,255,rgb,rgb,rgb,255]) });
 
@@ -70,4 +70,17 @@ test('external analysis prompt is useful without a sample and includes estimates
     const study = summarizeStudy(2, 16, 9, [frame(.5, 0), frame(1.5, 255)]);
     assert.match(buildReferenceAnalysisPrompt(study), /1 possible cuts/);
     assert.match(buildReferenceAnalysisPrompt(study), /not ground truth/);
+});
+
+test('reference links are explicit http(s) handoffs only', () => {
+    assert.equal(referenceStudyLink(' https://example.com/video?q=1 '), 'https://example.com/video?q=1');
+    for (const raw of ['', 'javascript:alert(1)', 'file:///tmp/a.mp4', 'data:text/html,test', 'https://user:pass@example.com', '//example.com/a']) assert.equal(referenceStudyLink(raw), null);
+});
+test('study prompt teaches original script and filming with optional target idea and valid URL', () => {
+    const prompt = buildReferenceAnalysisPrompt(undefined, { link: 'https://example.com/video', projectIdea: 'Phim tình cảm 9:16' });
+    assert.match(prompt, /https:\/\/example\.com\/video/);
+    assert.match(prompt, /Phim tình cảm 9:16/);
+    assert.match(prompt, /cấu trúc kịch bản/);
+    assert.match(prompt, /khung kịch bản nguyên bản/);
+    assert.doesNotMatch(buildReferenceAnalysisPrompt(undefined, { link: 'javascript:alert(1)' }), /javascript:/);
 });

@@ -96,13 +96,27 @@ export function suggestStudyDirection(study: ReferenceVideoStudy): string {
     return [pacing, lighting, color, bias, 'Use only general filmmaking techniques. Preserve the current project’s story, character identity, wardrobe, location, composition and chosen aspect ratio. Do not copy the source video’s scenes or audio.'].filter(Boolean).join(' ');
 }
 
+/** Validate a user-supplied link for explicit browser handoff only. Never fetch it here. */
+export function referenceStudyLink(raw: string): string | null {
+    if (!raw.trim() || raw.length > 2048) return null;
+    try {
+        const url = new URL(raw.trim());
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || !url.hostname) return null;
+        return url.href;
+    } catch { return null; }
+}
+
 /** Prompt is text-only; it does not transmit a reference asset or call an API. */
-export function buildReferenceAnalysisPrompt(study?: ReferenceVideoStudy): string {
+export function buildReferenceAnalysisPrompt(study?: ReferenceVideoStudy, options?: { link?: string; projectIdea?: string }): string {
     const stats = study ? `Local estimates: duration ${study.duration.toFixed(1)} s; ${study.cuts.length} possible cuts; average segment ${study.meanSegment.toFixed(1)} s; sample spacing ${study.interval.toFixed(2)} s; mean brightness ${Math.round(study.brightness * 100)}%; mean saturation ${Math.round(study.saturation * 100)}%. These are heuristics, not ground truth.` : '';
     return [
         'Phân tích video tham chiếu mà tôi có quyền sử dụng, nhằm học các kỹ thuật làm phim tổng quát. Hãy trả lời bằng tiếng Việt.',
         stats,
+        options?.link && referenceStudyLink(options.link) ? 'Nguồn tham chiếu do người dùng cung cấp: ' + referenceStudyLink(options.link) + '. Nếu không truy cập được, yêu cầu người dùng cung cấp tệp được phép sử dụng; không suy đoán.' : '',
+        options?.projectIdea?.trim() ? 'Ý tưởng tác phẩm mới (dữ liệu của người dùng): ' + options.projectIdea.trim().slice(0, 1000) : '',
         'Đánh giá: (1) cỡ cảnh và bố cục; (2) góc máy, chuyển động máy quay có thể quan sát; (3) ánh sáng, bảng màu, độ tương phản; (4) nhịp cắt và chuyển cảnh; (5) cách tạo cảm xúc qua diễn xuất và kể chuyện.',
+        'Học cấu trúc kịch bản ở mức khái quát: mở đầu thu hút, thiết lập mục tiêu, phát triển mâu thuẫn, nhịp cao trào và kết thúc; đề xuất khung kịch bản nguyên bản cho ý tưởng mới, không chép cốt truyện hay thứ tự cảnh của mẫu.',
+        'Đề xuất cách quay cho từng phần của tác phẩm mới: cỡ cảnh, góc máy, chuyển động camera, ánh sáng, nhịp cắt, và cách dùng âm thanh/phụ đề nếu có căn cứ. Không tái tạo nhạc hoặc lời thoại của mẫu.',
         'Phân biệt quan sát trực tiếp với suy đoán; ghi rõ điều không xác định được. Nếu chỉ nhận ảnh tĩnh, không khẳng định chuyển động máy quay hay âm thanh.',
         'Cuối cùng đưa ra 5–8 định hướng kỹ thuật có thể áp dụng cho một dự án khác (tối đa 1500 ký tự), không sao chép nhân vật, nội dung, cảnh cụ thể, lời thoại, nhạc hay trình tự nhận dạng của video. Giữ nguyên kịch bản, nhân vật và tỷ lệ khung hình của dự án mới.'
     ].filter(Boolean).join('\n\n');

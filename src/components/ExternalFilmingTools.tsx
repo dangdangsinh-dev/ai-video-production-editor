@@ -11,14 +11,15 @@ type Props = {
 };
 
 export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy, apiEnabled, onCopy, onDownloadFrame, onRenderMuse, packBusy, batchBusy, pendingCount, onPackShot, onPackRemaining, onImportBatch }: Props) {
-    const [selected, setSelected] = useState('muse');
+    const [selected, setSelected] = useState('flow');
+    const [allowPaid, setAllowPaid] = useState(false);
     const [key, setKey] = useState('');
     const [seconds, setSeconds] = useState(5);
     const [approved, setApproved] = useState(false);
     const current = externalVideoTool(selected);
     const isApi = selected === 'muse-api';
     const ratioSupported = MUSE_RATIOS.some(value => value === ratio);
-    const canSubmit = apiEnabled && !busy && approved && !!key.trim() && hasFrame && ratioSupported && Number.isInteger(seconds) && seconds >= 4 && seconds <= 30;
+    const canSubmit = apiEnabled && allowPaid && !busy && approved && !!key.trim() && hasFrame && ratioSupported && Number.isInteger(seconds) && seconds >= 4 && seconds <= 30;
     return (
         <details className="w-full rounded-lg border border-gray-700 p-2 space-y-2">
             <summary className="cursor-pointer text-xs font-bold">Công cụ AI ngoài · Cảnh {shotLabel} (Muse, Flow và các công cụ khác)</summary>
@@ -28,7 +29,7 @@ export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy,
                     setSelected(event.target.value); setKey(''); setApproved(false);
                 }}>
                     {EXTERNAL_VIDEO_TOOLS.map(tool => <option key={tool.id} value={tool.id}>{tool.label} — Web</option>)}
-                    {apiEnabled && <option value="muse-api">Muse Video 2 — API (thử nghiệm)</option>}
+                    {apiEnabled && allowPaid && <option value="muse-api">Muse Video 2 — API (có thể tính phí)</option>}
                 </select>
                 {current && <a className="app-button app-secondary" href={current.url} target="_blank" rel="noopener noreferrer">Mở {current.label}</a>}
                 <button type="button" className="app-button app-secondary" onClick={onCopy}>Sao chép prompt</button>
@@ -39,6 +40,15 @@ export default function ExternalFilmingTools({ shotLabel, ratio, hasFrame, busy,
                 <button type="button" className="app-button app-secondary" disabled={packBusy || batchBusy || busy || pendingCount === 0} onClick={onPackRemaining}>Xuất ZIP {pendingCount} cảnh chưa có video</button>
                 <button type="button" className="app-button app-secondary" disabled={batchBusy || packBusy || busy} onClick={onImportBatch}>Nhập nhiều video</button>
                 <span className="text-xs text-gray-400">Tên tệp: shot-001.mp4 / shot-001.webm</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span>Ưu tiên tài khoản web miễn phí (tùy hạn mức dịch vụ).</span>
+                {apiEnabled && <label className="flex items-center gap-1">
+                    <input type="checkbox" checked={allowPaid} disabled={busy} onChange={event => {
+                        setAllowPaid(event.target.checked); setApproved(false); setKey('');
+                        if (!event.target.checked && isApi) setSelected('flow');
+                    }} /> Hiện tùy chọn API có thể tính phí
+                </label>}
             </div>
             {!isApi && <p className="text-xs text-gray-400">Mở công cụ, dán prompt và tải ảnh tham chiếu lên bằng tài khoản của bạn. Sau đó tải MP4/WebM về và bấm Nhập video cảnh. Các dịch vụ có thể giới hạn lượt sử dụng hoặc tính phí.</p>}
             {isApi && <div className="space-y-2">

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import ReferenceStudyAiPanel from './ReferenceStudyAiPanel';
-import { analyzeReferenceVideo, suggestStudyDirection, buildReferenceAnalysisPrompt, type ReferenceVideoStudy } from '../services/referenceVideoStudy';
+import { analyzeReferenceVideo, suggestStudyDirection, buildReferenceAnalysisPrompt, referenceStudyLink, type ReferenceVideoStudy } from '../services/referenceVideoStudy';
 
 type Props = { direction?: string; onApply: (direction: string) => void; initiallyOpen?: boolean };
 const percent = (value: number | null) => value === null ? 'Không đủ mẫu' : Math.round(value * 100) + '%';
@@ -8,6 +8,8 @@ const biasLabel = (value: number) => value > .10 ? 'Nghiêng đỏ/ấm' : value
 const seconds = (value: number) => value.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' giây';
 
 export default function ReferenceVideoStudyPanel({ direction, onApply, initiallyOpen = false }: Props) {
+    const [link, setLink] = useState('');
+    const [projectIdea, setProjectIdea] = useState('');
     const [result, setResult] = useState<ReferenceVideoStudy | null>(null);
     const [studyFile, setStudyFile] = useState<File | null>(null);
     const [draft, setDraft] = useState(direction || '');
@@ -16,6 +18,11 @@ export default function ReferenceVideoStudyPanel({ direction, onApply, initially
     const [error, setError] = useState('');
     const [copyStatus, setCopyStatus] = useState('');
     const [authorized, setAuthorized] = useState(false);
+    const validLink = referenceStudyLink(link);
+    const analysisPrompt = buildReferenceAnalysisPrompt(result || undefined, {
+        link: authorized ? validLink || undefined : undefined,
+        projectIdea,
+    });
     const active = useRef<AbortController | null>(null);
     useEffect(() => () => { const current = active.current; active.current = null; current?.abort(); }, []);
     const analyze = async (file: File) => {
@@ -37,13 +44,27 @@ export default function ReferenceVideoStudyPanel({ direction, onApply, initially
     };
     return (
         <details open={initiallyOpen || undefined} className="rounded-xl border border-gray-700 bg-gray-800/60 p-4 text-sm">
-            <summary className="cursor-pointer font-bold text-white">Nghiên cứu video tham chiếu {direction?.trim() ? '· Đã áp dụng' : ''}</summary>
+            <summary className="cursor-pointer font-bold text-white">Học kịch bản và cách quay từ video mẫu {direction?.trim() ? '· Đã áp dụng' : ''}</summary>
             <div className="mt-3 space-y-3">
                 <p className="text-gray-300">Học kỹ thuật dựng, nhịp cắt và ánh sáng từ video có quyền sử dụng. Phân tích hình ảnh tại máy, không gửi file lên AI, không phát hoặc trích âm thanh. Có thể kết hợp nhận xét từ AI bên ngoài bằng câu lệnh chuẩn bị sẵn.</p>
                 <label className="flex items-start gap-2 text-gray-300">
                     <input type="checkbox" checked={authorized} disabled={busy} onChange={event => { setAuthorized(event.target.checked); if (!event.target.checked) { setStudyFile(null); setResult(null); } }} />
                     Tôi có quyền sử dụng video tham chiếu để nghiên cứu.
                 </label>
+                <div className="space-y-2 rounded-lg border border-gray-600 p-3">
+                    <label className="block font-semibold">Link video mẫu
+                        <input type="url" aria-label="Link video mẫu" value={link} maxLength={2048} disabled={busy}
+                            onChange={event => { setLink(event.target.value); setCopyStatus(''); }}
+                            placeholder="https://..." className="app-input mt-1 w-full" />
+                    </label>
+                    {link.trim() && !validLink && <p role="alert" className="text-xs">Nhập liên kết HTTP hoặc HTTPS hợp lệ, không chứa thông tin đăng nhập.</p>}
+                    {authorized && validLink && <a className="app-button app-secondary" href={validLink} target="_blank" rel="noopener noreferrer">Mở video mẫu</a>}
+                    <p className="text-xs text-gray-300">Link chỉ dùng để mở nguồn và chuẩn bị prompt cho AI bên ngoài. Không tự tải video hay gọi API. Để phân tích cục bộ, chọn tệp video có quyền sử dụng bên dưới.</p>
+                    <label className="block font-semibold">Ý tưởng video bạn muốn tạo (tùy chọn)
+                        <textarea aria-label="Ý tưởng video mới" className="app-input mt-1 min-h-[72px] w-full p-2" maxLength={1000}
+                            value={projectIdea} onChange={event => { setProjectIdea(event.target.value); setCopyStatus(''); }} placeholder="Ví dụ: phim tình cảm Đinh và Ninh, tỷ lệ 9:16..." />
+                    </label>
+                </div>
                 <div className="flex flex-wrap items-center gap-2">
                     <input aria-label="Chọn video tham chiếu" type="file" accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime" disabled={!authorized || busy}
                         onChange={event => {
@@ -94,11 +115,11 @@ export default function ReferenceVideoStudyPanel({ direction, onApply, initially
                 <details className="rounded-lg border border-gray-600 p-3 text-gray-200">
                     <summary className="cursor-pointer font-semibold">Phân tích chuyên sâu qua AI bên ngoài (tùy chọn)</summary>
                     <p className="mt-2 text-xs text-gray-300">Sao chép câu lệnh và tự gửi cùng video có quyền sử dụng vào công cụ AI bạn chọn, nếu công cụ hỗ trợ video. Chế độ sao chép câu lệnh này không gửi dữ liệu hoặc gọi API. Không bảo đảm hạn mức miễn phí của dịch vụ bên ngoài. Dán phần định hướng kỹ thuật vào ô bên dưới sau khi xem xét.</p>
-                    <textarea aria-label="Câu lệnh phân tích chuyên sâu" className="app-input mt-2 min-h-[96px] w-full p-2 text-xs" readOnly value={buildReferenceAnalysisPrompt(result || undefined)} />
+                    <textarea aria-label="Câu lệnh phân tích chuyên sâu" className="app-input mt-2 min-h-[96px] w-full p-2 text-xs" readOnly value={analysisPrompt} />
                     <button type="button" className="app-button app-secondary mt-2" onClick={async () => {
-                        try { await navigator.clipboard.writeText(buildReferenceAnalysisPrompt(result || undefined)); setCopyStatus('Đã sao chép câu lệnh.'); }
+                        try { await navigator.clipboard.writeText(analysisPrompt); setCopyStatus('Đã sao chép câu lệnh.'); }
                         catch { setCopyStatus('Không sao chép tự động được. Hãy chọn và sao chép nội dung trong ô.'); }
-                    }}>Sao chép câu lệnh phân tích</button>
+                    }}>Sao chép prompt học kịch bản và cách quay</button>
                     {copyStatus && <p className="mt-1 text-xs" role="status">{copyStatus}</p>}
                 </details>
                 <label className="block text-gray-300">

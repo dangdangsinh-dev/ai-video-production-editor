@@ -20,6 +20,7 @@ import {
     Workspace,
 } from '../types';
 import { FunctionDeclaration } from '@google/genai';
+import EditAudioCaptionTools from '../components/EditAudioCaptionTools';
 import MediaBin from '../components/MediaBin';
 import EffectsPanel from '../components/EffectsPanel';
 import PreviewPlayer from '../components/PreviewPlayer';
@@ -2373,8 +2374,17 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
         }
     };
 
+    const quickAudioCaptionTools = <EditAudioCaptionTools
+        playhead={props.playheadPosition}
+        onAddMedia={props.onAddMedia}
+        onAutoCaption={props.selectedClip && props.mediaItems.some(item => item.id === props.selectedClip?.mediaId && (item.type === 'video' || item.type === 'audio')) ? generateSubtitlesFromSelected : undefined}
+        onAddCaption={(content, duration, startTime) => props.onCreateTextClip({
+            content, duration, startTime, position: 'bottom-center', color: '#ffffff', autoContrast: true,
+        })}
+    />;
     const proBarTrailing = (
         <>
+            {quickAudioCaptionTools}
             <select value={preview.presetId} onChange={handlePresetChange} className="edit-select" title="Seitenverhältnis der Sequenz" data-automation-id="pp.sequence.aspect">
                 {PREVIEW_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label === 'Custom' ? 'Eigenes…' : p.label}</option>)}
             </select>
@@ -2484,6 +2494,7 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
                         )}
                     </div>
                     <div className="edit-toolbar__spacer" />
+                    {quickAudioCaptionTools}
                     <button onClick={toggleFocus} className={`edit-text-btn ${focusMode ? 'edit-text-btn--outline' : ''}`} title="Hide side panels and enlarge the timeline (F)">
                         {focusMode ? 'Exit focus' : 'Focus'}
                     </button>
