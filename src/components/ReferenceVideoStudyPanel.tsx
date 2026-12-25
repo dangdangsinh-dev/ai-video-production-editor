@@ -1,4 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { youtubeStudyUrl } from '../services/referenceLinkAnalysis';
+import { analyzeStudyLinkWithGemini } from '../services/referenceStudyGemini';
+import type { StudyAiReport } from '../services/referenceStudyAi';
 import ReferenceStudyAiPanel from './ReferenceStudyAiPanel';
 import { analyzeReferenceVideo, suggestStudyDirection, buildReferenceAnalysisPrompt, referenceStudyLink, type ReferenceVideoStudy } from '../services/referenceVideoStudy';
 
@@ -8,6 +11,11 @@ const biasLabel = (value: number) => value > .10 ? 'Nghiêng đỏ/ấm' : value
 const seconds = (value: number) => value.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + ' giây';
 
 export default function ReferenceVideoStudyPanel({ direction, onApply, initiallyOpen = false }: Props) {
+    const [mode, setMode] = useState<'link' | 'file'>('link');
+    const fileInput = useRef<HTMLInputElement>(null);
+    const [linkReport, setLinkReport] = useState<StudyAiReport | null>(null);
+    const [linkModel, setLinkModel] = useState('gemini-helium');
+    const [linkConsent, setLinkConsent] = useState(false);
     const [link, setLink] = useState('');
     const [projectIdea, setProjectIdea] = useState('');
     const [result, setResult] = useState<ReferenceVideoStudy | null>(null);
@@ -19,8 +27,9 @@ export default function ReferenceVideoStudyPanel({ direction, onApply, initially
     const [copyStatus, setCopyStatus] = useState('');
     const [authorized, setAuthorized] = useState(false);
     const validLink = referenceStudyLink(link);
-    const analysisPrompt = buildReferenceAnalysisPrompt(result || undefined, {
-        link: authorized ? validLink || undefined : undefined,
+    const youtubeLink = youtubeStudyUrl(link);
+    const analysisPrompt = buildReferenceAnalysisPrompt(mode === 'file' ? result || undefined : undefined, {
+        link: mode === 'link' && authorized ? validLink || undefined : undefined,
         projectIdea,
     });
     const active = useRef<AbortController | null>(null);
@@ -42,41 +51,76 @@ export default function ReferenceVideoStudyPanel({ direction, onApply, initially
             if (active.current === controller) { active.current = null; setBusy(false); }
         }
     };
+    const copyPrompt = async () => {
+        try { await navigator.clipboard.writeText(analysisPrompt); setCopyStatus('Đã sao chép prompt.'); }
+        catch { setCopyStatus('Không sao chép tự động được. Mở ô xem prompt và sao chép thủ công.'); }
+    };
+    const analyzeLink = async () => {
+        if (!authorized || !linkConsent || !youtubeLink || active.current) return;
+        const controller = new AbortController(); active.current = controller;
+        setBusy(true); setError(''); setLinkReport(null); setLinkConsent(false);
+        try {
+            const report = await analyzeStudyLinkWithGemini(youtubeLink, linkModel, projectIdea, true, controller.signal);
+            if (active.current !== controller || controller.signal.aborted) return;
+            setLinkReport(report); setDraft(report.direction);
+        } catch (reason) {
+            if (active.current === controller) setError(controller.signal.aborted ? 'Đã dừng nhận kết quả.' : reason instanceof Error ? reason.message : String(reason));
+        } finally {
+            if (active.current === controller) { active.current = null; setBusy(false); }
+        }
+    };
     return (
         <details open={initiallyOpen || undefined} className="rounded-xl border border-gray-700 bg-gray-800/60 p-4 text-sm">
             <summary className="cursor-pointer font-bold text-white">Học kịch bản và cách quay từ video mẫu {direction?.trim() ? '· Đã áp dụng' : ''}</summary>
             <div className="mt-3 space-y-3">
-                <p className="text-gray-300">Học kỹ thuật dựng, nhịp cắt và ánh sáng từ video có quyền sử dụng. Phân tích hình ảnh tại máy, không gửi file lên AI, không phát hoặc trích âm thanh. Có thể kết hợp nhận xét từ AI bên ngoài bằng câu lệnh chuẩn bị sẵn.</p>
+                <div className="flex flex-wrap gap-2" role="group" aria-label="Nguồn video mẫu">
+                    <button type="button" className={'app-button ' + (mode === 'link' ? 'app-primary' : 'app-secondary')} aria-pressed={mode === 'link'} disabled={busy} onClick={() => {setMode('link');setError('');setCopyStatus('');}}>Dán link</button>
+                    <button type="button" className={'app-button ' + (mode === 'file' ? 'app-primary' : 'app-secondary')} aria-pressed={mode === 'file'} disabled={busy} onClick={() => {setMode('file');setError('');setCopyStatus('');}}>Tệp video · Miễn phí</button>
+                </div>
                 <label className="flex items-start gap-2 text-gray-300">
-                    <input type="checkbox" checked={authorized} disabled={busy} onChange={event => { setAuthorized(event.target.checked); if (!event.target.checked) { setStudyFile(null); setResult(null); } }} />
+                    <input type="checkbox" checked={authorized} disabled={busy} onChange={event => { setAuthorized(event.target.checked); setLinkConsent(false); if (!event.target.checked) { setStudyFile(null); setResult(null); setLinkReport(null); } }} />
                     Tôi có quyền sử dụng video tham chiếu để nghiên cứu.
                 </label>
-                <div className="space-y-2 rounded-lg border border-gray-600 p-3">
+                <label className="block font-semibold">Ý tưởng video mới (tùy chọn)
+                    <textarea aria-label="Ý tưởng video mới" className="app-input mt-1 min-h-[48px] w-full p-2" maxLength={1000} disabled={busy}
+                        value={projectIdea} onChange={event => { setProjectIdea(event.target.value); setCopyStatus(''); setLinkConsent(false); }} placeholder="Ví dụ: phim tình cảm lãng mạn 9:16..." />
+                </label>
+                {mode === 'link' ? <div className="space-y-2 rounded-lg border border-gray-600 p-3">
                     <label className="block font-semibold">Link video mẫu
                         <input type="url" aria-label="Link video mẫu" value={link} maxLength={2048} disabled={busy}
-                            onChange={event => { setLink(event.target.value); setCopyStatus(''); }}
-                            placeholder="https://..." className="app-input mt-1 w-full" />
+                            onChange={event => { setLink(event.target.value); setCopyStatus(''); setLinkReport(null); setLinkConsent(false); }} placeholder="https://..." className="app-input mt-1 w-full" />
                     </label>
-                    {link.trim() && !validLink && <p role="alert" className="text-xs">Nhập liên kết HTTP hoặc HTTPS hợp lệ, không chứa thông tin đăng nhập.</p>}
-                    {authorized && validLink && <a className="app-button app-secondary" href={validLink} target="_blank" rel="noopener noreferrer">Mở video mẫu</a>}
-                    <p className="text-xs text-gray-300">Link chỉ dùng để mở nguồn và chuẩn bị prompt cho AI bên ngoài. Không tự tải video hay gọi API. Để phân tích cục bộ, chọn tệp video có quyền sử dụng bên dưới.</p>
-                    <label className="block font-semibold">Ý tưởng video bạn muốn tạo (tùy chọn)
-                        <textarea aria-label="Ý tưởng video mới" className="app-input mt-1 min-h-[72px] w-full p-2" maxLength={1000}
-                            value={projectIdea} onChange={event => { setProjectIdea(event.target.value); setCopyStatus(''); }} placeholder="Ví dụ: phim tình cảm Đinh và Ninh, tỷ lệ 9:16..." />
-                    </label>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                    <input aria-label="Chọn video tham chiếu" type="file" accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime" disabled={!authorized || busy}
-                        onChange={event => {
-                            const file = event.currentTarget.files?.[0];
-                            event.currentTarget.value = '';
-                            if (file) void analyze(file);
-                        }} className="max-w-full text-xs text-gray-300" />
-                    {busy && <button type="button" className="app-button app-secondary" onClick={() => active.current?.abort()}>Hủy</button>}
-                    {busy && <span role="status" className="text-gray-300">Đang phân tích {progress}%</span>}
-                </div>
+                    {link.trim() && !validLink && <p role="alert" className="text-xs">Link không hợp lệ.</p>}
+                    {validLink && <p className="text-xs">{youtubeLink ? 'YouTube: có thể thử phân tích trực tiếp bằng Gemini nếu video công khai.' : 'TikTok hoặc nguồn khác: chưa hỗ trợ phân tích trực tiếp. Dùng AI web hoặc chọn tệp video có quyền sử dụng.'}</p>}
+                    <div className="flex flex-wrap items-center gap-2">
+                        {authorized && validLink && <a className="app-button app-secondary" href={validLink} target="_blank" rel="noopener noreferrer">Mở video</a>}
+                        <button type="button" className="app-button app-primary" disabled={!authorized || !validLink || busy} onClick={() => void copyPrompt()}>Sao chép prompt</button>
+                        <a className="app-button app-secondary" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Mở Gemini Web</a>
+                    </div>
+                    {youtubeLink && authorized && <details className="rounded border border-gray-600 p-2">
+                        <summary className="cursor-pointer font-semibold">Phân tích link trực tiếp bằng Gemini API (tùy chọn)</summary>
+                        <p className="text-xs mt-2">Chỉ dùng video công khai do bạn sở hữu hoặc được phép sử dụng, không chứa nhạc được bảo hộ. Gửi link và ý tưởng tới Google. Cần khóa API, có thể tính phí; không tự thử lại.</p>
+                        <label className="block mt-2 text-xs">Mô hình Gemini
+                            <input className="app-input ml-2" value={linkModel} disabled={busy} onChange={event=>{setLinkModel(event.target.value);setLinkConsent(false);}} />
+                        </label>
+                        <label className="flex gap-2 items-start text-xs mt-2"><input type="checkbox" checked={linkConsent} disabled={busy} onChange={event=>setLinkConsent(event.target.checked)} /> Tôi xác nhận quyền sử dụng, video không có nhạc được bảo hộ và đồng ý gửi dữ liệu, chấp nhận chi phí nếu có.</label>
+                        <button type="button" className="app-button app-secondary mt-2" disabled={!linkConsent || !linkModel.trim() || busy} onClick={()=>void analyzeLink()}>Phân tích link</button>
+                    </details>}
+                    {linkReport && <details open className="rounded border border-gray-600 p-2 text-xs">
+                        <summary className="font-semibold cursor-pointer">Kết quả AI (cần kiểm tra)</summary>
+                        {([['composition','Bố cục'],['camera','Góc máy'],['lighting','Ánh sáng'],['editing','Nhịp dựng'],['performance','Diễn xuất / kể chuyện'],['limitations','Giới hạn']] as const).map(([field,label])=><p key={field} className="mt-1"><strong>{label}: </strong>{linkReport[field]}</p>)}
+                        <button type="button" className="app-button app-secondary mt-2" onClick={()=>setDraft(linkReport.direction)}>Đưa kết quả vào định hướng</button>
+                    </details>}
+                </div> : <div className="space-y-2">
+                    <p className="text-xs">Phân tích hình ảnh trên máy, không gọi API hoặc tải lên.</p>
+                    <input ref={fileInput} aria-label="Chọn video tham chiếu" type="file" accept=".mp4,.webm,.mov,video/mp4,video/webm,video/quicktime" hidden
+                        onChange={event => { const file=event.currentTarget.files?.[0]; event.currentTarget.value=''; if(file) void analyze(file); }} />
+                    <button type="button" className="app-button app-primary" disabled={!authorized || busy} onClick={()=>fileInput.current?.click()}>Chọn video và phân tích</button>
+                    {studyFile && <span className="ml-2 text-xs break-all">{studyFile.name}</span>}
+                </div>}
+                {busy && <div className="flex items-center gap-2"><button type="button" className="app-button app-secondary" onClick={() => active.current?.abort()}>Dừng</button><span role="status">{mode === 'file' ? 'Đang phân tích '+progress+'%' : 'Đang chờ Gemini (dừng không hủy phí đã phát sinh)'}</span></div>}
                 {error && <p role="alert" className="text-red-300">{error}</p>}
-                {result && <div className="space-y-2 rounded-lg border border-gray-600 p-3 text-gray-200">
+                {mode === 'file' && result && <div className="space-y-2 rounded-lg border border-gray-600 p-3 text-gray-200">
                     <div className="grid grid-cols-2 gap-2 md:grid-cols-3">
                         <div>Thời lượng: <strong>{seconds(result.duration)}</strong></div>
                         <div>Độ phân giải: <strong>{result.width} × {result.height}</strong></div>
@@ -111,19 +155,15 @@ export default function ReferenceVideoStudyPanel({ direction, onApply, initially
                     <p className="text-xs text-gray-400">Thiên màu dựa trên chênh lệch trung bình kênh đỏ/xanh, không phải nhiệt độ màu hay nhận dạng nguồn sáng. Độ phân tán sáng tối là độ lệch chuẩn độ sáng của từng khung.</p>
                     <p className="text-xs text-gray-400">{result.samples} mẫu, khoảng cách {seconds(result.interval)}. Có thể bỏ sót cảnh ngắn hoặc nhầm chuyển động với cắt cảnh. Không tự nhận dạng góc máy, cốt truyện hay chuyển động camera.</p>
                 </div>}
-                {authorized && studyFile && <ReferenceStudyAiPanel file={studyFile} disabled={busy} onUse={setDraft} />}
-                <details className="rounded-lg border border-gray-600 p-3 text-gray-200">
-                    <summary className="cursor-pointer font-semibold">Phân tích chuyên sâu qua AI bên ngoài (tùy chọn)</summary>
-                    <p className="mt-2 text-xs text-gray-300">Sao chép câu lệnh và tự gửi cùng video có quyền sử dụng vào công cụ AI bạn chọn, nếu công cụ hỗ trợ video. Chế độ sao chép câu lệnh này không gửi dữ liệu hoặc gọi API. Không bảo đảm hạn mức miễn phí của dịch vụ bên ngoài. Dán phần định hướng kỹ thuật vào ô bên dưới sau khi xem xét.</p>
+                {mode === 'file' && authorized && studyFile && <ReferenceStudyAiPanel file={studyFile} disabled={busy} onUse={setDraft} />}
+                <details className="rounded-lg border border-gray-600 p-2 text-gray-200">
+                    <summary className="cursor-pointer font-semibold">Xem / sao chép prompt chuyên sâu</summary>
                     <textarea aria-label="Câu lệnh phân tích chuyên sâu" className="app-input mt-2 min-h-[96px] w-full p-2 text-xs" readOnly value={analysisPrompt} />
-                    <button type="button" className="app-button app-secondary mt-2" onClick={async () => {
-                        try { await navigator.clipboard.writeText(analysisPrompt); setCopyStatus('Đã sao chép câu lệnh.'); }
-                        catch { setCopyStatus('Không sao chép tự động được. Hãy chọn và sao chép nội dung trong ô.'); }
-                    }}>Sao chép prompt học kịch bản và cách quay</button>
-                    {copyStatus && <p className="mt-1 text-xs" role="status">{copyStatus}</p>}
+                    <button type="button" className="app-button app-secondary mt-2" disabled={!authorized || busy || (mode === 'link' && !validLink)} onClick={() => void copyPrompt()}>Sao chép prompt</button>
                 </details>
+                {copyStatus && <p className="text-xs" role="status">{copyStatus}</p>}
                 <label className="block text-gray-300">
-                    Định hướng cho dự án (có thể sửa, bổ sung kỹ thuật bố cục và camera quan sát được)
+                    Định hướng cho dự án (sửa hoặc dán kết quả AI)
                     <textarea aria-label="Định hướng kỹ thuật tham chiếu" className="app-input mt-1 min-h-[96px] w-full p-2 text-sm" maxLength={2000}
                         value={draft} onChange={event => setDraft(event.target.value)} />
                 </label>
@@ -133,7 +173,7 @@ export default function ReferenceVideoStudyPanel({ direction, onApply, initially
                     {direction?.trim() && <button type="button" className="app-button app-secondary" disabled={busy}
                         onClick={() => { onApply(''); setDraft(''); }}>Bỏ định hướng đã áp dụng</button>}
                 </div>
-                <p className="text-xs text-gray-400">Chỉ lưu định hướng kỹ thuật đã duyệt; không lưu video, khung hình hoặc mốc cắt. Áp dụng cho các yêu cầu tạo mới và câu lệnh bàn giao, không tự sửa cảnh đã có.</p>
+                <p className="text-xs text-gray-400">Chỉ lưu định hướng đã duyệt, không sửa các cảnh hiện có.</p>
             </div>
         </details>
     );
