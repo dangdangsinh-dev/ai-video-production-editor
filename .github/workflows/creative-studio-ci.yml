@@ -103,7 +103,49 @@ jobs:
           }
           $zipHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$zipHash  $([IO.Path]::GetFileName($zip))" | Set-Content -Encoding ascii (Join-Path $output 'SHA256SUMS.txt')
-      - name: Upload verified integration ZIP
+      # Staging only: do not distribute before the independent malware scan.
+      - name: Stage installer for security scan
+        uses: actions/upload-artifact@v4
+        with:
+          name: internal-unscanned-windows-installer-DO-NOT-INSTALL
+          path: integration-artifacts/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  scan-windows-installer:
+    name: Malware scan and build provenance before distribution
+    needs: windows-integration-installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Check out verification script
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download staged installer (not executable on this runner)
+        uses: actions/download-artifact@v4
+        with:
+          name: internal-unscanned-windows-installer-DO-NOT-INSTALL
+          path: scan-input
+      - name: Install distribution-provided scanner and archive tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav clamav-freshclam p7zip-full unzip
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --stdout
+      - name: Verify and scan the installer and extracted payload
+        shell: bash
+        run: bash scripts/scan-windows-installer.sh scan-input integration-artifacts
+      - name: Attest the scanned ZIP build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: integration-artifacts/creative-studio-windows-test-*.zip
+      - name: Upload scanned integration ZIP
         uses: actions/upload-artifact@v4
         with:
           name: creative-studio-windows-integration-test
