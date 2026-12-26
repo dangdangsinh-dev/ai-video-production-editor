@@ -143,12 +143,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         batch_cancel.clear()
         launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v))))
     def setup_movie(graph,generate_movie):
-        settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("610x400")
-        settings.minsize(540,360);settings.transient(window);settings.grab_set()
+        settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
+        settings.minsize(600,460);settings.transient(window);settings.grab_set()
         body=ttk.Frame(settings,padding=16);body.pack(fill="both",expand=True)
         ttk.Label(body,text=f"{len(plan['shots'])} cảnh · {plan['ratio']} · chỉ cục bộ",style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(body,text="Tắt tiếng gốc. Có thể ghép âm thanh và phụ đề đã chuẩn bị; nếu không chọn âm thanh, phim sẽ im lặng. Clip và dự án được lưu để sửa lại.",wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=8)
+        ttk.Label(body,text="Tắt tiếng gốc. Chọn lồng tiếng Piper theo cảnh hoặc âm thanh có sẵn; có thể tạo phụ đề cục bộ. Nếu không chọn tiếng, phim sẽ im lặng.",wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=8)
         sound=tk.StringVar();captions=tk.StringVar();fade=tk.StringVar(value="Không")
+        whisper=tk.StringVar();dialogue_text=tk.StringVar();voice_status=tk.StringVar(value="Chưa có lời thoại")
+        dialogue={}
         def select_file(var,kinds):
             path=filedialog.askopenfilename(parent=settings,filetypes=kinds)
             if path:var.set(path)
@@ -158,6 +160,42 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             ttk.Button(row,text=label,command=lambda v=var,k=kinds:select_file(v,k)).pack(side="left")
             ttk.Label(row,textvariable=var,width=34).pack(side="left",padx=6)
             ttk.Button(row,text="Bỏ",command=lambda v=var:v.set("")).pack(side="left")
+        row=ttk.Frame(body);row.pack(fill="x",pady=6)
+        def select_whisper():
+            path=filedialog.askdirectory(parent=settings,title="Chọn mô hình Whisper cục bộ")
+            if path:whisper.set(path)
+        ttk.Button(row,text="Phụ đề Whisper",command=select_whisper).pack(side="left")
+        ttk.Label(row,textvariable=whisper,width=34).pack(side="left",padx=6)
+        ttk.Button(row,text="Bỏ",command=lambda:whisper.set("")).pack(side="left")
+        def edit_movie_dialogue():
+            from creative_studio_lite import load_voice_library,voice_library_path
+            from comfy_bridge import parse_movie_dialogue
+            try:profiles=load_voice_library(voice_library_path())
+            except Exception as error:messagebox.showerror("Thư viện giọng",str(error),parent=settings);return
+            if not profiles:
+                messagebox.showwarning("Chưa có giọng","Vào Thư viện giọng ở màn hình chính để lưu mô hình Piper tiếng Việt trước.",parent=settings);return
+            w=tk.Toplevel(settings);w.title("Lời thoại theo số cảnh");w.geometry("640x450");w.transient(settings);w.grab_set()
+            area=ttk.Frame(w,padding=16);area.pack(fill="both",expand=True)
+            ttk.Label(area,text="Mỗi dòng: số cảnh | tên giọng đã lưu | lời thoại",style="Section.TLabel",wraplength=600).pack(anchor="w")
+            ttk.Label(area,text="Giọng đang có: "+", ".join(profiles),style="Muted.TLabel",wraplength=600).pack(anchor="w",pady=6)
+            ttk.Label(area,text="Ví dụ: 1 | "+next(iter(profiles))+" | Chúc mừng năm mới!",wraplength=600).pack(anchor="w")
+            editor=tk.Text(area,height=9,wrap="word",bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
+            editor.pack(fill="both",expand=True,pady=8);editor.insert("1.0",dialogue_text.get())
+            def done_dialogue():
+                try:checked=parse_movie_dialogue(editor.get("1.0","end-1c"),len(plan["shots"]),profiles)
+                except Exception as error:messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=w);return
+                dialogue.clear();dialogue.update(checked);dialogue_text.set(editor.get("1.0","end-1c"))
+                voice_status.set(f"{len(dialogue)} cảnh có lời thoại" if dialogue else "Chưa có lời thoại")
+                close_dialogue()
+            def close_dialogue():w.destroy();settings.grab_set()
+            ttk.Button(area,text="Áp dụng lời thoại",style="Primary.TButton",command=done_dialogue).pack(anchor="e")
+            w.protocol("WM_DELETE_WINDOW",close_dialogue)
+        row=ttk.Frame(body);row.pack(fill="x",pady=6)
+        ttk.Button(row,text="Lồng tiếng Piper",command=edit_movie_dialogue).pack(side="left")
+        ttk.Label(row,textvariable=voice_status).pack(side="left",padx=6)
+        def clear_dialogue():
+            dialogue.clear();dialogue_text.set("");voice_status.set("Chưa có lời thoại")
+        ttk.Button(row,text="Bỏ",command=clear_dialogue).pack(side="left")
         row=ttk.Frame(body);row.pack(fill="x",pady=8)
         ttk.Label(row,text="Chuyển cảnh:").pack(side="left")
         ttk.Combobox(row,textvariable=fade,values=["Không","Mờ chồng 0,3 giây"] if len(plan["shots"])>1 else ["Không"],state="readonly",width=22).pack(side="left",padx=8)
@@ -165,12 +203,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         def dismiss():
             settings.destroy();window.grab_set()
         def execute():
+            if dialogue and (sound.get() or captions.get() or whisper.get()):
+                messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng Piper tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
+            if whisper.get() and (not sound.get() or captions.get()):
+                messagebox.showwarning("Chọn một kiểu phụ đề","Whisper cần âm thanh mới và không dùng cùng SRT.",parent=settings);return
             dest=filedialog.asksaveasfilename(parent=settings,defaultextension=".mp4",initialfile="Creative-Studio.mp4",filetypes=[("MP4","*.mp4")])
             if not dest:return
             if not messagebox.askyesno("Xác nhận tạo phim",f"Tạo {len(plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí. Tiếp tục?",parent=settings):return
-            args=(sound.get() or None,captions.get() or None,300 if fade.get()!="Không" else 0)
+            args=(sound.get() or None,captions.get() or None,300 if fade.get()!="Không" else 0,dict(dialogue),whisper.get() or None)
             dismiss();batch_cancel.clear()
-            launch("movie",lambda:generate_movie(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),audio=args[0],subtitles=args[1],transition_ms=args[2]))
+            launch("movie",lambda:generate_movie(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),audio=args[0],subtitles=args[1],transition_ms=args[2],dialogue=args[3],asr_model=args[4]))
         ttk.Button(body,text="Chọn nơi lưu và tạo phim",style="Primary.TButton",command=execute).pack(anchor="e",pady=8)
         settings.protocol("WM_DELETE_WINDOW",dismiss)
     comfy_button=ttk.Button(video_actions,text="Tạo clip ComfyUI cục bộ",command=start_comfy,state="disabled");comfy_button.pack(side="left")

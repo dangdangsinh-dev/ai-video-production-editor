@@ -93,6 +93,83 @@ class ComfyTests(unittest.TestCase):
                 self.assertEqual(len(downloads),4)
             finally:server.shutdown();server.server_close();thread.join(timeout=3)
 
+    def test_movie_dialogue_parse_and_free_policy(self):
+        from creative_studio_lite import LocalVoice
+        voices={"Đinh":LocalVoice(Path("male.onnx"),0),"Ninh":LocalVoice(Path("female.onnx"),1)}
+        lines=cb.parse_movie_dialogue("2 | Ninh | Em chúc anh hạnh phúc!\n1 | Đinh | Chúc mừng năm mới!",2,voices)
+        self.assertEqual(lines[1],(voices["Đinh"],"Chúc mừng năm mới!"))
+        self.assertEqual(lines[2],(voices["Ninh"],"Em chúc anh hạnh phúc!"))
+        for bad in ("1 | Đinh | x\n1 | Ninh | y","3 | Ninh | x","1 | unknown | x","1 | Đinh |","1 | Đinh | "+"a"*161,"x"):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):cb.parse_movie_dialogue(bad,2,voices)
+
+    def test_movie_voice_or_asr_validation_before_generation(self):
+        from creative_studio_lite import LocalVoice
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);model=base/"voice.onnx";model.write_bytes(b"mock")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            lines={1:(LocalVoice(model,0),"Xin chào!")}
+            with patch.object(cb,"generate_batch") as batch:
+                with patch("creative_studio_lite.piper_command",side_effect=RuntimeError("Piper chưa sẵn sàng")):
+                    with self.assertRaisesRegex(RuntimeError,"Piper chưa sẵn sàng"):
+                        cb.generate_movie(PLAN,GRAPH,base/"out.mp4",True,dialogue=lines)
+                with self.assertRaises(ValueError):cb.generate_movie(PLAN,GRAPH,base/"out.mp4",True,dialogue={3:lines[1]})
+                with self.assertRaisesRegex(ValueError,"Whisper cần âm thanh"):
+                    cb.generate_movie(PLAN,GRAPH,base/"out.mp4",True,asr_model=base/"missing")
+                batch.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_movie_piper_and_generated_captions(self):
+        import sys
+        from creative_studio_lite import LocalVoice,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"batch";folder.mkdir()
+            clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
+            for x in clips:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(x)],check=True)
+            model=base/"voice.onnx";model.write_bytes(b"mock")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            script=base/"fake_piper.py"
+            script.write_text("""import argparse,pathlib,wave,struct
+p=argparse.ArgumentParser()
+for flag in ('-m','-c','-s','--input-file','-f'):p.add_argument(flag,required=True)
+a=p.parse_args()
+assert pathlib.Path(a.input_file).read_text(encoding='utf-8').strip()==('Chúc mừng năm mới!' if a.s=='0' else 'Em chúc anh hạnh phúc!')
+with wave.open(a.f,'wb') as w:
+    w.setparams((1,2,24000,0,'NONE','not compressed'))
+    w.writeframes(struct.pack('<h',4000)*6000)
+""",encoding="utf-8")
+            lines={1:(LocalVoice(model,0),"Chúc mừng năm mới!"),2:(LocalVoice(model,1),"Em chúc anh hạnh phúc!")}
+            with patch.object(cb,"generate_batch",return_value=clips),patch("creative_studio_lite.piper_command",return_value=[sys.executable,str(script)]):
+                movie,project=cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,dialogue=lines,progress=lambda _:None)
+            p=load_edit_project(project)
+            self.assertEqual(p.dialogue[clips[0].resolve()][0].speaker,0)
+            self.assertEqual(p.dialogue[clips[1].resolve()][0].speaker,1)
+            self.assertEqual(p.dialogue[clips[1].resolve()][1],"Em chúc anh hạnh phúc!")
+            info=cb.probe(movie,cb.executable("ffprobe"))
+            self.assertTrue(any(x["codec_type"]=="audio" for x in info["streams"]))
+            self.assertAlmostEqual(float(info["format"]["duration"]),2,delta=.1)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_movie_whisper_from_supplied_audio(self):
+        import sys
+        from creative_studio_lite import load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"batch";folder.mkdir()
+            clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
+            for x in clips:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",str(x)],check=True)
+            sound=base/"voice.wav";subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=400:duration=1",str(sound)],check=True)
+            model=base/"whisper";model.mkdir()
+            for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(model/name).write_bytes(b"mock")
+            script=base/"fake_asr.py"
+            script.write_text("import sys,pathlib,os\nassert os.environ['HF_HUB_OFFLINE']=='1'\nassert pathlib.Path(sys.argv[2]).is_file()\npathlib.Path(sys.argv[3]).write_text('1\\n00:00:00,000 --> 00:00:00,600\\nXin chào!\\n',encoding='utf-8')\n",encoding="utf-8")
+            with patch.object(cb,"generate_batch",return_value=clips),patch("creative_studio_lite.asr_worker_command",return_value=[sys.executable,str(script)]):
+                movie,project=cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,audio=sound,asr_model=model,progress=lambda _:None)
+            p=load_edit_project(project)
+            self.assertEqual(p.asr_model,model.resolve())
+            self.assertEqual(p.audio,sound.resolve())
+            self.assertTrue(movie.is_file())
+
     def test_movie_invalid_setup_never_submits(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d);existing=base/"exists.mp4";existing.write_bytes(b"keep")

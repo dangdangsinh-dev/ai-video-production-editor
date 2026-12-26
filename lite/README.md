@@ -85,8 +85,14 @@
 
 ## Tạo phim MP4 tự động từ danh sách cảnh (thử nghiệm)
 - Mở hoặc tạo danh sách cảnh, chọn **Tạo phim MP4 tự động**, chọn workflow API JSON ComfyUI cục bộ như phần trên. Có thể chọn một tệp âm thanh mới và phụ đề SRT có sẵn; chọn chuyển cảnh hoặc không. Chọn nơi lưu MP4 và xác nhận một lần.
-- Sau xác nhận, phần mềm tự tạo từng clip, lưu trong thư mục riêng cạnh phim, lưu `film.cstudio.json` rồi dựng và xuất MP4 theo tỷ lệ danh sách cảnh. Không cần nhập lại từng clip. Tất cả tiếng gốc bị tắt; không chọn âm thanh thì video im lặng. Không tự tạo lời thoại, nhận dạng phụ đề, ghép nhạc hoặc đồng bộ khẩu hình trong chế độ này.
+- Sau xác nhận, phần mềm tự tạo từng clip, lưu trong thư mục riêng cạnh phim, lưu `film.cstudio.json` rồi dựng và xuất MP4 theo tỷ lệ danh sách cảnh. Không cần nhập lại từng clip. Tất cả tiếng gốc bị tắt; nếu không chọn âm thanh hoặc lời thoại Piper thì video im lặng. Chế độ này không tự viết lời thoại, ghép nhạc hoặc đồng bộ khẩu hình. Có thể dùng Piper/Whisper như phần dưới.
 - Kiểm tra cấu hình, FFmpeg/FFprobe, tên đích chưa tồn tại và âm thanh/SRT trước khi gửi tác vụ. Thời lượng clip do workflow quyết định; độ dài phụ đề/chuyển cảnh thực tế được kiểm tra khi dựng. Không ghi đè, không tự chuyển sang AI trả phí, không tự gửi lại tác vụ lỗi. Nếu dựng lỗi, giữ clip và dự án đã lưu để có thể sửa/xuất lại; nếu dừng trước khi lưu dự án, giữ clip. Dừng chờ không nhất thiết hủy tác vụ ComfyUI đang chạy.
 - Kiểm thử tích hợp qua HTTP loopback mô phỏng ComfyUI, khung màu và tín hiệu âm thanh thử, dựng MP4 9:16 thật với chuyển cảnh và SRT. Chưa xác minh GPU/mô hình tạo video thực trên máy người dùng.
 
 - Dòng lệnh xuất tiến trình/lỗi bằng UTF-8 kể cả khi chạy qua cửa sổ hoặc chương trình Windows dùng mã hóa ANSI.
+
+## Lồng tiếng và nhận dạng phụ đề trong quy trình tự động
+- Trong hộp thoại **Tạo phim MP4 tự động**, chọn **Lồng tiếng Piper** để dán lời thoại đã duyệt, mỗi dòng: `1 | Tên giọng đã lưu | Chúc mừng năm mới!`. Mỗi cảnh tối đa một câu (160 ký tự); chọn đúng tên profile từ Thư viện giọng, có thể đổi giọng nam/nữ từng cảnh. Cảnh không có lời thoại im lặng. Phần mềm không tự sửa lời hay đại từ xưng hô, không tự viết thoại.
+- Sau khi tạo clip, dự án tự gắn từng câu với clip tương ứng. Piper tạo WAV, phần dựng đặt lời thoại vào cảnh và sinh phụ đề theo chính nội dung/thời lượng giọng đọc. Không dùng đồng thời âm thanh mới, SRT hoặc Whisper. Nếu lời thoại dài hơn cảnh, giữ dự án để sửa; không cắt lời.
+- Nếu có tệp âm thanh mới, có thể chọn **Phụ đề Whisper** và thư mục mô hình cục bộ để tự nhận dạng tiếng Việt. Không chọn đồng thời SRT hoặc Piper. Cần cài mô hình và thư viện trước; kiểm tra các điều kiện này trước khi gửi tác vụ tạo clip.
+- Không tự tải giọng/mô hình, không gọi AI trả phí. Kiểm thử dùng bộ giọng/nhận dạng mô phỏng và video thử, không xác nhận chất lượng phát âm thật hay GPU.

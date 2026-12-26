@@ -181,10 +181,30 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
     return clips
 
 
-def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0):
+def parse_movie_dialogue(text,count,profiles):
+    """One explicit, reviewed line per scene: scene | saved voice name | text."""
+    if not isinstance(text,str) or len(text)>12000 or type(count) is not int or not 1<=count<=30:
+        raise ValueError("Danh sách lời thoại hoặc số cảnh không hợp lệ.")
+    result={}
+    for number,line in enumerate(text.splitlines(),1):
+        if not line.strip():continue
+        parts=[x.strip() for x in line.split("|",2)]
+        if len(parts)!=3 or not re.fullmatch(r"[0-9]{1,2}",parts[0]):
+            raise ValueError(f"Dòng {number}: dùng dạng Cảnh | Tên giọng | Lời thoại.")
+        scene=int(parts[0]);voice_name=parts[1];words=parts[2]
+        if not 1<=scene<=count or scene in result:
+            raise ValueError(f"Cảnh {scene} bị trùng hoặc ngoài danh sách.")
+        if voice_name not in profiles:raise ValueError(f"Cảnh {scene}: chưa có giọng '{voice_name}' trong thư viện.")
+        if not words or len(words)>160 or any(ord(c)<32 for c in words):
+            raise ValueError(f"Cảnh {scene}: lời thoại cần 1–160 ký tự.")
+        result[scene]=(profiles[voice_name],words)
+    return result
+
+
+def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None):
     """Create clips, save a recoverable edit project, then assemble an MP4 locally."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
-        project_path,save_edit_project,render_edit_project)
+        project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command)
     from assembly_workflow import read_subtitles
     if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
     cancelled=cancelled or threading.Event()
@@ -209,6 +229,24 @@ def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,
     if subtitles:
         captions=project_path(Path(subtitles).expanduser().absolute())
         read_subtitles(captions)
+    lines={}
+    if dialogue:
+        if not isinstance(dialogue,dict) or len(dialogue)>len(shots) or sound or captions or asr_model:
+            raise ValueError("Lồng tiếng theo cảnh không dùng cùng âm thanh mới, SRT hoặc Whisper.")
+        for scene,entry in dialogue.items():
+            if type(scene) is not int or not 1<=scene<=len(shots) or not isinstance(entry,(tuple,list)) or len(entry)!=2:
+                raise ValueError("Số cảnh lời thoại không hợp lệ.")
+            voice,text=entry
+            if not isinstance(voice,LocalVoice) or not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
+                raise ValueError(f"Lời thoại cảnh {scene} cần giọng Piper cục bộ và nội dung một dòng.")
+            lines[scene]=(checked_voice(LocalVoice(project_path(voice.model),voice.speaker)),text.strip())
+        piper_command()
+    asr=None
+    if asr_model:
+        if not sound or captions or lines:
+            raise ValueError("Whisper cần âm thanh mới và không dùng cùng SRT/lời thoại theo cảnh.")
+        asr=checked_asr_model(project_path(Path(asr_model).expanduser().absolute()))
+        asr_worker_command()
     validate_workflow(workflow)
     progress("Bước 1/3: tạo clip cục bộ.")
     clips=generate_batch(plan,workflow,parent,True,cancelled,progress)
@@ -222,7 +260,7 @@ def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 2/3: lưu dự án dựng phim.")
         save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=True,transition_ms=transition_ms,
-            audio=sound,subtitles=captions))
+            audio=sound,subtitles=captions,asr_model=asr,dialogue={clips[i-1]:entry for i,entry in lines.items()}))
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 3/3: dựng và xuất MP4.")
         movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled)
