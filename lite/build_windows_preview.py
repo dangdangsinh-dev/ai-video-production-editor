@@ -7,7 +7,7 @@ import shutil
 import sys
 
 FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
-       "planner_gui.py","comfy_bridge.py","video_skills.json","README.md",
+       "planner_gui.py","comfy_bridge.py","vietnamese_voice_bridge.py","voice_bridge_gui.py","video_skills.json","README.md",
        "launch_windows.py","START-WINDOWS.cmd","BAT-DAU.txt")
 
 

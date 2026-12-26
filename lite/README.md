@@ -1,6 +1,6 @@
 # Creative Studio Lite — thử nghiệm kỹ thuật
 
-Ứng dụng độc lập bằng Python chuẩn + FFmpeg có sẵn trên máy. Không dùng Electron, không tự tải mô hình hoặc thư viện web, không sử dụng AI trả phí. Phần dựng phim chạy ngoại tuyến; AI lập cảnh tùy chọn chỉ kết nối Ollama tại 127.0.0.1:11434. Không cài hoặc thay thế bản Creative Studio cũ.
+Ứng dụng độc lập bằng Python chuẩn + FFmpeg có sẵn trên máy. Không dùng Electron, không tự tải mô hình hoặc thư viện web, không sử dụng AI trả phí. Phần dựng phim chạy ngoại tuyến; AI lập cảnh tùy chọn kết nối Ollama tại 127.0.0.1:11434; Voice Bridge tùy chọn kết nối phần mềm giọng nói AI v4.0 tại 127.0.0.1:18024. Không cài hoặc thay thế bản Creative Studio cũ.
 
 ## Chạy trên Windows
 - Python 3.10+ có Tkinter, FFmpeg và FFprobe từ nguồn đáng tin cậy, đặt trong PATH.
@@ -40,6 +40,17 @@
 - Trong Lồng tiếng theo cảnh, chọn tên ở danh sách đã lưu rồi bấm **Dùng giọng đã lưu**. Lưu cảnh như trước. Tối đa 100 tên giọng; có thể lưu nhiều mã từ cùng mô hình. Chỉ cập nhật tên trùng khi xác nhận.
 - Trên Windows, thư viện lưu tham chiếu cục bộ tại `%LOCALAPPDATA%/CreativeStudioLite/voices.json` (hoặc thư mục dự phòng trong thư mục người dùng). Trên hệ khác: `~/.creative-studio-lite/data/voices.json`. Không sao chép mô hình, không lưu bản thu, không gửi dữ liệu lên mạng. Nếu mô hình bị di chuyển, chọn lại và cập nhật tên. Xóa tên giọng không xóa mô hình.
 - Bài kiểm thử lưu/đọc lại JSON và WAV nghe thử dùng dữ liệu giả lập, chưa xác minh phát âm hoặc âm thanh nghe thật. Bản xem trước WAV không ghi đè file hiện có.
+
+
+## Voice Bridge — giọng nói AI v4.0 (thử nghiệm)
+
+- Mở phần mềm giọng nói AI v4.0 trước. Bấm **Giọng AI v4.0** trong khung công cụ và **Kết nối / lấy giọng**. Chỉ gửi yêu cầu đến máy chủ cục bộ 127.0.0.1:18024 khi người dùng bấm nút.
+- Chọn Nano/Turbo, tên giọng, lời thoại, WAV/MP3 và tốc độ; bấm **Tạo và lưu âm thanh**. Chọn tệp mới trên máy. Không ghi đè bản thu có sẵn.
+- Nếu phản hồi API có tên tệp hoặc URL âm thanh nhận diện được, chương trình tải tệp và đề nghị dùng làm âm thanh chính. Nếu chưa nhận diện được cấu trúc phản hồi, hãy xuất WAV/MP3 từ ứng dụng giọng nói và nhập thủ công. Chưa xác minh phản hồi thực tế của máy chủ v4.0.
+- Thư viện giọng Piper, lồng tiếng theo cảnh, nhập âm thanh bên ngoài, Skill và ComfyUI được giữ lại. Bản thu đã lưu có thể dùng như mọi tệp âm thanh khác, kể cả khi máy chủ ngoài bị tắt. Không quản lý kích hoạt, không truyền mã thiết bị giả, không xóa tệp/mô hình của ứng dụng giọng nói.
+- Nút **Ẩn/Mở công cụ** giải phóng khung xem trước. Danh sách clip thu gọn mặc định; bấm số clip để mở danh sách. Nút xuất phim và thanh trạng thái luôn ở dưới.
+- Kiểm thử riêng: python -m unittest -v test_vietnamese_voice_bridge.py. Đây là kiểm thử dữ liệu mô phỏng; cần chạy trên máy thật để nghiệm thu kết nối và giao diện Windows.
+
 
 ## Nhạc nền tự động
 - Chọn **Chọn nhạc nền**, chọn tệp MP3/WAV có sẵn trên máy và mức 15%, 25% (mặc định) hoặc 40%. Tệp nhạc nền riêng, không thay thế tiếng chính.

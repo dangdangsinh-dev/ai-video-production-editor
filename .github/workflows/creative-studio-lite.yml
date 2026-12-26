@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - creative-studio/lite
+      - creative-studio/lite-compact-ui
     paths:
       - 'lite/**'
       - '.github/workflows/creative-studio-lite.yml'
@@ -48,7 +49,7 @@ jobs:
           python -c "import tkinter; print('Tkinter imports')"
       - name: Test real MP4 assembly, audio replacement and cancellation
         working-directory: lite
-        run: python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py
+        run: python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py test_vietnamese_voice_bridge.py
       - name: Smoke-test Windows interface creation
         if: runner.os == 'Windows'
         working-directory: lite
@@ -95,5 +96,8 @@ jobs:
             lite/video_skills.json
             lite/assembly_workflow.py
             lite/comfy_bridge.py
+            lite/vietnamese_voice_bridge.py
+            lite/voice_bridge_gui.py
+            lite/test_vietnamese_voice_bridge.py
           if-no-files-found: error
           retention-days: 7

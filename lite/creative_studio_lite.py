@@ -908,12 +908,15 @@ def gui(smoke=False):
     root.minsize(650, 440)
     configure_dark_theme(root, ttk)
     root.columnconfigure(0, weight=1)
-    root.rowconfigure(0, weight=1)
+    root.rowconfigure(1, weight=1)
+    tools_open=tk.BooleanVar(value=True)
+    toolbar=ttk.Frame(root,padding=(10,4));toolbar.grid(row=0,column=0,columnspan=2,sticky="ew")
+    ttk.Label(toolbar,text="Creative Studio Lite",style="Section.TLabel").pack(side="left")
     scroll_host=ttk.Frame(root)
-    scroll_host.grid(row=0,column=0,sticky="nsew")
+    scroll_host.grid(row=1,column=0,sticky="nsew")
     scroll_host.columnconfigure(0,weight=1)
     scroll_host.rowconfigure(0,weight=1)
-    canvas=tk.Canvas(scroll_host,bg=UI_COLORS["bg"],highlightthickness=0,yscrollincrement=1)
+    canvas=tk.Canvas(scroll_host,bg=UI_COLORS["bg"],highlightthickness=0,yscrollincrement=1,width=545)
     canvas.grid(row=0,column=0,sticky="nsew")
     page_scroll=ttk.Scrollbar(scroll_host,orient="vertical",command=canvas.yview)
     page_scroll.grid(row=0,column=1,sticky="ns")
@@ -923,7 +926,7 @@ def gui(smoke=False):
     panel.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")))
     canvas.bind("<Configure>",lambda e:canvas.itemconfigure(page,width=e.width))
     footer=ttk.Frame(root,padding=(16,8))
-    footer.grid(row=1,column=0,sticky="ew")
+    footer.grid(row=2,column=0,columnspan=2,sticky="ew")
     def in_panel(widget):
         while widget is not None:
             if widget is panel:return True
@@ -963,21 +966,37 @@ def gui(smoke=False):
     preview_info=tk.StringVar(value="Chọn một clip trong danh sách.")
     ttk.Label(preview_panel,textvariable=preview_name,wraplength=300,style="Section.TLabel").pack(anchor="w",pady=8)
     image_holder=tk.Frame(preview_panel,bg=UI_COLORS["field"],width=300,height=270)
-    image_holder.pack();image_holder.pack_propagate(False)
+    image_holder.pack(fill="both",expand=True);image_holder.pack_propagate(False)
     preview_image=tk.Label(image_holder,bg=UI_COLORS["field"],fg=UI_COLORS["muted"],text="Chưa có hình xem trước")
     preview_image.pack(fill="both",expand=True)
     ttk.Label(preview_panel,textvariable=preview_info,wraplength=300,style="Muted.TLabel").pack(anchor="w",pady=8)
     preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None
     last_movie=None
     def layout_preview(width):
-        if width>=1180:preview_panel.grid(row=0,column=1,sticky="ns")
-        else:preview_panel.grid_remove()
+        if not tools_open.get():
+            scroll_host.grid_remove()
+            root.columnconfigure(0,weight=1);root.columnconfigure(1,weight=1)
+            preview_panel.grid(row=1,column=0,columnspan=2,sticky="nsew")
+        elif width>=1180:
+            scroll_host.grid(row=1,column=0,sticky="nsew")
+            root.columnconfigure(0,weight=0);root.columnconfigure(1,weight=1)
+            preview_panel.grid(row=1,column=1,columnspan=1,sticky="nsew")
+        else:
+            preview_panel.grid_remove()
+            root.columnconfigure(0,weight=1);root.columnconfigure(1,weight=0)
+            scroll_host.grid(row=1,column=0,sticky="nsew")
+    def toggle_tools():
+        tools_open.set(not tools_open.get())
+        tool_toggle.configure(text="Ẩn công cụ" if tools_open.get() else "Mở công cụ")
+        layout_preview(root.winfo_width())
+    tool_toggle=ttk.Button(toolbar,text="Ẩn công cụ",command=toggle_tools)
+    tool_toggle.pack(side="right")
     def responsive_layout(event):
         if event.widget is root:layout_preview(event.width)
     root.bind("<Configure>",responsive_layout,add="+")
     header=ttk.Frame(panel)
     header.pack(fill="x",pady=(0,6))
-    ttk.Label(header,text="Dựng phim từ clip có sẵn",style="Heading.TLabel").pack(side="left")
+    ttk.Label(header,text="Công cụ",style="Section.TLabel").pack(side="left")
     def planner():
         try:
             from planner_gui import open_planner
@@ -1116,6 +1135,18 @@ def gui(smoke=False):
         if profiles:refresh(next(iter(profiles)));select_profile()
     library_button=ttk.Button(header,text="Thư viện giọng",command=open_voice_library)
     library_button.pack(side="right",padx=6)
+    def voice_bridge():
+        from voice_bridge_gui import open_voice_bridge
+        def use_audio(path):
+            if dialogue:
+                messagebox.showwarning("Lồng tiếng theo cảnh","Đã có lời thoại theo cảnh. Tệp đã lưu; bạn có thể nhập riêng vào một cảnh mà không mất thiết lập.",parent=root)
+                return
+            if audio.get() and not messagebox.askyesno("Thay âm thanh","Thay âm thanh chính đang chọn bằng bản thu mới?",parent=root):return
+            audio.set(str(path));mute.set(True)
+            set_status("Đã chọn giọng AI làm âm thanh chính.","success")
+        open_voice_bridge(root,on_audio=use_audio)
+    bridge_button=ttk.Button(panel,text="Giọng AI v4.0",command=voice_bridge)
+    bridge_button.pack(anchor="w",pady=(0,5))
     files = []
     dialogue = {}
     dialogue_label = tk.StringVar(value="Chưa có lời thoại")
@@ -1134,7 +1165,7 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = [planner_button,library_button]
+    controls = [planner_button,library_button,bridge_button]
     project_name=tk.StringVar(value="Chưa lưu dự án")
     project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
     def save_project_ui():
@@ -1167,12 +1198,19 @@ def gui(smoke=False):
         set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4.","success")
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
     save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
-    ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=35).pack(side="left",padx=6)
+    ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=1).pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([open_project_button,save_project_button])
-    list_heading = tk.StringVar(value="Video (0)")
-    ttk.Label(panel,textvariable=list_heading,style="Section.TLabel").pack(anchor="w")
+    list_heading = tk.StringVar(value="0 clip · Xem danh sách")
+    list_open=tk.BooleanVar(value=False)
+    def update_list_label():
+        list_heading.set(f"{len(files)} clip · "+("Thu gọn" if list_open.get() else "Xem danh sách"))
+    def toggle_list():
+        list_open.set(not list_open.get())
+        if list_open.get():list_frame.pack(fill="x",pady=(4,6),before=clip_actions)
+        else:list_frame.pack_forget()
+        update_list_label()
+    ttk.Button(panel,textvariable=list_heading,command=toggle_list).pack(anchor="w")
     list_frame = ttk.Frame(panel)
-    list_frame.pack(fill="x",pady=(4,6))
     c=UI_COLORS
     listbox=tk.Listbox(list_frame,height=4,exportselection=False,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
                       selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
@@ -1235,7 +1273,7 @@ def gui(smoke=False):
         display_paths[:]=ordered_inputs(files, reverse.get()) if files else []
         listbox.delete(0, tk.END)
         for p in display_paths:listbox.insert(tk.END,p.name)
-        list_heading.set(f"Video ({len(files)})")
+        update_list_label()
         if display_paths:listbox.selection_set(0);listbox.see(0)
         request_preview()
     def choose():
@@ -1282,7 +1320,7 @@ def gui(smoke=False):
             audio.set(picked)
     row = ttk.Frame(panel)
     row.pack(fill="x", pady=4)
-    sound_button = ttk.Button(row, text="Chọn âm thanh mới", width=19, command=pick_audio)
+    sound_button = ttk.Button(row, text="Thay âm thanh", width=19, command=pick_audio)
     sound_button.pack(side="left")
     controls.append(sound_button)
     def filename_label(variable):
@@ -1295,7 +1333,6 @@ def gui(smoke=False):
     clear.pack(side="right")
     ttk.Label(row,textvariable=audio_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.append(clear)
-    ttk.Label(panel, text="Âm thanh mới (nếu chọn) sẽ thay toàn bộ âm thanh gốc.", style="Muted.TLabel", wraplength=560).pack(anchor="w")
     subtitle_row=ttk.Frame(panel);subtitle_row.pack(fill="x",pady=(4,0))
     def pick_subtitles():
         if asr_model.get():
@@ -1607,6 +1644,15 @@ def gui(smoke=False):
         if preview_panel.grid_info():raise RuntimeError("Narrow preview layout crowds settings")
         root.geometry("800x520");root.update_idletasks();root.update()
         verify_layout()
+        toggle_list();root.update_idletasks()
+        if not list_frame.winfo_ismapped():raise RuntimeError("Clip list did not expand")
+        toggle_list();root.update_idletasks()
+        if list_frame.winfo_ismapped():raise RuntimeError("Clip list did not collapse")
+        toggle_tools();root.update_idletasks()
+        if scroll_host.winfo_ismapped() or not preview_panel.winfo_ismapped():raise RuntimeError("Collapsed controls should reveal preview")
+        toggle_tools();root.update_idletasks();verify_layout()
+        from voice_bridge_gui import open_voice_bridge
+        open_voice_bridge(root,smoke=True)
         open_voice_library(smoke=True)
         from planner_gui import open_planner
         open_planner(root,UI_COLORS,ratio.get(),smoke=True)
