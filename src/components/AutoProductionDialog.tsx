@@ -5,6 +5,7 @@ import { readClipMetadata, externalClipMime } from '../services/externalFilming'
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import { orderDirectVideos } from '../services/directVideoAssembly';
 import { createOllamaPlan, listInstalledOllamaModels } from '../services/ollamaPlanning';
+import { VIDEO_SKILLS, getVideoSkill, suggestVideoSkill, type VideoSkillId } from '../services/videoSkills';
 import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
 import { planBatchVideoImport } from '../services/externalHandoffPack';
 import { fastPlanRequest, parseFastPlan, fastShotPrompt, fastMissingShotPack, type FastRatio } from '../services/fastProduction';
@@ -44,6 +45,9 @@ export default function AutoProductionDialog(props: Props) {
     const [status, setStatus] = useState('');
     const [ratio, setRatio] = useState<FastRatio>('9:16');
     const [idea, setIdea] = useState(props.script);
+    const [skillChoice, setSkillChoice] = useState<VideoSkillId|'auto'>('auto');
+    const skillId = skillChoice === 'auto' ? suggestVideoSkill(idea || props.script || props.projectName || '') : skillChoice;
+    const skill = getVideoSkill(skillId);
     const [count, setCount] = useState(8);
     const [planInput, setPlanInput] = useState('');
     const [ollamaModels, setOllamaModels] = useState<string[]>([]);
@@ -84,7 +88,7 @@ export default function AutoProductionDialog(props: Props) {
         setStatus('Đã sao chép câu lệnh.');
     };
     const preparePlan = async () => {
-        try { await copy(fastPlanRequest(idea, props.referenceDirection, count, ratio)); }
+        try { await copy(fastPlanRequest(idea, props.referenceDirection, count, ratio, skillId)); }
         catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     };
     const createPlan = () => {
@@ -103,7 +107,7 @@ export default function AutoProductionDialog(props: Props) {
         const valid=()=>active.current===token && !controller.signal.aborted && latest.current.canAssemble && !latest.current.shots.length && !latest.current.timelineCount;
         try {
             if (generate) {
-                const plan=await createOllamaPlan({idea,direction:props.referenceDirection,count,ratio,model:ollamaModel,cloudDisabledConfirmed:ollamaCloudDisabled},controller.signal);
+                const plan=await createOllamaPlan({idea,direction:props.referenceDirection,count,ratio,model:ollamaModel,cloudDisabledConfirmed:ollamaCloudDisabled,skillId},controller.signal);
                 if(!valid()) throw new Error('Đã dừng hoặc dự án thay đổi.');
                 latest.current.onCreatePlan(plan);
                 setStatus('Đã tạo '+plan.length+' cảnh bằng Ollama cục bộ.');
@@ -122,12 +126,12 @@ export default function AutoProductionDialog(props: Props) {
     };
     const copyShot = async () => {
         if (!selected) return;
-        try { await copy(fastShotPrompt(selected, ratio, props.referenceDirection)); }
+        try { await copy(fastShotPrompt(selected, ratio, props.referenceDirection, skillId)); }
         catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     };
     const exportMissingPrompts = async (download: boolean) => {
         try {
-            const pack = fastMissingShotPack(shots, ratio, props.referenceDirection);
+            const pack = fastMissingShotPack(shots, ratio, props.referenceDirection, skillId);
             if (!pack.count) { setStatus('Không còn cảnh thiếu video.'); return; }
             if (download) {
                 const url = URL.createObjectURL(new Blob([pack.text], {type:'text/plain;charset=utf-8'}));
@@ -182,7 +186,7 @@ export default function AutoProductionDialog(props: Props) {
                     if (image && (!/^image\/(png|jpeg|webp)$/i.test(image.mimeType) || image.base64.length > 20 * 1024 * 1024)) throw new Error('Ảnh tham chiếu không hợp lệ hoặc quá lớn.');
                     if (!valid()) throw new Error('Đã dừng.');
                     const result = await runLocalModel(LOCAL_VIDEO_MODEL, image ? 'i2v' : 't2v', {
-                        prompt: fastShotPrompt(shot,ratio,props.referenceDirection), width,height,durationSeconds:localSeconds,fps:24,
+                        prompt: fastShotPrompt(shot,ratio,props.referenceDirection,skillId), width,height,durationSeconds:localSeconds,fps:24,
                         images:image?[image]:undefined, enhance:false,
                     }, message=>{ if(valid()) setStatus('Cảnh '+shot.shot+': '+message); }, {baseUrl:origin,current:valid});
                     if (!valid()) throw new Error('Đã dừng.');
@@ -351,6 +355,17 @@ export default function AutoProductionDialog(props: Props) {
                 <button className="app-button app-primary" disabled={busy || !canAssemble || !directFiles.length} type="button" onClick={()=>void assembleDirect()}>Dựng ngay {directFiles.length || ''} clip</button>
                 <p className="text-xs">Tỷ lệ nguồn đồng nhất sẽ được giữ nguyên. Không tự thay bản dựng đã có; chuyển cảnh, giọng đọc và xuất phim vẫn là bước riêng.</p>
             </section>}
+            <section className="space-y-2 border rounded-lg p-3">
+                <label className="flex flex-wrap gap-2 items-center"><strong>Kỹ năng theo chủ đề</strong>
+                    <select className="app-input" aria-label="Kỹ năng video" value={skillChoice} disabled={busy} onChange={event=>setSkillChoice(event.target.value as VideoSkillId|'auto')}>
+                        <option value="auto">Tự gợi ý từ ý tưởng</option>
+                        {VIDEO_SKILLS.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
+                    </select>
+                </label>
+                <p className="text-sm">{skillChoice==='auto'?'Đề xuất: ':''}<strong>{skill.title}</strong> — {skill.summary}</p>
+                <details><summary className="cursor-pointer text-xs">Xem hướng dẫn của kỹ năng</summary><p className="text-xs">{skill.planning}</p></details>
+                <p className="text-xs">Áp dụng khi tạo danh sách cảnh (Ollama hoặc AI web) và chuẩn bị prompt video. Không thay các cảnh đã lưu, không tự gọi thêm AI; có thể chọn lại chủ đề trong phiên này.</p>
+            </section>
             <ProductionCostControls cost={cost} busy={busy} jobs={paidJobs}/>
             <FreeAiFinder saved={savedAi} onChange={updateSavedAi} busy={busy} onSelectVideo={id=>{setToolId(id);cost.setEstimate('');}}/>
             {!shots.length && !timelineCount && <section className="space-y-2 border rounded-lg p-3">

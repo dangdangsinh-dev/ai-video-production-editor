@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { installedOllamaModels, listInstalledOllamaModels, createOllamaPlan } from './ollamaPlanning.ts';
 const local={name:'qwen2.5:7b',size:4000000000,details:{format:'gguf'}};
 const cloud={name:'example:cloud',size:100,details:{format:'gguf'}};
-const input={idea:'Đinh và Ninh đón năm mới',direction:'',count:1,ratio:'9:16' as const,model:local.name,cloudDisabledConfirmed:true};
+const input={idea:'Đinh và Ninh đón năm mới',direction:'',count:1,ratio:'9:16' as const,model:local.name,cloudDisabledConfirmed:true,skillId:'celebration' as const};
 const signal=()=>new AbortController().signal;
 const ok=(v:unknown)=>new Response(JSON.stringify(v));
 const shot={description:'Đinh và Ninh nhìn pháo hoa',prompt:'An original festive scene',motionPrompt:'Slow camera move',characters:['Đinh','Ninh'],environment:'Phố đêm'};
@@ -16,7 +16,7 @@ test('uses only fixed loopback endpoints, validates fresh model list and parses 
    calls.push(String(url)); assert.equal(init?.redirect,'error');assert.equal(init?.credentials,'omit');
    if(String(url).endsWith('/tags')) return ok({models:[local]});
    const body=JSON.parse(String(init?.body));
-   assert.equal(body.model,local.name);assert.equal(body.stream,false);assert.equal(body.format.properties.shots.minItems,1);
+   assert.match(body.messages[1].content,/Kỹ năng chủ đề: Chúc mừng/);assert.equal(body.model,local.name);assert.equal(body.stream,false);assert.equal(body.format.properties.shots.minItems,1);
    return ok({done:true,message:{content:JSON.stringify({shots:[shot]})}});
  };
  const plan=await createOllamaPlan(input,signal(),request);
