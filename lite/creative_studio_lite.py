@@ -46,11 +46,44 @@ def ordered_inputs(files, reverse=False) -> list[Path]:
     return sorted(paths, key=natural_key, reverse=reverse)
 
 
+def resolve_tool(name, folder=None, which=None):
+    """Prefer a complete, explicitly supplied portable FFmpeg pair, not a random PATH binary."""
+    folder=Path(folder) if folder is not None else Path(__file__).resolve().parent
+    which=which or shutil.which
+    if name in ("ffmpeg","ffprobe"):
+        portable=folder/"ffmpeg"/"bin"
+        suffix=".exe" if os.name=="nt" else ""
+        if portable.is_dir():
+            paths=[portable/(tool+suffix) for tool in ("ffmpeg","ffprobe")]
+            if not all(path.is_file() for path in paths):
+                raise RuntimeError("Thư mục ffmpeg/bin thiếu ffmpeg hoặc ffprobe. Cần đủ cả hai từ cùng một bản FFmpeg.")
+            return str(paths[0 if name=="ffmpeg" else 1].resolve())
+    return which(name)
+
+
 def executable(name: str) -> str:
-    path = shutil.which(name)
+    path = resolve_tool(name)
     if not path:
-        raise RuntimeError(f"Chưa tìm thấy {name}. Cần cài FFmpeg và FFprobe vào PATH.")
+        raise RuntimeError(f"Chưa tìm thấy {name}. Cần cài FFmpeg và FFprobe hoặc đặt cả hai trong ffmpeg/bin.")
     return path
+
+
+def verify_h264_engine(ffmpeg, run=None):
+    """Exercise the actual encoder/options rather than trusting -version alone."""
+    run=run or subprocess.run
+    args=[ffmpeg,"-nostdin","-hide_banner","-loglevel","error","-f","lavfi","-i",
+          "color=black:s=64x64:r=30:d=0.1","-c:v","libx264","-preset","veryfast",
+          "-crf","20","-pix_fmt","yuv420p","-frames:v","1","-f","null","-"]
+    try:
+        proc=run(args,capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=15,check=False)
+        if proc.returncode==0:return
+        detail=(proc.stderr or proc.stdout or "Không mã hóa được H.264.")[-350:].strip()
+    except (OSError,subprocess.TimeoutExpired) as error:
+        detail=str(error)
+    raise RuntimeError("FFmpeg không tương thích với bộ mã hóa H.264 (libx264).\n"
+                       f"Đang dùng: {ffmpeg}\n{detail}\n"
+                       "Dùng bản FFmpeg có libx264 từ https://ffmpeg.org/download.html; "
+                       "đặt ffmpeg và ffprobe cùng bản trong ffmpeg/bin cạnh START-WINDOWS.cmd.")
 
 
 def probe(path: Path, ffprobe: str) -> dict:
@@ -502,6 +535,8 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
     if dest.exists() or dest in clips:
         raise FileExistsError("Tệp xuất đã tồn tại; chọn tên mới để bảo toàn dữ liệu.")
     ffmpeg, ffprobe = executable("ffmpeg"), executable("ffprobe")
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    verify_h264_engine(ffmpeg)
     sound = Path(audio).expanduser().resolve(strict=True) if audio else None
     if sound:
         if not sound.is_file() or sound.suffix.lower() not in AUDIO_EXTENSIONS:

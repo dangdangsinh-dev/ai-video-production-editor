@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 from build_windows_preview import build_preview, FILES
 from launch_windows import check_requirements
+from creative_studio_lite import resolve_tool
 
 
 SOURCE=Path(__file__).resolve().parent
@@ -75,6 +76,26 @@ class WindowsPreviewTests(unittest.TestCase):
         self.assertEqual(len(issues),2)
         self.assertTrue(all("không chạy được" in x for x in issues))
         self.assertEqual(runner.call_count,2)
+
+    def test_old_ffmpeg_version_succeeds_but_encoder_rejects_preset(self):
+        runner=Mock(side_effect=[SimpleNamespace(returncode=0),SimpleNamespace(returncode=0),
+            SimpleNamespace(returncode=1,stderr="Unrecognized option 'preset'.",stdout="")])
+        issues=check_requirements(SOURCE,version=(3,12,0),find_spec=lambda _:object(),which=lambda x:x,run=runner)
+        self.assertEqual(len(issues),1)
+        self.assertIn("libx264",issues[0])
+        self.assertIn("Unrecognized option",issues[0])
+        self.assertIn("Đang dùng: ffmpeg",issues[0])
+
+    def test_portable_pair_takes_priority_and_partial_pair_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);bin_dir=root/"ffmpeg"/"bin";bin_dir.mkdir(parents=True)
+            suffix=".exe" if os.name=="nt" else ""
+            first=bin_dir/("ffmpeg"+suffix);first.touch()
+            with self.assertRaisesRegex(RuntimeError,"thiếu"):
+                resolve_tool("ffmpeg",root,lambda name:"system-"+name)
+            second=bin_dir/("ffprobe"+suffix);second.touch()
+            self.assertEqual(resolve_tool("ffmpeg",root,lambda name:"system-"+name),str(first.resolve()))
+            self.assertEqual(resolve_tool("ffprobe",root,lambda name:"system-"+name),str(second.resolve()))
 
     def test_missing_source_does_not_create_package(self):
         with tempfile.TemporaryDirectory() as d:

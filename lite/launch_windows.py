@@ -22,8 +22,13 @@ def check_requirements(folder,version=None,find_spec=importlib.util.find_spec,wh
     missing=[name for name in RUNTIME_FILES if not (folder/name).is_file()]
     if missing:
         issues.append("Thiếu tệp: "+", ".join(missing)+". Hãy giải nén lại cả gói ZIP.")
+    from creative_studio_lite import resolve_tool, verify_h264_engine
+    paths={}
     for name in ("ffmpeg","ffprobe"):
-        path=which(name)
+        try:path=resolve_tool(name,folder=folder,which=which)
+        except RuntimeError as error:
+            if str(error) not in issues:issues.append(str(error))
+            continue
         if not path:
             issues.append("Chưa tìm thấy "+name+" trong PATH.")
             continue
@@ -32,8 +37,12 @@ def check_requirements(folder,version=None,find_spec=importlib.util.find_spec,wh
                        timeout=10,check=False)
             if result.returncode:
                 issues.append(name+" không chạy được.")
+            else:paths[name]=path
         except (OSError,subprocess.TimeoutExpired):
             issues.append(name+" không chạy được.")
+    if "ffmpeg" in paths and "ffprobe" in paths:
+        try:verify_h264_engine(paths["ffmpeg"],run=run)
+        except RuntimeError as error:issues.append(str(error))
     return issues
 
 
@@ -85,7 +94,10 @@ def main():
         for issue in issues:print(" - "+issue)
         print("Xem BAT-DAU.txt. Không tự tải hay cài thành phần nào.")
         return 1
-    print("Sẵn sàng: Python, Tkinter, FFmpeg và FFprobe.")
+    from creative_studio_lite import executable
+    print("Sẵn sàng: Python, Tkinter, FFmpeg (đã thử H.264) và FFprobe.")
+    print("FFmpeg: "+executable("ffmpeg"))
+    print("FFprobe: "+executable("ffprobe"))
     print("Chế độ dựng clip có sẵn không cần Ollama, ComfyUI, Piper hoặc Whisper.")
     if args.check:return 0
     try:

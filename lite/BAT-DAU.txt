@@ -38,3 +38,12 @@ GIAO DIỆN MÀN HÌNH NHỎ
 Thanh cuộn bên phải cuộn toàn bộ phần thiết lập (riêng danh sách clip
 có thanh cuộn riêng). Có thể dùng bánh xe chuột trên phần thiết lập.
 Nút Dựng và xuất MP4, Dựng theo lệnh, Dừng được cố định phía dưới.
+
+NẾU FFMPEG BÁO "Unrecognized option 'preset'" HOẶC THIẾU LIBX264
+Kiểm tra where ffmpeg và ffmpeg -version trong CMD. Phiên bản mới
+thử mã hóa H.264 trước khi dựng, không chỉ xem số phiên bản.
+Có thể lấy bản Windows có libx264 qua https://ffmpeg.org/download.html.
+Giải nén ffmpeg.exe và ffprobe.exe cùng một bản vào ffmpeg\bin bên
+cạnh START-WINDOWS.cmd. Không cần đổi PATH toàn hệ thống. Nếu bản
+FFmpeg có thêm DLL, giữ đầy đủ các DLL trong bin. Không tự tải/cài.
+Chạy .\START-WINDOWS.cmd --check trước rồi --self-test để xác nhận.
