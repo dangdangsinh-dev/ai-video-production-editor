@@ -5,7 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from creative_studio_lite import assemble, ordered_inputs, probe
+from creative_studio_lite import assemble, ordered_inputs, probe, UI_COLORS, contrast_ratio
 
 FFMPEG=shutil.which("ffmpeg")
 FFPROBE=shutil.which("ffprobe")
@@ -24,7 +24,7 @@ class LiteTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
     def test_mp4_and_order(self):
-        self.assertEqual(ordered_inputs([self.a,self.b]),[self.b,self.a])
+        self.assertEqual(ordered_inputs([self.a,self.b]),[self.b.resolve(),self.a.resolve()])
         out=assemble([self.a,self.b],self.root/"vertical.mp4",mute=True,progress=lambda _:None)
         data=probe(out,FFPROBE)
         video=next(s for s in data["streams"] if s["codec_type"]=="video")
@@ -48,5 +48,17 @@ class LiteTests(unittest.TestCase):
         target=self.root/"cancel.mp4"
         with self.assertRaises(RuntimeError):assemble([self.a],target,cancelled=cancel,progress=lambda _:None)
         self.assertFalse(target.exists())
+
+class PaletteTests(unittest.TestCase):
+    def test_text_and_action_contrast(self):
+        for foreground,background in [
+            ("text","bg"),("text","field"),("text","panel"),("muted","bg"),
+            ("primary_text","primary"),("primary_text","primary_hover"),("text","secondary"),
+            ("text","secondary_hover"),("text","selection"),("disabled_text","disabled"),
+            ("success","panel"),("warning","panel"),("error","panel"),("stop_text","error"),
+        ]:
+            with self.subTest(foreground=foreground,background=background):
+                self.assertGreaterEqual(contrast_ratio(UI_COLORS[foreground],UI_COLORS[background]),4.5)
+        self.assertGreaterEqual(contrast_ratio(UI_COLORS["border"],UI_COLORS["field"]),3)
 
 if __name__=="__main__":unittest.main()

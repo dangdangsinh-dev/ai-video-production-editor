@@ -157,17 +157,88 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
     return dest
 
 
-def gui():
+# Shared, high-contrast palette. Text and status labels never rely on colour alone.
+UI_COLORS = {
+    "bg": "#0B1220", "panel": "#142235", "field": "#0D1726", "text": "#F4F7FC",
+    "muted": "#B9C9DD", "border": "#74869D", "primary": "#67E8F9",
+    "primary_hover": "#A5F3FC", "primary_text": "#071B24",
+    "secondary": "#293B52", "secondary_hover": "#3A506D",
+    "selection": "#155E75", "success": "#86EFAC", "warning": "#FDE68A",
+    "error": "#FCA5A5", "stop_text": "#2B0D12", "disabled": "#29364A",
+    "disabled_text": "#BBC9DC",
+}
+
+
+def contrast_ratio(first: str, second: str) -> float:
+    def luminance(color):
+        channels = [int(color[i:i+2], 16)/255 for i in (1, 3, 5)]
+        channels = [x/12.92 if x <= 0.04045 else ((x+0.055)/1.055)**2.4 for x in channels]
+        return sum(a*b for a,b in zip(channels, (0.2126, 0.7152, 0.0722)))
+    a,b=sorted((luminance(first), luminance(second)))
+    return (b+0.05)/(a+0.05)
+
+
+def configure_dark_theme(root, ttk):
+    c=UI_COLORS
+    root.configure(background=c["bg"])
+    root.option_add("*Font", ("Segoe UI", 11))
+    style=ttk.Style(root)
+    style.theme_use("clam")
+    style.configure(".", font=("Segoe UI", 11), background=c["bg"], foreground=c["text"])
+    style.configure("TFrame", background=c["bg"])
+    style.configure("Panel.TFrame", background=c["panel"])
+    style.configure("TLabel", background=c["bg"], foreground=c["text"])
+    style.configure("Muted.TLabel", foreground=c["muted"])
+    style.configure("Heading.TLabel", font=("Segoe UI", 18, "bold"))
+    style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"))
+    style.configure("TButton", background=c["secondary"], foreground=c["text"], bordercolor=c["border"],
+                    lightcolor=c["secondary"], darkcolor=c["secondary"], padding=(12, 8), relief="flat")
+    style.map("TButton", background=[("disabled",c["disabled"]),("active",c["secondary_hover"])],
+              foreground=[("disabled",c["disabled_text"])], bordercolor=[("focus",c["primary"])])
+    style.configure("Primary.TButton", background=c["primary"], foreground=c["primary_text"],
+                    lightcolor=c["primary"], darkcolor=c["primary"], bordercolor=c["primary"], font=("Segoe UI",12,"bold"))
+    style.map("Primary.TButton", background=[("disabled",c["disabled"]),("active",c["primary_hover"])],
+              foreground=[("disabled",c["disabled_text"]),("!disabled",c["primary_text"])],
+              bordercolor=[("focus",c["text"])])
+    style.configure("Stop.TButton", background=c["error"], foreground=c["stop_text"],
+                    lightcolor=c["error"], darkcolor=c["error"], bordercolor=c["error"])
+    style.map("Stop.TButton", background=[("disabled",c["disabled"]),("active","#FECACA")],
+              foreground=[("disabled",c["disabled_text"]),("!disabled",c["stop_text"])],
+              bordercolor=[("focus",c["text"])])
+    style.configure("TCheckbutton", background=c["bg"], foreground=c["text"], indicatorcolor=c["field"],
+                    bordercolor=c["border"], lightcolor=c["bg"], darkcolor=c["bg"], padding=4)
+    style.map("TCheckbutton", background=[("active",c["panel"])],
+              foreground=[("disabled",c["disabled_text"])],
+              indicatorcolor=[("selected",c["selection"]),("!selected",c["field"])])
+    style.configure("TCombobox", fieldbackground=c["field"], background=c["secondary"],
+                    foreground=c["text"], arrowcolor=c["text"], bordercolor=c["border"], padding=6)
+    style.map("TCombobox", fieldbackground=[("readonly",c["field"]),("disabled",c["disabled"])],
+              foreground=[("readonly",c["text"]),("disabled",c["disabled_text"])],
+              selectbackground=[("readonly",c["selection"])], selectforeground=[("readonly",c["text"])])
+    root.option_add("*TCombobox*Listbox.background",c["field"])
+    root.option_add("*TCombobox*Listbox.foreground",c["text"])
+    root.option_add("*TCombobox*Listbox.selectBackground",c["selection"])
+    root.option_add("*TCombobox*Listbox.selectForeground",c["text"])
+    style.configure("TScrollbar", background=c["secondary"], troughcolor=c["field"], bordercolor=c["border"],
+                    arrowcolor=c["text"], lightcolor=c["secondary"], darkcolor=c["secondary"])
+    style.configure("Status.TLabel", background=c["panel"], foreground=c["text"], padding=10, anchor="w")
+    for key in ("success","warning","error"):
+        style.configure(key.capitalize()+".Status.TLabel", background=c["panel"], foreground=c[key], padding=10, anchor="w")
+    return style
+
+
+def gui(smoke=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
 
     root = tk.Tk()
     root.title("Creative Studio Lite")
-    root.geometry("650x520")
-    root.minsize(540, 440)
+    root.geometry("760x660")
+    root.minsize(620, 560)
+    configure_dark_theme(root, ttk)
     panel = ttk.Frame(root, padding=16)
     panel.pack(fill="both", expand=True)
-    ttk.Label(panel, text="Dựng phim từ clip có sẵn", font=("Segoe UI", 18, "bold")).pack(anchor="w", pady=(0, 12))
+    ttk.Label(panel, text="Dựng phim từ clip có sẵn", style="Heading.TLabel").pack(anchor="w", pady=(0, 12))
     files = []
     audio = tk.StringVar()
     ratio = tk.StringVar(value="9:16")
@@ -178,19 +249,30 @@ def gui():
     cancel = threading.Event()
     worker = None
     controls = []
-    listbox = tk.Listbox(panel, height=8)
-    listbox.pack(fill="both", expand=True, pady=8)
+    list_heading = tk.StringVar(value="Video (0)")
+    ttk.Label(panel,textvariable=list_heading,style="Section.TLabel").pack(anchor="w")
+    list_frame = ttk.Frame(panel)
+    list_frame.pack(fill="both",expand=True,pady=(8,10))
+    c=UI_COLORS
+    listbox=tk.Listbox(list_frame,height=8,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
+                      selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
+                      highlightthickness=1,borderwidth=0,activestyle="dotbox",font=("Segoe UI",11))
+    scrollbar=ttk.Scrollbar(list_frame,orient="vertical",command=listbox.yview)
+    listbox.configure(yscrollcommand=scrollbar.set)
+    listbox.pack(side="left",fill="both",expand=True)
+    scrollbar.pack(side="right",fill="y")
     def refresh():
         listbox.delete(0, tk.END)
         for p in ordered_inputs(files, reverse.get()) if files else []:
             listbox.insert(tk.END, p.name)
+        list_heading.set(f"Video ({len(files)})")
     def choose():
         picked = filedialog.askopenfilenames(filetypes=[("Video", "*.mp4 *.webm *.mov *.mkv")])
         if picked:
             try:
                 files[:] = ordered_inputs(picked)
                 refresh()
-                status.set(f"Đã chọn {len(files)} clip.")
+                set_status(f"Đã chọn {len(files)} clip.", "success")
             except (OSError, ValueError) as e:
                 messagebox.showerror("Không thể nhập", str(e))
     add = ttk.Button(panel, text="Chọn toàn bộ clip", command=choose)
@@ -221,7 +303,7 @@ def gui():
     clear = ttk.Button(row, text="Bỏ", command=lambda: audio.set(""))
     clear.pack(side="left")
     controls.append(clear)
-    ttk.Label(panel, text="Âm thanh mới (nếu chọn) sẽ thay toàn bộ âm thanh gốc.", wraplength=560).pack(anchor="w")
+    ttk.Label(panel, text="Âm thanh mới (nếu chọn) sẽ thay toàn bộ âm thanh gốc.", style="Muted.TLabel", wraplength=560).pack(anchor="w")
     def start():
         nonlocal worker
         if not files:
@@ -249,16 +331,21 @@ def gui():
         worker.start()
     buttons = ttk.Frame(panel)
     buttons.pack(fill="x", pady=10)
-    start_button = ttk.Button(buttons, text="Dựng và xuất MP4", command=start)
+    start_button = ttk.Button(buttons, text="Dựng và xuất MP4", command=start, style="Primary.TButton")
     start_button.pack(side="left")
-    stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled")
+    stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
     stop_button.pack(side="left", padx=8)
-    ttk.Label(panel, textvariable=status, wraplength=580).pack(anchor="w")
+    status_label=ttk.Label(panel,textvariable=status,style="Status.TLabel",wraplength=560)
+    status_label.pack(fill="x")
+    def set_status(value, kind="normal"):
+        status.set(value)
+        status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
+    panel.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-28)))
     def poll():
         try:
             while True:
                 kind, value = events.get_nowait()
-                status.set(value)
+                set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "error"}:
                     for item in controls:
                         item.configure(state="readonly" if item is sizes else "normal")
@@ -276,7 +363,7 @@ def gui():
             if not messagebox.askyesno("Đang dựng", "Dừng dựng phim trước khi đóng?"):
                 return
             cancel.set()
-            status.set("Đang dừng…")
+            set_status("Đang dừng…", "warning")
             root.after(200, close_when_stopped)
         else:
             root.destroy()
@@ -287,6 +374,11 @@ def gui():
             root.destroy()
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(100, poll)
+    if smoke:
+        root.update_idletasks()
+        root.update()
+        root.destroy()
+        return
     root.mainloop()
 
 
@@ -298,10 +390,11 @@ if __name__ == "__main__":
     parser.add_argument("--mute", action="store_true")
     parser.add_argument("--audio")
     parser.add_argument("--reverse", action="store_true")
+    parser.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.clips:
         if not args.out:
             parser.error("Cần --out.")
         assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse)
     else:
-        gui()
+        gui(smoke=args.ui_smoke)

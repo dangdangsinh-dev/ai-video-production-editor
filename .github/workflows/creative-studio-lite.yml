@@ -49,6 +49,10 @@ jobs:
       - name: Test real MP4 assembly, audio replacement and cancellation
         working-directory: lite
         run: python -m unittest -v test_lite.py
+      - name: Smoke-test Windows interface creation
+        if: runner.os == 'Windows'
+        working-directory: lite
+        run: python creative_studio_lite.py --ui-smoke
   source-artifact:
     needs: integration
     runs-on: ubuntu-latest
