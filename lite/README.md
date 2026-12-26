@@ -51,6 +51,7 @@
 - Thư viện giọng Piper, lồng tiếng theo cảnh, nhập âm thanh bên ngoài, Skill và ComfyUI được giữ lại. Bản thu đã lưu có thể dùng như mọi tệp âm thanh khác, kể cả khi máy chủ ngoài bị tắt. Không quản lý kích hoạt, không truyền mã thiết bị giả, không xóa tệp/mô hình của ứng dụng giọng nói.
 - Nút **Ẩn/Mở công cụ** giải phóng khung xem trước. Danh sách clip thu gọn mặc định; bấm số clip để mở danh sách. Nút xuất phim và thanh trạng thái luôn ở dưới.
 - Kiểm thử riêng: python -m unittest -v test_vietnamese_voice_bridge.py. Đây là kiểm thử dữ liệu mô phỏng; cần chạy trên máy thật để nghiệm thu kết nối và giao diện Windows.
+- Cầu nối chỉ gửi ba loại yêu cầu cần thiết (kiểm tra trạng thái/danh sách giọng, tạo lời thoại, tải âm thanh); từ chối chuyển hướng, proxy và các API xóa dữ liệu/kích hoạt. Kiểm thử dùng một máy chủ HTTP giả lập chạy trên loopback để xác minh tiếng Việt UTF-8 và tải tệp thật, không gọi phần mềm giọng nói hoặc dịch vụ mạng bên ngoài.
 
 
 ## Nhạc nền tự động

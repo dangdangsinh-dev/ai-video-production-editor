@@ -22,6 +22,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _request(path, *, body=None, timeout=8, limit=MAX_JSON):
     # No system proxy, redirects or user-provided host. Never expose the local
     # service to the network or attach credentials collected from other apps.
+    target = urllib.parse.urlsplit(path)
+    if target.scheme or target.netloc or target.fragment:
+        raise ValueError("Đường dẫn API cục bộ không hợp lệ.")
+    if body is None:
+        permitted = target.path in ("/api/health", "/api/voices") or target.path.startswith("/api/audio/")
+    else:
+        permitted = target.path == "/api/tts/synthesize" and not target.query
+    if not permitted or (target.query and target.path != "/api/voices"):
+        raise ValueError("Cầu nối không hỗ trợ thao tác API này.")
+    if target.path.startswith("/api/audio/"):
+        _checked_filename(urllib.parse.unquote(target.path[len("/api/audio/"):]))
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     payload = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(BASE + path, data=payload,

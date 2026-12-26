@@ -1,14 +1,46 @@
 import json
 import io
+import os
 import shutil
 import subprocess
+import threading
 import wave
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import vietnamese_voice_bridge as bridge
+
+
+@contextmanager
+def mock_voice_server(routes):
+    requests = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+        def handle_request(self):
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length) if length else b""
+            requests.append((self.command, self.path, body, self.headers.get("Content-Type")))
+            status, headers, payload = routes.get((self.command, self.path), (404, {}, b"missing"))
+            self.send_response(status)
+            for key, value in headers.items():self.send_header(key, value)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        do_GET = do_POST = handle_request
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with patch.object(bridge, "BASE", f"http://127.0.0.1:{server.server_port}"):
+                yield requests
+        finally:
+            server.shutdown()
+            worker.join(timeout=3)
 
 
 class VoiceBridgeTests(unittest.TestCase):
@@ -73,6 +105,47 @@ class VoiceBridgeTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Offline"):
                     bridge.synthesize_to_file(dest, text="Chào")
             self.assertFalse(dest.exists())
+
+    def test_real_loopback_transport_sends_utf8_and_downloads_audio_without_proxy(self):
+        sample = io.BytesIO()
+        with wave.open(sample, "wb") as wav:
+            wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
+            wav.writeframes(b"\0\0" * 4000)
+        routes = {
+            ("GET", "/api/health"): (200, {}, b'{"ready":true}'),
+            ("GET", "/api/voices?mode=v3turbo"): (200, {}, json.dumps({"voices": ["Giọng Việt"]}, ensure_ascii=False).encode()),
+            ("POST", "/api/tts/synthesize"): (200, {}, json.dumps({"filename": "giọng.wav"}, ensure_ascii=False).encode()),
+            ("GET", "/api/audio/gi%E1%BB%8Dng.wav"): (200, {"Content-Type": "audio/wav"}, sample.getvalue()),
+        }
+        with tempfile.TemporaryDirectory() as folder, mock_voice_server(routes) as requests:
+            with patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "NO_PROXY": ""}):
+                self.assertEqual(bridge.health(), {"ready": True})
+                self.assertEqual(bridge.list_names(bridge.list_voices("v3turbo")), ["Giọng Việt"])
+                take = bridge.create_voice_take(Path(folder) / "Đinh.wav", scene=True,
+                    text="Chào Ninh!", voice="Giọng Việt", mode="v3turbo")
+                self.assertEqual(take.path.read_bytes(), sample.getvalue())
+            self.assertEqual([x[:2] for x in requests], list(routes))
+            sent = json.loads(requests[2][2].decode("utf-8"))
+            self.assertEqual(sent["text"], "Chào Ninh!")
+            self.assertEqual(sent["voice"], "Giọng Việt")
+            self.assertEqual(requests[2][3], "application/json")
+
+    def test_real_http_rejects_redirects_oversize_and_unapproved_endpoints(self):
+        routes = {
+            ("GET", "/api/health"): (302, {"Location": "/api/audio/forbidden.wav"}, b""),
+            ("GET", "/api/voices?mode=v3nano"): (200, {}, b"0123456789"),
+            ("GET", "/api/audio/forbidden.wav"): (200, {}, b"should not be requested"),
+        }
+        with mock_voice_server(routes) as requests:
+            with self.assertRaisesRegex(RuntimeError, "HTTP 302"):
+                bridge.health()
+            with self.assertRaisesRegex(ValueError, "quá lớn"):
+                bridge._request("/api/voices?mode=v3nano", limit=5)
+            for path, body in (("/api/history/action/purge-all-outputs", {}), ("/api/license/deactivate", {}),
+                               ("//example.com/api/health", None), ("/api/audio/%2Foutside.wav", None)):
+                with self.assertRaises(ValueError):
+                    bridge._request(path, body=body)
+            self.assertEqual([x[:2] for x in requests], [("GET", "/api/health"), ("GET", "/api/voices?mode=v3nano")])
 
     def test_scene_take_keeps_exact_subtitle_and_validates_before_request(self):
         with tempfile.TemporaryDirectory() as folder:
