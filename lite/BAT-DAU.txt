@@ -62,3 +62,8 @@ Khi cửa sổ rộng từ 1180 pixel, khung bên phải hiện ảnh đầu cli
 không dựng lại clip. Nút Phát clip đã chọn mở trình phát của Windows.
 Cửa sổ hẹp ẩn khung ảnh nhưng vẫn có nút Phát clip đã chọn.
 Sau khi xuất MP4, chọn mở phim vừa xuất để kiểm tra toàn bộ phim.
+
+GIAO DIỆN GỌN
+Nút phụ và ô chọn thấp hơn, nút Bỏ ngắn và thẳng hàng bên phải.
+Tên tệp âm thanh/SRT hiển thị tên tệp thay vì đường dẫn dài;
+đường dẫn đầy đủ vẫn được lưu trong dự án. Cỡ chữ giữ nguyên.

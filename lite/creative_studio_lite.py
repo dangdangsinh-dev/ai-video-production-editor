@@ -721,11 +721,11 @@ def configure_dark_theme(root, ttk):
     style.configure("Heading.TLabel", font=("Segoe UI", 18, "bold"))
     style.configure("Section.TLabel", font=("Segoe UI", 11, "bold"))
     style.configure("TButton", background=c["secondary"], foreground=c["text"], bordercolor=c["border"],
-                    lightcolor=c["secondary"], darkcolor=c["secondary"], padding=(12, 8), relief="flat")
+                    lightcolor=c["secondary"], darkcolor=c["secondary"], padding=(8, 4), relief="flat")
     style.map("TButton", background=[("disabled",c["disabled"]),("active",c["secondary_hover"])],
               foreground=[("disabled",c["disabled_text"])], bordercolor=[("focus",c["primary"])])
     style.configure("Primary.TButton", background=c["primary"], foreground=c["primary_text"],
-                    lightcolor=c["primary"], darkcolor=c["primary"], bordercolor=c["primary"], font=("Segoe UI",12,"bold"))
+                    lightcolor=c["primary"], darkcolor=c["primary"], bordercolor=c["primary"], font=("Segoe UI",12,"bold"), padding=(12,7))
     style.map("Primary.TButton", background=[("disabled",c["disabled"]),("active",c["primary_hover"])],
               foreground=[("disabled",c["disabled_text"]),("!disabled",c["primary_text"])],
               bordercolor=[("focus",c["text"])])
@@ -735,12 +735,12 @@ def configure_dark_theme(root, ttk):
               foreground=[("disabled",c["disabled_text"]),("!disabled",c["stop_text"])],
               bordercolor=[("focus",c["text"])])
     style.configure("TCheckbutton", background=c["bg"], foreground=c["text"], indicatorcolor=c["field"],
-                    bordercolor=c["border"], lightcolor=c["bg"], darkcolor=c["bg"], padding=4)
+                    bordercolor=c["border"], lightcolor=c["bg"], darkcolor=c["bg"], padding=2)
     style.map("TCheckbutton", background=[("active",c["panel"])],
               foreground=[("disabled",c["disabled_text"])],
               indicatorcolor=[("selected",c["selection"]),("!selected",c["field"])])
     style.configure("TCombobox", fieldbackground=c["field"], background=c["secondary"],
-                    foreground=c["text"], arrowcolor=c["text"], bordercolor=c["border"], padding=6)
+                    foreground=c["text"], arrowcolor=c["text"], bordercolor=c["border"], padding=(5,3))
     style.map("TCombobox", fieldbackground=[("readonly",c["field"]),("disabled",c["disabled"])],
               foreground=[("readonly",c["text"]),("disabled",c["disabled_text"])],
               selectbackground=[("readonly",c["selection"])], selectforeground=[("readonly",c["text"])])
@@ -750,9 +750,9 @@ def configure_dark_theme(root, ttk):
     root.option_add("*TCombobox*Listbox.selectForeground",c["text"])
     style.configure("TScrollbar", background=c["secondary"], troughcolor=c["field"], bordercolor=c["border"],
                     arrowcolor=c["text"], lightcolor=c["secondary"], darkcolor=c["secondary"])
-    style.configure("Status.TLabel", background=c["panel"], foreground=c["text"], padding=10, anchor="w")
+    style.configure("Status.TLabel", background=c["panel"], foreground=c["text"], padding=7, anchor="w")
     for key in ("success","warning","error"):
-        style.configure(key.capitalize()+".Status.TLabel", background=c["panel"], foreground=c[key], padding=10, anchor="w")
+        style.configure(key.capitalize()+".Status.TLabel", background=c["panel"], foreground=c[key], padding=7, anchor="w")
     return style
 
 
@@ -918,7 +918,7 @@ def gui(smoke=False):
     page_scroll=ttk.Scrollbar(scroll_host,orient="vertical",command=canvas.yview)
     page_scroll.grid(row=0,column=1,sticky="ns")
     canvas.configure(yscrollcommand=page_scroll.set)
-    panel=ttk.Frame(canvas,padding=16)
+    panel=ttk.Frame(canvas,padding=12)
     page=canvas.create_window(0,0,window=panel,anchor="nw")
     panel.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")))
     canvas.bind("<Configure>",lambda e:canvas.itemconfigure(page,width=e.width))
@@ -969,13 +969,14 @@ def gui(smoke=False):
     ttk.Label(preview_panel,textvariable=preview_info,wraplength=300,style="Muted.TLabel").pack(anchor="w",pady=8)
     preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None
     last_movie=None
-    def responsive_layout(event):
-        if event.widget is not root:return
-        if event.width>=1180:preview_panel.grid(row=0,column=1,sticky="ns")
+    def layout_preview(width):
+        if width>=1180:preview_panel.grid(row=0,column=1,sticky="ns")
         else:preview_panel.grid_remove()
+    def responsive_layout(event):
+        if event.widget is root:layout_preview(event.width)
     root.bind("<Configure>",responsive_layout,add="+")
     header=ttk.Frame(panel)
-    header.pack(fill="x",pady=(0,12))
+    header.pack(fill="x",pady=(0,6))
     ttk.Label(header,text="Dựng phim từ clip có sẵn",style="Heading.TLabel").pack(side="left")
     def planner():
         try:
@@ -1135,7 +1136,7 @@ def gui(smoke=False):
     worker = None
     controls = [planner_button,library_button]
     project_name=tk.StringVar(value="Chưa lưu dự án")
-    project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,8))
+    project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
     def save_project_ui():
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=root);return
@@ -1171,7 +1172,7 @@ def gui(smoke=False):
     list_heading = tk.StringVar(value="Video (0)")
     ttk.Label(panel,textvariable=list_heading,style="Section.TLabel").pack(anchor="w")
     list_frame = ttk.Frame(panel)
-    list_frame.pack(fill="x",pady=(8,10))
+    list_frame.pack(fill="x",pady=(4,6))
     c=UI_COLORS
     listbox=tk.Listbox(list_frame,height=4,exportselection=False,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
                       selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
@@ -1259,7 +1260,7 @@ def gui(smoke=False):
     play_button.pack(side="left",padx=8)
     controls.extend([add,play_button])
     opts = ttk.Frame(panel)
-    opts.pack(fill="x", pady=8)
+    opts.pack(fill="x", pady=4)
     ttk.Label(opts, text="Tỷ lệ:").pack(side="left")
     sizes = ttk.Combobox(opts, textvariable=ratio, values=list(RATIOS), state="readonly", width=8)
     sizes.pack(side="left", padx=6)
@@ -1267,7 +1268,7 @@ def gui(smoke=False):
     rev = ttk.Checkbutton(opts, text="Thứ tự đảo ngược", variable=reverse, command=refresh)
     rev.pack(side="left", padx=8)
     controls.append(rev)
-    fade_row=ttk.Frame(panel);fade_row.pack(fill="x",pady=(0,8))
+    fade_row=ttk.Frame(panel);fade_row.pack(fill="x",pady=(0,4))
     ttk.Label(fade_row,text="Chuyển cảnh:").pack(side="left")
     fades=ttk.Combobox(fade_row,textvariable=transition,values=list(TRANSITIONS),state="readonly",width=22)
     fades.pack(side="left",padx=6);controls.append(fades)
@@ -1280,16 +1281,22 @@ def gui(smoke=False):
         if picked:
             audio.set(picked)
     row = ttk.Frame(panel)
-    row.pack(fill="x", pady=8)
-    sound_button = ttk.Button(row, text="Chọn âm thanh mới", command=pick_audio)
+    row.pack(fill="x", pady=4)
+    sound_button = ttk.Button(row, text="Chọn âm thanh mới", width=19, command=pick_audio)
     sound_button.pack(side="left")
     controls.append(sound_button)
-    ttk.Label(row, textvariable=audio, width=35).pack(side="left", padx=8)
-    clear = ttk.Button(row, text="Bỏ", command=lambda: audio.set(""))
-    clear.pack(side="left")
+    def filename_label(variable):
+        shown=tk.StringVar()
+        def sync(*_):shown.set(Path(variable.get()).name if variable.get() else "Chưa chọn")
+        variable.trace_add("write",sync);sync()
+        return shown
+    audio_name=filename_label(audio)
+    clear = ttk.Button(row, text="Bỏ", width=4, command=lambda: audio.set(""))
+    clear.pack(side="right")
+    ttk.Label(row,textvariable=audio_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.append(clear)
     ttk.Label(panel, text="Âm thanh mới (nếu chọn) sẽ thay toàn bộ âm thanh gốc.", style="Muted.TLabel", wraplength=560).pack(anchor="w")
-    subtitle_row=ttk.Frame(panel);subtitle_row.pack(fill="x",pady=(8,0))
+    subtitle_row=ttk.Frame(panel);subtitle_row.pack(fill="x",pady=(4,0))
     def pick_subtitles():
         if asr_model.get():
             messagebox.showwarning("Chọn một kiểu phụ đề","Bỏ phụ đề tự động trước khi chọn SRT.");return
@@ -1297,11 +1304,12 @@ def gui(smoke=False):
         if picked:
             try:read_subtitles(picked);subtitle_path.set(picked)
             except Exception as error:messagebox.showerror("Phụ đề không hợp lệ",str(error))
-    sub_button=ttk.Button(subtitle_row,text="Chọn phụ đề SRT",command=pick_subtitles);sub_button.pack(side="left")
-    ttk.Label(subtitle_row,textvariable=subtitle_path,width=35).pack(side="left",padx=8)
-    sub_clear=ttk.Button(subtitle_row,text="Bỏ",command=lambda:subtitle_path.set(""));sub_clear.pack(side="left")
+    sub_button=ttk.Button(subtitle_row,text="Chọn phụ đề SRT",width=19,command=pick_subtitles);sub_button.pack(side="left")
+    subtitle_name=filename_label(subtitle_path)
+    sub_clear=ttk.Button(subtitle_row,text="Bỏ",width=4,command=lambda:subtitle_path.set(""));sub_clear.pack(side="right")
+    ttk.Label(subtitle_row,textvariable=subtitle_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([sub_button,sub_clear])
-    asr_row=ttk.Frame(panel);asr_row.pack(fill="x",pady=(8,0))
+    asr_row=ttk.Frame(panel);asr_row.pack(fill="x",pady=(4,0))
     def choose_asr():
         path=filedialog.askdirectory(title="Chọn thư mục mô hình Whisper đa ngôn ngữ trên máy")
         if not path:return
@@ -1316,9 +1324,10 @@ def gui(smoke=False):
         except Exception as error:messagebox.showerror("Whisper chưa sẵn sàng",str(error))
     def clear_asr():
         asr_model.set("");asr_name.set("Chưa chọn")
-    asr_button=ttk.Button(asr_row,text="Phụ đề tự động (Whisper)",command=choose_asr);asr_button.pack(side="left")
-    ttk.Label(asr_row,textvariable=asr_name,width=22).pack(side="left",padx=8)
-    asr_clear=ttk.Button(asr_row,text="Bỏ",command=clear_asr);asr_clear.pack(side="left")
+    asr_button=ttk.Button(asr_row,text="Phụ đề tự động",width=19,command=choose_asr);asr_button.pack(side="left")
+    asr_clear=ttk.Button(asr_row,text="Bỏ",width=4,command=clear_asr);asr_clear.pack(side="right")
+    ttk.Label(asr_row,text="Whisper:",style="Muted.TLabel").pack(side="left",padx=(6,2))
+    ttk.Label(asr_row,textvariable=asr_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True)
     controls.extend([asr_button,asr_clear])
     def edit_dialogue():
         if not files:
@@ -1420,26 +1429,26 @@ def gui(smoke=False):
         ttk.Label(body,textvariable=count).pack(anchor="w")
         ttk.Button(body,text="Áp dụng",command=apply_dialogue,style="Primary.TButton").pack(anchor="e",pady=6)
         load_scene()
-    dialogue_row=ttk.Frame(panel);dialogue_row.pack(fill="x",pady=(8,0))
-    dialogue_button=ttk.Button(dialogue_row,text="Lồng tiếng theo cảnh",command=edit_dialogue);dialogue_button.pack(side="left")
-    ttk.Label(dialogue_row,textvariable=dialogue_label).pack(side="left",padx=8)
+    dialogue_row=ttk.Frame(panel);dialogue_row.pack(fill="x",pady=(4,0))
+    dialogue_button=ttk.Button(dialogue_row,text="Lồng tiếng theo cảnh",width=19,command=edit_dialogue);dialogue_button.pack(side="left")
     def clear_dialogue():
         dialogue.clear();dialogue_label.set("Chưa có lời thoại")
-    dialogue_clear=ttk.Button(dialogue_row,text="Bỏ",command=clear_dialogue);dialogue_clear.pack(side="left")
+    dialogue_clear=ttk.Button(dialogue_row,text="Bỏ",width=4,command=clear_dialogue);dialogue_clear.pack(side="right")
+    ttk.Label(dialogue_row,textvariable=dialogue_label,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([dialogue_button,dialogue_clear])
-    music_row=ttk.Frame(panel);music_row.pack(fill="x",pady=(8,0))
+    music_row=ttk.Frame(panel);music_row.pack(fill="x",pady=(4,0))
     def pick_music():
         path=filedialog.askopenfilename(filetypes=[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")])
         if path:
             music_path.set(path);music_name.set(Path(path).name)
     def clear_music():
         music_path.set("");music_name.set("Chưa chọn")
-    music_button=ttk.Button(music_row,text="Chọn nhạc nền",command=pick_music);music_button.pack(side="left")
-    ttk.Label(music_row,textvariable=music_name,width=22).pack(side="left",padx=6)
-    ttk.Label(music_row,text="Âm lượng:").pack(side="left")
+    music_button=ttk.Button(music_row,text="Chọn nhạc nền",width=19,command=pick_music);music_button.pack(side="left")
+    music_clear=ttk.Button(music_row,text="Bỏ",width=4,command=clear_music);music_clear.pack(side="right")
     music_level=ttk.Combobox(music_row,textvariable=music_volume,values=list(MUSIC_LEVELS),state="readonly",width=5)
-    music_level.pack(side="left",padx=6)
-    music_clear=ttk.Button(music_row,text="Bỏ",command=clear_music);music_clear.pack(side="left")
+    music_level.pack(side="right",padx=6)
+    ttk.Label(music_row,text="Âm lượng:").pack(side="right")
+    ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_level,music_clear])
     def start(plan=None):
         nonlocal worker
@@ -1576,17 +1585,27 @@ def gui(smoke=False):
         y=music_clear.winfo_rooty()-canvas.winfo_rooty()
         if y<0 or y+music_clear.winfo_height()>canvas.winfo_height()+1:
             raise RuntimeError("Scrolling cannot reach background audio controls")
+        for button in (clear,sub_clear,asr_clear,dialogue_clear,music_clear):
+            if button.winfo_reqwidth()>=sound_button.winfo_reqwidth()/2:
+                raise RuntimeError("Clear control is not compact")
+        if sound_button.winfo_reqheight()>=start_button.winfo_reqheight():
+            raise RuntimeError("Secondary action should be shorter than export")
         verify_layout()
         canvas.yview_moveto(0)
         root.geometry("1200x650")
         root.update_idletasks()
         root.update()
         verify_layout()
-        if not preview_panel.winfo_ismapped():
-            raise RuntimeError("Preview panel missing in wide layout")
+        # Windows runners may clamp the requested width to a smaller work area.
+        # Check the real geometry and additionally exercise the wide layout rule.
+        layout_preview(root.winfo_width());root.update_idletasks()
+        if bool(preview_panel.winfo_ismapped())!=(root.winfo_width()>=1180):
+            raise RuntimeError("Preview panel does not match actual window width")
+        layout_preview(1200)
+        if not preview_panel.grid_info():raise RuntimeError("Wide preview layout missing")
+        layout_preview(800)
+        if preview_panel.grid_info():raise RuntimeError("Narrow preview layout crowds settings")
         root.geometry("800x520");root.update_idletasks();root.update()
-        if preview_panel.winfo_ismapped():
-            raise RuntimeError("Preview panel crowds narrow layout")
         verify_layout()
         open_voice_library(smoke=True)
         from planner_gui import open_planner
