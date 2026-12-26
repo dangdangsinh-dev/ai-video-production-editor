@@ -17,3 +17,5 @@ Các chức năng phụ thuộc Electron (quản lý tệp và mô hình, một 
 AI cục bộ và cầu nối desktop) có thể không khả dụng. Chưa nghiệm thu bằng máy Windows.
 Không gọi AI trả phí. Bản này không thay thế bản desktop và không xác nhận
 bản cài desktop đã an toàn. Không có dịch vụ web công khai được triển khai.
+
+Có thể kiểm tra SHA-256 của ZIP bằng Get-FileHash trong PowerShell và so sánh với preview-zip-SHA256.txt. Nếu không khớp, không mở tệp.
