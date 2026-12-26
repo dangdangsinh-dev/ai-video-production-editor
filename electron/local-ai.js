@@ -50,7 +50,7 @@ const request = ({ url, method = 'GET', headers = {}, body, timeoutMs = 120000 }
       const status = res.statusCode || 0;
       const contentType = String(res.headers['content-type'] || '');
       const buffer = Buffer.concat(chunks);
-      const binary = /^image\/|octet-stream/.test(contentType);
+      const binary = /^(?:image|audio)\/|octet-stream/i.test(contentType);
       resolve({
         ok: status >= 200 && status < 300,
         status,

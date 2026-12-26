@@ -111,7 +111,7 @@ export const localHttp = async (url: string, init: { method?: string; body?: unk
       signal: controller.signal,
     });
     const contentType = response.headers.get('content-type') || '';
-    if (/^image\//.test(contentType)) {
+    if (/^(?:image|audio)\//i.test(contentType) || /octet-stream/i.test(contentType)) {
       const buffer = new Uint8Array(await response.arrayBuffer());
       let binary = '';
       for (let i = 0; i < buffer.length; i += 1) binary += String.fromCharCode(buffer[i]);
