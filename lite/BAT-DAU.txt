@@ -33,3 +33,8 @@ Phần mềm tạo hai clip màu, tín hiệu âm thanh thử và phụ đề ti
 trong thư mục tạm, dựng MP4 720x1280 H.264, kiểm tra rồi dọn tệp.
 Không dùng AI, không đọc tệp cá nhân, không tải dữ liệu lên mạng.
 Nếu lỗi, gửi nội dung cửa sổ terminal để kiểm tra FFmpeg/codec.
+
+GIAO DIỆN MÀN HÌNH NHỎ
+Thanh cuộn bên phải cuộn toàn bộ phần thiết lập (riêng danh sách clip
+có thanh cuộn riêng). Có thể dùng bánh xe chuột trên phần thiết lập.
+Nút Dựng và xuất MP4, Dựng theo lệnh, Dừng được cố định phía dưới.

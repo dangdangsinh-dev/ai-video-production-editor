@@ -816,11 +816,58 @@ def gui(smoke=False):
 
     root = tk.Tk()
     root.title("Creative Studio Lite")
-    root.geometry("800x710")
-    root.minsize(650, 625)
+    # Leave room for the Windows title bar and taskbar, including small displays.
+    root.geometry(f"{min(850, root.winfo_screenwidth()-40)}x{min(700, root.winfo_screenheight()-100)}")
+    root.minsize(650, 440)
     configure_dark_theme(root, ttk)
-    panel = ttk.Frame(root, padding=16)
-    panel.pack(fill="both", expand=True)
+    root.columnconfigure(0, weight=1)
+    root.rowconfigure(0, weight=1)
+    scroll_host=ttk.Frame(root)
+    scroll_host.grid(row=0,column=0,sticky="nsew")
+    scroll_host.columnconfigure(0,weight=1)
+    scroll_host.rowconfigure(0,weight=1)
+    canvas=tk.Canvas(scroll_host,bg=UI_COLORS["bg"],highlightthickness=0,yscrollincrement=1)
+    canvas.grid(row=0,column=0,sticky="nsew")
+    page_scroll=ttk.Scrollbar(scroll_host,orient="vertical",command=canvas.yview)
+    page_scroll.grid(row=0,column=1,sticky="ns")
+    canvas.configure(yscrollcommand=page_scroll.set)
+    panel=ttk.Frame(canvas,padding=16)
+    page=canvas.create_window(0,0,window=panel,anchor="nw")
+    panel.bind("<Configure>",lambda e:canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>",lambda e:canvas.itemconfigure(page,width=e.width))
+    footer=ttk.Frame(root,padding=(16,8))
+    footer.grid(row=1,column=0,sticky="ew")
+    def in_panel(widget):
+        while widget is not None:
+            if widget is panel:return True
+            widget=getattr(widget,"master",None)
+        return False
+    def scroll_page(event):
+        if event.widget is not canvas and not in_panel(event.widget):
+            return
+        if isinstance(event.widget,(tk.Listbox,ttk.Combobox)):
+            return
+        if getattr(event,"num",0) in (4,5):
+            units=-1 if event.num==4 else 1
+        else:
+            delta=getattr(event,"delta",0)
+            if not delta:return
+            units= -max(1,abs(delta)//120) if delta>0 else max(1,abs(delta)//120)
+        canvas.yview_scroll(units*72,"units")
+        return "break"
+    for sequence in ("<MouseWheel>","<Button-4>","<Button-5>"):
+        root.bind(sequence,scroll_page,add="+")
+    def reveal_focus(event):
+        widget=event.widget
+        if not in_panel(widget):return
+        top=widget.winfo_rooty()-canvas.winfo_rooty()
+        bottom=top+widget.winfo_height()
+        if top<0 or bottom>canvas.winfo_height():
+            current=canvas.canvasy(0)
+            target=current+top-8 if top<0 else current+bottom-canvas.winfo_height()+8
+            extent=max(1,panel.winfo_height())
+            canvas.yview_moveto(max(0,target/extent))
+    root.bind("<FocusIn>",reveal_focus,add="+")
     header=ttk.Frame(panel)
     header.pack(fill="x",pady=(0,12))
     ttk.Label(header,text="Dựng phim từ clip có sẵn",style="Heading.TLabel").pack(side="left")
@@ -1018,7 +1065,7 @@ def gui(smoke=False):
     list_heading = tk.StringVar(value="Video (0)")
     ttk.Label(panel,textvariable=list_heading,style="Section.TLabel").pack(anchor="w")
     list_frame = ttk.Frame(panel)
-    list_frame.pack(fill="both",expand=True,pady=(8,10))
+    list_frame.pack(fill="x",pady=(8,10))
     c=UI_COLORS
     listbox=tk.Listbox(list_frame,height=4,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
                       selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
@@ -1273,8 +1320,9 @@ def gui(smoke=False):
                 events.put(("error", str(e)))
         worker = threading.Thread(target=task, daemon=True)
         worker.start()
-    buttons = ttk.Frame(panel)
-    buttons.pack(fill="x", pady=10)
+    ttk.Separator(footer,orient="horizontal").pack(fill="x",pady=(0,8))
+    buttons = ttk.Frame(footer)
+    buttons.pack(fill="x", pady=(0,6))
     start_button = ttk.Button(buttons, text="Dựng và xuất MP4", command=start, style="Primary.TButton")
     start_button.pack(side="left")
     def command_dialog():
@@ -1304,12 +1352,12 @@ def gui(smoke=False):
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
     stop_button.pack(side="left", padx=8)
-    status_label=ttk.Label(panel,textvariable=status,style="Status.TLabel",wraplength=560)
+    status_label=ttk.Label(footer,textvariable=status,style="Status.TLabel",wraplength=560)
     status_label.pack(fill="x")
     def set_status(value, kind="normal"):
         status.set(value)
         status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
-    panel.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-28)))
+    footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-52)))
     def poll():
         try:
             while True:
@@ -1344,6 +1392,31 @@ def gui(smoke=False):
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(100, poll)
     if smoke:
+        # Regression: a 768px-high Windows screen clipped the export buttons.
+        # Test an even shorter client area, then verify scrolling reaches music.
+        root.geometry("800x520")
+        root.update_idletasks()
+        root.update()
+        def verify_layout():
+            if not start_button.winfo_ismapped() or not command_button.winfo_ismapped():
+                raise RuntimeError("Export controls are not visible")
+            for button in (start_button,command_button,stop_button,status_label):
+                top=button.winfo_rooty()-root.winfo_rooty()
+                if top<0 or top+button.winfo_height()>root.winfo_height():
+                    raise RuntimeError("Fixed footer clipped: "+str(button))
+            if canvas.winfo_height()<100:
+                raise RuntimeError("Settings viewport too small")
+        verify_layout()
+        canvas.yview_moveto(1)
+        root.update_idletasks()
+        y=music_clear.winfo_rooty()-canvas.winfo_rooty()
+        if y<0 or y+music_clear.winfo_height()>canvas.winfo_height()+1:
+            raise RuntimeError("Scrolling cannot reach background audio controls")
+        verify_layout()
+        canvas.yview_moveto(0)
+        root.geometry("1200x650")
+        root.update_idletasks()
+        verify_layout()
         open_voice_library(smoke=True)
         from planner_gui import open_planner
         open_planner(root,UI_COLORS,ratio.get(),smoke=True)
