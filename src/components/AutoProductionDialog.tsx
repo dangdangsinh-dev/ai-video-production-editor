@@ -4,6 +4,7 @@ import { productionReadiness, productionShotSignature, inspectProductionVideos }
 import { readClipMetadata, externalClipMime } from '../services/externalFilming';
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import { orderDirectVideos } from '../services/directVideoAssembly';
+import { createOllamaPlan, listInstalledOllamaModels } from '../services/ollamaPlanning';
 import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
 import { planBatchVideoImport } from '../services/externalHandoffPack';
 import { fastPlanRequest, parseFastPlan, fastShotPrompt, fastMissingShotPack, type FastRatio } from '../services/fastProduction';
@@ -45,6 +46,10 @@ export default function AutoProductionDialog(props: Props) {
     const [idea, setIdea] = useState(props.script);
     const [count, setCount] = useState(8);
     const [planInput, setPlanInput] = useState('');
+    const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+    const [ollamaModel, setOllamaModel] = useState('');
+    const [ollamaCloudDisabled, setOllamaCloudDisabled] = useState(false);
+    const ollamaAbort = useRef<AbortController|null>(null);
     const cost = useProductionCostControls();
     const latestCost = useRef(cost); latestCost.current = cost;
     const localRunning = useRef(false);
@@ -89,6 +94,31 @@ export default function AutoProductionDialog(props: Props) {
             props.onCreatePlan(plan);
             setStatus('Đã tạo ' + plan.length + ' cảnh. Chọn công cụ tạo video.');
         } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const runOllama = async (generate: boolean) => {
+        if (active.current || timelineCount || shots.length || !canAssemble) return;
+        const token = {}; active.current = token;
+        const controller=new AbortController(); ollamaAbort.current=controller;
+        setBusy(true);setStatus(generate?'Ollama đang tạo danh sách cảnh trên máy…':'Đang kiểm tra mô hình Ollama đã cài…');
+        const valid=()=>active.current===token && !controller.signal.aborted && latest.current.canAssemble && !latest.current.shots.length && !latest.current.timelineCount;
+        try {
+            if (generate) {
+                const plan=await createOllamaPlan({idea,direction:props.referenceDirection,count,ratio,model:ollamaModel,cloudDisabledConfirmed:ollamaCloudDisabled},controller.signal);
+                if(!valid()) throw new Error('Đã dừng hoặc dự án thay đổi.');
+                latest.current.onCreatePlan(plan);
+                setStatus('Đã tạo '+plan.length+' cảnh bằng Ollama cục bộ.');
+            } else {
+                const models=await listInstalledOllamaModels(controller.signal);
+                if(!valid()) throw new Error('Đã dừng hoặc dự án thay đổi.');
+                setOllamaModels(models);
+                setOllamaModel(previous=>models.includes(previous)?previous:models[0]||'');
+                setStatus(models.length?'Tìm thấy '+models.length+' mô hình GGUF cục bộ.':'Không tìm thấy mô hình GGUF đã cài.');
+            }
+        } catch(error) {
+            if(active.current===token) setStatus(error instanceof Error?error.message:String(error));
+        } finally {
+            if(active.current===token){active.current=null;ollamaAbort.current=null;setBusy(false);}
+        }
     };
     const copyShot = async () => {
         if (!selected) return;
@@ -254,14 +284,15 @@ export default function AutoProductionDialog(props: Props) {
     };
     useEffect(() => {
         if (dialog.current && !dialog.current.open) dialog.current.showModal();
-        return () => { active.current = null; };
+        return () => { active.current = null; ollamaAbort.current?.abort(); };
     }, []);
     const stop = () => {
+        ollamaAbort.current?.abort(); ollamaAbort.current=null;
         assembleAfterImport.current = false;
         if(localRunning.current) { localCancelled.current=true; setStatus('Đang dừng đợt tạo. Cảnh đang chạy trên ComfyUI có thể vẫn tiếp tục; không gửi cảnh mới.'); return; }
         active.current = null; setBusy(false); setImporting(false); setDirectBusy(false); setStatus('Đã dừng. Không thay đổi Timeline.');
     };
-    const close = () => { active.current = null; dialog.current?.close(); props.onClose(); };
+    const close = () => { ollamaAbort.current?.abort(); active.current = null; dialog.current?.close(); props.onClose(); };
     const run = async () => {
         if (active.current || readiness.state !== 'ready' || !canAssemble) return;
         const token = {}; active.current = token; setBusy(true); setStatus(''); setProgress(0);
@@ -329,6 +360,17 @@ export default function AutoProductionDialog(props: Props) {
                     <label>Số cảnh <input className="app-input w-20" type="number" min={1} max={30} value={count} onChange={e=>setCount(Number(e.target.value))}/></label>
                     <button className="app-button app-primary" type="button" disabled={!idea.trim() || busy} onClick={() => void preparePlan()}>Sao chép yêu cầu tạo cảnh</button>
                     <a className="app-button app-secondary" href="https://gemini.google.com/" target="_blank" rel="noopener noreferrer">Mở Gemini Web</a>
+                </div>
+                <div className="space-y-2 border rounded-lg p-2">
+                    <strong>AI cục bộ Ollama — tạo cảnh tự động</strong>
+                    <p className="text-xs">Cần Ollama và mô hình GGUF đã cài trên máy. Không tự tải mô hình, không dùng khóa API, không chuyển sang AI trả phí. Trước khi gửi ý tưởng, hãy tắt tính năng cloud trong Ollama và khởi động lại.</p>
+                    <a className="app-button app-secondary" href="https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features" target="_blank" rel="noopener noreferrer">Hướng dẫn tắt Ollama Cloud</a>
+                    <label className="flex items-center gap-2"><input type="checkbox" checked={ollamaCloudDisabled} disabled={busy} onChange={event=>setOllamaCloudDisabled(event.target.checked)}/> Tôi đã tắt Ollama Cloud và khởi động lại (Creative Studio chưa thể tự xác minh cài đặt này).</label>
+                    <div className="flex flex-wrap gap-2 items-center">
+                        <button className="app-button app-secondary" type="button" disabled={busy || !canAssemble} onClick={()=>void runOllama(false)}>Tìm mô hình trên máy</button>
+                        <select aria-label="Mô hình Ollama" className="app-input" disabled={busy || !ollamaModels.length} value={ollamaModel} onChange={event=>setOllamaModel(event.target.value)}><option value="">Chọn mô hình</option>{ollamaModels.map(model=><option key={model}>{model}</option>)}</select>
+                        <button type="button" className="app-button app-primary" disabled={busy || !canAssemble || !idea.trim() || !ollamaModel || !ollamaCloudDisabled || !Number.isInteger(count) || count<1 || count>30} onClick={()=>void runOllama(true)}>AI tự tạo {count} cảnh</button>
+                    </div>
                 </div>
                 <p className="text-xs">Dán yêu cầu vào AI web bạn chọn; sao chép mảng JSON trả về và dán bên dưới. Không gọi API.</p>
                 <textarea className="app-input w-full" rows={3} value={planInput} disabled={busy} placeholder="Dán JSON danh sách cảnh..." onChange={e=>setPlanInput(e.target.value)}/>
