@@ -71,3 +71,26 @@ Nút phụ và ô chọn thấp hơn, nút Bỏ ngắn và thẳng hàng bên ph
 Tên tệp âm thanh/SRT hiển thị tên tệp thay vì đường dẫn dài;
 đường dẫn đầy đủ vẫn được lưu trong dự án. Cỡ chữ giữ nguyên.
 
+
+KHẨU HÌNH AI — THỬ NGHIỆM CPU (TÙY CHỌN)
+Creative Studio không tự cài đặt hoặc tải mô hình. Không cần mua API.
+Cần cài riêng FaceFusion theo tài liệu chính thức:
+https://docs.facefusion.io/installation
+Với máy GPU cũ, chọn hướng CPU, KHÔNG chọn CUDA.
+Nếu đã cài Git và Conda theo hướng dẫn chính thức, mở terminal Conda:
+  conda create --name facefusion python=3.12
+  conda activate facefusion
+  git clone https://github.com/facefusion/facefusion
+  cd facefusion
+  python install.py --onnxruntime default
+  where python
+Dùng dòng python.exe thuộc môi trường facefusion, không dùng Python
+của Creative Studio nếu chưa cài FaceFusion trong môi trường đó.
+Mở Khẩu hình AI, chọn thư mục chứa facefusion.py và python.exe,
+bấm Kiểm tra cài đặt trước. Nếu báo RAM thấp, đóng bớt ứng dụng.
+Chỉ thử một clip ngắn 3–8 giây có một khuôn mặt rõ và giọng đọc
+không dài hơn clip; lần đầu động cơ có thể tải trọng số.
+Chọn thư mục kết quả và bấm Chạy thử CPU. Có thể bấm Dừng.
+Bản xem thử có lời đọc; Canh-da-chinh.mp4 giữ tiếng gốc để nhập lại
+Creative Studio. Chưa nghiệm thu khẩu hình thật trên máy của bạn.
+Chỉ tải công cụ và mô hình từ nguồn đáng tin, kiểm tra giấy phép.

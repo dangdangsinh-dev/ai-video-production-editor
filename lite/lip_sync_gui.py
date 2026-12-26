@@ -6,7 +6,8 @@ import shutil
 import subprocess
 import sys
 import threading
-from lip_sync_bridge import run_lip_sync
+import webbrowser
+from lip_sync_bridge import run_lip_sync,check_lip_sync_setup,suggest_python,available_ram_mib
 from creative_studio_lite import open_local_video
 
 
@@ -15,8 +16,8 @@ def open_lip_sync(parent, *, video="", voice="", smoke=False):
     from tkinter import ttk, filedialog, messagebox
     window=tk.Toplevel(parent)
     window.title("Khẩu hình AI · CPU thử nghiệm")
-    window.geometry("580x440")
-    window.minsize(500,400)
+    window.geometry("600x480")
+    window.minsize(500,440)
     window.transient(parent)
     previous=parent.grab_current()
     window.grab_set()
@@ -35,13 +36,32 @@ def open_lip_sync(parent, *, video="", voice="", smoke=False):
         entry=ttk.Entry(row,textvariable=values[i]);entry.pack(side="left",fill="x",expand=True)
         def pick(i=i,kind=kind,types=types):
             path=filedialog.askdirectory(parent=window) if kind=="dir" else filedialog.askopenfilename(parent=window,filetypes=types)
-            if path:values[i].set(path)
+            if path:
+                values[i].set(path)
+                if i==2:
+                    suggested=suggest_python(path)
+                    if suggested:values[3].set(str(suggested))
         button=ttk.Button(row,text="Chọn",command=pick);button.pack(side="right",padx=(4,0))
         controls.extend((entry,button))
 
     ttk.Label(body,text="Chỉ dùng một khuôn mặt rõ. Thử CPU 1 luồng, video tối đa 720 px cạnh dài. "
             "Tắt ứng dụng không cần thiết để giải phóng RAM. Lần đầu FaceFusion có thể tải mô hình.",
             style="Muted.TLabel",wraplength=490).pack(anchor="w",pady=8)
+    setup_row=ttk.Frame(body);setup_row.pack(fill="x",pady=(0,4))
+    def check_setup():
+        nonlocal worker
+        if active:return
+        python,repo=values[3].get().strip(),values[2].get().strip()
+        if not python or not repo:
+            messagebox.showwarning("Thiếu cài đặt","Chọn thư mục FaceFusion và Python trước.",parent=window);return
+        cancel.clear();busy(True);notice.set("Đang kiểm tra Python CPU và CLI…")
+        def task():
+            try:events.put(("checked",check_lip_sync_setup(python,repo,cancelled=cancel)))
+            except Exception as error:events.put(("error",str(error)))
+        worker=threading.Thread(target=task,daemon=True);worker.start()
+    setup_button=ttk.Button(setup_row,text="Kiểm tra cài đặt",command=check_setup);setup_button.pack(side="left")
+    guide_button=ttk.Button(setup_row,text="Hướng dẫn cài FaceFusion",command=lambda:webbrowser.open("https://docs.facefusion.io/installation"));guide_button.pack(side="left",padx=6)
+    controls.extend((setup_button,guide_button))
     result=None
     worker=None
     cancel=threading.Event()
@@ -72,14 +92,18 @@ def open_lip_sync(parent, *, video="", voice="", smoke=False):
         args=tuple(v.get().strip() for v in values)
         if not all(args):
             messagebox.showwarning("Thiếu dữ liệu","Chọn đủ clip, giọng đọc, FaceFusion, Python và thư mục kết quả.",parent=window);return
+        ram=available_ram_mib()
+        warning=(f" RAM khả dụng chỉ {ram/1024:.1f} GB. Nên đóng bớt ứng dụng trước khi tiếp tục." if ram is not None and ram<3072 else "")
         if not messagebox.askyesno("Chạy thử CPU",
             "Chạy FaceFusion cài riêng trên máy (không tự cài đặt). Có thể cần tải mô hình, xử lý lâu hoặc không thành công. "
-            "Chỉ dùng video/giọng được phép sử dụng; bản thử chưa xác nhận quyền thương mại. Tiếp tục?",parent=window):return
+            "Chỉ dùng video/giọng được phép sử dụng; bản thử chưa xác nhận quyền thương mại."+warning+" Tiếp tục?",parent=window):return
         result=None
         cancel.clear();busy(True)
         notice.set("Đang kiểm tra dữ liệu…")
         def task():
-            try:events.put(("done",run_lip_sync(*args,progress=lambda s:events.put(("status",s)),cancelled=cancel)))
+            try:
+                check_lip_sync_setup(args[2],args[3],cancelled=cancel)
+                events.put(("done",run_lip_sync(*args,progress=lambda s:events.put(("status",s)),cancelled=cancel)))
             except Exception as error:events.put(("error",str(error)))
         worker=threading.Thread(target=task,daemon=True);worker.start()
     buttons=ttk.Frame(body);buttons.pack(fill="x",pady=4)
@@ -97,6 +121,8 @@ def open_lip_sync(parent, *, video="", voice="", smoke=False):
             while True:
                 kind,value=events.get_nowait()
                 if kind=="status":notice.set(value)
+                elif kind=="checked":
+                    notice.set(value.status);busy(False)
                 elif kind=="done":
                     result=value;notice.set("Đã lưu hai bản. Hãy xem và kiểm tra khẩu hình thực tế.");busy(False)
                 else:
@@ -112,7 +138,8 @@ def open_lip_sync(parent, *, video="", voice="", smoke=False):
         if previous is not None and previous.winfo_exists():previous.grab_set()
     if smoke:
         window.update_idletasks()
-        if not play.instate(["disabled"]) or not folder_button.instate(["disabled"]):
+        window.update()
+        if not play.instate(["disabled"]) or not folder_button.instate(["disabled"]) or not setup_button.winfo_ismapped():
             raise RuntimeError("Lip-sync result actions must wait for output")
         close();return
     window.protocol("WM_DELETE_WINDOW",close)

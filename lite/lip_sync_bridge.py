@@ -100,30 +100,140 @@ def _stop_engine(process):
             process.wait()
 
 
-def _run_engine(command, cwd, ffmpeg, cancel):
+def _python_and_repo(python, repo):
+    # Keep a venv's python symlink path; resolving it to the base interpreter
+    # would silently bypass the selected environment on Linux.
+    python = Path(os.path.abspath(os.path.expanduser(os.fspath(python))))
+    if not python.is_file() or not python.name.lower().startswith("python"):
+        raise ValueError("Chọn python.exe của môi trường FaceFusion đã cài.")
+    repo = Path(repo).expanduser().resolve(strict=True)
+    if not repo.is_dir() or not (repo/"facefusion.py").is_file():
+        raise ValueError("Chọn thư mục FaceFusion có facefusion.py.")
+    return python, repo
+
+
+def engine_environment(python, ffmpeg):
     env = dict(os.environ)
-    env["PATH"] = str(Path(ffmpeg).parent) + os.pathsep + env.get("PATH", "")
-    env.update({"OMP_NUM_THREADS":"1", "MKL_NUM_THREADS":"1", "OPENBLAS_NUM_THREADS":"1",
+    # Prevent an unrelated Python/Conda session from loading the wrong libraries.
+    for key in ("PYTHONHOME","PYTHONPATH","CONDA_PREFIX","CONDA_READY","CONDA_DEFAULT_ENV"):
+        env.pop(key,None)
+    folder=Path(python).parent
+    prefix=folder.parent if folder.name.lower() in ("bin","scripts") else folder
+    paths=[str(folder)]
+    if (prefix/"conda-meta").is_dir():
+        env["CONDA_PREFIX"]=str(prefix)
+        paths += [str(prefix/"Library"/"bin"),str(prefix/"Scripts"),str(prefix/"bin")]
+    paths.append(str(Path(ffmpeg).parent))
+    env["PATH"]=os.pathsep.join(paths+[env.get("PATH","")])
+    env.update({"OMP_NUM_THREADS":"1","MKL_NUM_THREADS":"1","OPENBLAS_NUM_THREADS":"1",
                 "CUDA_VISIBLE_DEVICES":"-1"})
-    settings = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
-    deadline = time.monotonic() + MAX_ENGINE_SECONDS
+    return env
+
+
+def _run_child(command, cwd, ffmpeg, cancel, timeout, *, capture=False):
+    env=engine_environment(command[0],ffmpeg)
+    settings={"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=="nt" else {"start_new_session":True}
+    deadline=time.monotonic()+timeout
     _check_cancel(cancel)
     with tempfile.TemporaryFile() as logs:
-        with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                              stdout=logs, stderr=logs, shell=False, **settings) as process:
+        with subprocess.Popen(command,cwd=cwd,env=env,stdin=subprocess.DEVNULL,
+                              stdout=logs,stderr=logs,shell=False,**settings) as process:
             try:
                 while process.poll() is None:
                     if cancel.wait(.25):
                         raise RuntimeError("Đã dừng khẩu hình.")
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError("Đã đạt giới hạn 45 phút thử nghiệm.")
+                    if time.monotonic()>=deadline:
+                        raise RuntimeError("Đã đạt giới hạn thời gian chờ FaceFusion.")
             finally:
                 _stop_engine(process)
+            logs.seek(0,os.SEEK_END)
+            logs.seek(max(0,logs.tell()-(131072 if capture and not process.returncode else 1800)))
+            output=logs.read().decode("utf-8","replace")
             if process.returncode:
-                logs.seek(0, os.SEEK_END)
-                logs.seek(max(0, logs.tell()-1800))
-                raise RuntimeError("FaceFusion báo lỗi: "+logs.read().decode("utf-8","replace"))
+                raise RuntimeError("FaceFusion báo lỗi: "+output)
     _check_cancel(cancel)
+    return output if capture else ""
+
+
+def _run_engine(command,cwd,ffmpeg,cancel):
+    return _run_child(command,cwd,ffmpeg,cancel,MAX_ENGINE_SECONDS)
+
+
+def available_ram_mib():
+    """Report available physical RAM, not GPU shared memory; None if unknown."""
+    try:
+        if os.name=="nt":
+            import ctypes
+            class MemoryStatus(ctypes.Structure):
+                _fields_=[("length",ctypes.c_ulong),("load",ctypes.c_ulong)]+[
+                    (name,ctypes.c_ulonglong) for name in ("total","available","page_total","page_available",
+                        "virtual_total","virtual_available","extended")]
+            status=MemoryStatus()
+            status.length=ctypes.sizeof(status)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return status.available//(1024*1024)
+        elif Path("/proc/meminfo").is_file():
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1])//1024
+    except (OSError,ValueError,AttributeError):
+        pass
+    return None
+
+
+def suggest_python(repo):
+    """Only inspect conventional environment locations, not the whole drive."""
+    repo=Path(repo).expanduser()
+    exe="python.exe" if os.name=="nt" else "bin/python"
+    paths=[repo/".venv"/("Scripts/python.exe" if os.name=="nt" else "bin/python"),
+           repo/"venv"/("Scripts/python.exe" if os.name=="nt" else "bin/python")]
+    bases=[Path.home()/"miniconda3",Path.home()/"anaconda3",Path.home()/"miniforge3"]
+    if os.environ.get("LOCALAPPDATA"):
+        bases.append(Path(os.environ["LOCALAPPDATA"])/"miniconda3")
+    paths += [base/"envs"/"facefusion"/exe for base in bases]
+    for path in paths:
+        if path.is_file():
+            return Path(os.path.abspath(path))
+    return None
+
+
+@dataclass(frozen=True)
+class SetupReport:
+    ram_mib: int | None
+
+    @property
+    def status(self):
+        message="Đã nhận diện Python CPU và CLI EDTalk."
+        if self.ram_mib is not None:
+            message+=f" RAM khả dụng: {self.ram_mib/1024:.1f} GB."
+            if self.ram_mib<3072:
+                message+=" RAM thấp; nên đóng bớt ứng dụng trước khi thử."
+        return message+" Chưa kiểm tra trọng số hoặc chất lượng khẩu hình."
+
+
+def check_lip_sync_setup(python,repo,*,cancelled=None):
+    """Check selected interpreter and CLI only, without invoking inference."""
+    cancel=cancelled or threading.Event()
+    _check_cancel(cancel)
+    python,repo=_python_and_repo(python,repo)
+    ffmpeg=executable("ffmpeg")
+    executable("ffprobe")
+    try:
+        output=_run_child([str(python),"-I","-c",
+             "import onnxruntime as o; assert 'CPUExecutionProvider' in o.get_available_providers(); print('CSTUDIO_CPU_OK')"],
+             repo,ffmpeg,cancel,30,capture=True)
+    except RuntimeError as error:
+        _check_cancel(cancel)
+        raise RuntimeError("Python đã chọn chưa chạy được ONNX Runtime CPU. "+str(error)) from error
+    if "CSTUDIO_CPU_OK" not in output:
+        raise RuntimeError("Chưa nhận diện được ONNX Runtime CPU.")
+    help_text=_run_child([str(python),str(repo/"facefusion.py"),"headless-run","--help"],repo,ffmpeg,cancel,45,capture=True)
+    required=("--source-paths","--target-path","--output-path","--processors","--lip-syncer-model",
+              "--execution-providers","--execution-thread-count","--video-memory-strategy","edtalk_256")
+    missing=[flag for flag in required if flag not in help_text]
+    if missing:
+        raise RuntimeError("Phiên bản FaceFusion chưa hỗ trợ cầu nối EDTalk CPU: "+", ".join(missing))
+    return SetupReport(available_ram_mib())
 
 
 def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, cancelled=None):
@@ -132,13 +242,8 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
     _check_cancel(cancel)
     video = _file(video, VIDEO_EXTENSIONS)
     voice = _file(voice, AUDIO_EXTENSIONS)
-    python = Path(python).expanduser().resolve(strict=True)
-    if not python.is_file() or not python.name.lower().startswith("python"):
-        raise ValueError("Chọn python.exe của môi trường FaceFusion đã cài.")
-    repo = Path(repo).expanduser().resolve(strict=True)
-    engine = repo/"facefusion.py"
-    if not repo.is_dir() or not engine.is_file():
-        raise ValueError("Chọn thư mục FaceFusion có facefusion.py.")
+    python,repo=_python_and_repo(python,repo)
+    engine=repo/"facefusion.py"
     output_parent = Path(output_parent).expanduser().resolve(strict=True)
     if not output_parent.is_dir():
         raise ValueError("Chọn thư mục lưu kết quả.")

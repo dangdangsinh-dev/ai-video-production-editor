@@ -1,4 +1,5 @@
 import math
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -7,9 +8,10 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 from creative_studio_lite import probe
-from lip_sync_bridge import facefusion_command, run_lip_sync, _run_engine
+from lip_sync_bridge import facefusion_command, run_lip_sync, _run_engine, check_lip_sync_setup, engine_environment, suggest_python
 
 FFMPEG=shutil.which("ffmpeg")
 FFPROBE=shutil.which("ffprobe")
@@ -24,6 +26,32 @@ class LipSyncTests(unittest.TestCase):
                            ("--video-memory-strategy","strict"),("--face-selector-mode","one")):
             self.assertEqual(command[command.index(flag)+1],value)
         self.assertNotIn("face_swapper",command)
+
+    def test_setup_probe_checks_cpu_and_cli_without_inference(self):
+        help_text="--source-paths --target-path --output-path --processors --lip-syncer-model --execution-providers --execution-thread-count --video-memory-strategy edtalk_256"
+        with tempfile.TemporaryDirectory() as d:
+            repo=Path(d);(repo/"facefusion.py").write_text("# mock",encoding="utf-8")
+            with patch("lip_sync_bridge.executable",side_effect=lambda n:n), patch("lip_sync_bridge.available_ram_mib",return_value=1700):
+                with patch("lip_sync_bridge._run_child",side_effect=["CSTUDIO_CPU_OK",help_text]) as child:
+                    report=check_lip_sync_setup(sys.executable,repo)
+                    self.assertIn("RAM thấp",report.status)
+                    self.assertTrue(child.call_args_list[1].args[0][-2:]==["headless-run","--help"])
+                with patch("lip_sync_bridge._run_child",side_effect=["CSTUDIO_CPU_OK","--processors"]):
+                    with self.assertRaisesRegex(RuntimeError,"EDTalk"):check_lip_sync_setup(sys.executable,repo)
+                with patch("lip_sync_bridge._run_child",return_value="missing"):
+                    with self.assertRaisesRegex(RuntimeError,"ONNX"):check_lip_sync_setup(sys.executable,repo)
+
+    def test_environment_suggestion_uses_local_venv(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo=Path(d);python=repo/".venv"/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+            python.parent.mkdir(parents=True);python.touch()
+            self.assertEqual(suggest_python(repo),Path(os.path.abspath(python)))
+            with patch.dict(os.environ,{"PYTHONHOME":"wrong","PYTHONPATH":"wrong","CONDA_PREFIX":"wrong"}):
+                env=engine_environment(python,"ffmpeg")
+            self.assertNotIn("PYTHONHOME",env)
+            self.assertNotIn("PYTHONPATH",env)
+            self.assertNotIn("CONDA_PREFIX",env)
+            self.assertEqual(env["OMP_NUM_THREADS"],"1")
 
     def test_running_engine_can_be_cancelled(self):
         with tempfile.TemporaryDirectory() as d:
@@ -57,7 +85,7 @@ class LipSyncTests(unittest.TestCase):
             output=base/"Kết quả";output.mkdir()
             result=run_lip_sync(video,voice,sys.executable,repo,output,progress=lambda _:None)
             self.assertEqual(set(p.name for p in result.folder.iterdir()),{result.review.name,result.editor.name})
-            self.assertEqual(list(output.iterdir()),[result.folder])
+            self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
             self.assertEqual((video.read_bytes(),voice.read_bytes()),before)
             def magnitude(path,hz):
                 raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
@@ -79,8 +107,8 @@ class LipSyncTests(unittest.TestCase):
             subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=900:duration=2",str(long_voice)],check=True)
             with self.assertRaisesRegex(ValueError,"dài hơn"):
                 run_lip_sync(video,long_voice,sys.executable,repo,output)
-            self.assertEqual(list(output.iterdir()),[result.folder])
+            self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
             (repo/"facefusion.py").write_text("raise SystemExit(2)\n",encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError,"FaceFusion"):
                 run_lip_sync(video,voice,sys.executable,repo,output,progress=lambda _:None)
-            self.assertEqual(list(output.iterdir()),[result.folder])
+            self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
