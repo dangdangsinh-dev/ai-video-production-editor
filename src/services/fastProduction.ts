@@ -1,6 +1,6 @@
 import type { ShotPrompt } from '../types';
 import { buildExternalShotPrompt } from './externalFilming.ts';
-import { getVideoSkill, type VideoSkillId } from './videoSkills.ts';
+import { resolveVideoSkill, type VideoSkillSelection } from './customVideoSkills.ts';
 
 const clean = (value: unknown, limit: number, label: string, required = false): string => {
     if (typeof value !== 'string') {
@@ -13,10 +13,10 @@ const clean = (value: unknown, limit: number, label: string, required = false): 
 };
 const RATIOS = ['9:16','16:9','1:1','4:3','3:4'] as const;
 export type FastRatio = typeof RATIOS[number];
-export function fastPlanRequest(idea: string, direction: string, count: number, ratio: FastRatio, skillId?: VideoSkillId): string {
+export function fastPlanRequest(idea: string, direction: string, count: number, ratio: FastRatio, skillId?: VideoSkillSelection): string {
     const subject = clean(idea, 50000, 'Ý tưởng', true);
     if (!Number.isInteger(count) || count < 1 || count > 30 || !RATIOS.includes(ratio)) throw new Error('Số cảnh hoặc tỷ lệ không hợp lệ.');
-    const skill = skillId ? getVideoSkill(skillId) : undefined;
+    const skill = skillId ? resolveVideoSkill(skillId) : undefined;
     return [
         'Bạn là biên kịch và đạo diễn phim ngắn. Tạo một câu chuyện nguyên bản, không sao chép video mẫu.',
         'Ý tưởng / kịch bản: ' + subject,
@@ -47,13 +47,13 @@ export function parseFastPlan(input: string): ShotPrompt[] {
         };
     });
 }
-export function fastShotPrompt(shot: ShotPrompt, ratio: FastRatio, direction: string, skillId?: VideoSkillId): string {
+export function fastShotPrompt(shot: ShotPrompt, ratio: FastRatio, direction: string, skillId?: VideoSkillSelection): string {
     const frame = Boolean(shot.startFrameUrl || shot.imageUrl);
     const study = shot.referenceVideoMode === 'off' ? '' : shot.referenceVideoMode === 'custom' ? shot.referenceVideoDirection || '' : direction;
     return [
         'AUDIO CONSTRAINT (applies to the entire clip): no spoken dialogue, no voiceover, no singing, no subtitles. Natural environmental ambience only. Dialogue will be recorded separately in Vietnamese with fixed character voices and pronouns. Ignore requests for generated speech in descriptions below.',
         buildExternalShotPrompt(shot, ratio, frame),
-        skillId ? 'Topic skill (adapt only within the shot description and reference): ' + getVideoSkill(skillId).visual : '',
+        skillId ? 'Topic skill (adapt only within the shot description and reference): ' + resolveVideoSkill(skillId).visual : '',
         shot.characters?.length ? 'Character identities: ' + shot.characters.join(', ') + '. Use their supplied reference images if available; keep faces and wardrobe consistent.' : '',
         study.trim() ? 'General filmmaking guidance: ' + study.trim() : '',
         'Final audio requirement: no intelligible speech, no music and no captions. Preserve natural ambient sounds only.'
@@ -61,7 +61,7 @@ export function fastShotPrompt(shot: ShotPrompt, ratio: FastRatio, direction: st
 }
 
 /** A local handoff for missing clips; no provider calls or changes to the project. */
-export function fastMissingShotPack(shots: readonly ShotPrompt[], ratio: FastRatio, direction: string, skillId?: VideoSkillId): { count: number; text: string } {
+export function fastMissingShotPack(shots: readonly ShotPrompt[], ratio: FastRatio, direction: string, skillId?: VideoSkillSelection): { count: number; text: string } {
     if (!RATIOS.includes(ratio)) throw new Error('Tỷ lệ không hợp lệ.');
     const ids = new Set<number>();
     for (const shot of shots) {

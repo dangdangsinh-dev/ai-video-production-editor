@@ -5,7 +5,9 @@ import { readClipMetadata, externalClipMime } from '../services/externalFilming'
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import { orderDirectVideos } from '../services/directVideoAssembly';
 import { createOllamaPlan, listInstalledOllamaModels } from '../services/ollamaPlanning';
-import { VIDEO_SKILLS, getVideoSkill, suggestVideoSkill, type VideoSkillId } from '../services/videoSkills';
+import { VIDEO_SKILLS, getVideoSkill, suggestVideoSkill } from '../services/videoSkills';
+import { loadCustomSkills, saveCustomSkills, type VideoSkillSelection } from '../services/customVideoSkills';
+import CustomVideoSkillManager from './CustomVideoSkillManager';
 import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
 import { planBatchVideoImport } from '../services/externalHandoffPack';
 import { fastPlanRequest, parseFastPlan, fastShotPrompt, fastMissingShotPack, type FastRatio } from '../services/fastProduction';
@@ -45,9 +47,11 @@ export default function AutoProductionDialog(props: Props) {
     const [status, setStatus] = useState('');
     const [ratio, setRatio] = useState<FastRatio>('9:16');
     const [idea, setIdea] = useState(props.script);
-    const [skillChoice, setSkillChoice] = useState<VideoSkillId|'auto'>('auto');
-    const skillId = skillChoice === 'auto' ? suggestVideoSkill(idea || props.script || props.projectName || '') : skillChoice;
-    const skill = getVideoSkill(skillId);
+    const [skillChoice, setSkillChoice] = useState<string>('auto');
+    const [customSkills,setCustomSkills] = useState(loadCustomSkills);
+    const suggested=skillChoice==='auto'?suggestVideoSkill(idea || props.script || props.projectName || ''):skillChoice;
+    const skill=customSkills.find(item=>item.id===suggested)||getVideoSkill(suggested);
+    const skillId:VideoSkillSelection='keywords' in skill?skill.id:skill;
     const [count, setCount] = useState(8);
     const [planInput, setPlanInput] = useState('');
     const [ollamaModels, setOllamaModels] = useState<string[]>([]);
@@ -357,13 +361,15 @@ export default function AutoProductionDialog(props: Props) {
             </section>}
             <section className="space-y-2 border rounded-lg p-3">
                 <label className="flex flex-wrap gap-2 items-center"><strong>Kỹ năng theo chủ đề</strong>
-                    <select className="app-input" aria-label="Kỹ năng video" value={skillChoice} disabled={busy} onChange={event=>setSkillChoice(event.target.value as VideoSkillId|'auto')}>
+                    <select className="app-input" aria-label="Kỹ năng video" value={skillChoice} disabled={busy} onChange={event=>setSkillChoice(event.target.value)}>
                         <option value="auto">Tự gợi ý từ ý tưởng</option>
                         {VIDEO_SKILLS.map(item=><option key={item.id} value={item.id}>{item.title}</option>)}
+                        {customSkills.map(item=><option key={item.id} value={item.id}>{item.title} (Riêng)</option>)}
                     </select>
                 </label>
                 <p className="text-sm">{skillChoice==='auto'?'Đề xuất: ':''}<strong>{skill.title}</strong> — {skill.summary}</p>
                 <details><summary className="cursor-pointer text-xs">Xem hướng dẫn của kỹ năng</summary><p className="text-xs">{skill.planning}</p></details>
+                <CustomVideoSkillManager skills={customSkills} busy={busy} selectedId={skillChoice} onSelect={setSkillChoice} onChange={items=>{setCustomSkills(items);return saveCustomSkills(items);}}/>
                 <p className="text-xs">Áp dụng khi tạo danh sách cảnh (Ollama hoặc AI web) và chuẩn bị prompt video. Không thay các cảnh đã lưu, không tự gọi thêm AI; có thể chọn lại chủ đề trong phiên này.</p>
             </section>
             <ProductionCostControls cost={cost} busy={busy} jobs={paidJobs}/>

@@ -1,5 +1,5 @@
 import { fastPlanRequest, parseFastPlan, type FastRatio } from './fastProduction.ts';
-import type { VideoSkillId } from './videoSkills.ts';
+import type { VideoSkillSelection } from './customVideoSkills.ts';
 
 const ORIGIN = 'http://127.0.0.1:11434';
 type Fetcher = typeof fetch;
@@ -41,7 +41,7 @@ async function localJson(path: '/api/tags'|'/api/chat', init: RequestInit, signa
 export async function listInstalledOllamaModels(signal:AbortSignal, request:Fetcher=fetch):Promise<string[]> {
     return withTimeout(signal,8000,async s=>installedOllamaModels(await localJson('/api/tags',{method:'GET'},s,request)));
 }
-export async function createOllamaPlan(input:{idea:string;direction:string;count:number;ratio:FastRatio;model:string;cloudDisabledConfirmed:boolean;skillId?:VideoSkillId},
+export async function createOllamaPlan(input:{idea:string;direction:string;count:number;ratio:FastRatio;model:string;cloudDisabledConfirmed:boolean;skillId?:VideoSkillSelection},
     signal:AbortSignal,request:Fetcher=fetch) {
     if(!input.cloudDisabledConfirmed) throw new Error('Cần xác nhận đã tắt Ollama Cloud trước khi gửi kịch bản.');
     if(!localModelName(input.model)) throw new Error('Chỉ chọn mô hình cục bộ.');
