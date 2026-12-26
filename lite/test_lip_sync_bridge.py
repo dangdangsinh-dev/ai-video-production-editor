@@ -112,3 +112,60 @@ class LipSyncTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"FaceFusion"):
                 run_lip_sync(video,voice,sys.executable,repo,output,progress=lambda _:None)
             self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
+
+
+class CPUSetupHelperTests(unittest.TestCase):
+    def test_installer_variants_and_reject_unknown(self):
+        from setup_facefusion_cpu import installer_args
+        self.assertEqual(installer_args("usage: install.py --onnxruntime {default,cuda} --skip-conda"),
+                         ["--onnxruntime", "default", "--skip-conda"])
+        self.assertEqual(installer_args("usage: install.py {default,cuda} --skip-conda"),
+                         ["default", "--skip-conda"])
+        for bad in ("--onnxruntime {default,cuda}", "--skip-conda {cuda}", "--skip-conda default"):
+            with self.assertRaises(RuntimeError):
+                installer_args(bad)
+
+    def test_cancel_and_existing_environment_not_touched(self):
+        from setup_facefusion_cpu import setup
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            for name in ("facefusion.py", "install.py", "requirements.txt"):
+                (repo / name).touch()
+            runner = Mock()
+            with patch("setup_facefusion_cpu.sys.version_info", (3, 12, 0)), patch("setup_facefusion_cpu.struct.calcsize", return_value=8):
+                self.assertIsNone(setup(repo, confirm=lambda _: "NO", run=runner))
+                self.assertFalse((repo / ".venv").exists())
+                runner.assert_not_called()
+                (repo / ".venv").mkdir()
+                with self.assertRaises(FileExistsError):
+                    setup(repo, confirm=lambda _: "CAI DAT", run=runner)
+                runner.assert_not_called()
+
+    def test_install_checks_private_pip_and_cpu(self):
+        from setup_facefusion_cpu import setup
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d).resolve()
+            for name in ("facefusion.py", "install.py", "requirements.txt"):
+                (repo / name).touch()
+            python = repo / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+            pip = python.parent / ("pip.exe" if os.name == "nt" else "pip")
+            calls = []
+            def runner(args, **kw):
+                calls.append((args, kw))
+                if "-m" in args and "venv" in args:
+                    python.parent.mkdir()
+                    python.touch()
+                    pip.touch()
+                return SimpleNamespace(stdout="usage: install.py {default,cuda} --skip-conda", stderr="")
+            with patch("setup_facefusion_cpu.sys.version_info", (3, 12, 0)), patch("setup_facefusion_cpu.struct.calcsize", return_value=8), patch("setup_facefusion_cpu.shutil.which", return_value=str(pip)), patch.dict(os.environ, {"PIP_TARGET":"unsafe","PYTHONPATH":"unsafe"}):
+                self.assertEqual(setup(repo, confirm=lambda _: "CAI DAT", run=runner), python)
+            self.assertEqual(calls[2][0][-2:], ["default", "--skip-conda"])
+            for args, kw in calls[1:]:
+                self.assertEqual(args[0], str(python))
+                self.assertNotIn("PIP_TARGET", kw["env"])
+                self.assertNotIn("PYTHONPATH", kw["env"])
+                self.assertEqual(kw["env"]["PIP_REQUIRE_VIRTUALENV"], "1")
+                self.assertEqual(kw["env"]["PATH"].split(os.pathsep)[0], str(python.parent))
+            self.assertIn("CPUExecutionProvider", calls[-1][0][-1])

@@ -8,7 +8,8 @@ import sys
 
 FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
        "planner_gui.py","comfy_bridge.py","vietnamese_voice_bridge.py","voice_bridge_gui.py","lip_sync_bridge.py","lip_sync_gui.py","video_skills.json","README.md",
-       "launch_windows.py","START-WINDOWS.cmd","BAT-DAU.txt")
+       "launch_windows.py","START-WINDOWS.cmd","BAT-DAU.txt",
+       "setup_facefusion_cpu.py","SETUP-FACEFUSION-CPU.cmd")
 
 
 def build_preview(source,dest,commit):

@@ -164,3 +164,14 @@ phát bằng trình phát mặc định. Đọc ảnh trong luồng nền, khôn
 tệp trung gian hoặc sửa video nguồn. Không phải trình phát timeline
 thời gian thực; có thể mở clip gốc hoặc MP4 vừa xuất để nghe/xem.
 
+
+### Chuẩn bị môi trường FaceFusion CPU tùy chọn
+Gói Windows có SETUP-FACEFUSION-CPU.cmd. Cần Python 3.12 64-bit và mã nguồn
+FaceFusion chính thức đã giải nén tại thư mục riêng. Trình trợ giúp yêu
+cầu xác nhận trước khi tạo .venv và cài các phụ thuộc CPU qua Internet,
+kiểm tra cú pháp installer (--skip-conda; lựa chọn default), giới hạn
+pip vào môi trường riêng, kiểm tra phụ thuộc và ONNX CPU. Không ghi đè
+môi trường đã có, không tự tải mô hình, không chạy cùng START-WINDOWS.cmd.
+Dùng Kiểm tra cài đặt trong Creative Studio sau khi hoàn tất. Phương án
+venv chưa được nghiệm thu với installer thật và model thực trên Windows;
+nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính thức.

@@ -94,3 +94,16 @@ Chọn thư mục kết quả và bấm Chạy thử CPU. Có thể bấm Dừng
 Bản xem thử có lời đọc; Canh-da-chinh.mp4 giữ tiếng gốc để nhập lại
 Creative Studio. Chưa nghiệm thu khẩu hình thật trên máy của bạn.
 Chỉ tải công cụ và mô hình từ nguồn đáng tin, kiểm tra giấy phép.
+
+TÙY CHỌN: CHUẨN BỊ FACEFUSION CPU KHÔNG DÙNG CONDA
+1. Cài Python 3.12 64-bit riêng (https://www.python.org/downloads/).
+2. Tải mã nguồn chính thức https://github.com/facefusion/facefusion
+   (Code > Download ZIP), giải nén vào thư mục riêng.
+3. Bấm SETUP-FACEFUSION-CPU.cmd, chọn thư mục chứa facefusion.py.
+4. Đọc thông báo, gõ CAI DAT nếu đồng ý tải gói phụ thuộc qua mạng.
+   Tạo .venv riêng; không ghi đè nếu đã tồn tại, không yêu cầu admin.
+5. Sau khi kiểm tra ONNX CPU thành công, mở Khẩu hình AI, chọn thư mục
+   FaceFusion. Python .venv sẽ được gợi ý. Bấm Kiểm tra cài đặt.
+Đây là phương án thử nghiệm với installer hỗ trợ --skip-conda.
+Nếu lỗi hoặc không hỗ trợ EDTalk, giữ nguyên bản Creative Studio cũ
+và dùng hướng dẫn Conda chính thức. Không tự xóa .venv khi lỗi.
