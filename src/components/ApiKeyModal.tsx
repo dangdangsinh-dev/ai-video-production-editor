@@ -1,3 +1,4 @@
+import { useDesktopLanguage } from '../i18n/useDesktopLanguage';
 
 import React, { useState, useEffect } from 'react';
 import { LockIcon, CheckCircleIcon, KeyboardIcon, SettingsIcon, FolderIcon, SparklesIcon, InfoIcon } from './icons';
@@ -53,6 +54,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
     onUpdateStartupPreferences,
     onRestartOnboarding,
 }) => {
+    const { t, language, setLanguage } = useDesktopLanguage();
     const [googleKey, setGoogleKey] = useState('');
     const [googleProvider, setGoogleProvider] = useState<GoogleModelProvider>('gemini');
     const [replicateKey, setReplicateKey] = useState('');
@@ -477,11 +479,11 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                     <div className="settings-provider__name">
                         <span className={`settings-provider__dot ${has ? 'settings-provider__dot--on' : ''}`} aria-hidden="true" />
                         <strong>{row.label}</strong>
-                        {row.essential && !has && <span className="pk-chip pk-chip--warn">recommended</span>}
+                        {row.essential && !has && <span className="pk-chip pk-chip--warn">{t("recommended")}</span>}
                         {has && row.saved && <span className="pk-chip pk-chip--ok"><CheckCircleIcon className="w-3 h-3" />saved</span>}
                         {has && !row.saved && <span className="pk-chip pk-chip--accent">unsaved</span>}
                     </div>
-                    <a className="settings-provider__link" href={row.href} target="_blank" rel="noreferrer">Get a key ↗</a>
+                    <a className="settings-provider__link" href={row.href} target="_blank" rel="noreferrer">{t("Get a key ↗")}</a>
                 </div>
                 <label className="settings-provider__field">
                     <LockIcon className="w-3.5 h-3.5" />
@@ -495,7 +497,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                         spellCheck={false}
                     />
                 </label>
-                <p className="pk-hint">{row.usedFor}</p>
+                <p className="pk-hint">{t(row.usedFor)}</p>
                 {row.id === 'higgsfield' && (
                     <div className="pk-field settings-provider__extra">
                         <span>Video host for shared models</span>
@@ -520,7 +522,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                 )}
                 {row.id === 'google' && (
                     <label className="pk-field settings-provider__extra">
-                        <span>Run Google models via</span>
+                        <span>{t("Run Google models via")}</span>
                         <select value={googleProvider} onChange={(e) => setGoogleProvider(e.target.value as GoogleModelProvider)}>
                             <option value="gemini">Gemini (AI Studio)</option>
                             <option value="replicate">Replicate</option>
@@ -573,18 +575,19 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
             <div className="settings">
                 <aside className="settings__nav">
                     <div className="settings__brand">
-                        <h2 id="settings-title">Settings</h2>
-                        <p className="pk-hint">{onClose ? 'Keys stay on this machine.' : 'Add one key to start creating.'}</p>
+                        <h2 id="settings-title">{t("Settings")}</h2>
+                        <p className="pk-hint">{t(onClose ? 'Keys stay on this machine.' : 'Add one key to start creating.')}</p>
                     </div>
-                    <nav className="settings__list" aria-label="Settings sections">
+                    <div className="settings__brand"><label htmlFor="desktop-language">{t("Language")}</label><select id="desktop-language" className="app-select" value={language} onChange={(e) => setLanguage(e.target.value === 'en' ? 'en' : 'vi')}><option value="vi">Tiếng Việt</option><option value="en">English</option></select><p className="pk-hint">{t("Language preference is saved immediately, without an API key.")}</p></div>
+                    <nav className="settings__list" aria-label={t("Settings sections")}>
                         {nav.map((item) => (
                             <button key={item.id} type="button" className={`settings__item ${section === item.id ? 'settings__item--active' : ''}`} onClick={() => setSection(item.id)} aria-current={section === item.id ? 'page' : undefined}>
                                 <item.icon className="w-4 h-4" />
-                                <span><strong>{item.label}</strong><small>{item.hint}</small></span>
+                                <span><strong>{t(item.label)}</strong><small>{item.id === 'providers' && language === 'vi' ? `${connectedCount}/${providers.length} đã kết nối` : t(item.hint)}</small></span>
                             </button>
                         ))}
                     </nav>
-                    {onClose && <button type="button" className="edit-text-btn settings__close" onClick={onClose}>Close</button>}
+                    {onClose && <button type="button" className="edit-text-btn settings__close" onClick={onClose}>{t("Close")}</button>}
                 </aside>
 
                 <div className="settings__main">
@@ -592,10 +595,11 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                         {section === 'providers' && (
                             <div className="pk-stack">
                                 <div className="settings__head">
-                                    <h3>AI providers</h3>
+                                    <h3>{t("AI providers")}</h3>
                                     <p className="pk-hint">
                                         {essentialMissing === 0
-                                            ? 'Everything essential is connected. Add more providers as you need their models.'
+                                            ? t('Everything essential is connected. Add more providers as you need their models.')
+                                            : language === 'vi' ? `Thêm ${essentialMissing === 4 ? 'khóa Gemini hoặc fal.ai' : 'các khóa được khuyến nghị còn lại'} để mở chức năng tạo nội dung. Khóa được lưu cục bộ và chỉ gửi đến nhà cung cấp.`
                                             : `Add ${essentialMissing === 4 ? 'a Gemini or fal.ai key' : 'the remaining recommended keys'} to unlock generation. Keys are stored locally and never sent anywhere but the provider.`}
                                     </p>
                                 </div>
@@ -605,17 +609,17 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                                             <div className="settings-provider__name">
                                                 <span className={`settings-provider__dot ${mjStatus.connected ? 'settings-provider__dot--on' : ''}`} aria-hidden="true" />
                                                 <strong>Midjourney · Jeff</strong>
-                                                <span className={`pk-chip ${mjStatus.connected ? 'pk-chip--ok' : ''}`}>{!mjStatus.available ? 'desktop app only' : mjStatus.connected ? 'signed in' : 'not signed in'}</span>
+                                                <span className={`pk-chip ${mjStatus.connected ? 'pk-chip--ok' : ''}`}>{t(!mjStatus.available ? 'desktop app only' : mjStatus.connected ? 'signed in' : 'not signed in')}</span>
                                                 {mjStatus.busy && <span className="pk-chip pk-chip--accent">{mjStatus.running ? `${mjStatus.running} rendering` : 'working'}{mjStatus.waiting ? ` · ${mjStatus.waiting} waiting` : ''}</span>}
                                             </div>
                                             <span className="pk-actions">
                                                 {mjStatus.available && mjStatus.connected && (
-                                                    <button type="button" className="edit-text-btn" onClick={async () => setMjWindowOpen((await toggleMidjourneyWindow(!mjWindowOpen)).visible)}>{mjWindowOpen ? 'Hide window' : 'Show window'}</button>
+                                                    <button type="button" className="edit-text-btn" onClick={async () => setMjWindowOpen((await toggleMidjourneyWindow(!mjWindowOpen)).visible)}>{t(mjWindowOpen ? 'Hide window' : 'Show window')}</button>
                                                 )}
                                                 {mjStatus.available && (mjStatus.connected ? (
-                                                    <button type="button" className="edit-text-btn edit-text-btn--outline" onClick={handleMidjourneyDisconnect} disabled={mjBusy !== null}>{mjBusy === 'disconnect' ? 'Signing out…' : 'Sign out'}</button>
+                                                    <button type="button" className="edit-text-btn edit-text-btn--outline" onClick={handleMidjourneyDisconnect} disabled={mjBusy !== null}>{t(mjBusy === 'disconnect' ? 'Signing out…' : 'Sign out')}</button>
                                                 ) : (
-                                                    <button type="button" className="edit-text-btn edit-text-btn--primary" onClick={handleMidjourneyConnect} disabled={mjBusy !== null}>{mjBusy === 'connect' ? 'Waiting for sign-in…' : 'Sign in'}</button>
+                                                    <button type="button" className="edit-text-btn edit-text-btn--primary" onClick={handleMidjourneyConnect} disabled={mjBusy !== null}>{t(mjBusy === 'connect' ? 'Waiting for sign-in…' : 'Sign in')}</button>
                                                 ))}
                                             </span>
                                         </div>
@@ -650,7 +654,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                             <div className="pk-stack">
                                 <div className="settings__head settings__head--row">
                                     <div>
-                                        <h3>Local agents</h3>
+                                        <h3>{t("Local agents")}</h3>
                                         <p className="pk-hint">Claude Code and Codex run as agents inside the editor, signed in with their own CLI login — no API key, no token copied. They get the editor's tools and can operate the timeline, the project hub and generation for you.</p>
                                     </div>
                                     <button type="button" className="edit-text-btn edit-text-btn--outline" onClick={refreshLocalAgents}>Refresh</button>
@@ -689,7 +693,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                         {section === 'cloud' && (
                             <div className="pk-stack">
                                 <div className="settings__head">
-                                    <h3>Cloud storage</h3>
+                                    <h3>{t("Cloud storage")}</h3>
                                     <p className="pk-hint">Paste an OAuth client ID, save, then connect. Files stay in your own account.</p>
                                 </div>
                                 <div className="settings__providers">
@@ -707,7 +711,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                                         <h3>Keyboard shortcuts</h3>
                                         <p className="pk-hint">Format: mod+shift+p, ctrl+k, cmd+1. Leave a field empty to disable it.</p>
                                     </div>
-                                    <button type="button" className="edit-text-btn edit-text-btn--outline" onClick={handleResetShortcuts}>Reset to defaults</button>
+                                    <button type="button" className="edit-text-btn edit-text-btn--outline" onClick={handleResetShortcuts}>{t("Reset to defaults")}</button>
                                 </div>
                                 <div className="pk-list">
                                     {SHORTCUT_DEFINITIONS.map((shortcut) => (
@@ -726,7 +730,7 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                         {section === 'startup' && (
                             <div className="pk-stack">
                                 <div className="settings__head">
-                                    <h3>Startup &amp; assistant</h3>
+                                    <h3>{t('Startup & assistant')}</h3>
                                     <p className="pk-hint">What you see first, and how much the assistant does on its own.</p>
                                 </div>
                                 <div className="pk-card">
@@ -741,30 +745,30 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                                         </select>
                                     </label>
                                     <label className="pk-switch">
-                                        <span><span className="pk-card__title" style={{ display: 'block' }}>Open the assistant automatically</span><span className="pk-hint">Shows the assistant panel when the app starts.</span></span>
+                                        <span><span className="pk-card__title" style={{ display: 'block' }}>{t("Open the assistant automatically")}</span><span className="pk-hint">{t("Shows the assistant panel when the app starts.")}</span></span>
                                         <input type="checkbox" checked={startupValues.autoOpenAssistant} onChange={(e) => updateStartupPreferences({ autoOpenAssistant: e.target.checked })} />
                                     </label>
                                 </div>
                                 <div className="pk-card">
                                     <div className="pk-field">
-                                        <span>Studio agent</span>
+                                        <span>{t("Studio agent")}</span>
                                         <div className="pk-seg" style={{ gridTemplateColumns: '1fr 1fr' }}>
-                                            <button type="button" aria-pressed={startupValues.studioAgentMode === 'agent'} onClick={() => updateStartupPreferences({ studioAgentMode: 'agent' })}>Agent mode</button>
-                                            <button type="button" aria-pressed={startupValues.studioAgentMode === 'manual'} onClick={() => updateStartupPreferences({ studioAgentMode: 'manual' })}>Manual only</button>
+                                            <button type="button" aria-pressed={startupValues.studioAgentMode === 'agent'} onClick={() => updateStartupPreferences({ studioAgentMode: 'agent' })}>{t("Agent mode")}</button>
+                                            <button type="button" aria-pressed={startupValues.studioAgentMode === 'manual'} onClick={() => updateStartupPreferences({ studioAgentMode: 'manual' })}>{t("Manual only")}</button>
                                         </div>
                                     </div>
                                     <div className="pk-field">
-                                        <span>Ask before acting</span>
+                                        <span>{t("Ask before acting")}</span>
                                         <div className="pk-seg" style={{ gridTemplateColumns: '1fr 1fr' }}>
-                                            <button type="button" aria-pressed={startupValues.studioAgentApprovalMode === 'important_only'} onClick={() => updateStartupPreferences({ studioAgentApprovalMode: 'important_only' })}>Important decisions</button>
-                                            <button type="button" aria-pressed={startupValues.studioAgentApprovalMode === 'every_action'} onClick={() => updateStartupPreferences({ studioAgentApprovalMode: 'every_action' })}>Every action</button>
+                                            <button type="button" aria-pressed={startupValues.studioAgentApprovalMode === 'important_only'} onClick={() => updateStartupPreferences({ studioAgentApprovalMode: 'important_only' })}>{t("Important decisions")}</button>
+                                            <button type="button" aria-pressed={startupValues.studioAgentApprovalMode === 'every_action'} onClick={() => updateStartupPreferences({ studioAgentApprovalMode: 'every_action' })}>{t("Every action")}</button>
                                         </div>
                                     </div>
                                 </div>
                                 <div className="pk-card pk-card--quiet">
                                     <div className="pk-card__head">
-                                        <span><span className="pk-card__title" style={{ display: 'block' }}>Welcome walkthrough</span><span className="pk-hint">Replay the first-run tour any time.</span></span>
-                                        <button type="button" className="edit-text-btn edit-text-btn--outline" onClick={() => onRestartOnboarding?.()}>Start again</button>
+                                        <span><span className="pk-card__title" style={{ display: 'block' }}>{t("Welcome walkthrough")}</span><span className="pk-hint">{t("Replay the first-run tour any time.")}</span></span>
+                                        <button type="button" className="edit-text-btn edit-text-btn--outline" onClick={() => onRestartOnboarding?.()}>{t("Start again")}</button>
                                     </div>
                                 </div>
                                 <SplashSettingsSection />
@@ -774,12 +778,12 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                         {section === 'autosave' && (
                             <div className="pk-stack">
                                 <div className="settings__head">
-                                    <h3>Autosave</h3>
-                                    <p className="pk-hint">Saves the project folder in the background after you stop editing.</p>
+                                    <h3>{t("Autosave")}</h3>
+                                    <p className="pk-hint">{t("Saves the project folder in the background after you stop editing.")}</p>
                                 </div>
                                 <div className="pk-card">
                                     <label className="pk-switch">
-                                        <span><span className="pk-card__title" style={{ display: 'block' }}>Autosave</span><span className="pk-hint">Write changes to the project folder automatically.</span></span>
+                                        <span><span className="pk-card__title" style={{ display: 'block' }}>{t("Autosave")}</span><span className="pk-hint">{t("Write changes to the project folder automatically.")}</span></span>
                                         <input type="checkbox" checked={autosaveValues.enabled} onChange={(e) => updateAutosaveSettings({ enabled: e.target.checked })} />
                                     </label>
                                     <label className="pk-switch">
@@ -800,9 +804,9 @@ const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
                     </div>
 
                     <footer className="settings__footer">
-                        {error ? <span className="settings__error">{error}</span> : <span className="pk-hint">{connectedCount} provider{connectedCount === 1 ? '' : 's'} connected</span>}
+                        {error ? <span className="settings__error">{t(error)}</span> : <span className="pk-hint">{language === 'vi' ? `${connectedCount} dịch vụ đã kết nối` : `${connectedCount} provider${connectedCount === 1 ? '' : 's'} connected`}</span>}
                         <button type="button" onClick={handleSaveKey} className="app-button app-primary">
-                            {onClose ? 'Save' : 'Save & start'}
+                            {t(onClose ? 'Save' : 'Save & start')}
                         </button>
                     </footer>
                 </div>

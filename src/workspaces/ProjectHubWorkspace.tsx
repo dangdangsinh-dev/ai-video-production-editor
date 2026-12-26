@@ -1,5 +1,15 @@
 
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { attachExternalTake, buildExternalShotPrompt, externalClipMime, readClipMetadata, filmSequentially, type FilmResult } from '../services/externalFilming';
+import ExternalFilmingTools, { BatchVideoDropButton } from '../components/ExternalFilmingTools';
+import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
+import ReferenceVideoStudyPanel from '../components/ReferenceVideoStudyPanel';
+import { appendStudyDirection } from '../services/referenceVideoStudy';
+import ShotReferenceDirection from '../components/ShotReferenceDirection';
+import { resolveShotStudyDirection } from '../services/shotReferenceDirection';
+import { buildHandoffPack, planBatchVideoImport, type ShotHandoff } from '../services/externalHandoffPack';
+import { encodeHandoffZip } from '../services/externalHandoffZip';
+import { checkMuseConnection, renderMuseVideo, type MuseRatio } from '../services/museVideoService';
 import BurstFrameShotModal, { shotStartFrame, type BurstSave } from '../components/BurstFrameShotModal';
 import { conceptReferenceToBurst, sceneConceptReferences, type BurstReference } from '../services/burstReferences';
 import { BURST_ASPECT_RATIOS, BURST_FRAME_SETTINGS, BURST_REFERENCE_VIDEO_MODELS, burstPromptFromArgs, checkBurstFramePrompt } from '../services/burstFrame';
@@ -201,6 +211,8 @@ export type ProjectHubModelCatalog = {
 };
 
 interface ProjectHubWorkspaceProps {
+    appSidebarCollapsed?: boolean;
+    onSetAppSidebarCollapsed?: (collapsed: boolean) => void;
     storyBible: StoryBible;
     setStoryBible: React.Dispatch<React.SetStateAction<StoryBible>>;
     projectPath: string | null;
@@ -215,7 +227,7 @@ interface ProjectHubWorkspaceProps {
     onPullFromCloud: () => void;
     shotPrompts: ShotPrompt[];
     setShotPrompts: React.Dispatch<React.SetStateAction<ShotPrompt[]>>;
-    onRoughCutReady: (newMedia: MediaItem[]) => void;
+    onRoughCutReady: (newMedia: MediaItem[], previewAspectRatio: string) => void;
     apiKeyReady: boolean;
     setApiKeyReady: (isReady: boolean) => void;
     setMediaItems: React.Dispatch<React.SetStateAction<MediaItem[]>>;
@@ -4192,6 +4204,8 @@ const StyleReferencePicker: React.FC<{
 };
 
 const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
+    appSidebarCollapsed = false,
+    onSetAppSidebarCollapsed,
     storyBible,
     setStoryBible,
     projectPath,
@@ -4361,6 +4375,27 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     const [isReferenceModelDropdownOpen, setIsReferenceModelDropdownOpen] = useState(false);
     const [isStoryboardModelDropdownOpen, setIsStoryboardModelDropdownOpen] = useState(false);
     const [isFilmingModelDropdownOpen, setIsFilmingModelDropdownOpen] = useState(false);
+    // Layout preference only: keep the current project's data and provider selections untouched.
+    const [projectNavCollapsed, setProjectNavCollapsed] = useState(() => {
+        try { return localStorage.getItem('creative-studio:project-nav-collapsed') !== 'false'; }
+        catch { return true; }
+    });
+    const setProjectNavigationCompact = (next: boolean) => {
+        setProjectNavCollapsed(next);
+        try { localStorage.setItem('creative-studio:project-nav-collapsed', String(next)); }
+        catch { /* UI preference storage may be unavailable */ }
+    };
+    const [filmingControlsCollapsed, setFilmingControlsCollapsed] = useState(() => {
+        try { return localStorage.getItem('creative-studio:filming-controls-collapsed') !== 'false'; }
+        catch { return true; }
+    });
+    const toggleFilmingControls = () => {
+        const next = !filmingControlsCollapsed;
+        setFilmingControlsCollapsed(next);
+        if (next) setIsFilmingModelDropdownOpen(false);
+        try { localStorage.setItem('creative-studio:filming-controls-collapsed', String(next)); }
+        catch { /* UI preference storage may be unavailable */ }
+    };
     const [marketingImageModel, setMarketingImageModel] = useState<MarketingImageModel>(() => storedUiPrefs.marketingImageModel || 'nano-banana-pro');
     const [videoModel, setVideoModel] = useState<FilmingVideoModel>(() => storedUiPrefs.videoModel || 'veo-3.1-fast-generate-preview');
     const [videoDurationSeconds, setVideoDurationSeconds] = useState<number>(5);
@@ -6795,21 +6830,21 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         switch (status) {
             case 'drift':
                 return {
-                    pill: 'border-red-500/30 bg-red-500/10 text-red-100',
-                    text: 'text-red-200',
-                    accent: 'text-red-300',
+                    pill: 'review-tone review-tone--danger',
+                    text: 'status-ink status-ink--danger',
+                    accent: 'status-ink status-ink--danger',
                 };
             case 'watch':
                 return {
-                    pill: 'border-amber-500/30 bg-amber-500/10 text-amber-100',
-                    text: 'text-amber-200',
-                    accent: 'text-amber-300',
+                    pill: 'review-tone review-tone--warning',
+                    text: 'status-ink status-ink--warning',
+                    accent: 'status-ink status-ink--warning',
                 };
             default:
                 return {
-                    pill: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-100',
-                    text: 'text-emerald-200',
-                    accent: 'text-emerald-300',
+                    pill: 'review-tone review-tone--success',
+                    text: 'status-ink status-ink--success',
+                    accent: 'status-ink status-ink--success',
                 };
         }
     };
@@ -6833,6 +6868,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     const resolveShotEffectiveAspectRatio = (shot: ShotPrompt): AspectRatioOption =>
         resolveShotLensPreset(shot)?.aspectRatioOverride || referenceAspectRatio;
     const resolveFilmingDeliveryAspectRatio = () => {
+        if (videoModel.startsWith('veo-')) return referenceAspectRatio === '9:16' ? '9:16' : '16:9';
         if (isKlingFalVideoModel) return klingAspectRatio;
         if (videoModel === 'ltx-2.3-fast' || videoModel === 'ltx-2.3-pro') return ltxAspectRatio;
         if (videoModel === 'p-video') return pVideoAspectRatio;
@@ -6858,6 +6894,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
     };
     const buildShotStylePrompt = (shot: ShotPrompt) =>
         [buildStylePrompt(visualStyle), getShotPersonaPrompt(shot)].filter(Boolean).join(', ');
+    const effectiveShotStudy = (shot: ShotPrompt) => resolveShotStudyDirection(storyBible.referenceVideoDirection, shot);
     const applyPersonaToPrompt = (prompt: string, shot: ShotPrompt) => {
         const personaPrompt = getShotPersonaPrompt(shot);
         if (!personaPrompt) return prompt;
@@ -10924,7 +10961,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         try {
             const prompts = await generateShotImagePrompts(
                 scriptForStoryboard,
-                storyBible.productionGuidelines,
+                appendStudyDirection(storyBible.productionGuidelines, storyBible.referenceVideoDirection),
                 stylePrompt,
                 referenceAspectRatio
             );
@@ -11921,7 +11958,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                     ? pickImageModel({ prompt: rawPrompt, hasReferences: gptInputs.length > 0 }, REFERENCE_MODEL_OPTIONS.map((option) => option.id).filter((id) => id !== 'auto'), 'seedream-v5-pro-fal').model
                     : referenceImageModel;
                 if (referenceImageModel === 'auto') console.info(`Auto model: ${activeReferenceModel}`);
-                const fullPrompt = adaptPromptForModel(activeReferenceModel, rawPrompt, { kind: 'image', aspectRatio: effectiveAspectRatio, hasReferences: supplementalReferences.length > 0 });
+                const baseFullPrompt = adaptPromptForModel(activeReferenceModel, rawPrompt, { kind: 'image', aspectRatio: effectiveAspectRatio, hasReferences: supplementalReferences.length > 0 });
+                // Study guidance is runtime-only; never bake it into the saved shot prompt.
+                const fullPrompt = appendStudyDirection(baseFullPrompt, effectiveShotStudy(shot));
                 const seedreamInputs = compositionData ? [compositionData, ...supplementalReferences] : supplementalReferences;
                 const seedreamPrompt = compositionData
                     ? `${fullPrompt}\n\nUse the first input image as a strict composition reference${poseData ? ' (OpenPose pose map)' : ''}. Use remaining images as style/character/environment references.`
@@ -12143,7 +12182,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 }
 
                 return {
-                    promptText: fullPrompt,
+                    promptText: baseFullPrompt,
                     image: await applyCinemascopeCrop(imageMedia, effectiveAspectRatio),
                 };
             };
@@ -12851,20 +12890,241 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
             : entry)));
     }, [setShotPrompts]);
 
-    const handleGenerateShotVideo = async (shotNumber: number) => {
+    const filmingImportRef = useRef<HTMLInputElement>(null);
+    const filmingBatchImportRef = useRef<HTMLInputElement>(null);
+    const handoffExportBusyRef = useRef(false);
+    const handoffImportBusyRef = useRef(false);
+    const roughCutExportBusyRef = useRef(false);
+    const [roughCutExportBusy, setRoughCutExportBusy] = useState(false);
+    const roughCutMountedRef = useRef(true);
+    useEffect(() => {
+        roughCutMountedRef.current = true;
+        return () => { roughCutMountedRef.current = false; };
+    }, []);
+    const [externalPackBusy, setExternalPackBusy] = useState(false);
+    const [externalBatchBusy, setExternalBatchBusy] = useState(false);
+    const filmingJobsRef = useRef(new Set<number>());
+    const filmingContextRef = useRef({ projectPath, title: storyBible.title, shotPrompts });
+    filmingContextRef.current = { projectPath, title: storyBible.title, shotPrompts };
+
+    const handleImportShotVideo = async (shotNumber: number, source: File | ((original: ShotPrompt, stillCurrent: () => boolean) => Promise<File>)): Promise<FilmResult> => {
+        if (filmingJobsRef.current.has(shotNumber)) return { ok: false, error: 'Cảnh đang được xử lý.' };
+        const context = filmingContextRef.current;
+        const original = context.shotPrompts.find(s => s.shot === shotNumber);
+        if (!original || original.isFilming) return { ok: false, error: 'Cảnh không tồn tại hoặc đang được xử lý.' };
+        let url: string | undefined;
+        filmingJobsRef.current.add(shotNumber);
+        setError(null);
+        setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: true } : s));
+        const sameProject = () => filmingContextRef.current.projectPath === context.projectPath && filmingContextRef.current.title === context.title;
+        const stillCurrent = () => sameProject() && filmingContextRef.current.shotPrompts.some(s => s.shot === shotNumber && s.description === original.description);
+        try {
+            const file = typeof source === 'function' ? await source(original, stillCurrent) : source;
+            const mime = externalClipMime(file);
+            url = URL.createObjectURL(file.slice(0, file.size, mime));
+            const metadata = await readClipMetadata(url);
+            if (!stillCurrent()) {
+                throw new Error('Dự án hoặc cảnh đã thay đổi trong khi nhập video.');
+            }
+            const importedUrl = url;
+            setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...attachExternalTake(s, importedUrl), isFilming: false } : s));
+            url = undefined; // Ownership passes to the project and its normal asset save flow.
+            const expected = resolveShotEffectiveAspectRatio(original);
+            const mismatch = expected === '9:16' && metadata.width >= metadata.height;
+            pushUiStatus(`Đã nhập video cho cảnh ${shotNumber} (${metadata.duration.toFixed(1)} giây).${mismatch ? ' Lưu ý: video không phải khung dọc 9:16.' : ''}`);
+            if (mismatch) setError('Đã nhập video, nhưng khung hình không dọc 9:16. Hãy kiểm tra trước khi xuất phim.');
+            return { ok: true };
+        } catch (error) {
+            if (sameProject()) {
+                setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: false } : s));
+                setError(error instanceof Error ? error.message : String(error));
+            }
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        } finally {
+            if (url) URL.revokeObjectURL(url);
+            filmingJobsRef.current.delete(shotNumber);
+        }
+    };
+
+    const externalHandoffShot = (shot: ShotPrompt): ShotHandoff => {
+        const aligned = alignShotToConcept(shot, references);
+        const outfits = resolveOutfitSelectionsForShot(shot, aligned).selections;
+        const refs: ShotHandoff['references'] = resolveShotReferenceImages(shot, aligned, outfits).map(item => ({ ...item }));
+        const selectedFrame = shot.startFrameUrl || shot.imageUrl;
+        if (shot.endFrameUrl && shot.endFrameUrl !== selectedFrame) {
+            refs.push({ url: shot.endFrameUrl, label: 'End frame', kind: 'end-frame' });
+        }
+        for (const ref of shot.contextReferences || []) {
+            if (ref.imageUrl && !refs.some(item => item.url === ref.imageUrl) && ref.imageUrl !== selectedFrame) refs.push({ url: ref.imageUrl, label: ref.name, kind: 'context' });
+        }
+        for (const ref of shot.burstFrame?.references || []) {
+            if (ref.imageUrl && !refs.some(item => item.url === ref.imageUrl) && ref.imageUrl !== selectedFrame) refs.push({ url: ref.imageUrl, label: ref.name, kind: 'context' });
+        }
+        const cast = (aligned.characters || []).map(name => {
+            const item = references.find(ref => ref.type === 'character' && matchesRefName(ref.name, name));
+            const outfit = item?.outfits?.find(o => o.id === outfits[item.id]);
+            return [name, item?.consistencyNotes, (item?.consistencyLocks || []).join('; '), outfit ? `Wardrobe: ${outfit.name}. ${outfit.description || ''}` : ''].filter(Boolean).join(' — ');
+        });
+        const speaker = shot.voiceCharacterId ? references.find(ref => ref.id === shot.voiceCharacterId)?.name : undefined;
+        return {
+            ...shot,
+            label: formatShotLabel(shot),
+            aspect: resolveShotEffectiveAspectRatio(shot),
+            frameUrl: selectedFrame,
+            references: refs,
+            dialogue: shot.voiceoverText?.trim() ? [speaker, shot.voiceoverText.trim()].filter(Boolean).join(': ') : undefined,
+            continuity: appendStudyDirection([cast.length ? `Cast: ${cast.join(' | ')}` : '', aligned.environment ? `Location: ${aligned.environment}` : '', (aligned.products || []).join(', ')].filter(Boolean).join('\n'), effectiveShotStudy(shot)),
+        };
+    };
+
+    const handleExportExternalPack = async (shots: ShotPrompt[]) => {
+        if (handoffExportBusyRef.current || !shots.length) return;
+        handoffExportBusyRef.current = true;
+        setExternalPackBusy(true);
+        const task = startTask({ label: 'Xuất gói cảnh AI ngoài', kind: 'export' });
+        try {
+            const ordered = screenOrder(shots).map(externalHandoffShot);
+            const pack = await buildHandoffPack(storyBible.title, ordered, async url => {
+                const { base64, mimeType } = await getBase64FromUrl(url);
+                if (base64.length > 28 * 1024 * 1024) throw new Error('Ảnh quá lớn.');
+                const binary = atob(base64);
+                const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+                return { bytes, mimeType };
+            }, (done, total) => task.update({ message: `Đóng gói ${done}/${total} cảnh`, progress: done / total * 0.9 }));
+            const zipped = encodeHandoffZip(pack.entries);
+            const bytes = new Uint8Array(zipped.length);
+            bytes.set(zipped);
+            const url = URL.createObjectURL(new Blob([bytes.buffer], { type: 'application/zip' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `creative-studio-handoff-${ordered.length}-shots.zip`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 60_000);
+            const message = `Đã chuẩn bị ZIP ${pack.shotCount} cảnh.${pack.warnings.length ? ` Có ${pack.warnings.length} cảnh báo ảnh; xem HUONG-DAN.txt.` : ''}`;
+            task.complete(message);
+            pushUiStatus(message);
+        } catch (error) {
+            task.fail(error);
+            setError(error instanceof Error ? error.message : String(error));
+        } finally {
+            handoffExportBusyRef.current = false;
+            setExternalPackBusy(false);
+        }
+    };
+
+    const handleImportExternalBatch = async (files: File[]) => {
+        if (handoffImportBusyRef.current || handoffExportBusyRef.current || !files.length) return;
+        const context = filmingContextRef.current;
+        let plan: ReturnType<typeof planBatchVideoImport<File>>;
+        try {
+            plan = planBatchVideoImport(files, context.shotPrompts);
+        } catch (error) {
+            setError(error instanceof Error ? error.message : String(error));
+            return;
+        }
+        if (!plan.ready.length) {
+            pushUiStatus(`Không có cảnh mới cần nhập. ${plan.skipped.join(' ')}`);
+            return;
+        }
+        handoffImportBusyRef.current = true;
+        setExternalBatchBusy(true);
+        const task = startTask({ label: 'Nhập nhiều video cảnh', kind: 'upload' });
+        const sameProject = () => filmingContextRef.current.projectPath === context.projectPath && filmingContextRef.current.title === context.title;
+        let imported = 0;
+        const errors: string[] = [];
+        try {
+            for (const [index, item] of plan.ready.entries()) {
+                if (!sameProject()) { errors.push('Dự án đã thay đổi; dừng nhập các cảnh còn lại.'); break; }
+                const current = filmingContextRef.current.shotPrompts.find(s => s.shot === item.shot);
+                const initial = context.shotPrompts.find(s => s.shot === item.shot);
+                if (!current || current.description !== initial?.description || current.videoUrl) {
+                    plan.skipped.push(`Cảnh ${item.shot} đã thay đổi hoặc đã có video.`);
+                    continue;
+                }
+                task.update({ message: `Nhập cảnh ${item.shot}`, progress: index / plan.ready.length });
+                const result = await handleImportShotVideo(item.shot, item.file);
+                if (result.ok === false) errors.push(`Cảnh ${item.shot}: ${result.error}`);
+                else imported++;
+            }
+            const summary = `Đã nhập ${imported}/${plan.ready.length} video. Bỏ qua ${plan.skipped.length}. Lỗi ${errors.length}.`;
+            pushUiStatus(summary);
+            if (errors.length) {
+                const detail = `${summary} ${errors.join(' | ')}`;
+                task.fail(new Error(detail));
+                if (sameProject()) setError(detail);
+            } else task.complete(summary);
+        } finally {
+            handoffImportBusyRef.current = false;
+            setExternalBatchBusy(false);
+        }
+    };
+
+    const handleDownloadExternalFrame = async (shot: ShotPrompt) => {
+        const image = shot.startFrameUrl || shot.imageUrl;
+        if (!image) return;
+        try {
+            const { base64, mimeType } = await getBase64FromUrl(image);
+            if (!/^image\/(png|jpeg|webp)$/i.test(mimeType)) throw new Error('Ảnh chưa phải PNG, JPEG hoặc WebP.');
+            const a = document.createElement('a');
+            a.href = `data:${mimeType};base64,${base64}`;
+            a.download = `shot-${shot.shot}-reference.${mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1]}`;
+            a.click();
+        } catch (error) {
+            setError(error instanceof Error ? error.message : String(error));
+        }
+    };
+
+    const handleMuseFilming = async (shotNumber: number, key: string, seconds: number, ratio: MuseRatio) => {
+        if (!canGenerateFilming) return;
+        const task = startTask({ label: `Muse Video 2 · Cảnh ${shotNumber}`, kind: 'video', provider: 'meta', estimatedMs: 180_000 });
+        const result = await handleImportShotVideo(shotNumber, async (shot, stillCurrent) => {
+            const frame = shot.startFrameUrl || shot.imageUrl;
+            if (!frame) throw new Error('Muse: cần ảnh storyboard.');
+            const image = await getBase64FromUrl(frame);
+            task.update({ message: 'Kiểm tra kết nối Meta (không tạo video).' });
+            await checkMuseConnection(key);
+            if (!stillCurrent()) throw new Error('Dự án đã thay đổi; chưa gửi yêu cầu tạo video.');
+            const blob = await renderMuseVideo({
+                prompt: appendStudyDirection(buildExternalShotPrompt(shot, ratio), effectiveShotStudy(shot)), image, ratio, duration: seconds,
+            }, key, (message, fraction) => task.update({ message, ...(fraction === undefined ? {} : { progress: fraction }) }));
+            return new File([blob], `shot-${shotNumber}-muse.mp4`, { type: 'video/mp4' });
+        });
+        if (result.ok === false) task.fail(new Error(result.error));
+        else task.complete('Video Muse đã được nhập vào cảnh.');
+    };
+
+    const handleCopyExternalShotPrompt = async (shot: ShotPrompt) => {
+        try {
+            await navigator.clipboard.writeText(appendStudyDirection(buildExternalShotPrompt(shot, resolveShotEffectiveAspectRatio(shot)), effectiveShotStudy(shot)));
+            pushUiStatus(`Đã sao chép câu lệnh cảnh ${shot.shot}. Dùng cùng ảnh storyboard trong công cụ tạo video của bạn.`);
+        } catch {
+            setError('Không sao chép được câu lệnh. Hãy kiểm tra quyền clipboard.');
+        }
+    };
+
+    const handleGenerateShotVideo = async (shotNumber: number): Promise<FilmResult> => {
         const shot = shotPrompts.find(s => s.shot === shotNumber);
         const burstReferences = shot?.burstFrame?.prompt?.trim() ? (shot.burstFrame.references || []).filter((ref) => ref.imageUrl) : [];
         // A references-only burst has no start frame: the reference images carry the scene.
         const referenceImageUrl = shot?.burstFrame?.source === 'references' && burstReferences.length ? undefined : (shot?.startFrameUrl || shot?.imageUrl);
         const burstFromReferences = !referenceImageUrl && burstReferences.length > 0;
         const needsStoryboardFrame = !(isTextOnlyVideoModel || videoModel === 'ltx-audio-to-video');
-        if (!shot) return;
+        if (!shot) return { ok: false, error: 'Không tìm thấy cảnh.' };
+        if (shot.isFilming || filmingJobsRef.current.has(shotNumber)) return { ok: false, error: 'Cảnh đang được xử lý.' };
         if (burstFromReferences && !BURST_REFERENCE_VIDEO_MODELS.includes(videoModel)) {
             const message = `Burst Frame for shot ${shot.shot} has no start frame: pick a model that films from references (Seedance 2.5 Omni, MiniMax H3 Reference, PixVerse C1 Reference).`;
             setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, analysisNotes: [...(s.analysisNotes || []).filter((note) => !note.startsWith('Burst Frame')), message] } : s));
-            throw new Error(message);
+            setError(message);
+            return { ok: false, error: message };
         }
-        if (needsStoryboardFrame && !referenceImageUrl && !burstFromReferences) return;
+        if (needsStoryboardFrame && !referenceImageUrl && !burstFromReferences) {
+            const message = 'Cần ảnh storyboard trước khi tạo video; hoặc nhập video đã tạo bên ngoài.';
+            setError(message);
+            return { ok: false, error: message };
+        }
+        filmingJobsRef.current.add(shotNumber);
 
         setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: true } : s));
         // Burst Frame (Storyboard button): the prompt carries its own 20-shot list and is used verbatim, 5 s, no audio.
@@ -13043,6 +13303,10 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 : [];
 
             const renderVideoAttempt = async (candidateMotionPrompt: string) => {
+                // Preserve exact structured/Burst prompts and keep study guidance out of stored motion text.
+                if (!burstPrompt && !structuredPrompt && !isStructuredShotPrompt(candidateMotionPrompt)) {
+                    candidateMotionPrompt = appendStudyDirection(candidateMotionPrompt, effectiveShotStudy(shot));
+                }
                 const activeVideoModel = videoModel === 'auto'
                     ? pickVideoModel({
                         prompt: candidateMotionPrompt,
@@ -13104,7 +13368,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                     return generateVideoWithVeo(
                         [candidateMotionPrompt, veoElementsHint].filter(Boolean).join(' '),
                         (msg) => console.log(`Filming Shot ${shot.shot}: ${msg}`),
-                        '16:9',
+                        isPortraitAspect(resolveShotEffectiveAspectRatio(shot)) ? '9:16' : '16:9',
                         referencePayload,
                         activeVideoModel
                     );
@@ -13534,15 +13798,16 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                     pushUiStatus(`Shot ${formatShotLabel(shot)} ran ${attemptResults.length} filmed continuity passes.`);
                 }
             }
+            return { ok: true };
         } catch (e) {
             console.error(e);
             setShotPrompts(prev => prev.map(s => s.shot === shotNumber ? { ...s, isFilming: false } : s));
             const msg = e instanceof Error ? e.message : String(e);
-            if (msg.includes('403') || msg.includes('PERMISSION_DENIED')) {
-                handleError(e);
-            } else {
-                setError(`Failed to film Shot ${shotNumber}: ${msg}`);
-            }
+            const message = `Không tạo được video cảnh ${shotNumber}: ${msg}`;
+            setError(message);
+            return { ok: false, error: message };
+        } finally {
+            filmingJobsRef.current.delete(shotNumber);
         }
     };
 
@@ -13848,18 +14113,13 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
         // We iterate and wait to avoid overwhelming the API if rate limits exist,
         // but also to provide progress updates.
-        let generatedCount = 0;
-        for (const shot of readyShots) {
-            try {
-                await handleGenerateShotVideo(shot.shot);
-                generatedCount += 1;
-            } catch (e) {
-                console.error("Batch filming interrupted", e);
-                break;
-            }
+        try {
+            const result = await filmSequentially(readyShots, shot => handleGenerateShotVideo(shot.shot));
+            if (result.error) setError(result.error);
+            return result;
+        } finally {
+            setIsLoading(false);
         }
-        setIsLoading(false);
-        return { generatedCount };
     };
 
     const handleRefilmContinuityPriorityShots = async (shots?: ShotPrompt[]) => {
@@ -13883,34 +14143,52 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
         }
 
         setIsLoading(`Re-filming ${readyShots.length} continuity-priority shots...`);
-        let generatedCount = 0;
-        for (const shot of readyShots) {
-            try {
-                await handleGenerateShotVideo(shot.shot);
-                generatedCount += 1;
-            } catch (error) {
-                console.error('Continuity re-film queue interrupted', error);
-                break;
-            }
+        try {
+            const result = await filmSequentially(readyShots, shot => handleGenerateShotVideo(shot.shot));
+            if (result.error) setError(result.error);
+            return result;
+        } finally {
+            setIsLoading(false);
         }
-        setIsLoading(false);
-        return { generatedCount };
     };
 
-    const handleExportRoughCut = () => {
-        const videos = shotPrompts
-            .filter(s => s.videoUrl)
-            .map(s => ({
-                id: `video-shot-${s.shot}-${Date.now()}`,
-                name: `Shot ${s.shot}: ${s.description.slice(0, 20)}...`,
-                type: 'video' as const,
-                url: s.videoUrl!,
-                source: 'generated' as const,
-                duration: 5 // Default Veo duration usually ~5-6s, we can get actual metadata later
+    const handleExportRoughCut = async () => {
+        if (roughCutExportBusyRef.current) return;
+        const context = filmingContextRef.current;
+        const filmed = screenOrder(context.shotPrompts).filter(s => s.videoUrl);
+        if (filmed.length === 0) return setError('Chưa có video cảnh để dựng phim.');
+        roughCutExportBusyRef.current = true;
+        setRoughCutExportBusy(true);
+        setError(null);
+        try {
+            const results = await Promise.all(filmed.map(async s => {
+                try {
+                    const metadata = await readClipMetadata(s.videoUrl!);
+                    const media: MediaItem = {
+                        id: `video-shot-${s.shot}-${Date.now()}`,
+                        name: `Shot ${formatShotLabel(s)}: ${s.description.slice(0, 40)}`,
+                        type: 'video',
+                        url: s.videoUrl!,
+                        source: 'generated',
+                        duration: metadata.duration,
+                    };
+                    return { media, metadata };
+                } catch (error) {
+                    throw new Error(`Cảnh ${formatShotLabel(s)}: ${error instanceof Error ? error.message : String(error)}`);
+                }
             }));
-
-        if (videos.length === 0) return setError("No filmed content to export.");
-        onRoughCutReady(videos);
+            if (!roughCutMountedRef.current) return;
+            const current = filmingContextRef.current;
+            if (current.projectPath !== context.projectPath || current.title !== context.title || filmed.some(s => !current.shotPrompts.some(item => item.shot === s.shot && item.videoUrl === s.videoUrl))) {
+                throw new Error('Dự án hoặc video cảnh đã thay đổi. Hãy thử lại.');
+            }
+            onRoughCutReady(results.map(result => result.media), chooseRoughCutAspectRatio(results.map(result => result.metadata), referenceAspectRatio));
+        } catch (error) {
+            if (roughCutMountedRef.current) setError(`Không thể dựng phim: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+            roughCutExportBusyRef.current = false;
+            if (roughCutMountedRef.current) setRoughCutExportBusy(false);
+        }
     };
 
     const findEnvironmentTargets = (environmentName?: string) => {
@@ -13988,7 +14266,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 return { detail: `Shot ${shot} rendered with ${REFERENCE_MODEL_LABELS[agentHandlersRef.current.referenceImageModel] || agentHandlersRef.current.referenceImageModel}.` };
             },
             generateShotVideo: async ({ shot }) => {
-                await runReportingErrors(() => agentHandlersRef.current.handleGenerateShotVideo(shot));
+                const result = await agentHandlersRef.current.handleGenerateShotVideo(shot);
+                if (result.ok === false) throw new Error(result.error);
                 return { detail: `Shot ${shot} filmed with ${FILMING_VIDEO_MODEL_OPTIONS.find((option) => option.id === agentHandlersRef.current.videoModel)?.label || agentHandlersRef.current.videoModel}.` };
             },
             reviewContinuity: async ({ shots }) => {
@@ -14911,7 +15190,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                 )}
 
                 <div className="h-full overflow-y-auto project-hub__scroll custom-scrollbar">
-                    <div className="project-hub__inner">
+                    <div className={`project-hub__inner ${projectNavCollapsed && !teamMode ? "project-hub__inner--compact" : ""}`}>
                         {error && (
                             <div className="pk-alert pk-alert--danger mb-4 flex justify-between items-start gap-3" role="alert">
                                 <span className="min-w-0 break-words">{error.length > 400 ? `${error.slice(0, 400)}…` : error}</span>
@@ -14919,7 +15198,16 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                             </div>
                         )}
 
-                        <aside className="project-hub__nav" aria-label="Project navigation">
+                        <aside className={`project-hub__nav ${projectNavCollapsed ? "project-hub__nav--compact" : ""}`} aria-label="Điều hướng dự án">
+                            <button type="button" className="project-hub__nav-toggle" aria-expanded={!projectNavCollapsed}
+                                aria-controls="project-navigation-details project-navigation-extras" title={projectNavCollapsed ? "Mở bảng tiến trình dự án" : "Thu gọn bảng tiến trình dự án"}
+                                aria-label={projectNavCollapsed ? "Mở bảng tiến trình dự án" : "Thu gọn bảng tiến trình dự án"}
+                                onClick={() => setProjectNavigationCompact(!projectNavCollapsed)}>
+                                <span aria-hidden="true">{projectNavCollapsed ? "»" : "«"}</span>
+                                {!projectNavCollapsed && <span>Thu gọn quy trình</span>}
+                            </button>
+                            {projectNavCollapsed && <div className="project-hub__compact-progress" title={`${projectLabel} · ${progressPercent}% hoàn thành`}>{progressPercent}%</div>}
+                            <div id="project-navigation-details" className="project-hub__nav-details" hidden={projectNavCollapsed}>
                             <div className="project-hub__nav-head">
                                 <div className="project-hub-kicker">Project</div>
                                 <h2 className="project-hub__title">{projectLabel}</h2>
@@ -14948,6 +15236,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                 </select>
                                 <span className="project-hub__format-hint">{getProductionFormat(storyBible.productionFormat).tagline} — {getProductionFormat(storyBible.productionFormat).description}</span>
                             </label>
+                            </div>
 
                             <ol className="project-hub__phases" role="list">
                                 {phases.map((phase, index) => {
@@ -14961,9 +15250,11 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                 onClick={() => setActivePhase(phase.id as ProductionPhase)}
                                                 data-studio-action={`project-phase:${phase.id}`}
                                                 className={`project-hub__phase ${isActive ? 'project-hub__phase--active' : ''} ${isPast && !isActive ? 'project-hub__phase--done' : ''}`}
-                                                title={PHASE_DESCRIPTIONS[phase.id]}
+                                                aria-current={isActive ? "step" : undefined}
+                                                aria-label={`${phase.label}${isPast ? " · Hoàn thành" : ""}`}
+                                                title={`${phase.label} · ${PHASE_DESCRIPTIONS[phase.id]}`}
                                             >
-                                                <span className="project-hub__phase-step">{isPast && !isActive ? '✓' : index + 1}</span>
+                                                <span className="project-hub__phase-step">{isPast && !isActive && !projectNavCollapsed ? '✓' : index + 1}</span>
                                                 <phase.icon className="project-hub__phase-icon" />
                                                 <span className="project-hub__phase-text">
                                                     <span className="project-hub__phase-label">{phase.label}</span>
@@ -14976,6 +15267,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                 })}
                             </ol>
 
+                            <div id="project-navigation-extras" className="project-hub__nav-details" hidden={projectNavCollapsed}>
                             <div className={`project-hub__next ${nextReadinessItem ? 'project-hub__next--attention' : 'project-hub__next--ready'}`}>
                                 <div className="project-hub-kicker">{nextReadinessItem ? 'Next step' : 'Ready to produce'}</div>
                                 <div className="project-hub__next-title">{nextReadinessItem ? nextReadinessItem.label : 'Foundation is ready'}</div>
@@ -15031,6 +15323,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                     <button type="button" className={`app-button app-tertiary text-xs ${activePhase === 'team' ? 'is-active' : ''}`} onClick={() => setActivePhase('team')}>Team &amp; sync</button>
                                 </div>
                             )}
+                            </div>
                         </aside>
 
                         <header className="project-hub__phase-head">
@@ -15040,6 +15333,15 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                 <p>{PHASE_DESCRIPTIONS[activePhase]}</p>
                             </div>
                             <div className="project-hub__phase-nav">
+                                {onSetAppSidebarCollapsed && <button type="button" className="toolbar-button project-hub__focus-toggle"
+                                    aria-pressed={projectNavCollapsed && appSidebarCollapsed}
+                                    onClick={() => {
+                                        const next = !(projectNavCollapsed && appSidebarCollapsed);
+                                        setProjectNavigationCompact(next);
+                                        onSetAppSidebarCollapsed(next);
+                                    }} title="Thu gọn hoặc mở lại cả hai cột bên trái">
+                                    {projectNavCollapsed && appSidebarCollapsed ? "Mở hai cột" : "Thu gọn hai cột"}
+                                </button>}
                                 {isToolPhase && activeToolParent ? (
                                     <button type="button" className="toolbar-button" onClick={() => setActivePhase(activeToolParent)}>‹ Back to {getPhaseLabel(activeToolParent)}</button>
                                 ) : (
@@ -18320,7 +18622,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
                         {/* Storyboard Phase */}
                         {activePhase === 'storyboard' && (
-                            <div className="space-y-6">
+                            <div className="space-y-6 project-hub__shot-workspace">
+                                <ReferenceVideoStudyPanel key={projectPath || storyBible.title || 'unsaved-project'} direction={storyBible.referenceVideoDirection} onApply={direction => updateBible({ referenceVideoDirection: direction })} />
                                 {burstShotNumber !== null && (
                                     <BurstFrameShotModal
                                         shots={shotPrompts}
@@ -18746,6 +19049,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                     <button type="button" className="edit-icon-btn" aria-label="Next shot" title="Next shot" disabled={!focusedStoryboardShot || storyboardVisibleShots.findIndex((entry) => entry.shot === focusedStoryboardShot.shot) >= storyboardVisibleShots.length - 1} onClick={() => { const index = storyboardVisibleShots.findIndex((entry) => entry.shot === focusedStoryboardShot?.shot); if (index >= 0 && index < storyboardVisibleShots.length - 1) setStoryboardFocusShot(storyboardVisibleShots[index + 1].shot); }}>›</button>
                                                 </span>
                                             </div>
+                                            <div className="shot-page__inspector-scroll" role="region" tabIndex={0} aria-label="Chi tiết cảnh – cuộn lên xuống">
                                             {focusedStoryboardShot ? ((shot: ShotPrompt) => {
                                                 const cameraPreset = CAMERA_PRESETS.find(preset => preset.id === (shot.cameraPresetId || cameraPresetId));
                                                 const lensPreset = LENS_PRESETS.find(preset => preset.id === (shot.lensPresetId || lensPresetId));
@@ -19092,15 +19396,19 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                 </select>
                                                             </div>
 
+                                                            <ShotReferenceDirection shot={shot} projectDirection={storyBible.referenceVideoDirection} disabled={shot.isGenerating || shot.isFilming}
+                                                                onChange={updates => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? { ...s, ...updates } : s))} />
                                                             {shot.isEditing ? (
                                                                 <div className="space-y-2 animate-fadeIn">
                                                                     <textarea
+                                                                        aria-label="Mô tả hành động"
                                                                         value={shot.description}
                                                                         onChange={e => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? { ...s, description: e.target.value } : s))}
-                                                                        className="w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-600 focus:border-indigo-500"
-                                                                        rows={2}
+                                                                        className="shot-prompt-input w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-600 focus:border-indigo-500"
+                                                                        rows={4}
                                                                     />
                                                                     <textarea
+                                                                        aria-label="Câu lệnh hình ảnh"
                                                                         value={shot.prompt}
                                                                         onChange={e => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? {
                                                                             ...s,
@@ -19110,8 +19418,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                             continuityRefinementPasses: undefined,
                                                                             continuityReview: undefined,
                                                                         } : s))}
-                                                                        className="w-full bg-gray-900 text-indigo-200 text-xs p-2 rounded border border-gray-600 focus:border-indigo-500 font-mono"
-                                                                        rows={3}
+                                                                        className="shot-prompt-input w-full bg-gray-900 text-indigo-200 text-xs p-2 rounded border border-gray-600 focus:border-indigo-500 font-mono"
+                                                                        rows={5}
                                                                         placeholder="Image Prompt..."
                                                                     />
                                                                     <PromptPreview modelId={referenceImageModel} modelLabel={REFERENCE_MODEL_LABELS[referenceImageModel as keyof typeof REFERENCE_MODEL_LABELS] || referenceImageModel} prompt={previewStoryboardPrompt(shot)} kind="image" aspectRatio={referenceAspectRatio} hasReferences={Boolean(shot.imageUrl || (shot.contextReferences || []).length)} />
@@ -19795,6 +20103,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                     </div>
                                                 );
                                             })(focusedStoryboardShot) : null}
+                                            </div>
                                             </aside>
                                         </div>
                                     ) : (
@@ -19824,11 +20133,14 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
                         {/* Filming Phase */}
                         {activePhase === 'filming' && (
-                            <div className="space-y-6">
-                                <div className="phase-bar phase-bar--stack">
+                            <div className="space-y-6 project-hub__shot-workspace">
+                                <div className="phase-bar phase-bar--stack" style={filmingControlsCollapsed ? undefined : { position: 'static' }}>
                                     <div className="phase-bar__row">
                                     <div className="phase-bar__title">
-                                        <h2 className="text-2xl font-bold text-white">Principal Photography</h2>
+                                        <h2 className={filmingControlsCollapsed ? "text-base font-bold text-white" : "text-2xl font-bold text-white"}>Quay phim</h2>
+                                        {filmingControlsCollapsed ? (
+                                            <p className="text-xs text-gray-400">{focusedFilmingShot ? `Cảnh ${formatShotLabel(focusedFilmingShot)} · ` : ''}{FILMING_VIDEO_MODEL_OPTIONS.find(o => o.id === videoModel)?.label || videoModel}</p>
+                                        ) : <>
                                         <p className="text-gray-400 text-sm mt-1">Turn your storyboard visuals into high-quality video clips using Veo, Grok (text), Seedance, Wan, Kling, or LTX.</p>
                                         <div className="mt-2 flex items-center gap-2 text-[10px] text-gray-500 uppercase tracking-wider">
                                             <span>Director</span>
@@ -19842,9 +20154,39 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                 Edit
                                             </button>
                                         </div>
+                                        </>}
                                     </div>
                                         <div className="phase-bar__actions">
-                                        {canGenerateFilming && (
+                                        <button type="button" className="app-button app-secondary" onClick={toggleFilmingControls} aria-expanded={!filmingControlsCollapsed} aria-controls="filming-control-panel" title={filmingControlsCollapsed ? "Hiện công cụ AI và cài đặt quay phim" : "Ẩn công cụ để xem thêm cảnh phim"}>
+                                            <span aria-hidden="true">{filmingControlsCollapsed ? "▾" : "▴"}</span> {filmingControlsCollapsed ? "Mở rộng công cụ" : "Thu gọn công cụ"}
+                                        </button>
+                                    <input ref={filmingBatchImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" multiple className="hidden"
+                                        onChange={event => {
+                                            const files = Array.from(event.currentTarget.files || []);
+                                            event.currentTarget.value = '';
+                                            void handleImportExternalBatch(files);
+                                        }} />
+                                        <BatchVideoDropButton
+                                            busy={externalBatchBusy || externalPackBusy || Boolean(focusedFilmingShot?.isFilming)}
+                                            completed={shotPrompts.filter(shot => Boolean(shot.videoUrl)).length}
+                                            total={shotPrompts.length}
+                                            onBrowse={() => filmingBatchImportRef.current?.click()}
+                                            onFiles={files => { void handleImportExternalBatch(files); }}
+                                        />
+                                        {focusedFilmingShot && (
+                                            <>
+                                                <input ref={filmingImportRef} type="file" accept=".mp4,.webm,video/mp4,video/webm" className="hidden"
+                                                    onChange={(event) => {
+                                                        const file = event.currentTarget.files?.[0];
+                                                        event.currentTarget.value = '';
+                                                        if (file) void handleImportShotVideo(focusedFilmingShot.shot, file);
+                                                    }} />
+                                                <button type="button" className="app-button app-secondary" disabled={focusedFilmingShot.isFilming} onClick={() => filmingImportRef.current?.click()}>
+                                                    <UploadIcon className="w-4 h-4" /> Nhập riêng cảnh {formatShotLabel(focusedFilmingShot)}
+                                                </button>
+                                            </>
+                                        )}
+                                        {!filmingControlsCollapsed && canGenerateFilming && (
                                             <button
                                                 onClick={() => handleGenerateAllVideos(filmingVisibleShots)}
                                                 disabled={filmingVisibleShots.filter(s => {
@@ -19870,6 +20212,24 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </button>
                                         </div>
                                     </div>
+                                    <div id="filming-control-panel" style={{ display: filmingControlsCollapsed ? 'none' : 'contents' }}>
+
+                                    {focusedFilmingShot && <ExternalFilmingTools key={`${projectPath || storyBible.title}:${focusedFilmingShot.shot}`}
+                                        shotLabel={formatShotLabel(focusedFilmingShot)}
+                                        ratio={resolveShotEffectiveAspectRatio(focusedFilmingShot)}
+                                        hasFrame={Boolean(focusedFilmingShot.startFrameUrl || focusedFilmingShot.imageUrl)}
+                                        busy={Boolean(focusedFilmingShot.isFilming)}
+                                        apiEnabled={canGenerateFilming}
+                                        onCopy={() => { void handleCopyExternalShotPrompt(focusedFilmingShot); }}
+                                        onDownloadFrame={() => { void handleDownloadExternalFrame(focusedFilmingShot); }}
+                                        packBusy={externalPackBusy}
+                                        batchBusy={externalBatchBusy}
+                                        pendingCount={shotPrompts.filter(shot => !shot.videoUrl).length}
+                                        onPackShot={() => { void handleExportExternalPack([focusedFilmingShot]); }}
+                                        onPackRemaining={() => { void handleExportExternalPack(shotPrompts.filter(shot => !shot.videoUrl)); }}
+                                        onImportBatch={() => filmingBatchImportRef.current?.click()}
+                                        onRenderMuse={(key, seconds, ratio) => { void handleMuseFilming(focusedFilmingShot.shot, key, seconds, ratio); }}
+                                    />}
                                     <div className="phase-bar__tools">
                                         <div className="flex items-center gap-2 bg-gray-800 p-1 rounded-lg border border-gray-700">
                                             <span className="text-xs font-bold text-gray-400 px-2">Video Model:</span>
@@ -20265,6 +20625,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                             </div>
                                         </div>
                                     </details>
+                                    </div>
                                 </div>
 
                                 <div className="shot-page">
@@ -20280,10 +20641,12 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                             <div className="shot-page__inspector-head">
                                                 <span>{focusedFilmingShot ? `Shot ${formatShotLabel(focusedFilmingShot)}` : 'Inspector'}</span>
                                                 <span className="pk-actions">
+                                                    <button type="button" className="shot-inspector__prompt-jump" disabled={!focusedFilmingShot} onClick={() => document.getElementById(`filming-motion-prompt-${focusedFilmingShot?.shot}`)?.focus()} title="Đến ô câu lệnh chuyển động">Đến prompt</button>
                                                     <button type="button" className="edit-icon-btn" aria-label="Previous shot" title="Previous shot" disabled={!focusedFilmingShot || filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot.shot) <= 0} onClick={() => { const index = filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot?.shot); if (index > 0) setFilmingFocusShot(filmingVisibleShots[index - 1].shot); }}>‹</button>
                                                     <button type="button" className="edit-icon-btn" aria-label="Next shot" title="Next shot" disabled={!focusedFilmingShot || filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot.shot) >= filmingVisibleShots.length - 1} onClick={() => { const index = filmingVisibleShots.findIndex((entry) => entry.shot === focusedFilmingShot?.shot); if (index >= 0 && index < filmingVisibleShots.length - 1) setFilmingFocusShot(filmingVisibleShots[index + 1].shot); }}>›</button>
                                                 </span>
                                             </div>
+                                            <div className="shot-page__inspector-scroll" role="region" tabIndex={0} aria-label="Chi tiết cảnh – cuộn lên xuống">
                                             {focusedFilmingShot ? ((shot: ShotPrompt) => {
                                                 const motionRefUploadId = `motion-ref-upload-${shot.shot}`;
                                                 const startFrameUploadId = `start-frame-upload-${shot.shot}`;
@@ -20329,9 +20692,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                         </div>
 
                                                         {/* Action/Video Area (Middle/Right) */}
-                                                        <div className="flex-grow flex flex-col md:flex-row">
+                                                        <div className="shot-inspector__filming-body flex-grow flex flex-col">
                                                             {/* Shot Details */}
-                                                            <div className="p-4 flex-grow flex flex-col justify-between border-r border-gray-700 min-w-[200px]">
+                                                            <div className="shot-inspector__filming-detail p-4 flex-grow flex flex-col justify-between">
                                                                 <div>
                                                                     <h4 className="font-bold text-white mb-2">Shot {formatShotLabel(shot)}</h4>
                                                                     <div className="mb-2">
@@ -20350,6 +20713,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                             ))}
                                                                         </select>
                                                                     </div>
+                                                                    <ShotReferenceDirection shot={shot} projectDirection={storyBible.referenceVideoDirection} disabled={shot.isGenerating || shot.isFilming}
+                                                                        onChange={updates => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? { ...s, ...updates } : s))} />
                                                                     <p className="text-gray-400 text-xs line-clamp-3 mb-3">{shot.description}</p>
                                                                     {geminiFilmingContextNote && (
                                                                         <div className="mb-3 rounded-md border border-cyan-500/20 bg-cyan-500/10 px-2 py-1 text-[10px] text-cyan-100">
@@ -20377,8 +20742,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                     )}
                                                                     <div className="bg-gray-900/60 border border-gray-700/60 rounded-lg p-3 space-y-3">
                                                                         <div className="space-y-1">
-                                                                            <span className="text-[10px] uppercase tracking-wider text-gray-500">Prompt</span>
+                                                                            <span className="text-[10px] uppercase tracking-wider text-gray-500">Câu lệnh hình ảnh (Prompt)</span>
                                                                             <textarea
+                                                                                aria-label="Câu lệnh hình ảnh"
                                                                                 value={shot.prompt}
                                                                                 onChange={(e) => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? {
                                                                                     ...s,
@@ -20388,13 +20754,13 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                                     continuityRefinementPasses: undefined,
                                                                                     continuityReview: undefined,
                                                                                 } : s))}
-                                                                                rows={2}
-                                                                                className="w-full bg-gray-900 text-indigo-200 text-xs font-mono p-2 rounded border border-indigo-500/20 focus:border-indigo-500"
+                                                                                rows={5}
+                                                                                className="shot-prompt-input w-full bg-gray-900 text-indigo-200 text-xs font-mono p-2 rounded border border-indigo-500/20 focus:border-indigo-500"
                                                                             />
                                                                         </div>
                                                                         <div className="space-y-2">
                                                                             <div className="flex items-center justify-between">
-                                                                                <span className="text-[10px] uppercase tracking-wider text-gray-500">Motion Prompt</span>
+                                                                                <span className="text-[10px] uppercase tracking-wider text-gray-500">Câu lệnh chuyển động (Motion Prompt)</span>
                                                                                 {canGenerateFilming && (
                                                                                     <button
                                                                                         onClick={() => handleGenerateMotionPrompt(shot.shot)}
@@ -20406,6 +20772,8 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                                 )}
                                                                             </div>
                                                                             <textarea
+                                                                                id={`filming-motion-prompt-${shot.shot}`}
+                                                                                aria-label="Câu lệnh chuyển động"
                                                                                 value={shot.motionPrompt || ''}
                                                                                 onChange={(e) => setShotPrompts(prev => prev.map(s => s.shot === shot.shot ? {
                                                                                     ...s,
@@ -20415,9 +20783,9 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                                     filmingContinuityRefinementPasses: undefined,
                                                                                     continuityReview: undefined,
                                                                                 } : s))}
-                                                                                placeholder="Edit or generate a motion prompt..."
-                                                                                rows={2}
-                                                                                className="w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-700 focus:border-indigo-500"
+                                                                                placeholder="Dán hoặc sửa câu lệnh chuyển động tại đây..."
+                                                                                rows={6}
+                                                                                className="shot-prompt-input w-full bg-gray-900 text-white text-xs p-2 rounded border border-gray-700 focus:border-indigo-500"
                                                                             />
                                                                                 <PromptPreview modelId={videoModel} modelLabel={FILMING_VIDEO_MODEL_OPTIONS.find((option) => option.id === videoModel)?.label} prompt={shot.filmingContinuityRefinedPrompt || shot.motionPrompt || ''} kind="video" aspectRatio={referenceAspectRatio} hasReferences={Boolean(shot.imageUrl || shot.startFrameUrl)} durationSeconds={videoDurationSeconds} emptyHint="The motion prompt is written automatically when you film this shot; Generate above writes it now." />
                                                                             {shot.motionPromptIsGenerating && (
@@ -20816,7 +21184,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                             </div>
 
                                                             {/* Video Result / Action Button */}
-                                                            <div className="w-full md:w-1/2 bg-black relative flex items-center justify-center">
+                                                            <div className={`shot-inspector__video w-full relative flex items-center justify-center ${shot.videoUrl ? 'shot-inspector__video--result bg-black' : 'shot-inspector__video--compact'} ${!shot.videoUrl && !shot.isFilming && !canGenerateFilming ? 'shot-inspector__video--empty' : ''}`}>
                                                                 {shot.videoUrl ? (
                                                                     <div className="w-full h-full relative group">
                                                                         <video src={shot.videoUrl} controls className="w-full h-full object-cover" />
@@ -20865,23 +21233,23 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                                         )}
                                                                     </div>
                                                                 ) : (
-                                                                    <div className="w-full h-full flex flex-col items-center justify-center bg-gray-900/50 p-6">
+                                                                    <div className="shot-inspector__video-actions">
                                                                         {shot.isFilming ? (
-                                                                            <div className="flex flex-col items-center">
-                                                                                <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-indigo-500 mb-2"></div>
-                                                                                <span className="text-xs text-indigo-400 font-mono">Generative Video Rendering...</span>
+                                                                            <div className="shot-inspector__render-status" role="status">
+                                                                                <div className="animate-spin rounded-full h-4 w-4 border-2 border-transparent border-t-current" aria-hidden="true"></div>
+                                                                                <span>Đang tạo video…</span>
                                                                             </div>
                                                                         ) : (
                                                                             canGenerateFilming ? (
                                                                                 <button
                                                                                     onClick={() => handleGenerateShotVideo(shot.shot)}
                                                                                     disabled={!isReadyToFilm}
-                                                                                    className="group flex flex-col items-center gap-2 text-gray-500 hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                                                    type="button"
+                                                                                    title={isReadyToFilm ? "Tạo video cho cảnh này" : "Cảnh chưa sẵn sàng để quay"}
+                                                                                    className="shot-inspector__film-button"
                                                                                 >
-                                                                                    <div className="w-16 h-16 rounded-full border-2 border-gray-600 group-hover:border-indigo-500 flex items-center justify-center transition-all group-hover:scale-110 group-hover:shadow-lg group-hover:shadow-indigo-500/20">
-                                                                                        <CameraIcon className="w-8 h-8" />
-                                                                                    </div>
-                                                                                    <span className="text-sm font-bold">Film Shot</span>
+                                                                                    <CameraIcon className="w-4 h-4" />
+                                                                                    <span>Quay cảnh</span>
                                                                                 </button>
                                                                             ) : null
                                                                         )}
@@ -20892,6 +21260,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                                     </div>
                                                 );
                                             })(focusedFilmingShot) : null}
+                                            </div>
                                             </aside>
                                             </>
                                         ) : (
@@ -21051,10 +21420,10 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         )}
                                         <button
                                             onClick={handleExportRoughCut}
-                                            disabled={shotPrompts.filter(s => s.videoUrl).length === 0}
+                                            disabled={roughCutExportBusy || shotPrompts.filter(s => s.videoUrl).length === 0}
                                             className="app-button app-secondary phase-next"
                                         >
-                                            <ListIcon className="w-5 h-5" /> Export to Timeline
+                                            <ListIcon className="w-5 h-5" /> {roughCutExportBusy ? 'Đang chuẩn bị…' : 'Export to Timeline'}
                                         </button>
                                         <button
                                             onClick={() => handleExportXml('premiere')}
@@ -21073,18 +21442,18 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                     </div>
                                 </div>
 
-                                <div className="pk-card pk-card--accent mb-6">
+                                <div className="pk-card pk-card--accent review-continuity mb-4">
                                     <div className="flex flex-wrap items-start justify-between gap-4">
                                         <div className="max-w-2xl">
-                                            <div className="flex items-center gap-2 text-cyan-100">
-                                                <BrainIcon className="w-5 h-5 text-cyan-300" />
+                                            <div className="flex items-center gap-2 status-ink status-ink--info">
+                                                <BrainIcon className="w-5 h-5 status-ink status-ink--info" />
                                                 <h3 className="text-lg font-bold">Gemini Continuity Review</h3>
                                             </div>
                                             <p className="mt-2 text-sm text-gray-300">
                                                 Uses Gemini Embedding 2 after render to compare each filmed shot against start frames, prior shots, motion refs, concept anchors, moodboard and research context.
                                             </p>
                                             {continuityReviewedShots.length > 0 ? (
-                                                <p className="mt-2 text-xs text-cyan-100/80">
+                                                <p className="mt-2 text-xs status-ink status-ink--info">
                                                     Reviewed {continuityReviewedShots.length} shots.
                                                     {continuityReviewStats.latestReviewedAt ? ` Last pass: ${new Date(continuityReviewStats.latestReviewedAt).toLocaleString()}.` : ''}
                                                 </p>
@@ -21095,36 +21464,36 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                             )}
                                         </div>
                                         <div className="flex flex-wrap gap-2">
-                                            <div className="rounded-xl border border-gray-700/60 bg-gray-900/70 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-gray-500">Average</div>
-                                                <div className="mt-1 text-xl font-black text-white">{continuityReviewStats.averageScore ?? '--'}</div>
+                                            <div className="review-metric review-tone review-tone--neutral">
+                                                <div className="review-metric__label">Average</div>
+                                                <div className="review-metric__value">{continuityReviewStats.averageScore ?? '--'}</div>
                                             </div>
-                                            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/10 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-emerald-200/70">Aligned</div>
-                                                <div className="mt-1 text-xl font-black text-emerald-100">{continuityReviewStats.aligned}</div>
+                                            <div className="review-metric review-tone review-tone--success">
+                                                <div className="review-metric__label">Aligned</div>
+                                                <div className="review-metric__value">{continuityReviewStats.aligned}</div>
                                             </div>
-                                            <div className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-amber-200/70">Watch</div>
-                                                <div className="mt-1 text-xl font-black text-amber-100">{continuityReviewStats.watch}</div>
+                                            <div className="review-metric review-tone review-tone--warning">
+                                                <div className="review-metric__label">Watch</div>
+                                                <div className="review-metric__value">{continuityReviewStats.watch}</div>
                                             </div>
-                                            <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-center min-w-[88px]">
-                                                <div className="text-[10px] uppercase tracking-wide text-red-200/70">Drift</div>
-                                                <div className="mt-1 text-xl font-black text-red-100">{continuityReviewStats.drift}</div>
+                                            <div className="review-metric review-tone review-tone--danger">
+                                                <div className="review-metric__label">Drift</div>
+                                                <div className="review-metric__value">{continuityReviewStats.drift}</div>
                                             </div>
                                         </div>
                                     </div>
                                     {continuityPriorityQueue.length > 0 && (
                                         <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
                                             {continuityPriorityQueue.slice(0, 3).map((shot) => (
-                                                <div key={`continuity-priority-${shot.shot}`} className="rounded-xl border border-amber-500/20 bg-gray-900/70 px-4 py-3">
+                                                <div key={`continuity-priority-${shot.shot}`} className="review-priority-card">
                                                     <div className="flex items-center justify-between gap-2">
                                                         <span className="text-sm font-bold text-white">Shot {formatShotLabel(shot)}</span>
-                                                        <span className="text-[10px] font-bold uppercase text-amber-300">Priority #{continuityPriorityRankMap.get(shot.shot)}</span>
+                                                        <span className="text-xs font-bold uppercase status-ink status-ink--warning">Priority #{continuityPriorityRankMap.get(shot.shot)}</span>
                                                     </div>
-                                                    <div className="mt-2 text-xs text-amber-100">
+                                                    <div className="review-priority-card__summary">
                                                         {shot.continuityReview?.summary}
                                                     </div>
-                                                    <div className="mt-2 text-[10px] text-gray-400">
+                                                    <div className="mt-1 text-xs app-muted">
                                                         Score {shot.continuityReview?.score ?? '--'}% · Queue {shot.continuityReview?.priority ?? '--'}
                                                     </div>
                                                 </div>
@@ -21154,19 +21523,19 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
 
                                                 <div className="space-y-4">
                                                     <div>
-                                                        <span className="text-green-400 text-xs font-bold uppercase">Strengths</span>
+                                                        <span className="status-ink status-ink--success text-xs font-bold uppercase">Strengths</span>
                                                         <ul className="list-disc list-inside text-sm text-gray-300 mt-1 space-y-1">
                                                             {reviewFeedback.strengths.map((s, i) => <li key={i}>{s}</li>)}
                                                         </ul>
                                                     </div>
                                                     <div>
-                                                        <span className="text-red-400 text-xs font-bold uppercase">Weaknesses</span>
+                                                        <span className="status-ink status-ink--danger text-xs font-bold uppercase">Weaknesses</span>
                                                         <ul className="list-disc list-inside text-sm text-gray-300 mt-1 space-y-1">
                                                             {reviewFeedback.weaknesses.map((w, i) => <li key={i}>{w}</li>)}
                                                         </ul>
                                                     </div>
                                                     <div>
-                                                        <span className="text-yellow-400 text-xs font-bold uppercase">Continuity Issues</span>
+                                                        <span className="status-ink status-ink--warning text-xs font-bold uppercase">Continuity Issues</span>
                                                         <ul className="list-disc list-inside text-sm text-gray-300 mt-1 space-y-1">
                                                             {reviewFeedback.continuityIssues.length > 0 ? reviewFeedback.continuityIssues.map((c, i) => <li key={i}>{c}</li>) : <li className="text-gray-500 italic">None detected.</li>}
                                                         </ul>
@@ -21219,7 +21588,7 @@ const ProjectHubWorkspace: React.FC<ProjectHubWorkspaceProps> = ({
                                         </div>
                                     </div>
                                 ) : (
-                                    <div className="flex flex-col items-center justify-center py-16 border border-dashed border-gray-700/60 rounded-2xl bg-gradient-to-b from-gray-800/20 to-gray-900/40">
+                                    <div className="flex flex-col items-center justify-center py-8 border border-dashed rounded-2xl review-empty">
                                         <div className="pk-card pk-card--accent mb-5">
                                             <MagicWandIcon className="w-10 h-10 text-indigo-400/60" />
                                         </div>

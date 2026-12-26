@@ -1,6 +1,8 @@
 import { GoogleGenAI, Modality, Type, GenerateContentResponse, Operation, Chat, FunctionDeclaration, GenerateImagesResponse } from "@google/genai";
 import { SHOT_VIDEO_PROMPT_GUIDE, buildShotVideoPromptRequest, type ShotVideoPromptRequest } from '../utils/shotVideoPrompt';
+import { runSelectedMedia, mediaFailure } from './productionGateway';
 import { withModelFallback } from './geminiModelFallback';
+import { discoverScriptAnalysisModels, runScriptAnalysisModels, generateProductionGuidelinesText, generateStoryboardContent } from './scriptAnalysisModels';
 import { isLocalLlmReady, withLocalLlm } from './localLlmService';
 import { MediaItem, ScriptAnalysisResult, StoryBible, ChatMessage, ShotPrompt, ReviewFeedback, ScriptLength, CinematographyCritique, AudioScoreRequest, TimelineClip, ReferenceItem, AudioCue, ScriptQualityReport, ScriptDoctorImprovement, NeurocinematicsAnalysisResult, AudioPsychoacousticsResult, DirectorShot, DirectorTreatment, SubtitleWordTiming, ShotContinuityReview, ShotVideoReview } from '../types';
 import { getVideoDuration, fileToBase64, decode } from "../utils/helpers";
@@ -38,7 +40,7 @@ const withRetry = async <T>(
             const isPermissionError = errorMessage.includes('403') || errorMessage.includes('PERMISSION_DENIED') || errorMessage.includes('The caller does not have permission');
             const isQuotaError = errorMessage.includes('429') || errorMessage.includes('RESOURCE_EXHAUSTED') || errorMessage.includes('quota');
 
-            if (isPermissionError) {
+            if (isPermissionError || mediaFailure(error) === 'zero-quota') {
                 throw error;
             }
 
@@ -127,7 +129,7 @@ const setVideoCacheEntry = (key: string, fileUri: string, mimeType: string) => {
 
 const buildVideoCacheKey = (file: File) => `file:${file.name}:${file.size}:${file.lastModified}`;
 
-const getAiClient = () => {
+const getAiClient = (enableModelFallback = true) => {
     // Check process.env first (for web dev), then LocalStorage (for desktop/user key)
     const envKey = process.env.API_KEY;
     const storageKey = localStorage.getItem('gemini_api_key');
@@ -138,7 +140,8 @@ const getAiClient = () => {
         throw new Error("API Key is missing. Please enter your Google Gemini API Key in the settings, or choose a local model in Local AI.");
     }
     // Without a key, text requests go to the local model and the rest explain what is missing.
-    return withLocalLlm(withModelFallback(new GoogleGenAI({ apiKey: apiKey || 'local-llm' })), Boolean(apiKey));
+    const ai = new GoogleGenAI({ apiKey: apiKey || 'local-llm' });
+    return withLocalLlm(enableModelFallback ? withModelFallback(ai) : ai, Boolean(apiKey));
 };
 
 const shouldUseReplicateForGoogleModels = () => getGoogleModelProvider() === 'replicate';
@@ -323,11 +326,8 @@ ${JSON.stringify(shotSummaries)}
         };
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-        config: {
+    const ai = getAiClient(false);
+    const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, content, {
             responseMimeType: "application/json",
             responseSchema: {
                 type: Type.OBJECT,
@@ -349,8 +349,7 @@ ${JSON.stringify(shotSummaries)}
                 },
                 required: ["shots"],
             },
-        },
-    }));
+    }, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
 
     const jsonStr = response.text.trim();
     const parsed = JSON.parse(jsonStr) as {
@@ -515,7 +514,7 @@ const generateVideoWithVeoInner = async (
         return generateVideoWithVeoReplicate(prompt, aspectRatio, model, referenceImage, onProgress);
     }
     onProgress(`Initializing video generation (${model})...`);
-    const ai = getAiClient();
+    const ai = getAiClient(false);
 
     const requestPayload: any = {
         model: model,
@@ -535,7 +534,7 @@ const generateVideoWithVeoInner = async (
         }
     }
 
-    let operation: Operation<any> = await withRetry(() => ai.models.generateVideos(requestPayload));
+    let operation: Operation<any> = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'predictLongRunning', () => ai.models.generateVideos(requestPayload));
 
     onProgress("Video generation started. This may take a few minutes...");
     let checks = 0;
@@ -625,9 +624,9 @@ export const generateImageWithNano = async (
             config?.imageSize || '1K'
         );
     }
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const model = config?.model || GEMINI_NANO_BANANA_2_IMAGE_MODEL;
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
+    const response: GenerateContentResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'generateContent', () => ai.models.generateContent({
         model,
         contents: {
             parts: [{ text: prompt }],
@@ -675,9 +674,9 @@ export const generateImageWithGemini3Pro = async (prompt: string, aspectRatio: s
     if (shouldUseReplicateForGoogleModels()) {
         return generateImageWithGemini3ProReplicate(prompt, aspectRatio, imageSize);
     }
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const model = GEMINI_3_PRO_IMAGE_MODEL;
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
+    const response: GenerateContentResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'generateContent', () => ai.models.generateContent({
         model,
         contents: {
             parts: [{ text: prompt }],
@@ -724,8 +723,8 @@ export const generateImageWithImagen = async (prompt: string, aspectRatio: '1:1'
     if (shouldUseReplicateForGoogleModels()) {
         throw new Error('Imagen is only available via Gemini. Switch Google models to Gemini in settings.');
     }
-    const ai = getAiClient();
-    const response: GenerateImagesResponse = await withRetry(() => ai.models.generateImages({
+    const ai = getAiClient(false);
+    const response: GenerateImagesResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), 'imagen-4.0-generate-001', 'predict', () => ai.models.generateImages({
         model: 'imagen-4.0-generate-001',
         prompt: prompt,
         config: {
@@ -1934,7 +1933,7 @@ export const analyzeScriptForReferences = async (script: string): Promise<Script
         }
     }
 
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const config = {
         responseMimeType: "application/json",
         responseSchema: {
@@ -1978,37 +1977,11 @@ export const analyzeScriptForReferences = async (script: string): Promise<Script
         },
     } as const;
 
-    const modelCandidates = [
-        'gemini-2.5-flash',
-        GEMINI_TEXT_MODEL_FLASH,
-        'gemini-1.5-flash',
-        'gemini-2.5-pro',
-        GEMINI_TEXT_MODEL_PRO,
-    ];
-
-    let lastError: unknown;
-    for (const modelName of modelCandidates) {
-        try {
-            const isFastModel = /flash/i.test(modelName);
-            const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-                model: modelName,
-                contents: content,
-                config,
-            }), isFastModel ? 2 : 4, isFastModel ? 700 : 1500);
-            return parseJsonFromText<ScriptAnalysisResult>(response.text, 'ScriptAnalysisResult');
-        } catch (error) {
-            lastError = error;
-            if (isModelNotFoundError(error) || isHighDemandModelError(error)) {
-                continue;
-            }
-            const rawText = String((error as any)?.response?.text || '');
-            if (rawText) {
-                console.error("Script analysis raw response:", rawText);
-            }
-        }
-    }
-
-    throw new Error(`Could not understand the AI's analysis. ${String((lastError as any)?.message || '')}`.trim());
+    const modelCandidates = await discoverScriptAnalysisModels(ai, GEMINI_TEXT_MODEL_FLASH, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
+    return runScriptAnalysisModels(modelCandidates, async (modelName) => {
+        const response: GenerateContentResponse = await ai.models.generateContent({ model: modelName, contents: content, config });
+        return parseJsonFromText<ScriptAnalysisResult>(response.text, 'ScriptAnalysisResult');
+    });
 }
 
 export type SceneWallChunkAnalysisResult = {
@@ -2067,7 +2040,7 @@ ${excerpt}
         };
     }
 
-    const ai = getAiClient();
+    const ai = getAiClient(false);
     const config = {
         responseMimeType: "application/json",
         responseSchema: {
@@ -2092,36 +2065,12 @@ ${excerpt}
         },
     } as const;
 
-    const modelCandidates = [
-        'gemini-2.5-flash',
-        GEMINI_TEXT_MODEL_FLASH,
-        'gemini-1.5-flash',
-        'gemini-2.5-pro',
-        GEMINI_TEXT_MODEL_PRO,
-    ];
-
-    let lastError: unknown;
-    for (const modelName of modelCandidates) {
-        try {
-            const isFastModel = /flash/i.test(modelName);
-            const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-                model: modelName,
-                contents: content,
-                config,
-            }), isFastModel ? 2 : 4, isFastModel ? 700 : 1500);
-            const parsed = parseJsonFromText<SceneWallChunkAnalysisResult>(response.text, 'SceneWallChunkAnalysisResult');
-            return {
-                scenes: Array.isArray(parsed?.scenes) ? parsed.scenes : [],
-            };
-        } catch (error) {
-            lastError = error;
-            if (isModelNotFoundError(error) || isHighDemandModelError(error)) {
-                continue;
-            }
-        }
-    }
-
-    throw lastError || new Error('Scene wall chunk analysis failed.');
+    const modelCandidates = await discoverScriptAnalysisModels(ai, GEMINI_TEXT_MODEL_FLASH, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
+    return runScriptAnalysisModels(modelCandidates, async (modelName) => {
+        const response: GenerateContentResponse = await ai.models.generateContent({ model: modelName, contents: content, config });
+        const parsed = parseJsonFromText<SceneWallChunkAnalysisResult>(response.text, 'SceneWallChunkAnalysisResult');
+        return { scenes: Array.isArray(parsed?.scenes) ? parsed.scenes : [] };
+    });
 };
 
 const getScriptLengthInstruction = (length: ScriptLength): string => {
@@ -2379,12 +2328,8 @@ export const generateProductionGuidelines = async (bible: StoryBible): Promise<s
         return generateTextWithGemini3ProReplicate(content);
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-    }));
-    return response.text;
+    const ai = getAiClient(false);
+    return generateProductionGuidelinesText(ai, GEMINI_TEXT_MODEL_FLASH, content, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
 };
 
 export const generateReferenceDetails = async (
@@ -2799,11 +2744,8 @@ export const generateShotImagePrompts = async (
         }
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-        config: {
+    const ai = getAiClient(false);
+    const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, content, {
             responseMimeType: "application/json",
             responseSchema: {
                 type: Type.OBJECT,
@@ -2826,8 +2768,7 @@ export const generateShotImagePrompts = async (
                 },
                 required: ['shots']
             },
-        },
-    }));
+    }, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
 
     try {
         const jsonStr = response.text.trim();
@@ -3642,7 +3583,7 @@ export const generateImageWithReferences = async (
             combinedReferences.length > 0 ? combinedReferences : undefined
         );
     }
-    const ai = getAiClient();
+    const ai = getAiClient(false);
 
     // Construct prompt parts
     const parts: any[] = [{ text: prompt }];
@@ -3681,7 +3622,7 @@ export const generateImageWithReferences = async (
         };
     }
 
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
+    const response: GenerateContentResponse = await runSelectedMedia(() => ai.models.list({ config: { pageSize: 200 } }), model, 'generateContent', () => ai.models.generateContent({
         model: model,
         contents,
         config: modelConfig,
@@ -3713,21 +3654,7 @@ export const generateImageWithReferences = async (
         }
     }
 
-    // Fallback logic if the first attempt fails
-    console.warn("Image generation with references failed. Retrying without references as a fallback.");
-    try {
-        const fallbackImage = await generateImageWithNano(prompt, {
-            aspectRatio: config?.aspectRatio || '16:9',
-            imageSize: config?.imageSize || '1K',
-            model: model === GEMINI_NANO_BANANA_21_IMAGE_MODEL ? GEMINI_NANO_BANANA_21_IMAGE_MODEL : undefined,
-        });
-        // Prepend name to indicate it's a fallback
-        fallbackImage.name = `(fallback)_${fallbackImage.name}`;
-        return fallbackImage;
-    } catch (fallbackError) {
-        console.error("Fallback image generation also failed:", fallbackError);
-        throw new Error("Image generation failed.");
-    }
+    throw new Error('Gemini không trả về ảnh tham chiếu. Hãy thử lại hoặc nhập ảnh ngoài; không tự bỏ ảnh tham chiếu.');
 };
 
 export const generateMotionPromptForShot = async (
@@ -3744,12 +3671,8 @@ export const generateMotionPromptForShot = async (
         if (shouldUseReplicateForGoogleModels()) {
             return (await generateTextWithGemini3ProReplicate(`${SHOT_VIDEO_PROMPT_GUIDE}\n\n---\n\n${userText}`)).trim();
         }
-        const ai = getAiClient();
-        const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-            model: GEMINI_TEXT_MODEL_PRO,
-            contents: userText,
-            config: { systemInstruction: SHOT_VIDEO_PROMPT_GUIDE },
-        }));
+        const ai = getAiClient(false);
+        const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, userText, { systemInstruction: SHOT_VIDEO_PROMPT_GUIDE }, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
         return (response.text || '').replace(/^```[a-z]*\n?|```$/g, '').trim();
     }
     const resolvedStyle = stylePrompt?.trim();
@@ -3777,11 +3700,8 @@ export const generateMotionPromptForShot = async (
         return generateTextWithGemini3ProReplicate(content);
     }
 
-    const ai = getAiClient();
-    const response: GenerateContentResponse = await withRetry(() => ai.models.generateContent({
-        model: GEMINI_TEXT_MODEL_PRO,
-        contents: content,
-    }));
+    const ai = getAiClient(false);
+    const response: GenerateContentResponse = await generateStoryboardContent(ai, GEMINI_TEXT_MODEL_FLASH, content, {}, Boolean(process.env.API_KEY || localStorage.getItem('gemini_api_key')));
     return response.text;
 };
 

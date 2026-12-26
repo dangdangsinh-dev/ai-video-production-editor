@@ -101,6 +101,7 @@ type ProjectShotRecord = Omit<
   | 'imageUrl'
   | 'imageVersions'
   | 'videoUrl'
+  | 'videoVersions'
   | 'sketchUrl'
   | 'startFrameUrl'
   | 'endFrameUrl'
@@ -120,6 +121,7 @@ type ProjectShotRecord = Omit<
   imagePath?: string | null;
   imageVersionPaths?: string[];
   videoPath?: string | null;
+  videoVersionPaths?: string[];
   sketchPath?: string | null;
   startFramePath?: string | null;
   endFramePath?: string | null;
@@ -1017,6 +1019,7 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
       const {
         imageUrl,
         videoUrl,
+        videoVersions,
         sketchUrl,
         startFrameUrl,
         endFrameUrl,
@@ -1109,20 +1112,27 @@ export const saveProjectToFolder = async (folderPath: string, snapshot: ProjectS
         record.endFramePath = path;
       }
 
-      if (videoUrl) {
-        const { buffer, mime } = await fetchAsset(videoUrl, api);
-        const ext = resolveExtension(`shot_${shot.shot}_video`, mime, 'mp4');
-        const fallbackPath = buildStoryboardVideoPath(shot.shot, ext);
-        const path = applyNamingTemplate(fallbackPath, {
-          ...baseTokens,
-          type: 'storyboard_video',
-          shot: shot.shot,
-          scene: shot.shot,
-          name: `shot_${shot.shot}`,
-          version: 1,
-        });
-        assets.push({ relativePath: path, data: buffer });
-        record.videoPath = path;
+      const takeUrls = Array.from(new Set([...(videoVersions || []), videoUrl].filter((value): value is string => Boolean(value))));
+      if (takeUrls.length > 0) {
+        record.videoVersionPaths = [];
+        for (let v = 0; v < takeUrls.length; v++) {
+          const { buffer, mime } = await fetchAsset(takeUrls[v], api);
+          const ext = resolveExtension(`shot_${shot.shot}_video`, mime, 'mp4');
+          const fallbackPath = buildStoryboardVideoPath(shot.shot, ext).replace(/\.[^.]+$/, `_v${v + 1}.${ext}`);
+          const path = applyNamingTemplate(fallbackPath, {
+            ...baseTokens,
+            type: 'storyboard_video',
+            shot: shot.shot,
+            scene: shot.shot,
+            name: `shot_${shot.shot}`,
+            version: v + 1,
+          });
+          assets.push({ relativePath: path, data: buffer });
+          record.videoVersionPaths.push(path);
+        }
+        const selected = videoUrl ? takeUrls.indexOf(videoUrl) : takeUrls.length - 1;
+        record.selectedVideoIndex = selected;
+        record.videoPath = record.videoVersionPaths[selected];
       }
 
       if (voiceoverUrl) {
@@ -1389,6 +1399,11 @@ export const loadProjectFromFolder = async (folderPath: string) => {
         if (imageUrl && imageVersions.length === 0) {
           imageVersions.push(imageUrl);
         }
+        const videoVersions = (shot.videoVersionPaths || [])
+          .map(path => resolveAssetUrl(path) || null)
+          .filter((value): value is string => Boolean(value));
+        const videoUrl = resolveAssetUrl(shot.videoPath || null) || videoVersions[videoVersions.length - 1] || undefined;
+        if (videoUrl && !videoVersions.includes(videoUrl)) videoVersions.push(videoUrl);
         return {
           ...shot,
           imageUrl,
@@ -1396,7 +1411,9 @@ export const loadProjectFromFolder = async (folderPath: string) => {
           sketchUrl: resolveAssetUrl(shot.sketchPath || null) || undefined,
           startFrameUrl: resolveAssetUrl(shot.startFramePath || null) || undefined,
           endFrameUrl: resolveAssetUrl(shot.endFramePath || null) || undefined,
-          videoUrl: resolveAssetUrl(shot.videoPath || null) || undefined,
+          videoUrl,
+          videoVersions: videoVersions.length ? videoVersions : undefined,
+          selectedVideoIndex: videoUrl ? videoVersions.indexOf(videoUrl) : undefined,
           voiceoverUrl: resolveAssetUrl(shot.voiceoverPath || null) || undefined,
           motionReferenceUrl: resolveAssetUrl(shot.motionReferencePath || null) || undefined,
           openPoseSourceUrl: resolveAssetUrl(shot.openPoseSourcePath || null) || undefined,

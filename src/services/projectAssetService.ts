@@ -28,6 +28,7 @@ type ProjectRecord = {
       startFramePath?: string | null;
       endFramePath?: string | null;
       videoPath?: string | null;
+      videoVersionPaths?: string[];
       voiceoverPath?: string | null;
       motionReferencePath?: string | null;
       openPoseSourcePath?: string | null;
@@ -130,6 +131,7 @@ export const collectAssetPathsFromProjectJson = (raw: string) => {
     pushPath(set, shot.startFramePath || null);
     pushPath(set, shot.endFramePath || null);
     pushPath(set, shot.videoPath || null);
+    asArray<string>(shot.videoVersionPaths).forEach(path => pushPath(set, path || null));
     pushPath(set, shot.voiceoverPath || null);
     pushPath(set, shot.motionReferencePath || null);
     pushPath(set, shot.openPoseSourcePath || null);

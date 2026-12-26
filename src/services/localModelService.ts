@@ -198,7 +198,7 @@ const dataToBlob = (image: { base64: string; mimeType: string }) => {
 };
 
 const comfyJson = async (baseUrl: string, path: string, init?: RequestInit) => {
-  const response = await fetch(`${baseUrl}${path}`, init);
+  const response = await fetch(`${baseUrl}${path}`, { ...init, redirect: 'error' });
   const text = await response.text();
   let data: any = null;
   try {
@@ -242,12 +242,15 @@ export const runLocalModel = async (
   kind: LocalWorkflowKind,
   options: LocalRunOptions,
   onStatus?: (status: string) => void,
+  execution?: { baseUrl: string; current: () => boolean },
 ): Promise<MediaItem> => {
   const model = getLocalModel(modelId);
   if (!model) throw new Error(`Unknown local model: ${modelId}`);
   const template = model.workflows[kind];
   if (!template) throw new Error(`${model.label} has no ${kind} workflow.`);
-  const baseUrl = getComfyBaseUrl();
+  const baseUrl = execution?.baseUrl || getComfyBaseUrl();
+  const ensureCurrent = () => { if (execution && !execution.current()) throw new Error('Đã dừng; không gửi cảnh tiếp theo.'); };
+  ensureCurrent();
 
   onStatus?.('Checking ComfyUI…');
   const missingNodes = await findMissingNodes(baseUrl, template.graph).catch((error) => {
@@ -259,6 +262,7 @@ export const runLocalModel = async (
 
   const uploaded: string[] = [];
   for (const [index, image] of (options.images || []).slice(0, Math.max(1, template.bindings.images?.length || 0)).entries()) {
+    ensureCurrent();
     onStatus?.(`Uploading reference ${index + 1}…`);
     const result = await uploadComfyImage(baseUrl, dataToBlob(image), `ref_${Date.now()}_${index}.png`);
     uploaded.push(result.subfolder ? `${result.subfolder}/${result.name}` : result.name);
@@ -276,6 +280,7 @@ export const runLocalModel = async (
     if (status && !status[template.bindings.enhancer.file]?.exists) enhance = false;
   }
   const graph = fillWorkflow(template, { ...options, enhance }, uploaded);
+  ensureCurrent();
   onStatus?.('Queued in ComfyUI…');
   const queued = await comfyJson(baseUrl, '/prompt', {
     method: 'POST',
@@ -289,6 +294,7 @@ export const runLocalModel = async (
   const timeoutMs = model.kind === 'video' ? 60 * 60 * 1000 : 20 * 60 * 1000;
   while (Date.now() - started < timeoutMs) {
     await new Promise((resolve) => setTimeout(resolve, 1500));
+    ensureCurrent();
     const history = await comfyJson(baseUrl, `/history/${encodeURIComponent(promptId)}`).catch(() => null);
     const entry = history?.[promptId];
     if (entry?.status?.status_str === 'error') {

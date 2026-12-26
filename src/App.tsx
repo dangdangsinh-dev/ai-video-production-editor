@@ -80,6 +80,10 @@ import { estimateProgress, startTask, summarizeTasks } from './services/taskCent
 import ApiKeyModal from './components/ApiKeyModal';
 import OnboardingModal from './components/OnboardingModal';
 import FloatingActionButton from './components/FloatingActionButton';
+import ReferenceVideoStudyDialog from './components/ReferenceVideoStudyDialog';
+import AutoProductionDialog from './components/AutoProductionDialog';
+import { attachExternalTake } from './services/externalFilming';
+import { buildRoughCutPlan, isSameRoughCut } from './services/roughCutTimeline';
 import AIAssistant from './components/AIAssistant';
 import { registerStudioTools } from './services/localAgentsService';
 import { useSceneMapBridge } from './shotdesigner/useSceneMapBridge';
@@ -981,6 +985,8 @@ function App() {
     // A drag/trim in the timeline is one undo step (see hooks/timelineGesture).
     useEffect(() => setTimelineGestureListener(batchTimelineClips), [batchTimelineClips]);
     const [timelineTracks, setTimelineTracks] = useState<TimelineTrack[]>(INITIAL_TRACKS);
+    const roughCutStateRef = useRef({ mediaItems, timelineClips, timelineTracks });
+    roughCutStateRef.current = { mediaItems, timelineClips, timelineTracks };
     const [sequenceMarkers, setSequenceMarkers] = useState<SequenceMarker[]>([]);
     /** Module data published to MCP and saved with the project (compositions, soundMix …). */
     const [mcpExtras, setMcpExtras] = useState<Record<string, unknown>>({});
@@ -1056,6 +1062,8 @@ function App() {
     const [modalSubmitHandler, setModalSubmitHandler] = useState<((values: any, pricing?: PricingResult | null) => void | Promise<void>) | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
     const [isAssistantVisible, setIsAssistantVisible] = useState(false);
+    const [referenceStudyOpen, setReferenceStudyOpen] = useState(false);
+    const [autoProductionOpen, setAutoProductionOpen] = useState(false);
     const [assistantPrefill, setAssistantPrefill] = useState<{ text: string; nonce: number } | null>(null);
     const handleAskAssistant = useCallback((text: string) => {
         setAssistantPrefill({ text, nonce: Date.now() });
@@ -1069,6 +1077,10 @@ function App() {
     const [isProjectSaving, setIsProjectSaving] = useState(false);
     const [isAutoSaving, setIsAutoSaving] = useState(false);
     const [isProjectLoading, setIsProjectLoading] = useState(false);
+    useEffect(() => {
+        setReferenceStudyOpen(false);
+        setAutoProductionOpen(false);
+    }, [projectPath, isProjectLoading]);
     const [showDesignSystem, setShowDesignSystem] = useState(false);
     const [uiMode, setUiMode] = useState<UIMode>(getInitialUIMode);
     const [theme, setTheme] = useState<Theme>(getInitialTheme);
@@ -7997,6 +8009,11 @@ function App() {
         }
     }, [sidebarCollapsed]);
 
+    // Close the activity popover on navigation; its status remains visible in the toolbar.
+    useEffect(() => {
+        setActivityDrawerOpen(false);
+    }, [activeWorkspace]);
+
     // Surface the activity drawer automatically when the Studio Agent needs attention.
     const studioAgentNeedsAttention =
         Boolean(studioAgentState.pendingApproval)
@@ -8056,6 +8073,33 @@ function App() {
             />
         );
     }
+
+    const applyPreparedRoughCut = (newMedia: MediaItem[], previewAspectRatio: string, automatic = false, muteOriginalAudio = false) => {
+        if (automatic && roughCutStateRef.current.timelineClips.length > 0) throw new Error('Timeline đã có dữ liệu. Không tự ghi đè.');
+        const current = roughCutStateRef.current;
+        const videoTracks = current.timelineTracks.filter(item => item.type === 'video' && !item.isLocked && !item.isMuted);
+        const track = videoTracks.find(item => item.isTargeted) || videoTracks[0];
+        if (!track) throw new Error('Không có track video khả dụng. Hãy mở khóa và bật hiển thị một track video rồi thử lại.');
+        const plan = buildRoughCutPlan(current.mediaItems, newMedia, track.id, { muteOriginalAudio });
+        const alreadyOnTimeline = isSameRoughCut(current.timelineClips, plan.clips);
+        if (!alreadyOnTimeline && current.timelineClips.length > 0) {
+            if (current.timelineClips.some(clip => current.timelineTracks.some(item => item.id === clip.trackId && item.isLocked))) {
+                throw new Error('Timeline chứa clip trên track đang khóa. Hãy mở khóa track trước khi tạo lại timeline.');
+            }
+            const confirmed = window.confirm(`Timeline đang có ${current.timelineClips.length} clip. Tạo lại timeline với ${plan.clips.length} cảnh sẽ thay thế các clip và chỉnh sửa hiện tại (kể cả âm thanh), nhưng giữ toàn bộ tệp media gốc. Bạn có muốn tiếp tục không?`);
+            if (!confirmed) return;
+        }
+        if (plan.mediaItems.length !== current.mediaItems.length || plan.mediaItems.some((item, index) => item !== current.mediaItems[index])) setMediaItems(plan.mediaItems);
+        if (!alreadyOnTimeline) {
+            setTimelineClips(plan.clips);
+            setSelectedClipId(plan.clips[0]?.id || null);
+            setActiveTrackId(track.id);
+            setPlayheadPosition(0);
+            setIsPlaying(false);
+        }
+        setMcpExtras(previous => ({ ...previous, roughCutPreviewAspectRatio: previewAspectRatio }));
+        setActiveWorkspace('EDIT');
+    };
 
     const renderWorkspace = () => {
         const commonProps = {
@@ -8900,6 +8944,8 @@ function App() {
 
         const renderProjectHub = (teamMode: boolean) => (
             <ProjectHubWorkspace
+                        appSidebarCollapsed={sidebarCollapsed}
+                        onSetAppSidebarCollapsed={setSidebarCollapsed}
                         teamMode={teamMode}
                         storyBible={storyBible}
                         setStoryBible={setStoryBible}
@@ -8924,10 +8970,7 @@ function App() {
                         }}
                         shotPrompts={shotPrompts}
                         setShotPrompts={setShotPrompts}
-                        onRoughCutReady={(newMedia) => {
-                            setMediaItems([...mediaItems, ...newMedia]);
-                            setActiveWorkspace('EDIT');
-                        }}
+                        onRoughCutReady={applyPreparedRoughCut}
                         apiKeyReady={apiKeyReady}
                         setApiKeyReady={setApiKeyReady}
                         setMediaItems={setMediaItems}
@@ -9084,6 +9127,7 @@ function App() {
             case 'EDIT': return (
                 <EditWorkspace
                     {...commonProps}
+                    initialPreviewAspectRatio={typeof mcpExtras.roughCutPreviewAspectRatio === 'string' ? mcpExtras.roughCutPreviewAspectRatio : undefined}
                     references={references}
                     setReferences={setReferences}
                     aiTools={assistantTools}
@@ -9417,6 +9461,14 @@ function App() {
                 }}
                 projectMenuOpen={projectMenuOpen}
                 onProjectMenuOpenChange={setProjectMenuOpen}
+                toolbarTools={(
+                    <FloatingActionButton
+                        placement="toolbar"
+                        onAssistantClick={() => setIsAssistantVisible(true)}
+                        onLiveClick={() => setIsLiveVisible(true)}
+                        showLiveAction={showLiveConversationTool}
+                    />
+                )}
                 auxiliaryContent={(
                     <div className="app-activity-grid">
                         <div className="app-activity-grid__full">
@@ -9463,6 +9515,8 @@ function App() {
                     projectName={projectName || storyBible.title}
                     projectStatus={sidebarProjectStatus}
                     onOpenProject={() => setProjectMenuOpen(true)}
+                    onOpenReferenceStudy={canAccessWorkspace('PROJECT') && !isProjectLoading ? () => setReferenceStudyOpen(true) : undefined}
+                    onOpenAutoProduction={canAccessWorkspace('PROJECT') && !isProjectLoading ? () => setAutoProductionOpen(true) : undefined}
                     onOpenSettings={() => setShowSettings(true)}
                 />
                 <div className="app-frame__content">
@@ -9540,11 +9594,50 @@ function App() {
                 </div>
             )}
 
-            <FloatingActionButton
-                onAssistantClick={() => setIsAssistantVisible(true)}
-                onLiveClick={() => setIsLiveVisible(true)}
-                showLiveAction={showLiveConversationTool}
-            />
+            {autoProductionOpen && canAccessWorkspace('PROJECT') && !isProjectLoading && (
+                <AutoProductionDialog
+                    key={projectPath || 'unsaved-project'}
+                    projectName={projectName || storyBible.title}
+                    scriptReady={!!(storyBible.script || '').trim()}
+                    referenceReady={!!(storyBible.referenceVideoDirection || '').trim()}
+                    shots={shotPrompts}
+                    script={storyBible.script || ''}
+                    referenceDirection={storyBible.referenceVideoDirection || ''}
+                    onCreatePlan={plan => {
+                        if (shotPrompts.length || timelineClips.length || studioAgentAssistantControlActive) throw new Error('Dự án đã có dữ liệu hoặc đang được điều khiển. Không ghi đè.');
+                        setShotPrompts(previous => previous.length ? previous : plan);
+                        setStoryBible(previous => ({ ...previous, script: previous.script?.trim() ? previous.script : plan.map(shot => 'CẢNH ' + shot.shot + '\n' + shot.description).join('\n\n') }));
+                    }}
+                    onAttachVideos={items => {
+                        if (timelineClips.length || studioAgentAssistantControlActive || items.some(item => !shotPrompts.some(shot => shot.shot === item.shot && !shot.videoUrl))) throw new Error('Dự án đã thay đổi. Không ghi đè video hoặc Timeline.');
+                        const byShot = new Map(items.map(item => [item.shot, item.url]));
+                        setShotPrompts(previous => previous.map(shot => {
+                            const url = byShot.get(shot.shot);
+                            return url && !shot.videoUrl ? attachExternalTake(shot, url) : shot;
+                        }));
+                    }}
+                    timelineCount={timelineClips.length}
+                    canAssemble={canAccessWorkspace('EDIT') && !studioAgentAssistantControlActive}
+                    onReference={() => { setAutoProductionOpen(false); setReferenceStudyOpen(true); }}
+                    onGo={phase => {
+                        setAutoProductionOpen(false);
+                        if (phase === 'edit') { if (canAccessWorkspace('EDIT')) handleManualWorkspaceSwitch('EDIT'); }
+                        else { handleManualWorkspaceSwitch('PROJECT'); setProjectHubRequestedPhase(phase); }
+                    }}
+                    onAssemble={(media, ratio, muteOriginalAudio) => applyPreparedRoughCut(media, ratio, true, muteOriginalAudio)}
+                    onClose={() => setAutoProductionOpen(false)}
+                />
+            )}
+
+            {referenceStudyOpen && canAccessWorkspace('PROJECT') && !isProjectLoading && (
+                <ReferenceVideoStudyDialog
+                    key={projectPath || 'unsaved-project'}
+                    projectName={projectName || storyBible.title}
+                    direction={storyBible.referenceVideoDirection}
+                    onApply={direction => setStoryBible(previous => ({ ...previous, referenceVideoDirection: direction }))}
+                    onClose={() => setReferenceStudyOpen(false)}
+                />
+            )}
 
             {isAssistantVisible && (
                 <>

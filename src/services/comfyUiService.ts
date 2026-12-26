@@ -109,6 +109,7 @@ export const uploadComfyImage = async (baseUrl: string, blob: Blob, filename = '
   form.append('image', blob, filename);
   const response = await fetch(`${normalizeBaseUrl(baseUrl)}/upload/image`, {
     method: 'POST',
+    redirect: 'error',
     body: form,
   });
   if (!response.ok) {

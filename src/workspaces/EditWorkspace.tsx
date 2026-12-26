@@ -20,6 +20,7 @@ import {
     Workspace,
 } from '../types';
 import { FunctionDeclaration } from '@google/genai';
+import EditAudioCaptionTools from '../components/EditAudioCaptionTools';
 import MediaBin from '../components/MediaBin';
 import EffectsPanel from '../components/EffectsPanel';
 import PreviewPlayer from '../components/PreviewPlayer';
@@ -101,6 +102,7 @@ import { fullscreenKeyLabel, isFullscreenKeyEvent, loadFullscreenKey, normalizeF
 import { EDIT_SHORTCUT_DOCS, formatShuttleRate, nextShuttleRate, resolveEditShortcut, shuttleStepFrames } from './edit-pro/editShortcuts';
 
 interface EditWorkspaceProps {
+    initialPreviewAspectRatio?: string;
     mediaItems: MediaItem[];
     timelineClips: TimelineClip[];
     timelineTracks: TimelineTrack[];
@@ -745,8 +747,11 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
     const [panelWidths, setPanelWidths] = useState(getInitWidths);
     const [collapsed, setCollapsed] = useState(getInitCollapse);
     const [imageEditorOpen, setImageEditorOpen] = useState(false);
-    const [preview, setPreview] = useState({ presetId: '16:9', width: 1280, height: 720 });
-    const [customRatio, setCustomRatio] = useState('2.35:1');
+    const [preview, setPreview] = useState(() => {
+        const preset = PREVIEW_PRESETS.find(item => item.id === props.initialPreviewAspectRatio && item.id !== 'custom') || PREVIEW_PRESETS[0];
+        return { presetId: preset.id, width: preset.width, height: preset.height };
+    });
+    const [customRatio, setCustomRatio] = useState(props.initialPreviewAspectRatio || '16:9');
     const [tlHeight, setTlHeight] = useState(getInitTL);
     const [monView, setMonView] = useState<'program' | 'source' | 'split'>('program');
     const [focusMode, setFocusMode] = useState(false);
@@ -764,6 +769,7 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
     const sourcePreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const sourcePreviewLastSampleRef = useRef(0);
     const [sourcePreviewFrame, setSourcePreviewFrame] = useState<string | null>(null);
+    const [sourcePlaybackError, setSourcePlaybackError] = useState<string | null>(null);
     const focusSnapRef = useRef<{ collapsed: typeof collapsed; tlHeight: number; monView: typeof monView } | null>(null);
     const timelineClipsRef = useRef(timelineClips);
     timelineClipsRef.current = timelineClips;
@@ -885,6 +891,7 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
         };
     }, [externalSourceAsset, projectSrcMedia, props.projectName]);
     const srcDur = Math.max(0.1, srcSource?.duration || 5);
+    useEffect(() => { setSourcePlaybackError(null); }, [srcSource?.url]);
 
     const captureSourcePreviewFrame = useCallback((force = false) => {
         if (!srcSource) {
@@ -1888,7 +1895,9 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
                         onLoadedMetadata={(e) => {
                             if (srcPlay > 0) e.currentTarget.currentTime = srcPlay;
                         }}
-                        onLoadedData={() => captureSourcePreviewFrame(true)}
+                        preload="auto"
+                        onLoadedData={() => { setSourcePlaybackError(null); captureSourcePreviewFrame(true); }}
+                        onError={() => { setSrcPlaying(false); setSourcePlaybackError('Không đọc được video nguồn. Kiểm tra tệp gốc hoặc nhập lại video.'); }}
                         onSeeked={() => captureSourcePreviewFrame(true)}
                         onPause={() => captureSourcePreviewFrame(true)}
                         onTimeUpdate={(e) => {
@@ -1901,6 +1910,12 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
                         }}
                         playsInline
                     />
+                )}
+                {srcSource?.type === 'video' && sourcePlaybackError && (
+                    <div className="edit-monitor-empty" role="alert">
+                        <strong>Không thể phát video</strong>
+                        <span>{sourcePlaybackError}</span>
+                    </div>
                 )}
                 {srcSource?.type === 'image' && <img src={srcSource.url} className="w-full h-full object-contain" alt={srcSource.name} />}
                 {srcSource?.type === 'audio' && (
@@ -2359,8 +2374,17 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
         }
     };
 
+    const quickAudioCaptionTools = <EditAudioCaptionTools
+        playhead={props.playheadPosition}
+        onAddMedia={props.onAddMedia}
+        onAutoCaption={props.selectedClip && props.mediaItems.some(item => item.id === props.selectedClip?.mediaId && (item.type === 'video' || item.type === 'audio')) ? generateSubtitlesFromSelected : undefined}
+        onAddCaption={(content, duration, startTime) => props.onCreateTextClip({
+            content, duration, startTime, position: 'bottom-center', color: '#ffffff', autoContrast: true,
+        })}
+    />;
     const proBarTrailing = (
         <>
+            {quickAudioCaptionTools}
             <select value={preview.presetId} onChange={handlePresetChange} className="edit-select" title="Seitenverhältnis der Sequenz" data-automation-id="pp.sequence.aspect">
                 {PREVIEW_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label === 'Custom' ? 'Eigenes…' : p.label}</option>)}
             </select>
@@ -2470,6 +2494,7 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
                         )}
                     </div>
                     <div className="edit-toolbar__spacer" />
+                    {quickAudioCaptionTools}
                     <button onClick={toggleFocus} className={`edit-text-btn ${focusMode ? 'edit-text-btn--outline' : ''}`} title="Hide side panels and enlarge the timeline (F)">
                         {focusMode ? 'Exit focus' : 'Focus'}
                     </button>

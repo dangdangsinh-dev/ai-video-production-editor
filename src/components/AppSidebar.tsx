@@ -1,8 +1,9 @@
+import { useDesktopLanguage } from '../i18n/useDesktopLanguage';
 import React from 'react';
 import type { Workspace } from '../types';
 import type { UIMode } from '../config/uiModes';
 import type { ResolvedWorkspaceNav } from '../config/workspaceNav';
-import { FolderIcon, SettingsIcon } from './icons';
+import { FolderIcon, SettingsIcon, FilmIcon } from './icons';
 
 export type SidebarProjectStatus = {
   label: string;
@@ -19,6 +20,8 @@ interface AppSidebarProps {
   projectStatus: SidebarProjectStatus;
   onOpenProject?: () => void;
   onOpenSettings?: () => void;
+  onOpenReferenceStudy?: () => void;
+  onOpenAutoProduction?: () => void;
 }
 
 /**
@@ -34,11 +37,14 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
   projectStatus,
   onOpenProject,
   onOpenSettings,
+  onOpenReferenceStudy,
+  onOpenAutoProduction,
 }) => {
+    const { t } = useDesktopLanguage();
   return (
     <nav
       className={`app-sidebar ${collapsed ? 'app-sidebar--collapsed' : ''}`}
-      aria-label="Workspaces"
+      aria-label={t("Workspaces")}
     >
       <div className="app-sidebar__scroll">
         {nav.groups.map((group) => {
@@ -47,29 +53,55 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
             <section
               key={group.id}
               className={`app-sidebar__group ${groupActive ? 'app-sidebar__group--active' : ''}`}
-              aria-label={group.name}
+              aria-label={t(group.name)}
             >
               <div className="app-sidebar__label" title={group.description}>
-                <span>{group.name}</span>
+                <span>{t(group.name)}</span>
               </div>
               <ul className="app-sidebar__list" role="list">
                 {group.items.map((item) => {
                   const isActive = item.id === activeWorkspace;
                   const Icon = item.icon;
                   return (
-                    <li key={item.id}>
+                    <React.Fragment key={item.id}>
+                    <li>
                       <button
                         type="button"
                         onClick={() => onSwitch(item.id)}
                         data-studio-action={`workspace:${String(item.id).toLowerCase()}`}
                         aria-current={isActive ? 'page' : undefined}
-                        title={collapsed ? `${item.name} · ${item.description}` : item.description}
+                        title={collapsed ? `${t(item.name)} · ${item.description}` : item.description}
                         className={`app-sidebar__item ${isActive ? 'app-sidebar__item--active' : ''}`}
                       >
                         <Icon className="app-sidebar__icon" />
-                        <span className="app-sidebar__text">{item.name}</span>
+                        <span className="app-sidebar__text">{t(item.name)}</span>
                       </button>
                     </li>
+                      {item.id === 'PROJECT' && onOpenReferenceStudy && (
+                        <li>
+                          <button
+                            type="button"
+                            onClick={onOpenReferenceStudy}
+                            className="app-sidebar__item"
+                            aria-label="Học từ video mẫu"
+                            aria-haspopup="dialog"
+                            title="Học từ video mẫu – Phân tích và áp dụng kỹ thuật tham chiếu"
+                          >
+                            <FilmIcon className="app-sidebar__icon" />
+                            <span className="app-sidebar__text">Học từ video mẫu</span>
+                          </button>
+                        </li>
+                      )}
+                      {item.id === 'PROJECT' && onOpenAutoProduction && (
+                        <li>
+                          <button type="button" onClick={onOpenAutoProduction} className="app-sidebar__item"
+                            aria-label="Sản xuất nhanh" aria-haspopup="dialog" title="Sản xuất nhanh – Chuẩn bị cảnh, nhập video và dựng phim">
+                            <FilmIcon className="app-sidebar__icon" />
+                            <span className="app-sidebar__text">Sản xuất nhanh</span>
+                          </button>
+                        </li>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </ul>
@@ -92,16 +124,16 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
           type="button"
           className="app-sidebar__project"
           onClick={onOpenProject}
-          title={projectName ? `${projectName} · ${projectStatus.label}` : 'Choose a project folder'}
+          title={projectName ? `${projectName} · ${t(projectStatus.label)}` : 'Choose a project folder'}
         >
           <span className="app-sidebar__project-icon">
             <FolderIcon className="w-4 h-4" />
           </span>
           <span className="app-sidebar__project-text">
-            <span className="app-sidebar__project-name">{projectName || 'No project folder'}</span>
+            <span className="app-sidebar__project-name">{projectName || t('No project folder')}</span>
             <span className={`app-sidebar__project-status app-sidebar__project-status--${projectStatus.tone}`}>
               <span className="app-sidebar__project-dot" />
-              {projectStatus.label}
+              {t(projectStatus.label)}
             </span>
           </span>
         </button>
@@ -109,10 +141,10 @@ const AppSidebar: React.FC<AppSidebarProps> = ({
           type="button"
           className="app-sidebar__item app-sidebar__item--utility"
           onClick={onOpenSettings}
-          title="Settings & API keys"
+          title={t("Settings & API keys")}
         >
           <SettingsIcon className="app-sidebar__icon" />
-          <span className="app-sidebar__text">Settings</span>
+          <span className="app-sidebar__text">{t("Settings")}</span>
         </button>
       </div>
     </nav>
