@@ -1,0 +1,76 @@
+name: Creative Studio browser preview (no desktop installer)
+on:
+  push:
+    branches:
+      - creative-studio/web-preview
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: creative-studio-web-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked source dependencies for web compilation
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci
+      - name: Run existing tests
+        run: npm test
+      - name: Compile static browser application
+        run: npm run build:web
+      - name: Verify static output and add preview instructions
+        run: |
+          test -s dist/index.html
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path('dist')
+          for file in root.rglob('*'):
+              if file.is_symlink():
+                  raise SystemExit(f'Symlink not allowed: {file}')
+              if not file.is_file():
+                  continue
+              if file.suffix.lower() in {'.exe','.dll','.msi','.scr','.com','.bat','.cmd','.ps1','.appimage','.dmg','.deb','.rpm','.so','.dylib'}:
+                  raise SystemExit(f'Desktop executable not allowed: {file}')
+              with file.open('rb') as handle:
+                  magic = handle.read(4)
+                  if magic.startswith(b'MZ') or magic == b'\x7fELF':
+                      raise SystemExit(f'Native executable not allowed: {file}')
+          PY
+          mkdir -p preview
+          cp -a dist preview/site
+          cp docs/browser-preview-vi.txt preview/HUONG-DAN.txt
+          printf 'Source commit: %s\nBrowser preview only; not a desktop installer.\n' "$GITHUB_SHA" > preview/BUILD-INFO.txt
+          (cd preview && find site -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt)
+      - name: Install and update independent malware scanner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav clamav-freshclam zip
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --stdout
+      - name: Scan directory and final preview ZIP (fail closed)
+        run: |
+          clamscan --recursive --alert-exceeds-max=yes --max-filesize=500M --max-scansize=1000M preview
+          (cd preview && zip -q -r ../creative-studio-browser-preview.zip .)
+          clamscan --alert-exceeds-max=yes --max-filesize=500M --max-scansize=1000M creative-studio-browser-preview.zip
+          sha256sum creative-studio-browser-preview.zip > preview-zip-SHA256.txt
+      - name: Upload scanned browser preview only
+        uses: actions/upload-artifact@v4
+        with:
+          name: creative-studio-browser-preview
+          path: |
+            creative-studio-browser-preview.zip
+            preview-zip-SHA256.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
