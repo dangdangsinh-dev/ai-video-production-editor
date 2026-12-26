@@ -1137,14 +1137,15 @@ def gui(smoke=False):
     library_button.pack(side="right",padx=6)
     def voice_bridge():
         from voice_bridge_gui import open_voice_bridge
-        def use_audio(path):
+        def use_audio(path,_text):
             if dialogue:
                 messagebox.showwarning("Lồng tiếng theo cảnh","Đã có lời thoại theo cảnh. Tệp đã lưu; bạn có thể nhập riêng vào một cảnh mà không mất thiết lập.",parent=root)
-                return
-            if audio.get() and not messagebox.askyesno("Thay âm thanh","Thay âm thanh chính đang chọn bằng bản thu mới?",parent=root):return
+                return False
+            if audio.get() and not messagebox.askyesno("Thay âm thanh","Thay âm thanh chính đang chọn bằng bản thu mới?",parent=root):return False
             audio.set(str(path));mute.set(True)
             set_status("Đã chọn giọng AI làm âm thanh chính.","success")
-        open_voice_bridge(root,on_audio=use_audio)
+            return True
+        open_voice_bridge(root,on_audio=use_audio,palette=UI_COLORS)
     bridge_button=ttk.Button(panel,text="Giọng AI v4.0",command=voice_bridge)
     bridge_button.pack(anchor="w",pady=(0,5))
     files = []
@@ -1378,7 +1379,7 @@ def gui(smoke=False):
         selected=tk.StringVar(value=labels[0])
         voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar();speaker=tk.StringVar(value="0")
         ttk.Label(body,text="Chọn cảnh, giọng đọc và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Chọn bản thu hoặc mô hình Piper tiếng Việt đã cài. Lưu từng cảnh trước khi chuyển. Mỗi cảnh chưa có lời thoại sẽ im lặng.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
+        ttk.Label(body,text="Chọn bản thu, Piper hoặc Giọng AI v4.0. Lưu từng cảnh trước khi chuyển; cảnh chưa có lời thoại sẽ im lặng.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
         combo=ttk.Combobox(body,textvariable=selected,values=labels,state="readonly");combo.pack(fill="x")
         def current():return paths[labels.index(selected.get())]
         def show_choice(v,t):
@@ -1418,9 +1419,20 @@ def gui(smoke=False):
             try:
                 model,_,_=vietnamese_model(path);piper_command();show_choice(LocalVoice(model),line.get())
             except Exception as error:messagebox.showerror("Giọng cục bộ chưa sẵn sàng",str(error),parent=window)
+        def pick_external_voice():
+            from voice_bridge_gui import open_voice_bridge
+            target=current()
+            def use_take(path,text):
+                # The child is modal; still verify the selected clip before changing its draft.
+                if current()!=target:raise ValueError("Cảnh đã thay đổi. Chọn lại cảnh cần lồng tiếng.")
+                validated=validate_dialogue(paths,{target:(path,text)})[target]
+                show_choice(*validated)
+                return True
+            open_voice_bridge(window,on_audio=use_take,initial_text=line.get(),scene=True,palette=UI_COLORS)
         voice_row=ttk.Frame(body);voice_row.pack(fill="x",pady=(8,0))
         ttk.Button(voice_row,text="Chọn bản thu",command=pick_voice).pack(side="left")
-        ttk.Button(voice_row,text="Chọn giọng AI Piper",command=pick_model).pack(side="left",padx=6)
+        ttk.Button(voice_row,text="Piper",command=pick_model).pack(side="left",padx=6)
+        ttk.Button(voice_row,text="Giọng AI v4.0",command=pick_external_voice).pack(side="left",padx=(0,6))
         ttk.Label(voice_row,text="Mã giọng:").pack(side="left")
         speaker_box=ttk.Combobox(voice_row,textvariable=speaker,values=["0"],state="disabled",width=5)
         speaker_box.pack(side="left",padx=6)
@@ -1652,7 +1664,11 @@ def gui(smoke=False):
         if scroll_host.winfo_ismapped() or not preview_panel.winfo_ismapped():raise RuntimeError("Collapsed controls should reveal preview")
         toggle_tools();root.update_idletasks();verify_layout()
         from voice_bridge_gui import open_voice_bridge
-        open_voice_bridge(root,smoke=True)
+        open_voice_bridge(root,smoke=True,palette=UI_COLORS)
+        modal=tk.Toplevel(root);modal.transient(root);modal.update_idletasks();modal.grab_set()
+        open_voice_bridge(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS)
+        if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")
+        modal.destroy()
         open_voice_library(smoke=True)
         from planner_gui import open_planner
         open_planner(root,UI_COLORS,ratio.get(),smoke=True)
@@ -1704,3 +1720,4 @@ if __name__ == "__main__":
             assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model)
     else:
         gui(smoke=args.ui_smoke)
+

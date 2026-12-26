@@ -1,4 +1,8 @@
 import json
+import io
+import shutil
+import subprocess
+import wave
 from pathlib import Path
 import tempfile
 import unittest
@@ -70,6 +74,43 @@ class VoiceBridgeTests(unittest.TestCase):
                     bridge.synthesize_to_file(dest, text="Chào")
             self.assertFalse(dest.exists())
 
+    def test_scene_take_keeps_exact_subtitle_and_validates_before_request(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "scene.wav"
+            with patch.object(bridge, "synthesize_to_file", return_value=path) as synth:
+                take = bridge.create_voice_take(path, scene=True, text="  Đinh chờ Ninh.  ", voice="Minh Quân")
+                self.assertEqual(take, bridge.VoiceTake(path, "Đinh chờ Ninh."))
+                synth.assert_called_once_with(path, text="Đinh chờ Ninh.", voice="Minh Quân")
+                synth.reset_mock()
+                for text in ("", "a" * 161, "Lời một\nLời hai"):
+                    with self.assertRaises(ValueError):
+                        bridge.create_voice_take(path, scene=True, text=text)
+                synth.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_saved_bridge_take_is_usable_offline_in_real_scene_export(self):
+        from creative_studio_lite import assemble, probe, validate_dialogue
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            clip = base / "scene-1.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=160x90:r=30:d=1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], check=True)
+            data = io.BytesIO()
+            with wave.open(data, "wb") as wav:
+                wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(16000)
+                wav.writeframes(b"\0\0" * 4000)
+            with patch.object(bridge, "_request", side_effect=[b'{"filename":"voice.wav"}', data.getvalue()]):
+                take = bridge.create_voice_take(base / "line.wav", scene=True, text="Chào em!")
+            # The original service is no longer available. Rendering reads the saved local file only.
+            with patch.object(bridge, "_request", side_effect=RuntimeError("Offline")) as network:
+                dialogue = validate_dialogue([clip.resolve()], {clip: (take.path, take.text)})
+                output = assemble([clip], base / "movie.mp4", mute=True, dialogue=dialogue, progress=lambda _: None)
+                network.assert_not_called()
+            self.assertTrue(output.exists())
+            self.assertTrue(any(x["codec_type"] == "audio" for x in probe(output, shutil.which("ffprobe"))["streams"]))
+            self.assertEqual(take.path.read_bytes(), data.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
+

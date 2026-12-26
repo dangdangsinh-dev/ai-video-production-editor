@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 import math
 import urllib.parse
@@ -84,6 +85,28 @@ def voice_request(text, voice="Minh Quân", mode="v3nano", format="wav", speed=1
             "effect": "none", "bgm_preset": "none"}
 
 
+def checked_scene_text(text):
+    text = text.strip()
+    if not text or len(text) > 160 or any(ord(char) < 32 for char in text):
+        raise ValueError("Lời thoại theo cảnh cần một dòng, tối đa 160 ký tự.")
+    return text
+
+
+@dataclass(frozen=True)
+class VoiceTake:
+    path: Path
+    text: str
+
+
+def create_voice_take(dest, *, scene=False, **options):
+    # Keep the exact text that went to the voice engine with the saved take.
+    # Editing the text field after generation must not change its subtitles.
+    clean = dict(options)
+    clean["text"] = checked_scene_text(options["text"]) if scene else options["text"].strip()
+    saved = synthesize_to_file(dest, **clean)
+    return VoiceTake(saved, clean["text"])
+
+
 def _checked_filename(name):
     if (not isinstance(name, str) or not name or len(name) > 250
             or any(c in name for c in "/\\%:#?") or any(ord(c) < 32 for c in name)
@@ -143,3 +166,4 @@ def synthesize_to_file(dest, **options):
             dest.unlink(missing_ok=True)
         raise
     return dest
+

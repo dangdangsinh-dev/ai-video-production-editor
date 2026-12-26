@@ -47,6 +47,7 @@
 - Mở phần mềm giọng nói AI v4.0 trước. Bấm **Giọng AI v4.0** trong khung công cụ và **Kết nối / lấy giọng**. Chỉ gửi yêu cầu đến máy chủ cục bộ 127.0.0.1:18024 khi người dùng bấm nút.
 - Chọn Nano/Turbo, tên giọng, lời thoại, WAV/MP3 và tốc độ; bấm **Tạo và lưu âm thanh**. Chọn tệp mới trên máy. Không ghi đè bản thu có sẵn.
 - Nếu phản hồi API có tên tệp hoặc URL âm thanh nhận diện được, chương trình tải tệp và đề nghị dùng làm âm thanh chính. Nếu chưa nhận diện được cấu trúc phản hồi, hãy xuất WAV/MP3 từ ứng dụng giọng nói và nhập thủ công. Chưa xác minh phản hồi thực tế của máy chủ v4.0.
+- Sau khi tạo bản thu, bấm **Nghe thử** để mở bằng trình phát mặc định hoặc **Dùng làm âm thanh phim**. Trong **Lồng tiếng theo cảnh**, nút **Giọng AI v4.0** mở cầu nối với lời thoại của cảnh đang chọn. Bấm **Dùng bản thu cho cảnh**, sau đó **Lưu cảnh này** và **Áp dụng**. Phụ đề dùng đúng văn bản đã gửi khi tạo bản thu, không dùng nội dung sửa sau khi tạo. Các cảnh đã lưu dựng được ngoại tuyến bằng tệp âm thanh đã tải, ngay cả khi tắt máy chủ giọng nói.
 - Thư viện giọng Piper, lồng tiếng theo cảnh, nhập âm thanh bên ngoài, Skill và ComfyUI được giữ lại. Bản thu đã lưu có thể dùng như mọi tệp âm thanh khác, kể cả khi máy chủ ngoài bị tắt. Không quản lý kích hoạt, không truyền mã thiết bị giả, không xóa tệp/mô hình của ứng dụng giọng nói.
 - Nút **Ẩn/Mở công cụ** giải phóng khung xem trước. Danh sách clip thu gọn mặc định; bấm số clip để mở danh sách. Nút xuất phim và thanh trạng thái luôn ở dưới.
 - Kiểm thử riêng: python -m unittest -v test_vietnamese_voice_bridge.py. Đây là kiểm thử dữ liệu mô phỏng; cần chạy trên máy thật để nghiệm thu kết nối và giao diện Windows.
@@ -137,3 +138,4 @@ khung xem trước nằm bên phải; cửa sổ hẹp tự ẩn khung và vẫn
 phát bằng trình phát mặc định. Đọc ảnh trong luồng nền, không tạo
 tệp trung gian hoặc sửa video nguồn. Không phải trình phát timeline
 thời gian thực; có thể mở clip gốc hoặc MP4 vừa xuất để nghe/xem.
+

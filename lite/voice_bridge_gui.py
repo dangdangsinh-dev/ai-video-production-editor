@@ -1,17 +1,36 @@
 """Voice Bridge dialog. The existing Piper library and manual import stay independent."""
 import queue
+import os
+import shutil
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
-from vietnamese_voice_bridge import health, list_voices, list_names, synthesize_to_file
+from vietnamese_voice_bridge import health, list_voices, list_names, voice_request, checked_scene_text, create_voice_take
 
 
-def open_voice_bridge(parent, on_audio=None, smoke=False):
+def open_saved_audio(path):
+    path = Path(path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() not in (".wav", ".mp3"):
+        raise ValueError("Không tìm thấy bản thu WAV/MP3.")
+    if os.name == "nt":
+        os.startfile(str(path))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", str(path)], shell=False)
+    elif shutil.which("xdg-open"):
+        subprocess.Popen(["xdg-open", str(path)], shell=False)
+    else:
+        raise RuntimeError("Không tìm thấy trình phát âm thanh mặc định.")
+
+
+def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", scene=False, palette=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
 
+    previous_grab = parent.grab_current()
     window = tk.Toplevel(parent)
-    window.title("Giọng nói AI v4.0")
+    window.title("Giọng AI v4.0 — lồng tiếng cảnh" if scene else "Giọng nói AI v4.0")
     window.geometry("560x510")
     window.minsize(410, 390)
     window.transient(parent)
@@ -25,6 +44,8 @@ def open_voice_bridge(parent, on_audio=None, smoke=False):
     speed = tk.StringVar(value="1.0")
     results = queue.Queue()
     busy = False
+    last_take = None
+    poll_id = None
 
     ttk.Label(body, textvariable=status, wraplength=480).pack(anchor="w", pady=(0, 6))
     row = ttk.Frame(body); row.pack(fill="x")
@@ -35,8 +56,11 @@ def open_voice_bridge(parent, on_audio=None, smoke=False):
     ttk.Label(row, text="Giọng").pack(side="left", padx=(6, 0))
     voice_box = ttk.Combobox(row, textvariable=voice, width=19)
     voice_box.pack(side="left", fill="x", expand=True, padx=6)
-    ttk.Label(body, text="Lời thoại").pack(anchor="w", pady=(8, 2))
+    ttk.Label(body, text="Lời thoại (1 dòng, tối đa 160 ký tự)" if scene else "Lời thoại").pack(anchor="w", pady=(8, 2))
     speech = tk.Text(body, height=5, wrap="word")
+    if palette:
+        speech.configure(bg=palette["field"], fg=palette["text"], insertbackground=palette["text"])
+    speech.insert("1.0", initial_text)
     speech.pack(fill="both", expand=True)
     row = ttk.Frame(body); row.pack(fill="x", pady=6)
     ttk.Label(row, text="Tốc độ").pack(side="left")
@@ -54,6 +78,8 @@ def open_voice_bridge(parent, on_audio=None, smoke=False):
         voice_box.configure(state="disabled" if value else "normal")
         speed_box.configure(state="disabled" if value else "normal")
         speech.configure(state="disabled" if value else "normal")
+        listen.configure(state="normal" if last_take and not value else "disabled")
+        use.configure(state="normal" if last_take and on_audio and not value else "disabled")
 
     def launch(kind, operation):
         if busy:
@@ -78,8 +104,9 @@ def open_voice_bridge(parent, on_audio=None, smoke=False):
         try:
             options = {"text": speech.get("1.0", "end-1c"), "voice": voice.get(),
                        "mode": mode.get(), "format": fmt.get(), "speed": float(speed.get())}
-            if not options["text"].strip() or not options["voice"].strip():
-                raise ValueError("Nhập lời thoại và tên giọng.")
+            if scene:
+                options["text"] = checked_scene_text(options["text"])
+            voice_request(**options)
         except ValueError as error:
             messagebox.showwarning("Kiểm tra lời thoại", str(error), parent=window)
             return
@@ -87,7 +114,7 @@ def open_voice_bridge(parent, on_audio=None, smoke=False):
         chosen = filedialog.asksaveasfilename(parent=window, defaultextension=ext,
             initialfile="Loi-thoai" + ext, filetypes=[("Âm thanh", "*" + ext)])
         if chosen:
-            launch("generate", lambda: synthesize_to_file(Path(chosen), **options))
+            launch("generate", lambda: create_voice_take(Path(chosen), scene=scene, **options))
 
     buttons_row = ttk.Frame(body); buttons_row.pack(fill="x", pady=(2, 8))
     check = ttk.Button(buttons_row, text="Kết nối / lấy giọng", command=connect)
@@ -95,16 +122,34 @@ def open_voice_bridge(parent, on_audio=None, smoke=False):
     generate_button = ttk.Button(buttons_row, text="Tạo và lưu âm thanh", command=generate)
     generate_button.pack(side="left", padx=6)
     buttons = (check, generate_button)
+    take_row = ttk.Frame(body); take_row.pack(fill="x", pady=(0, 6))
+    def listen_take():
+        if last_take:
+            try:open_saved_audio(last_take.path)
+            except Exception as error:messagebox.showerror("Nghe thử", str(error), parent=window)
+    def use_take():
+        if not last_take or not on_audio:
+            return
+        try:
+            if on_audio(last_take.path, last_take.text):
+                close()
+        except Exception as error:
+            messagebox.showerror("Sử dụng bản thu", str(error), parent=window)
+    listen = ttk.Button(take_row, text="Nghe thử", state="disabled", command=listen_take)
+    listen.pack(side="left")
+    use = ttk.Button(take_row, text="Dùng bản thu cho cảnh" if scene else "Dùng làm âm thanh phim",
+                     state="disabled", command=use_take)
+    if on_audio:use.pack(side="left", padx=6)
     ttk.Label(body, text="Phần mềm giọng nói cần đang mở. Có thể dùng Piper hoặc nhập MP3/WAV nếu kết nối lỗi.",
               wraplength=470).pack(anchor="w")
 
     def poll():
+        nonlocal last_take, poll_id
         try:
             kind, ok, value = results.get_nowait()
         except queue.Empty:
             pass
         else:
-            set_busy(False)
             if not ok:
                 status.set("Không thực hiện được.")
                 messagebox.showerror("Giọng AI v4.0", value, parent=window)
@@ -116,20 +161,23 @@ def open_voice_bridge(parent, on_audio=None, smoke=False):
                 status.set(f"Đã kết nối · {len(names)} tên giọng" if names else
                            "Đã kết nối · chưa nhận diện danh sách; có thể nhập tên giọng.")
             else:
-                status.set("Đã lưu: " + value.name)
-                if on_audio and messagebox.askyesno("Đã tạo âm thanh",
-                        "Sử dụng bản thu này làm âm thanh chính của phim?", parent=window):
-                    on_audio(value)
-        window.after(100, poll)
+                last_take = value
+                status.set("Đã lưu: " + value.path.name)
+            set_busy(False)
+        poll_id = window.after(100, poll)
 
     def close():
         if busy:
             messagebox.showinfo("Đang xử lý", "Đợi tác vụ hiện tại kết thúc hoặc hết thời gian chờ.", parent=window)
         else:
+            if poll_id is not None:window.after_cancel(poll_id)
+            window.grab_release()
             window.destroy()
+            if previous_grab is not None and previous_grab.winfo_exists():previous_grab.grab_set()
     if smoke:
         window.update_idletasks()
-        window.destroy()
+        close()
         return
     window.protocol("WM_DELETE_WINDOW", close)
-    window.after(100, poll)
+    poll_id = window.after(100, poll)
+
