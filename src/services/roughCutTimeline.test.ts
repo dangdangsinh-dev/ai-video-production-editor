@@ -37,3 +37,10 @@ test('matches vertical native sources and falls back on mixed formats', () => {
 test('invalid clip metadata blocks an incomplete rough cut', () => {
     assert.throws(() => buildRoughCutPlan([], [video(1, 0)], 'v1'));
 });
+
+test('optional original audio muting preserves the video track and clip duration', () => {
+    const plan = buildRoughCutPlan([], [video(1,8),video(2,8)], 'v1', { muteOriginalAudio: true });
+    assert.ok(plan.clips.every(c => c.volume === 0 && c.trackId === 'v1'));
+    assert.equal(plan.clips[1].end,16);
+    assert.equal(buildRoughCutPlan([], [video(1,8)], 'v1').clips[0].volume,undefined);
+});

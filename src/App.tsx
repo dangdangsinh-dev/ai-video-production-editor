@@ -8074,13 +8074,13 @@ function App() {
         );
     }
 
-    const applyPreparedRoughCut = (newMedia: MediaItem[], previewAspectRatio: string, automatic = false) => {
+    const applyPreparedRoughCut = (newMedia: MediaItem[], previewAspectRatio: string, automatic = false, muteOriginalAudio = false) => {
         if (automatic && roughCutStateRef.current.timelineClips.length > 0) throw new Error('Timeline đã có dữ liệu. Không tự ghi đè.');
         const current = roughCutStateRef.current;
         const videoTracks = current.timelineTracks.filter(item => item.type === 'video' && !item.isLocked && !item.isMuted);
         const track = videoTracks.find(item => item.isTargeted) || videoTracks[0];
         if (!track) throw new Error('Không có track video khả dụng. Hãy mở khóa và bật hiển thị một track video rồi thử lại.');
-        const plan = buildRoughCutPlan(current.mediaItems, newMedia, track.id);
+        const plan = buildRoughCutPlan(current.mediaItems, newMedia, track.id, { muteOriginalAudio });
         const alreadyOnTimeline = isSameRoughCut(current.timelineClips, plan.clips);
         if (!alreadyOnTimeline && current.timelineClips.length > 0) {
             if (current.timelineClips.some(clip => current.timelineTracks.some(item => item.id === clip.trackId && item.isLocked))) {
@@ -9624,7 +9624,7 @@ function App() {
                         if (phase === 'edit') { if (canAccessWorkspace('EDIT')) handleManualWorkspaceSwitch('EDIT'); }
                         else { handleManualWorkspaceSwitch('PROJECT'); setProjectHubRequestedPhase(phase); }
                     }}
-                    onAssemble={(media, ratio) => applyPreparedRoughCut(media, ratio, true)}
+                    onAssemble={(media, ratio, muteOriginalAudio) => applyPreparedRoughCut(media, ratio, true, muteOriginalAudio)}
                     onClose={() => setAutoProductionOpen(false)}
                 />
             )}

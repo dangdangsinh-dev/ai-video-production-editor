@@ -3,6 +3,7 @@ import type { MediaItem, ShotPrompt } from '../types';
 import { productionReadiness, productionShotSignature, inspectProductionVideos } from '../services/autoProduction';
 import { readClipMetadata, externalClipMime } from '../services/externalFilming';
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
+import { orderDirectVideos } from '../services/directVideoAssembly';
 import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
 import { planBatchVideoImport } from '../services/externalHandoffPack';
 import { fastPlanRequest, parseFastPlan, fastShotPrompt, fastMissingShotPack, type FastRatio } from '../services/fastProduction';
@@ -28,7 +29,7 @@ type Props = {
     canAssemble: boolean;
     onReference: () => void;
     onGo: (phase: 'script' | 'storyboard' | 'filming' | 'edit') => void;
-    onAssemble: (media: MediaItem[], ratio: string) => void;
+    onAssemble: (media: MediaItem[], ratio: string, muteOriginalAudio?: boolean) => void;
     onClose: () => void;
 };
 export default function AutoProductionDialog(props: Props) {
@@ -67,6 +68,10 @@ export default function AutoProductionDialog(props: Props) {
     const [autoAssemble, setAutoAssemble] = useState(false);
     const assembleAfterImport = useRef(false);
     const videoInput = useRef<HTMLInputElement>(null);
+    const directInput = useRef<HTMLInputElement>(null);
+    const [directFiles, setDirectFiles] = useState<File[]>([]);
+    const [muteOriginalAudio, setMuteOriginalAudio] = useState(true);
+    const [directBusy, setDirectBusy] = useState(false);
     const selected = shots.find(s => s.shot === selectedShot) || shots.find(s => !s.videoUrl) || shots[0];
     const tool = externalVideoTool(toolId) || savedAi.find(entry=>entry.id===toolId && entry.webVideo);
     const copy = async (value: string) => {
@@ -179,6 +184,43 @@ export default function AutoProductionDialog(props: Props) {
             if(active.current===token) { active.current=null; localRunning.current=false; setBusy(false); setLocalBusy(false); }
         }
     };
+    const chooseDirectFiles = (files: File[]) => {
+        if (active.current || !canAssemble || timelineCount || !files.length) return;
+        try { setDirectFiles(orderDirectVideos(files)); setStatus(''); }
+        catch(error) { setDirectFiles([]); setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const assembleDirect = async () => {
+        if (active.current || !canAssemble || timelineCount || !directFiles.length) return;
+        const token = {}; active.current = token;
+        setBusy(true); setDirectBusy(true); setProgress(0); setStatus('');
+        const ownedUrls: string[] = [];
+        let committed = false;
+        const valid = () => active.current === token && latest.current.canAssemble && !latest.current.timelineCount;
+        try {
+            const ordered = orderDirectVideos(directFiles);
+            const media: MediaItem[] = [];
+            const frames: {width:number;height:number}[] = [];
+            for (const [index,file] of ordered.entries()) {
+                if (!valid()) throw new Error('Đã dừng hoặc Timeline đã thay đổi.');
+                const url = URL.createObjectURL(file.slice(0,file.size,externalClipMime(file)));
+                ownedUrls.push(url);
+                const metadata = await readClipMetadata(url);
+                if (!valid()) throw new Error('Đã dừng hoặc Timeline đã thay đổi.');
+                frames.push(metadata);
+                media.push({id:'direct-video-'+Date.now()+'-'+index,name:file.name,type:'video',source:'upload',url,duration:metadata.duration});
+                setProgress(index+1);
+            }
+            if (!valid()) throw new Error('Đã dừng hoặc Timeline đã thay đổi.');
+            latest.current.onAssemble(media, chooseRoughCutAspectRatio(frames,ratio), muteOriginalAudio);
+            committed = true;
+            close();
+        } catch(error) {
+            if (active.current === token) setStatus(error instanceof Error ? error.message : String(error));
+        } finally {
+            if (!committed) ownedUrls.forEach(url=>URL.revokeObjectURL(url));
+            if (active.current===token) { active.current=null; setBusy(false); setDirectBusy(false); }
+        }
+    };
     const importVideos = async (files: File[]) => {
         if (active.current || !files.length || !canAssemble || timelineCount) return;
         const token = {}; active.current = token; setBusy(true); setImporting(true); setProgress(0); setStatus('');
@@ -217,7 +259,7 @@ export default function AutoProductionDialog(props: Props) {
     const stop = () => {
         assembleAfterImport.current = false;
         if(localRunning.current) { localCancelled.current=true; setStatus('Đang dừng đợt tạo. Cảnh đang chạy trên ComfyUI có thể vẫn tiếp tục; không gửi cảnh mới.'); return; }
-        active.current = null; setBusy(false); setImporting(false); setStatus('Đã dừng. Không thay đổi Timeline.');
+        active.current = null; setBusy(false); setImporting(false); setDirectBusy(false); setStatus('Đã dừng. Không thay đổi Timeline.');
     };
     const close = () => { active.current = null; dialog.current?.close(); props.onClose(); };
     const run = async () => {
@@ -262,6 +304,22 @@ export default function AutoProductionDialog(props: Props) {
                 <button type="button" className="app-button app-secondary" disabled={busy} onClick={() => props.onGo('storyboard')}>Ảnh storyboard</button>
                 <button type="button" className="app-button app-secondary" disabled={busy || !canAssemble} onClick={() => props.onGo('edit')}>Biên tập / âm thanh / phụ đề</button>
             </div>
+            {!timelineCount && <section className="space-y-2 border rounded-lg p-3">
+                <strong>Dựng nhanh từ video có sẵn</strong>
+                <p className="text-xs">Không cần kịch bản hay storyboard. Tự sắp xếp theo tên tệp (1, 2, 3…), nối liền các clip và giữ nguyên video gốc. Chạy trên máy, không gọi AI.</p>
+                <input ref={directInput} type="file" accept=".mp4,.webm,video/mp4,video/webm" multiple className="hidden"
+                    onChange={event=>{const files=Array.from(event.currentTarget.files||[]);event.currentTarget.value='';chooseDirectFiles(files);}} />
+                <button type="button" className="app-button app-secondary w-full" disabled={busy || !canAssemble}
+                    onClick={()=>directInput.current?.click()}
+                    onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files')) {event.preventDefault();event.stopPropagation();}}}
+                    onDrop={event=>{event.preventDefault();event.stopPropagation();chooseDirectFiles(Array.from(event.dataTransfer.files));}}>
+                    Chọn hoặc kéo thả video có sẵn {directFiles.length ? '· '+directFiles.length+' clip' : ''}
+                </button>
+                {directFiles.length>0 && <ol className="list-decimal pl-6 text-sm max-h-36 overflow-auto">{directFiles.map(file=><li key={file.name}>{file.name}</li>)}</ol>}
+                <label className="flex items-center gap-2"><input type="checkbox" checked={muteOriginalAudio} disabled={busy} onChange={event=>setMuteOriginalAudio(event.target.checked)}/> Tắt âm thanh gốc để lồng tiếng sau</label>
+                <button className="app-button app-primary" disabled={busy || !canAssemble || !directFiles.length} type="button" onClick={()=>void assembleDirect()}>Dựng ngay {directFiles.length || ''} clip</button>
+                <p className="text-xs">Tỷ lệ nguồn đồng nhất sẽ được giữ nguyên. Không tự thay bản dựng đã có; chuyển cảnh, giọng đọc và xuất phim vẫn là bước riêng.</p>
+            </section>}
             <ProductionCostControls cost={cost} busy={busy} jobs={paidJobs}/>
             <FreeAiFinder saved={savedAi} onChange={updateSavedAi} busy={busy} onSelectVideo={id=>{setToolId(id);cost.setEstimate('');}}/>
             {!shots.length && !timelineCount && <section className="space-y-2 border rounded-lg p-3">
@@ -332,7 +390,7 @@ export default function AutoProductionDialog(props: Props) {
             {readiness.state === 'existing-timeline' && <p role="status">Timeline đã có dữ liệu. Bảo toàn bản dựng hiện tại; không tự ghi đè.</p>}
             {readiness.state === 'ready' && <p role="status">Đủ video để kiểm tra và dựng bản nháp.</p>}
             <button type="button" className="app-button app-primary" disabled={busy || !canAssemble || readiness.state !== 'ready'} onClick={() => void run()}>Bắt đầu dựng tự động</button>
-            {busy && <><progress className="w-full" value={progress} max={Math.max(1,readiness.total)} /><p role="status">{localBusy ? 'Đã tạo cục bộ: ' : importing ? 'Đã kiểm tra tệp nhập: ' : 'Đã kiểm tra video: '}{progress}/{readiness.total}</p><button type="button" className="app-button app-secondary" onClick={stop}>Dừng</button></>}
+            {busy && <><progress className="w-full" value={progress} max={Math.max(1,directBusy ? directFiles.length : readiness.total)} /><p role="status">{localBusy ? 'Đã tạo cục bộ: ' : importing ? 'Đã kiểm tra tệp nhập: ' : 'Đã kiểm tra video: '}{progress}/{directBusy ? directFiles.length : readiness.total}</p><button type="button" className="app-button app-secondary" onClick={stop}>Dừng</button></>}
             {status && <p role="status">{status}</p>}
             <p className="text-xs">Lựa chọn chi phí áp dụng cho chuyển giao video web và Muse API ở Quay phim; không kiểm soát các API khác. Tạo video web bằng tài khoản của bạn hoặc tự tạo bằng mô hình cục bộ đã cài. Giới hạn miễn phí tùy dịch vụ. Chưa tự động gửi prompt sang Flow/Muse; âm thanh và phụ đề hoàn thiện ở Biên tập.</p>
         </div>

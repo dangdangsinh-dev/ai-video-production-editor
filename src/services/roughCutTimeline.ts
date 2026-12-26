@@ -1,7 +1,7 @@
 import type { MediaItem, TimelineClip } from '../types';
 
 /** A rough cut never drops media from the bin. Re-use the exact playable URL rather than overwriting old takes. */
-export function buildRoughCutPlan(existing: MediaItem[], orderedVideos: MediaItem[], trackId: string): { mediaItems: MediaItem[]; clips: TimelineClip[] } {
+export function buildRoughCutPlan(existing: MediaItem[], orderedVideos: MediaItem[], trackId: string, options: { muteOriginalAudio?: boolean } = {}): { mediaItems: MediaItem[]; clips: TimelineClip[] } {
     if (!trackId) throw new Error('Cần track video để dựng phim.');
     const mediaItems = [...existing];
     const clips: TimelineClip[] = [];
@@ -21,7 +21,7 @@ export function buildRoughCutPlan(existing: MediaItem[], orderedVideos: MediaIte
             mediaItems[mediaItems.indexOf(media)] = updated;
             media = updated;
         }
-        clips.push({ id: `roughcut-${media.id}-${index + 1}`, mediaId: media.id, trackId, start: cursor, end: cursor + duration, duration, speed: 1, sourceIn: 0, sourceOut: duration, effect: null });
+        clips.push({ id: `roughcut-${media.id}-${index + 1}`, mediaId: media.id, trackId, start: cursor, end: cursor + duration, duration, speed: 1, sourceIn: 0, sourceOut: duration, ...(options.muteOriginalAudio ? { volume: 0 } : {}), effect: null });
         cursor += duration;
     }
     return { mediaItems, clips };
