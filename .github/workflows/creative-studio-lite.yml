@@ -1,0 +1,64 @@
+name: Creative Studio Lite CI
+on:
+  push:
+    branches:
+      - creative-studio/lite
+    paths:
+      - 'lite/**'
+      - '.github/workflows/creative-studio-lite.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install FFmpeg on Linux if needed
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+      - name: Install FFmpeg on Windows if needed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue) -or !(Get-Command ffprobe -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:PATH = "$env:ChocolateyInstall\bin;$env:PATH"
+          }
+          ffmpeg -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ffprobe -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify prerequisites
+        run: |
+          python -c "import shutil; assert shutil.which('ffmpeg') and shutil.which('ffprobe')"
+          python -c "import tkinter; print('Tkinter imports')"
+      - name: Test real MP4 assembly, audio replacement and cancellation
+        working-directory: lite
+        run: python -m unittest -v test_lite.py
+  source-artifact:
+    needs: integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: creative-studio-lite-source-preview
+          path: |
+            lite/creative_studio_lite.py
+            lite/README.md
+          if-no-files-found: error
+          retention-days: 7
