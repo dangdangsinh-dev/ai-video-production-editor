@@ -218,6 +218,88 @@ def synthesize_piper(choice, text, output, cancelled):
     return output
 
 
+def voice_library_path():
+    base=Path(os.environ["LOCALAPPDATA"]) if os.name=="nt" and os.environ.get("LOCALAPPDATA") else Path.home()/".creative-studio-lite"
+    return base/("CreativeStudioLite" if os.name=="nt" and os.environ.get("LOCALAPPDATA") else "data")/"voices.json"
+
+
+def clean_profile_name(name):
+    if not isinstance(name,str) or not name.strip() or len(name.strip())>60 or any(ord(c)<32 for c in name):
+        raise ValueError("Tên giọng cần 1–60 ký tự, không xuống dòng.")
+    return name.strip()
+
+
+def load_voice_library(path):
+    path=Path(path)
+    if not path.exists():return {}
+    if not path.is_file() or path.stat().st_size>256000:
+        raise ValueError("Tệp thư viện giọng không hợp lệ.")
+    try:
+        data=json.loads(path.read_text(encoding="utf-8-sig"))
+        rows=data["profiles"]
+        if data["version"]!=1 or not isinstance(rows,list) or len(rows)>100:
+            raise ValueError("Phiên bản hoặc số giọng không hợp lệ.")
+        result={};names=set()
+        for row in rows:
+            name=clean_profile_name(row["name"])
+            model=Path(row["model"]);speaker=row["speaker"]
+            if name.casefold() in names or not model.is_absolute() or model.suffix.lower()!=".onnx" or type(speaker) is not int or not 0<=speaker<1000:
+                raise ValueError("Mục giọng không hợp lệ.")
+            names.add(name.casefold());result[name]=LocalVoice(model,speaker)
+        return result
+    except (KeyError,TypeError,AttributeError,json.JSONDecodeError) as error:
+        raise ValueError("Thư viện giọng bị lỗi. Không ghi đè tệp hiện có.") from error
+
+
+def write_voice_library(path,profiles):
+    if len(profiles)>100:raise ValueError("Tối đa 100 tên giọng.")
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    data={"version":1,"profiles":[{"name":name,"model":str(v.model),"speaker":v.speaker} for name,v in profiles.items()]}
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,prefix=".voices-",suffix=".tmp",delete=False) as handle:
+            tmp=Path(handle.name)
+            json.dump(data,handle,ensure_ascii=False,indent=2);handle.flush();os.fsync(handle.fileno())
+        os.replace(tmp,path)
+    finally:
+        if tmp:tmp.unlink(missing_ok=True)
+
+
+def save_voice_profile(path,name,choice,replace=False):
+    name=clean_profile_name(name);choice=checked_voice(choice)
+    profiles=load_voice_library(path)
+    old=next((k for k in profiles if k.casefold()==name.casefold()),None)
+    if old is not None:
+        if not replace:raise ValueError("Tên giọng đã có. Chọn tên mới hoặc xác nhận thay thế.")
+        del profiles[old]
+    profiles[name]=choice
+    write_voice_library(path,profiles)
+    return profiles
+
+
+def remove_voice_profile(path,name):
+    profiles=load_voice_library(path)
+    if name not in profiles:raise ValueError("Tên giọng không còn trong thư viện.")
+    del profiles[name]
+    write_voice_library(path,profiles)
+    return profiles
+
+
+def preview_voice(choice,text,dest,cancelled):
+    text=text.strip()
+    if not text or len(text)>160 or any(ord(c)<32 for c in text):
+        raise ValueError("Câu thử cần 1–160 ký tự trên một dòng.")
+    dest=Path(dest).expanduser().resolve()
+    if dest.suffix.lower()!=".wav" or not dest.parent.is_dir():
+        raise ValueError("Chọn đường dẫn WAV trong thư mục hiện có.")
+    if dest.exists():raise FileExistsError("Tệp WAV đã tồn tại; chọn tên mới.")
+    with tempfile.TemporaryDirectory(prefix=".voice-preview-",dir=dest.parent) as temp:
+        sample=synthesize_piper(choice,text,Path(temp)/"preview.wav",cancelled)
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        publish_exclusive(sample,dest)
+    return dest
+
+
 def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe, cancelled, progress):
     """Place recordings or local synthetic speech in each scene without overlap."""
     args = ["-i", joined]
@@ -519,6 +601,128 @@ def gui(smoke=False):
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
     planner_button.pack(side="right")
+    def open_voice_library(smoke=False):
+        try:
+            path=voice_library_path();profiles={} if smoke else load_voice_library(path)
+        except Exception as error:
+            messagebox.showerror("Không mở được thư viện",str(error),parent=root);return
+        window=tk.Toplevel(root);window.title("Thư viện giọng tiếng Việt")
+        window.geometry("640x540");window.transient(root);window.grab_set()
+        body=ttk.Frame(window,padding=16);body.pack(fill="both",expand=True)
+        name=tk.StringVar();model=tk.StringVar();speaker=tk.StringVar(value="0")
+        sample=tk.StringVar(value="Xin chào, đây là giọng đọc thử tiếng Việt.")
+        notice=tk.StringVar(value="Đặt tên theo giọng bạn đã nghe thử; phần mềm không tự xác định vùng miền.")
+        ttk.Label(body,text="Giọng đã lưu",style="Section.TLabel").pack(anchor="w")
+        picker=ttk.Combobox(body,values=list(profiles),state="readonly");picker.pack(fill="x",pady=4)
+        def entry(label,var):
+            ttk.Label(body,text=label).pack(anchor="w",pady=(6,0))
+            widget=tk.Entry(body,textvariable=var,bg=UI_COLORS["field"],fg=UI_COLORS["text"],insertbackground=UI_COLORS["text"],font=("Segoe UI",11))
+            widget.pack(fill="x",ipady=5);return widget
+        name_entry=entry("Tên giọng (ví dụ: Đinh – Nam Bắc)",name)
+        def set_choice(choice):
+            model.set(str(choice.model));speaker.set(str(choice.speaker))
+            try:
+                _,_,n=vietnamese_model(choice.model)
+                speaker_box.configure(values=[str(k) for k in range(n)],state="readonly")
+            except Exception:
+                speaker_box.configure(values=[str(choice.speaker)],state="disabled")
+                notice.set("Mô hình đã di chuyển hoặc không còn hợp lệ. Chọn lại mô hình.")
+        def select_profile(*_):
+            if picker.get() in profiles:
+                name.set(picker.get());set_choice(profiles[picker.get()])
+        picker.bind("<<ComboboxSelected>>",select_profile)
+        row=ttk.Frame(body);row.pack(fill="x",pady=8)
+        def choose_model():
+            picked=filedialog.askopenfilename(parent=window,filetypes=[("Mô hình Piper","*.onnx")])
+            if picked:
+                try:
+                    valid,_,_=vietnamese_model(picked);set_choice(LocalVoice(valid));notice.set("Đã chọn mô hình. Hãy nghe thử trước khi đặt tên.")
+                except Exception as error:messagebox.showerror("Mô hình không hợp lệ",str(error),parent=window)
+        model_button=ttk.Button(row,text="Chọn mô hình",command=choose_model);model_button.pack(side="left")
+        ttk.Label(row,text="Mã giọng:").pack(side="left",padx=(10,4))
+        speaker_box=ttk.Combobox(row,textvariable=speaker,values=["0"],state="disabled",width=6);speaker_box.pack(side="left")
+        ttk.Label(body,textvariable=model,style="Muted.TLabel",wraplength=570).pack(anchor="w")
+        def choice():
+            return checked_voice(LocalVoice(Path(model.get()),int(speaker.get())))
+        def refresh(selected=""):
+            picker.configure(values=list(profiles))
+            picker.set(selected if selected in profiles else "")
+        def save_profile():
+            nonlocal profiles
+            try:
+                n=clean_profile_name(name.get());v=choice()
+                exists=any(k.casefold()==n.casefold() for k in load_voice_library(path))
+                if exists and not messagebox.askyesno("Thay tên giọng","Cập nhật cấu hình đã lưu với tên này?",parent=window):return
+                profiles=save_voice_profile(path,n,v,replace=exists);refresh(n)
+                notice.set("Đã lưu tên giọng trên máy.")
+            except Exception as error:messagebox.showerror("Không lưu được",str(error),parent=window)
+        def delete_profile():
+            nonlocal profiles
+            n=picker.get()
+            if n not in profiles:return
+            if not messagebox.askyesno("Xóa tên giọng","Chỉ xóa tên đã lưu, không xóa mô hình. Tiếp tục?",parent=window):return
+            try:
+                profiles=remove_voice_profile(path,n);refresh();name.set("");model.set("");speaker.set("0")
+                speaker_box.configure(state="disabled",values=["0"]);notice.set("Đã xóa tên giọng.")
+            except Exception as error:messagebox.showerror("Không xóa được",str(error),parent=window)
+        action_row=ttk.Frame(body);action_row.pack(fill="x",pady=6)
+        save_button=ttk.Button(action_row,text="Lưu giọng",command=save_profile,style="Primary.TButton");save_button.pack(side="left")
+        delete_button=ttk.Button(action_row,text="Xóa tên đã lưu",command=delete_profile);delete_button.pack(side="left",padx=8)
+        sample_entry=entry("Câu đọc thử (tối đa 160 ký tự)",sample)
+        preview_events=queue.Queue();preview_cancel=threading.Event();preview_worker=None;closing=False
+        def start_preview():
+            nonlocal preview_worker
+            if preview_worker and preview_worker.is_alive():return
+            try:
+                v=choice();piper_command()
+                sentence=sample.get()
+                dest=filedialog.asksaveasfilename(parent=window,defaultextension=".wav",filetypes=[("WAV","*.wav")],initialfile="giong-doc-thu.wav")
+                if not dest:return
+                if Path(dest).exists():raise FileExistsError("Chọn tên WAV mới.")
+            except Exception as error:messagebox.showerror("Không tạo được bản thử",str(error),parent=window);return
+            preview_cancel.clear()
+            for item in (picker,name_entry,model_button,speaker_box,save_button,delete_button,sample_entry,preview_button):item.configure(state="disabled")
+            stop_preview.configure(state="normal");notice.set("Đang tạo giọng thử trên máy…")
+            def task():
+                try:preview_events.put((True,str(preview_voice(v,sentence,dest,preview_cancel))))
+                except Exception as error:preview_events.put((False,str(error)))
+            preview_worker=threading.Thread(target=task,daemon=True);preview_worker.start()
+        def poll_preview():
+            try:
+                ok,value=preview_events.get_nowait()
+                if closing:window.destroy();return
+                for item in (name_entry,model_button,save_button,delete_button,sample_entry,preview_button):item.configure(state="normal")
+                picker.configure(state="readonly");stop_preview.configure(state="disabled")
+                if model.get():
+                    try:set_choice(choice())
+                    except Exception:pass
+                if ok:
+                    notice.set("Đã tạo WAV. Có thể mở nghe bằng trình phát âm thanh.")
+                    if messagebox.askyesno("Bản đọc thử","Đã lưu WAV. Mở bằng trình phát âm thanh mặc định?",parent=window):
+                        try:
+                            if os.name=="nt":os.startfile(value)
+                            elif shutil.which("xdg-open"):subprocess.Popen(["xdg-open",value],shell=False)
+                            else:messagebox.showinfo("Tệp WAV",value,parent=window)
+                        except OSError as error:messagebox.showerror("Không mở được WAV",str(error),parent=window)
+                else:
+                    notice.set("Không tạo được bản thử.");messagebox.showerror("Bản đọc thử",value,parent=window)
+            except queue.Empty:pass
+            window.after(100,poll_preview)
+        def close_library():
+            nonlocal closing
+            if preview_worker and preview_worker.is_alive():
+                closing=True;preview_cancel.set();notice.set("Đang dừng…")
+            else:window.destroy()
+        preview_row=ttk.Frame(body);preview_row.pack(fill="x",pady=8)
+        preview_button=ttk.Button(preview_row,text="Tạo WAV nghe thử",command=start_preview);preview_button.pack(side="left")
+        stop_preview=ttk.Button(preview_row,text="Dừng",command=preview_cancel.set,state="disabled");stop_preview.pack(side="left",padx=8)
+        ttk.Label(body,textvariable=notice,style="Muted.TLabel",wraplength=570).pack(anchor="w")
+        if smoke:
+            window.update_idletasks();window.destroy();return
+        window.protocol("WM_DELETE_WINDOW",close_library);window.after(100,poll_preview)
+        if profiles:refresh(next(iter(profiles)));select_profile()
+    library_button=ttk.Button(header,text="Thư viện giọng",command=open_voice_library)
+    library_button.pack(side="right",padx=6)
     files = []
     dialogue = {}
     dialogue_label = tk.StringVar(value="Chưa có lời thoại")
@@ -535,7 +739,7 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = [planner_button]
+    controls = [planner_button,library_button]
     list_heading = tk.StringVar(value="Video (0)")
     ttk.Label(panel,textvariable=list_heading,style="Section.TLabel").pack(anchor="w")
     list_frame = ttk.Frame(panel)
@@ -616,7 +820,7 @@ def gui(smoke=False):
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip video trước.");return
         window=tk.Toplevel(root);window.title("Lồng tiếng và phụ đề theo cảnh")
-        window.geometry("640x510");window.transient(root);window.grab_set()
+        window.geometry("640x550");window.transient(root);window.grab_set()
         body=ttk.Frame(window,padding=16);body.pack(fill="both",expand=True)
         working=dict(dialogue)
         paths=ordered_inputs(files,reverse.get())
@@ -670,6 +874,19 @@ def gui(smoke=False):
         ttk.Label(voice_row,text="Mã giọng:").pack(side="left")
         speaker_box=ttk.Combobox(voice_row,textvariable=speaker,values=["0"],state="disabled",width=5)
         speaker_box.pack(side="left",padx=6)
+        saved_row=ttk.Frame(body);saved_row.pack(fill="x",pady=(8,0))
+        saved=tk.StringVar()
+        try:
+            profiles=load_voice_library(voice_library_path())
+        except Exception as error:
+            profiles={};messagebox.showwarning("Thư viện giọng",str(error),parent=window)
+        saved_box=ttk.Combobox(saved_row,textvariable=saved,values=list(profiles),state="readonly",width=28)
+        saved_box.pack(side="left",padx=(0,6))
+        def use_saved():
+            if saved.get() not in profiles:return
+            try:show_choice(checked_voice(profiles[saved.get()]),line.get())
+            except Exception as error:messagebox.showerror("Giọng đã lưu không hợp lệ",str(error),parent=window)
+        ttk.Button(saved_row,text="Dùng giọng đã lưu",command=use_saved).pack(side="left")
         ttk.Label(body,textvariable=voice,wraplength=570).pack(anchor="w")
         ttk.Label(body,text="Lời thoại cần đọc (tối đa 160 ký tự; bỏ tên nhân vật nếu không đọc)",wraplength=570).pack(anchor="w",pady=(8,0))
         entry=tk.Entry(body,textvariable=line,bg=c["field"],fg=c["text"],insertbackground=c["text"],font=("Segoe UI",11));entry.pack(fill="x",ipady=6)
@@ -824,6 +1041,7 @@ def gui(smoke=False):
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(100, poll)
     if smoke:
+        open_voice_library(smoke=True)
         from planner_gui import open_planner
         open_planner(root,UI_COLORS,ratio.get(),smoke=True)
         root.update_idletasks()

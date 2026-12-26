@@ -32,7 +32,14 @@
 - Chuẩn bị mô hình tiếng Việt tương thích và được phép sử dụng, gồm cặp `.onnx` và `.onnx.json` cùng thư mục; kiểm tra giấy phép từng mô hình trước khi sử dụng. Chỉ nhận cấu hình eSpeak tiếng Việt (vi), không tự gán giới tính hay vùng miền.
 - Trong Lồng tiếng theo cảnh, chọn **Chọn giọng AI Piper**, mở mô hình, chọn mã giọng nếu có nhiều người nói, nhập câu thoại đúng nội dung cần đọc (không nhập tên nhân vật nếu không muốn đọc tên). Lưu từng cảnh. Có thể dùng mô hình khác nhau ở các cảnh khác nhau hoặc giữ bản thu có sẵn.
 - Khi xuất, Piper đọc văn bản UTF-8 cục bộ. Sau đó phần mềm tự đo WAV, đồng bộ phụ đề/nhạc nền. Nếu câu đọc quá dài thì báo lỗi thay vì cắt lời hoặc chuyển sang dịch vụ trả phí.
-- Kiểm thử tự động dùng bộ mô phỏng CLI tạo WAV hai mã giọng, kiểm tra truyền đúng tiếng Việt và đồng bộ đầu ra MP4; chưa chứng nhận chất lượng mô hình thực tế, giọng nam/nữ hay vùng miền. Cần thử giọng thật trên máy có Piper trước khi dùng cho dự án. Mẫu giọng hiện lưu theo cảnh trong phiên làm việc, chưa có thư viện giọng lưu lâu dài.
+- Kiểm thử tự động dùng bộ mô phỏng CLI tạo WAV hai mã giọng, kiểm tra truyền đúng tiếng Việt và đồng bộ đầu ra MP4; chưa chứng nhận chất lượng mô hình thực tế, giọng nam/nữ hay vùng miền. Cần thử giọng thật trên máy có Piper trước khi dùng cho dự án. Mẫu giọng gắn với cảnh trong phiên làm việc; có thể lưu tên giọng để tái sử dụng qua Thư viện giọng.
+
+## Thư viện giọng Việt
+- Mở **Thư viện giọng** ở đầu cửa sổ. Chọn mô hình Piper đã tải, mã giọng nếu có nhiều người nói, nhập câu đọc thử. Bấm **Tạo WAV nghe thử**, chọn tên tệp mới; khi hoàn tất có thể mở bằng trình phát âm thanh mặc định. Bản nghe thử cần Piper thực tế đã cài.
+- Sau khi nghe, đặt tên riêng (ví dụ Đinh – Nam Bắc, Ninh – Nữ Bắc) và chọn **Lưu giọng**. Tên do bạn xác định, không phải phân loại giới tính/vùng miền tự động.
+- Trong Lồng tiếng theo cảnh, chọn tên ở danh sách đã lưu rồi bấm **Dùng giọng đã lưu**. Lưu cảnh như trước. Tối đa 100 tên giọng; có thể lưu nhiều mã từ cùng mô hình. Chỉ cập nhật tên trùng khi xác nhận.
+- Trên Windows, thư viện lưu tham chiếu cục bộ tại `%LOCALAPPDATA%/CreativeStudioLite/voices.json` (hoặc thư mục dự phòng trong thư mục người dùng). Trên hệ khác: `~/.creative-studio-lite/data/voices.json`. Không sao chép mô hình, không lưu bản thu, không gửi dữ liệu lên mạng. Nếu mô hình bị di chuyển, chọn lại và cập nhật tên. Xóa tên giọng không xóa mô hình.
+- Bài kiểm thử lưu/đọc lại JSON và WAV nghe thử dùng dữ liệu giả lập, chưa xác minh phát âm hoặc âm thanh nghe thật. Bản xem trước WAV không ghi đè file hiện có.
 
 ## Nhạc nền tự động
 - Chọn **Chọn nhạc nền**, chọn tệp MP3/WAV có sẵn trên máy và mức 15%, 25% (mặc định) hoặc 40%. Tệp nhạc nền riêng, không thay thế tiếng chính.

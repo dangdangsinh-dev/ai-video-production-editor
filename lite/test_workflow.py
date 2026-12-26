@@ -20,6 +20,55 @@ class WorkflowTests(unittest.TestCase):
         for command,count in [("Dựng 1 clip; chuyển cảnh nhẹ",1),("Dựng 3 clip; chuyển cảnh 100ms",3),("Dựng 3 clip; chuyển cảnh nhẹ; không chuyển cảnh",3)]:
             with self.assertRaises(ValueError):parse_command(command,count)
 
+    def test_voice_library_persistence_and_corruption(self):
+        import json
+        from creative_studio_lite import LocalVoice,save_voice_profile,load_voice_library,remove_voice_profile,checked_voice
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);model=base/"giọng Việt.onnx";model.write_bytes(b"mock")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            path=base/"profiles"/"voices.json"
+            save_voice_profile(path,"Đinh – Nam Bắc",LocalVoice(model,0))
+            save_voice_profile(path,"Ninh – Nữ Bắc",LocalVoice(model,1))
+            profiles=load_voice_library(path)
+            self.assertEqual(profiles["Đinh – Nam Bắc"].speaker,0)
+            self.assertEqual(profiles["Ninh – Nữ Bắc"].speaker,1)
+            old=path.read_bytes()
+            with self.assertRaises(ValueError):save_voice_profile(path,"đinh – nam bắc",LocalVoice(model,1))
+            self.assertEqual(path.read_bytes(),old)
+            save_voice_profile(path,"Đinh – Nam Bắc",LocalVoice(model,1),replace=True)
+            self.assertEqual(load_voice_library(path)["Đinh – Nam Bắc"].speaker,1)
+            remove_voice_profile(path,"Đinh – Nam Bắc")
+            self.assertTrue(model.exists());self.assertNotIn("Đinh – Nam Bắc",load_voice_library(path))
+            model.unlink()
+            self.assertIn("Ninh – Nữ Bắc",load_voice_library(path))
+            with self.assertRaises(OSError):checked_voice(load_voice_library(path)["Ninh – Nữ Bắc"])
+            model.write_bytes(b"mock")
+            path.write_text("invalid json",encoding="utf-8")
+            with self.assertRaises(ValueError):save_voice_profile(path,"Giọng mới",LocalVoice(model,0))
+            self.assertEqual(path.read_text(encoding="utf-8"),"invalid json")
+
+    def test_preview_exclusive_and_cancel(self):
+        import wave,threading
+        from unittest.mock import patch
+        from creative_studio_lite import LocalVoice,preview_voice
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);dest=base/"đọc thử.wav";cancel=threading.Event()
+            def fake(choice,text,out,event):
+                self.assertEqual(text,"Xin chào!")
+                with wave.open(str(out),"wb") as w:
+                    w.setparams((1,2,24000,0,"NONE","not compressed"));w.writeframes(b"\x00\x00"*1200)
+                return out
+            with patch("creative_studio_lite.synthesize_piper",side_effect=fake):
+                self.assertEqual(preview_voice(LocalVoice(base/"fake.onnx"),"Xin chào!",dest,cancel),dest)
+                with wave.open(str(dest),"rb") as w:self.assertEqual(w.getnframes(),1200)
+                original=dest.read_bytes()
+                with self.assertRaises(FileExistsError):preview_voice(LocalVoice(base/"fake.onnx"),"Xin chào!",dest,cancel)
+                self.assertEqual(dest.read_bytes(),original)
+                cancel.set()
+                target=base/"cancelled.wav"
+                with self.assertRaises(RuntimeError):preview_voice(LocalVoice(base/"fake.onnx"),"Xin chào!",target,cancel)
+                self.assertFalse(target.exists())
+
     def test_local_voice_validation(self):
         import json
         from creative_studio_lite import LocalVoice,checked_voice
