@@ -669,6 +669,147 @@ def configure_dark_theme(root, ttk):
     return style
 
 
+@dataclass(frozen=True)
+class EditProject:
+    clips: tuple[Path, ...]
+    ratio: str = "9:16"
+    mute: bool = True
+    reverse: bool = False
+    transition_ms: int = 0
+    audio: Path | None = None
+    subtitles: Path | None = None
+    music: Path | None = None
+    music_volume: int = 25
+    asr_model: Path | None = None
+    dialogue: dict | None = None
+
+
+def project_path(value, folder=None):
+    """Only native local path syntax, no URI, UNC, device paths or relative traversal."""
+    raw=os.fspath(value)
+    if not isinstance(raw,str) or not raw or len(raw)>4096 or any(ord(c)<32 for c in raw):
+        raise ValueError("Đường dẫn dự án không hợp lệ.")
+    portable=raw.replace(chr(92),"/")
+    if portable.startswith("//") or "://" in portable or ":" in portable[2:] or (":" in portable and (os.name!="nt" or not re.match(r"^[A-Za-z]:/",portable))):
+        raise ValueError("Dự án chỉ hỗ trợ đường dẫn tệp cục bộ, không nhận URL/UNC.")
+    path=Path(raw)
+    if folder is not None and not path.is_absolute():
+        if path.anchor or ".." in path.parts or chr(92) in raw:
+            raise ValueError("Đường dẫn tương đối trong dự án không hợp lệ.")
+        resolved=(folder/path).resolve(strict=True)
+        if not resolved.is_relative_to(folder):
+            raise ValueError("Đường dẫn tương đối vượt khỏi thư mục dự án.")
+    else:
+        if not path.is_absolute():
+            raise ValueError("Cần đường dẫn tuyệt đối của tệp nguồn.")
+        resolved=path.resolve(strict=True)
+    if str(resolved).replace(chr(92),"/").startswith("//"):
+        raise ValueError("Không nhận đường dẫn mạng trong dự án.")
+    return resolved
+
+
+def checked_project(project):
+    if (not isinstance(project,EditProject) or project.ratio not in tuple(RATIOS)
+        or type(project.mute) is not bool or type(project.reverse) is not bool
+        or type(project.transition_ms) is not int or project.transition_ms not in TRANSITIONS.values()
+        or type(project.music_volume) is not int or project.music_volume not in MUSIC_LEVELS.values()):
+        raise ValueError("Thiết lập dự án không hợp lệ.")
+    clips=tuple(ordered_inputs([project_path(p) for p in project.clips]))
+    def asset(value,extensions):
+        if value is None:return None
+        p=project_path(value)
+        if not p.is_file() or p.suffix.lower() not in extensions or not p.stat().st_size:
+            raise ValueError(f"Tệp dự án không hợp lệ: {p.name}")
+        return p
+    audio=asset(project.audio,AUDIO_EXTENSIONS)
+    music=asset(project.music,AUDIO_EXTENSIONS)
+    subtitles=asset(project.subtitles,{".srt"})
+    if subtitles:read_subtitles(subtitles)
+    asr=checked_asr_model(project_path(project.asr_model)) if project.asr_model is not None else None
+    dialogue={}
+    for key,(voice,line) in (project.dialogue or {}).items():
+        p=project_path(key)
+        if p in dialogue:raise ValueError("Trùng lời thoại của clip.")
+        voice=LocalVoice(project_path(voice.model),voice.speaker) if isinstance(voice,LocalVoice) else asset(voice,AUDIO_EXTENSIONS)
+        dialogue[p]=(voice,line)
+    dialogue=validate_dialogue(clips,dialogue)
+    # Drafts may temporarily contain incompatible render options. Check those at export,
+    # not during save; the user can still preserve and fix unfinished work.
+    return EditProject(clips,project.ratio,project.mute,project.reverse,project.transition_ms,audio,subtitles,music,project.music_volume,asr,dialogue)
+
+
+def encode_project(project,folder):
+    p=checked_project(project)
+    def ref(path):
+        if path is None:return None
+        return path.relative_to(folder).as_posix() if path.is_relative_to(folder) else str(path)
+    lines=[]
+    for clip,(voice,line) in p.dialogue.items():
+        source={"kind":"piper","path":ref(voice.model),"speaker":voice.speaker} if isinstance(voice,LocalVoice) else {"kind":"audio","path":ref(voice)}
+        lines.append({"clip":ref(clip),"voice":source,"text":line})
+    return {"schemaVersion":1,"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
+        "mute":p.mute,"reverse":p.reverse,"transitionMs":p.transition_ms,"audio":ref(p.audio),"subtitles":ref(p.subtitles),
+        "music":ref(p.music),"musicVolume":p.music_volume,"asrModel":ref(p.asr_model),"dialogue":lines}
+
+
+def save_edit_project(path,project):
+    path=Path(path).expanduser().absolute()
+    folder=path.parent.resolve(strict=True)
+    dest=folder/path.name
+    if not folder.is_dir() or not path.name.lower().endswith(".cstudio.json"):
+        raise ValueError("Tên dự án cần kết thúc bằng .cstudio.json.")
+    if dest.exists() or dest.is_symlink():raise FileExistsError("Chọn tên dự án mới; không ghi đè.")
+    data=encode_project(project,folder)
+    payload=(json.dumps(data,ensure_ascii=False,indent=2)+"\n").encode("utf-8")
+    if len(payload)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
+    with tempfile.TemporaryDirectory(prefix=".creative-project-",dir=folder) as temp:
+        staged=Path(temp)/"project.json"
+        staged.write_bytes(payload)
+        publish_exclusive(staged,dest)
+    return dest
+
+
+def load_edit_project(path):
+    path=project_path(Path(path).expanduser().absolute())
+    if not path.is_file() or not path.name.lower().endswith(".cstudio.json"):
+        raise ValueError("Chọn tệp dự án .cstudio.json.")
+    with path.open("rb") as f:raw=f.read(1_000_001)
+    if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
+    data=json.loads(raw.decode("utf-8-sig"))
+    fields={"schemaVersion","kind","clips","ratio","mute","reverse","transitionMs","audio","subtitles","music","musicVolume","asrModel","dialogue"}
+    if (not isinstance(data,dict) or set(data)!=fields or type(data["schemaVersion"]) is not int
+        or data["schemaVersion"]!=1 or data["kind"]!="creative-studio-edit"
+        or not isinstance(data["clips"],list) or not 1<=len(data["clips"])<=30
+        or not isinstance(data["dialogue"],list) or len(data["dialogue"])>30):
+        raise ValueError("Định dạng dự án Creative Studio Lite v1 không hợp lệ.")
+    def ref(value,optional=False):
+        if optional and value is None:return None
+        if not isinstance(value,str):raise ValueError("Tham chiếu tệp dự án không hợp lệ.")
+        return project_path(value,path.parent)
+    clips=tuple(ref(x) for x in data["clips"])
+    dialogue={}
+    for row in data["dialogue"]:
+        if not isinstance(row,dict) or set(row)!={"clip","voice","text"} or not isinstance(row["voice"],dict):
+            raise ValueError("Dữ liệu lời thoại không hợp lệ.")
+        clip=ref(row["clip"]);voice=row["voice"]
+        if clip in dialogue:raise ValueError("Trùng lời thoại của clip.")
+        if voice.get("kind")=="piper" and set(voice)=={"kind","path","speaker"}:
+            source=LocalVoice(ref(voice["path"]),voice["speaker"])
+        elif voice.get("kind")=="audio" and set(voice)=={"kind","path"}:
+            source=ref(voice["path"])
+        else:raise ValueError("Loại giọng không hợp lệ.")
+        dialogue[clip]=(source,row["text"])
+    return checked_project(EditProject(clips,data["ratio"],data["mute"],data["reverse"],data["transitionMs"],
+        ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue))
+
+
+def render_edit_project(path,output,progress=print,cancelled=None):
+    project=load_edit_project(path)
+    return assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
+        progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
+        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model)
+
+
 def gui(smoke=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -840,6 +981,40 @@ def gui(smoke=False):
     cancel = threading.Event()
     worker = None
     controls = [planner_button,library_button]
+    project_name=tk.StringVar(value="Chưa lưu dự án")
+    project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,8))
+    def save_project_ui():
+        if not files:
+            messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=root);return
+        path=filedialog.asksaveasfilename(parent=root,defaultextension=".cstudio.json",initialfile="Creative-Studio.cstudio.json",
+            filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+        if not path:return
+        try:
+            def opt(value):return Path(value.get()) if value.get() else None
+            saved=save_edit_project(path,EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
+                opt(audio),opt(subtitle_path),opt(music_path),MUSIC_LEVELS[music_volume.get()],opt(asr_model),dict(dialogue)))
+            project_name.set("Bản lưu: "+saved.name);set_status("Đã lưu thiết lập dự án: "+str(saved),"success")
+        except Exception as error:messagebox.showerror("Không lưu được dự án",str(error),parent=root)
+    def open_project_ui():
+        path=filedialog.askopenfilename(parent=root,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+        if not path:return
+        if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=root):return
+        try:p=load_edit_project(path)
+        except Exception as error:
+            messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
+        files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse)
+        transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
+        audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
+        music_path.set(str(p.music or ""));music_name.set(p.music.name if p.music else "Chưa chọn")
+        music_volume.set(next(k for k,v in MUSIC_LEVELS.items() if v==p.music_volume))
+        asr_model.set(str(p.asr_model or ""));asr_name.set(p.asr_model.name if p.asr_model else "Chưa chọn")
+        dialogue.clear();dialogue.update(p.dialogue);dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại")
+        project_name.set("Đã mở: "+Path(path).name);refresh()
+        set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4.","success")
+    open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
+    save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
+    ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=35).pack(side="left",padx=6)
+    controls.extend([open_project_button,save_project_button])
     list_heading = tk.StringVar(value="Video (0)")
     ttk.Label(panel,textvariable=list_heading,style="Section.TLabel").pack(anchor="w")
     list_frame = ttk.Frame(panel)
@@ -1180,6 +1355,13 @@ def gui(smoke=False):
 
 
 if __name__ == "__main__":
+    if len(sys.argv)>1 and sys.argv[1]=="render-project":
+        project_parser=argparse.ArgumentParser(description="Dựng MP4 từ dự án Creative Studio Lite đã lưu.")
+        project_parser.add_argument("project");project_parser.add_argument("--out",required=True)
+        project_args=project_parser.parse_args(sys.argv[2:])
+        try:render_edit_project(project_args.project,project_args.out)
+        except Exception as error:project_parser.exit(1,f"Lỗi dựng dự án: {error}\n")
+        raise SystemExit(0)
     parser = argparse.ArgumentParser(description="Creative Studio Lite: dựng MP4 cục bộ")
     parser.add_argument("clips", nargs="*")
     parser.add_argument("--out")

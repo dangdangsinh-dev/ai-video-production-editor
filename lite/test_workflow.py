@@ -7,6 +7,87 @@ from assembly_workflow import parse_command,read_subtitles
 from creative_studio_lite import assemble,probe
 
 class WorkflowTests(unittest.TestCase):
+    def test_project_round_trip_and_movable_folder(self):
+        import json
+        from creative_studio_lite import EditProject,LocalVoice,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)/"Dự án";base.mkdir()
+            a=base/"shot-001.mp4";b=base/"shot-002.mp4";voice=base/"đinh.wav";model=base/"ninh.onnx";music=base/"music.mp3"
+            for p in (a,b,voice,model,music):p.write_bytes(b"fixture")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            path=base/"Năm mới.cstudio.json"
+            project=EditProject((b,a),ratio="9:16",mute=True,reverse=True,transition_ms=300,music=music,music_volume=15,
+                dialogue={a:(voice,"Chúc mừng năm mới!"),b:(LocalVoice(model,1),"Em chúc anh hạnh phúc.")})
+            save_edit_project(path,project)
+            doc=json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(doc["clips"],[a.name,b.name])
+            self.assertEqual(doc["dialogue"][1]["voice"]["speaker"],1)
+            restored=load_edit_project(path)
+            self.assertTrue(restored.reverse)
+            self.assertEqual(restored.transition_ms,300)
+            self.assertEqual(restored.music_volume,15)
+            self.assertEqual(restored.dialogue[b.resolve()][0].speaker,1)
+            moved=base.rename(Path(d)/"Đã chuyển")
+            reopened=load_edit_project(moved/path.name)
+            self.assertEqual(reopened.clips,tuple((moved/p.name).resolve() for p in (a,b)))
+            self.assertEqual(reopened.dialogue[(moved/a.name).resolve()][1],"Chúc mừng năm mới!")
+            self.assertEqual(reopened.music,(moved/music.name).resolve())
+
+    def test_project_other_assets_and_external_reference(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"project";folder.mkdir()
+            a=base/"shot-001.mp4";a.write_bytes(b"mock")
+            voice=folder/"audio.wav";voice.write_bytes(b"x")
+            srt=folder/"captions.srt";srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nXin chào!\n",encoding="utf-8")
+            asr=folder/"whisper";asr.mkdir()
+            for n in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(asr/n).write_bytes(b"mock")
+            path=folder/"draft.cstudio.json"
+            # Saving an unfinished draft preserves settings; render rejects conflicts.
+            save_edit_project(path,EditProject((a,),audio=voice,subtitles=srt,asr_model=asr))
+            data=json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(Path(data["clips"][0]),a.resolve())
+            self.assertEqual(data["audio"],"audio.wav")
+            p=load_edit_project(path)
+            self.assertEqual((p.audio,p.subtitles,p.asr_model),(voice.resolve(),srt.resolve(),asr.resolve()))
+
+    def test_project_rejects_bad_schema_missing_paths_and_overwrite(self):
+        import copy,json
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);a=base/"shot-001.mp4";a.write_bytes(b"x")
+            path=base/"draft.cstudio.json";p=EditProject((a,))
+            save_edit_project(path,p);old=path.read_bytes();data=json.loads(old)
+            with self.assertRaises(FileExistsError):save_edit_project(path,p)
+            self.assertEqual(path.read_bytes(),old)
+            cases=[{"schemaVersion":True},{"ratio":[]},{"mute":1},{"musicVolume":True},{"clips":["../shot-001.mp4"]},
+                   {"clips":["//server/share/test.mp4"]},{"clips":["https://invalid.test/test.mp4"]},
+                   {"clips":["shot-001.mp4","shot-001.mp4"]},{"clips":["missing.mp4"]},{"dialogue":[{"clip":"shot-001.mp4"}]},{"extra":"x"}]
+            for bad in cases:
+                candidate=base/"invalid.cstudio.json";candidate.write_text(json.dumps({**data,**bad}),encoding="utf-8")
+                with self.subTest(bad=bad),self.assertRaises((ValueError,OSError)):load_edit_project(candidate)
+            self.assertEqual(path.read_bytes(),old)
+            self.assertEqual(a.read_bytes(),b"x")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_project_cli_real_mp4(self):
+        import sys
+        from creative_studio_lite import EditProject,save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);a=base/"shot-001.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=0.4","-c:v","libx264","-pix_fmt","yuv420p",str(a)],check=True)
+            path=base/"demo.cstudio.json"
+            save_edit_project(path,EditProject((a,),ratio="9:16",mute=True))
+            result=base/"done.mp4"
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),"render-project",str(path),"--out",str(result)]
+            subprocess.run(cmd,check=True,capture_output=True,timeout=60)
+            video=next(x for x in probe(result,shutil.which("ffprobe"))["streams"] if x["codec_type"]=="video")
+            self.assertEqual((video["width"],video["height"]),(720,1280))
+            before=result.read_bytes()
+            self.assertNotEqual(subprocess.run(cmd,capture_output=True,timeout=60).returncode,0)
+            self.assertEqual(result.read_bytes(),before)
+
     def test_command(self):
         plan=parse_command("Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4",5,audio=True,subtitles=True)
         self.assertEqual((plan.count,plan.mute,plan.ratio,plan.use_subtitles,plan.use_audio),(5,True,"9:16",True,True))
