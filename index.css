@@ -7872,27 +7872,28 @@ body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page
 body[data-theme="light"] :is(.pk-card, .reference-study-dialog__body, .shot-page__inspector-scroll) :is(.text-pink-100,.text-pink-200,.text-pink-300,.text-fuchsia-100,.text-fuchsia-200,.text-fuchsia-300) { color: var(--status-pink-ink); }
 
 /* Keep dialog form fields readable even when the editor uses a dark surface
-   while the outer application uses a light theme. */
+   while the outer application uses a light theme. The scoped !important
+   declarations override the legacy workspace form rules above. */
 dialog.reference-study-dialog :is(textarea.app-input, input.app-input:not([type="checkbox"]):not([type="radio"]), select.app-input) {
   color-scheme: light;
-  color: #172133;
-  background: #f8fafc;
-  border: 1px solid #8794a5;
+  color: #172133 !important;
+  background: #f8fafc !important;
+  border: 1px solid #8794a5 !important;
   caret-color: #172133;
   font-size: 0.9rem;
   line-height: 1.5;
 }
 dialog.reference-study-dialog :is(textarea.app-input, input.app-input:not([type="checkbox"]):not([type="radio"]), select.app-input):hover {
-  background: #ffffff;
+  background: #ffffff !important;
 }
 dialog.reference-study-dialog :is(textarea.app-input, input.app-input:not([type="checkbox"]):not([type="radio"]), select.app-input):focus {
-  color: #172133;
-  background: #ffffff;
-  border-color: #007ca8;
-  outline: 2px solid #007ca8;
+  color: #172133 !important;
+  background: #ffffff !important;
+  border-color: #007ca8 !important;
+  outline: 2px solid #007ca8 !important;
   outline-offset: 1px;
 }
 dialog.reference-study-dialog :is(textarea.app-input, input.app-input)::placeholder {
-  color: #526174;
+  color: #526174 !important;
   opacity: 1;
 }

@@ -48,21 +48,29 @@ try {
     const duration = caption.getByRole('spinbutton');
     await captionText.fill('Chúc mừng năm mới!');
     await duration.fill('6');
-    const contrastOf = async locator => locator.evaluate(element => {
-        const style = getComputedStyle(element);
-        const lum = value => {
-            const rgb = value.match(/[\d.]+/g).slice(0,3).map(n => Number(n)/255);
-            const linear = rgb.map(n => n <= .04045 ? n / 12.92 : ((n+.055)/1.055)**2.4);
+    const assertReadable = async (field, name, state) => {
+        const {foreground, background, theme} = await field.evaluate(element => {
+            const style = getComputedStyle(element);
+            return {foreground: style.color, background: style.backgroundColor, theme: document.body.dataset.theme};
+        });
+        const rgba = value => value.match(/[\d.]+/g).map(Number);
+        const lum = rgb => {
+            const linear = rgb.slice(0,3).map(n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n+.055)/1.055)**2.4);
             return .2126*linear[0]+.7152*linear[1]+.0722*linear[2];
         };
-        const a = lum(style.color), b = lum(style.backgroundColor);
-        return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
-    });
-    for (const field of [captionText,duration]) {
+        const fg = rgba(foreground), bg = rgba(background);
+        const label = `${name} (${theme}, ${state}): ${foreground} on ${background}`;
+        assert.equal(fg[3] ?? 1, 1, `Caption foreground must be opaque: ${label}`);
+        assert.equal(bg[3] ?? 1, 1, `Caption background must be opaque: ${label}`);
+        const a = lum(fg), b = lum(bg);
+        const contrast = (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+        assert.ok(contrast >= 4.5, `Caption field must be readable: ${label}; contrast ${contrast.toFixed(2)}:1`);
+    };
+    for (const [name, field] of [['caption text', captionText], ['caption duration', duration]]) {
         await field.focus();
-        assert.ok(await contrastOf(field) >= 4.5, 'Focused caption field must be readable');
+        await assertReadable(field, name, 'focused');
         await field.blur();
-        assert.ok(await contrastOf(field) >= 4.5, 'Unfocused caption field must be readable');
+        await assertReadable(field, name, 'unfocused');
     }
     await caption.getByRole('button',{name:'Đóng',exact:true}).click();
     assert.equal(await page.locator('#fatal-error-overlay').count(),0);
