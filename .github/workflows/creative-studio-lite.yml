@@ -49,7 +49,7 @@ jobs:
           python -c "import tkinter; print('Tkinter imports')"
       - name: Test real MP4 assembly, audio replacement and cancellation
         working-directory: lite
-        run: python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py test_vietnamese_voice_bridge.py
+        run: python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py test_vietnamese_voice_bridge.py test_lip_sync_bridge.py
       - name: Smoke-test Windows interface creation
         if: runner.os == 'Windows'
         working-directory: lite
@@ -99,5 +99,8 @@ jobs:
             lite/vietnamese_voice_bridge.py
             lite/voice_bridge_gui.py
             lite/test_vietnamese_voice_bridge.py
+            lite/lip_sync_bridge.py
+            lite/lip_sync_gui.py
+            lite/test_lip_sync_bridge.py
           if-no-files-found: error
           retention-days: 7

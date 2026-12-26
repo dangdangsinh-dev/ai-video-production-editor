@@ -1194,8 +1194,22 @@ def gui(smoke=False):
             set_status(f"Đã chọn giọng AI · nền gốc: {ambient_level.get()}%","success")
             return True
         open_voice_bridge(root,on_audio=use_audio,palette=UI_COLORS)
-    bridge_button=ttk.Button(panel,text="Giọng AI v4.0",command=voice_bridge)
-    bridge_button.pack(anchor="w",pady=(0,5))
+    def lip_sync_dialog():
+        from lip_sync_gui import open_lip_sync
+        clip=selected_clip()
+        if clip is None and len(files)==1:clip=files[0]
+        take=""
+        if clip in dialogue:
+            source,_=dialogue[clip]
+            if isinstance(source,Path):take=str(source)
+        elif len(files)==1:
+            take=audio.get()
+        open_lip_sync(root,video=str(clip or ""),voice=take)
+    ai_row=ttk.Frame(panel);ai_row.pack(fill="x",pady=(0,5))
+    bridge_button=ttk.Button(ai_row,text="Giọng AI v4.0",command=voice_bridge)
+    bridge_button.pack(side="left")
+    lip_button=ttk.Button(ai_row,text="Khẩu hình AI",command=lip_sync_dialog)
+    lip_button.pack(side="left",padx=6)
     files = []
     dialogue = {}
     dialogue_label = tk.StringVar(value="Chưa có lời thoại")
@@ -1216,7 +1230,7 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = [planner_button,library_button,bridge_button]
+    controls = [planner_button,library_button,bridge_button,lip_button]
     project_name=tk.StringVar(value="Chưa lưu dự án")
     project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
     def save_project_ui():
@@ -1762,6 +1776,8 @@ def gui(smoke=False):
         toggle_tools();root.update_idletasks();verify_layout()
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
+        from lip_sync_gui import open_lip_sync
+        open_lip_sync(root,smoke=True)
         modal=tk.Toplevel(root);modal.transient(root);modal.update_idletasks();modal.grab_set()
         open_voice_bridge(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS)
         if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")

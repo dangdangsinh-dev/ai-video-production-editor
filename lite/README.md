@@ -32,6 +32,12 @@
 - Cảnh có mờ chồng chỉ đặt lời thoại sau phần chồng đầu cảnh, không cho lấn vào phần chồng cuối cảnh. Nếu bản thu dài quá, chương trình báo lỗi và không xuất phim thiếu lời.
 - Chế độ này không dùng cùng MP3/SRT chung. Cảnh chưa nhập lời thoại vẫn có tiếng nền gốc nếu chọn mức tiếng nền; chọn Tắt để cảnh im lặng. Có thể thêm nhạc nền riêng; chưa hỗ trợ nhiều câu riêng trong một cảnh. Với Piper/bản thu có sẵn, không cần gọi API.
 
+## Khẩu hình AI — cầu nối CPU thử nghiệm
+- Tích hợp tùy chọn FaceFusion + EDTalk (không kèm mô hình, không cài đặt tự động, không dùng API trả phí). Cần cài riêng FaceFusion theo tài liệu chính thức: https://docs.facefusion.io/installation — chọn môi trường CPU. Kiểm tra giấy phép từng model tại https://docs.facefusion.io/introduction/licenses; chưa xác nhận quyền thương mại cho toàn bộ pipeline. Chỉ sử dụng khuôn mặt và giọng được phép.
+- Chọn **Khẩu hình AI**, clip một người nói rõ mặt tối đa 8 giây, bản đọc MP3/WAV không dài hơn clip, thư mục chứa facefusion.py, Python của môi trường FaceFusion, và thư mục kết quả. Dùng CPU 1 luồng, EDTalk, giới hạn 45 phút, video thử 25 fps và tối đa 720 px cạnh dài. Lần đầu FaceFusion có thể tải trọng số; tắt các ứng dụng không cần thiết, có thể bấm Dừng. Chưa nghiệm thu tốc độ hoặc chất lượng khẩu hình trên GeForce 820M/CPU của người dùng.
+- Cầu nối tạo thư mục LipSync riêng. **Xem-thu-khau-hinh.mp4** chứa giọng đọc để xem khẩu hình; **Canh-da-chinh.mp4** giữ tiếng gốc của clip để đưa lại vào Creative Studio cùng bản đọc chính, tránh ghép giọng hai lần. Không tự thay clip trong dự án, không ghi đè nguồn hoặc kết quả trước. Nếu engine thay đổi kích thước hoặc thời lượng ngoài dung sai, từ chối kết quả.
+- Kiểm thử tự động dùng chương trình mô phỏng FaceFusion và FFmpeg thật để xác minh gọi CPU, hai luồng âm thanh, an toàn tệp và kết quả lỗi; không chứng nhận khả năng tạo khẩu hình thực tế.
+
 ## Cân chỉnh ba nguồn âm thanh
 - Thanh **Lời thoại** cạnh âm thanh thay thế điều chỉnh 0–100% cho bản thu chung, giọng AI hoặc lồng tiếng theo cảnh. 100% (mặc định) giữ nguyên mức của các phiên bản trước; 0% tắt lời thoại nhưng không tắt tiếng nền gốc hoặc nhạc nền. Không tác động đến tiếng gốc của clip khi không có lời thoại.
 - Dùng các thanh Nền gốc, Lời thoại và Âm lượng nhạc nền độc lập, sau đó bấm Xem thử phim. Chức năng xuất MP4 và xem thử dùng cùng mức. Khi lời thoại ở 0%, nhạc nền không tự giảm âm theo mốc thoại. Phụ đề vẫn được giữ, Whisper nhận dạng trước khi giảm âm lượng thoại.

@@ -1,0 +1,119 @@
+"""Small optional lip-sync dialog; engine is installed separately by the user."""
+from pathlib import Path
+import queue
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from lip_sync_bridge import run_lip_sync
+from creative_studio_lite import open_local_video
+
+
+def open_lip_sync(parent, *, video="", voice="", smoke=False):
+    import tkinter as tk
+    from tkinter import ttk, filedialog, messagebox
+    window=tk.Toplevel(parent)
+    window.title("Khẩu hình AI · CPU thử nghiệm")
+    window.geometry("580x440")
+    window.minsize(500,400)
+    window.transient(parent)
+    previous=parent.grab_current()
+    window.grab_set()
+    body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    values=[tk.StringVar(value=v) for v in (str(video),str(voice),"",sys.executable,"")]
+    notice=tk.StringVar(value="Cần cài riêng FaceFusion CPU. Không gọi dịch vụ trả phí.")
+    controls=[]
+    for i,(label,kind,types) in enumerate((
+        ("Clip (tối đa 8 giây)","file",[("Video","*.mp4 *.mov *.mkv *.webm *.avi")]),
+        ("Bản giọng đọc","file",[("Âm thanh","*.wav *.mp3 *.m4a *.aac *.flac *.ogg")]),
+        ("Thư mục FaceFusion","dir",None),
+        ("Python của FaceFusion","file",[("Python","python*"),("Tất cả","*")]),
+        ("Thư mục kết quả","dir",None))):
+        row=ttk.Frame(body);row.pack(fill="x",pady=4)
+        ttk.Label(row,text=label,width=23).pack(side="left")
+        entry=ttk.Entry(row,textvariable=values[i]);entry.pack(side="left",fill="x",expand=True)
+        def pick(i=i,kind=kind,types=types):
+            path=filedialog.askdirectory(parent=window) if kind=="dir" else filedialog.askopenfilename(parent=window,filetypes=types)
+            if path:values[i].set(path)
+        button=ttk.Button(row,text="Chọn",command=pick);button.pack(side="right",padx=(4,0))
+        controls.extend((entry,button))
+
+    ttk.Label(body,text="Chỉ dùng một khuôn mặt rõ. Thử CPU 1 luồng, video tối đa 720 px cạnh dài. "
+            "Tắt ứng dụng không cần thiết để giải phóng RAM. Lần đầu FaceFusion có thể tải mô hình.",
+            style="Muted.TLabel",wraplength=490).pack(anchor="w",pady=8)
+    result=None
+    worker=None
+    cancel=threading.Event()
+    events=queue.Queue()
+    active=False
+    def open_result():
+        if result:
+            try:open_local_video(result.review)
+            except Exception as error:messagebox.showerror("Không mở được",str(error),parent=window)
+    def open_folder():
+        if result:
+            try:
+                if os.name=="nt":os.startfile(str(result.folder))
+                elif sys.platform=="darwin":subprocess.Popen(["open",str(result.folder)],shell=False)
+                elif shutil.which("xdg-open"):subprocess.Popen(["xdg-open",str(result.folder)],shell=False)
+            except OSError as error:messagebox.showerror("Không mở được",str(error),parent=window)
+    def busy(value):
+        nonlocal active
+        active=value
+        for item in controls:item.configure(state="disabled" if value else "normal")
+        start.configure(state="disabled" if value else "normal")
+        stop.configure(state="normal" if value else "disabled")
+        play.configure(state="normal" if result and not value else "disabled")
+        folder_button.configure(state="normal" if result and not value else "disabled")
+    def begin():
+        nonlocal worker,result
+        if active:return
+        args=tuple(v.get().strip() for v in values)
+        if not all(args):
+            messagebox.showwarning("Thiếu dữ liệu","Chọn đủ clip, giọng đọc, FaceFusion, Python và thư mục kết quả.",parent=window);return
+        if not messagebox.askyesno("Chạy thử CPU",
+            "Chạy FaceFusion cài riêng trên máy (không tự cài đặt). Có thể cần tải mô hình, xử lý lâu hoặc không thành công. "
+            "Chỉ dùng video/giọng được phép sử dụng; bản thử chưa xác nhận quyền thương mại. Tiếp tục?",parent=window):return
+        result=None
+        cancel.clear();busy(True)
+        notice.set("Đang kiểm tra dữ liệu…")
+        def task():
+            try:events.put(("done",run_lip_sync(*args,progress=lambda s:events.put(("status",s)),cancelled=cancel)))
+            except Exception as error:events.put(("error",str(error)))
+        worker=threading.Thread(target=task,daemon=True);worker.start()
+    buttons=ttk.Frame(body);buttons.pack(fill="x",pady=4)
+    start=ttk.Button(buttons,text="Chạy thử CPU",style="Primary.TButton",command=begin);start.pack(side="left")
+    stop=ttk.Button(buttons,text="Dừng",state="disabled",command=cancel.set);stop.pack(side="left",padx=4)
+    play=ttk.Button(buttons,text="Xem kết quả",command=open_result,state="disabled");play.pack(side="left",padx=4)
+    folder_button=ttk.Button(buttons,text="Mở thư mục",command=open_folder,state="disabled");folder_button.pack(side="left")
+    ttk.Label(body,textvariable=notice,style="Muted.TLabel",wraplength=490).pack(anchor="w",pady=4)
+    ttk.Label(body,text="Xem-thu-khau-hinh.mp4: có giọng đọc. Canh-da-chinh.mp4: giữ tiếng gốc để nhập lại khi dựng.",
+              wraplength=490).pack(anchor="w")
+    poll_id=None
+    def poll():
+        nonlocal result,poll_id
+        try:
+            while True:
+                kind,value=events.get_nowait()
+                if kind=="status":notice.set(value)
+                elif kind=="done":
+                    result=value;notice.set("Đã lưu hai bản. Hãy xem và kiểm tra khẩu hình thực tế.");busy(False)
+                else:
+                    notice.set("Không hoàn thành.");busy(False)
+                    messagebox.showerror("Khẩu hình AI",value,parent=window)
+        except queue.Empty:pass
+        poll_id=window.after(100,poll)
+    def close():
+        if active:
+            cancel.set();notice.set("Đang dừng. Đợi xử lý kết thúc trước khi đóng.");return
+        if poll_id is not None:window.after_cancel(poll_id)
+        window.grab_release();window.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    if smoke:
+        window.update_idletasks()
+        if not play.instate(["disabled"]) or not folder_button.instate(["disabled"]):
+            raise RuntimeError("Lip-sync result actions must wait for output")
+        close();return
+    window.protocol("WM_DELETE_WINDOW",close)
+    poll_id=window.after(100,poll)
