@@ -55,3 +55,10 @@ nhận diện được có đủ cặp, ưu tiên full nếu cùng phiên bản)
 Thư mục ffmpeg\bin tự cung cấp vẫn có ưu tiên cao nhất.
 Trình khởi động kiểm tra H.264 thực tế và in đường dẫn đang dùng.
 Không sửa PATH hệ thống, không tải phần mềm, không xóa phiên bản khác.
+
+XEM TRƯỚC VIDEO
+Khi cửa sổ rộng từ 1180 pixel, khung bên phải hiện ảnh đầu clip
+đã chọn, độ phân giải và thời lượng. Chỉ đọc ảnh PNG nhỏ trong RAM,
+không dựng lại clip. Nút Phát clip đã chọn mở trình phát của Windows.
+Cửa sổ hẹp ẩn khung ảnh nhưng vẫn có nút Phát clip đã chọn.
+Sau khi xuất MP4, chọn mở phim vừa xuất để kiểm tra toàn bộ phim.

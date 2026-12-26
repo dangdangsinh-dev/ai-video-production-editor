@@ -5,7 +5,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from creative_studio_lite import assemble, ordered_inputs, probe, UI_COLORS, contrast_ratio
+from creative_studio_lite import assemble, ordered_inputs, probe, UI_COLORS, contrast_ratio, clip_preview
 
 FFMPEG=shutil.which("ffmpeg")
 FFPROBE=shutil.which("ffprobe")
@@ -36,6 +36,18 @@ class LiteTests(unittest.TestCase):
         original=out.read_bytes()
         with self.assertRaises(FileExistsError):assemble([self.a],out,mute=True,progress=lambda _:None)
         self.assertEqual(out.read_bytes(),original)
+    def test_preview_reads_small_png_without_modifying_input(self):
+        import struct
+        before=self.a.read_bytes()
+        png,w,h,duration=clip_preview(self.a,FFMPEG,FFPROBE)
+        self.assertEqual((w,h),(160,90))
+        self.assertAlmostEqual(duration,0.4,delta=0.1)
+        self.assertEqual(png[:8],b"\x89PNG\r\n\x1a\n")
+        tw,th=struct.unpack(">II",png[16:24])
+        self.assertLessEqual(tw,300);self.assertLessEqual(th,260)
+        self.assertEqual(self.a.read_bytes(),before)
+        self.assertEqual(len(list(self.root.iterdir())),3)
+
     def test_audio_replacement(self):
         out=assemble([self.a,self.b],self.root/"with_audio.mp4",ratio="1:1",audio=self.audio,progress=lambda _:None)
         data=probe(out,FFPROBE)

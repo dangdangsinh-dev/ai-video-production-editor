@@ -122,6 +122,35 @@ def probe(path: Path, ffprobe: str) -> dict:
     return data
 
 
+def clip_preview(path, ffmpeg=None, ffprobe=None):
+    """Decode just one small PNG in memory; no output file or AI required."""
+    path=Path(path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise ValueError("Chọn tệp video để xem trước.")
+    ffmpeg=ffmpeg or executable("ffmpeg");ffprobe=ffprobe or executable("ffprobe")
+    info=probe(path,ffprobe)
+    stream=next((v for v in info["streams"] if v.get("codec_type")=="video" and not v.get("disposition",{}).get("attached_pic")),None)
+    if not stream:raise ValueError("Tệp không có video.")
+    result=subprocess.run([ffmpeg,"-nostdin","-v","error","-threads","1","-i",str(path),
+        "-map","0:V:0","-frames:v","1","-vf","scale=300:260:force_original_aspect_ratio=decrease,setsar=1",
+        "-an","-c:v","png","-threads","1","-f","image2pipe","-"],capture_output=True,timeout=15,check=False)
+    if result.returncode or not result.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise RuntimeError("Không đọc được ảnh xem trước của clip.")
+    try:duration=float(stream.get("duration") or info.get("format",{}).get("duration") or 0)
+    except (ValueError,TypeError):duration=0
+    return result.stdout, int(stream["width"]), int(stream["height"]), duration
+
+
+def open_local_video(path):
+    path=Path(path).resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise ValueError("Không tìm thấy video để mở.")
+    if os.name=="nt":os.startfile(str(path))
+    elif shutil.which("xdg-open"):subprocess.Popen(["xdg-open",str(path)],shell=False)
+    elif sys.platform=="darwin":subprocess.Popen(["open",str(path)],shell=False)
+    else:raise RuntimeError("Không tìm thấy trình phát video mặc định.")
+
+
 def run_ffmpeg(ffmpeg, args, cancelled: threading.Event, cwd=None):
     if cancelled.is_set():
         raise RuntimeError("Đã dừng.")
@@ -875,7 +904,7 @@ def gui(smoke=False):
     root = tk.Tk()
     root.title("Creative Studio Lite")
     # Leave room for the Windows title bar and taskbar, including small displays.
-    root.geometry(f"{min(850, root.winfo_screenwidth()-40)}x{min(700, root.winfo_screenheight()-100)}")
+    root.geometry(f"{min(1250, root.winfo_screenwidth()-40)}x{min(700, root.winfo_screenheight()-100)}")
     root.minsize(650, 440)
     configure_dark_theme(root, ttk)
     root.columnconfigure(0, weight=1)
@@ -926,6 +955,25 @@ def gui(smoke=False):
             extent=max(1,panel.winfo_height())
             canvas.yview_moveto(max(0,target/extent))
     root.bind("<FocusIn>",reveal_focus,add="+")
+    # Keep editing controls in the familiar scrollable column; reveal a lightweight
+    # inspection pane only when enough width is available.
+    preview_panel=ttk.Frame(root,padding=(12,16,16,12))
+    ttk.Label(preview_panel,text="Xem trước cảnh",style="Heading.TLabel").pack(anchor="w")
+    preview_name=tk.StringVar(value="Chưa chọn video")
+    preview_info=tk.StringVar(value="Chọn một clip trong danh sách.")
+    ttk.Label(preview_panel,textvariable=preview_name,wraplength=300,style="Section.TLabel").pack(anchor="w",pady=8)
+    image_holder=tk.Frame(preview_panel,bg=UI_COLORS["field"],width=300,height=270)
+    image_holder.pack();image_holder.pack_propagate(False)
+    preview_image=tk.Label(image_holder,bg=UI_COLORS["field"],fg=UI_COLORS["muted"],text="Chưa có hình xem trước")
+    preview_image.pack(fill="both",expand=True)
+    ttk.Label(preview_panel,textvariable=preview_info,wraplength=300,style="Muted.TLabel").pack(anchor="w",pady=8)
+    preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None
+    last_movie=None
+    def responsive_layout(event):
+        if event.widget is not root:return
+        if event.width>=1180:preview_panel.grid(row=0,column=1,sticky="ns")
+        else:preview_panel.grid_remove()
+    root.bind("<Configure>",responsive_layout,add="+")
     header=ttk.Frame(panel)
     header.pack(fill="x",pady=(0,12))
     ttk.Label(header,text="Dựng phim từ clip có sẵn",style="Heading.TLabel").pack(side="left")
@@ -1125,18 +1173,70 @@ def gui(smoke=False):
     list_frame = ttk.Frame(panel)
     list_frame.pack(fill="x",pady=(8,10))
     c=UI_COLORS
-    listbox=tk.Listbox(list_frame,height=4,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
+    listbox=tk.Listbox(list_frame,height=4,exportselection=False,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
                       selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
                       highlightthickness=1,borderwidth=0,activestyle="dotbox",font=("Segoe UI",11))
     scrollbar=ttk.Scrollbar(list_frame,orient="vertical",command=listbox.yview)
     listbox.configure(yscrollcommand=scrollbar.set)
     listbox.pack(side="left",fill="both",expand=True)
     scrollbar.pack(side="right",fill="y")
+    display_paths=[]
+    def selected_clip():
+        selection=listbox.curselection()
+        return display_paths[selection[0]] if selection and selection[0]<len(display_paths) else None
+    def play_selected():
+        path=selected_clip()
+        if path is None:
+            messagebox.showwarning("Chưa chọn cảnh","Chọn một clip trong danh sách.",parent=root);return
+        try:open_local_video(path)
+        except Exception as error:messagebox.showerror("Không mở được video",str(error),parent=root)
+    def play_last():
+        if last_movie is None:return
+        try:open_local_video(last_movie)
+        except Exception as error:messagebox.showerror("Không mở được phim",str(error),parent=root)
+    def launch_preview():
+        nonlocal preview_busy,preview_pending
+        if preview_busy or preview_pending is None or (worker and worker.is_alive()):return
+        path=preview_pending;preview_pending=None;preview_busy=True
+        def task():
+            try:preview_events.put((path,clip_preview(path),None))
+            except Exception as error:preview_events.put((path,None,str(error)))
+        threading.Thread(target=task,daemon=True).start()
+    def request_preview(*_):
+        nonlocal preview_current,preview_pending
+        path=selected_clip();preview_current=path;preview_pending=None
+        preview_image.configure(image="",text="Chưa có hình xem trước");preview_image.image=None
+        preview_name.set(path.name if path else "Chưa chọn video")
+        preview_info.set("Đang đọc ảnh đầu cảnh…" if path else "Chọn một clip trong danh sách.")
+        if path:
+            preview_pending=path
+            launch_preview()
+    def poll_preview():
+        nonlocal preview_busy
+        try:
+            while True:
+                path,result,error=preview_events.get_nowait();preview_busy=False
+                if path!=preview_current:continue
+                if error:preview_info.set("Không xem được ảnh. Có thể thử mở clip bằng trình phát.");continue
+                png,width,height,duration=result
+                try:
+                    photo=tk.PhotoImage(data=png,format="png")
+                    preview_image.configure(image=photo,text="");preview_image.image=photo
+                    preview_info.set(f"{width} × {height} · {duration:.1f} giây · ảnh đầu cảnh")
+                except tk.TclError:preview_info.set("Không hiển thị được ảnh PNG.")
+        except queue.Empty:pass
+        launch_preview()
+    ttk.Button(preview_panel,text="Phát clip đã chọn",command=play_selected).pack(fill="x",pady=(4,6))
+    output_button=ttk.Button(preview_panel,text="Mở phim vừa xuất",state="disabled",command=play_last)
+    output_button.pack(fill="x")
+    listbox.bind("<<ListboxSelect>>",request_preview)
     def refresh():
+        display_paths[:]=ordered_inputs(files, reverse.get()) if files else []
         listbox.delete(0, tk.END)
-        for p in ordered_inputs(files, reverse.get()) if files else []:
-            listbox.insert(tk.END, p.name)
+        for p in display_paths:listbox.insert(tk.END,p.name)
         list_heading.set(f"Video ({len(files)})")
+        if display_paths:listbox.selection_set(0);listbox.see(0)
+        request_preview()
     def choose():
         picked = filedialog.askopenfilenames(filetypes=[("Video", "*.mp4 *.webm *.mov *.mkv")])
         if picked:
@@ -1152,9 +1252,12 @@ def gui(smoke=False):
                 set_status(f"Đã chọn {len(files)} clip.", "success")
             except (OSError, ValueError) as e:
                 messagebox.showerror("Không thể nhập", str(e))
-    add = ttk.Button(panel, text="Chọn toàn bộ clip", command=choose)
-    add.pack(anchor="w")
-    controls.append(add)
+    clip_actions=ttk.Frame(panel);clip_actions.pack(fill="x")
+    add = ttk.Button(clip_actions, text="Chọn toàn bộ clip", command=choose)
+    add.pack(side="left")
+    play_button=ttk.Button(clip_actions,text="Phát clip đã chọn",command=play_selected)
+    play_button.pack(side="left",padx=8)
+    controls.extend([add,play_button])
     opts = ttk.Frame(panel)
     opts.pack(fill="x", pady=8)
     ttk.Label(opts, text="Tỷ lệ:").pack(side="left")
@@ -1417,6 +1520,8 @@ def gui(smoke=False):
         status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-52)))
     def poll():
+        nonlocal last_movie
+        poll_preview()
         try:
             while True:
                 kind, value = events.get_nowait()
@@ -1427,7 +1532,8 @@ def gui(smoke=False):
                     start_button.configure(state="normal")
                     stop_button.configure(state="disabled")
                     if kind == "done":
-                        messagebox.showinfo("Hoàn thành", value)
+                        last_movie=Path(value);output_button.configure(state="normal")
+                        if messagebox.askyesno("Hoàn thành",value+"\nMở phim vừa xuất?",parent=root):play_last()
                     else:
                         messagebox.showerror("Dừng / lỗi", value)
         except queue.Empty:
@@ -1474,6 +1580,13 @@ def gui(smoke=False):
         canvas.yview_moveto(0)
         root.geometry("1200x650")
         root.update_idletasks()
+        root.update()
+        verify_layout()
+        if not preview_panel.winfo_ismapped():
+            raise RuntimeError("Preview panel missing in wide layout")
+        root.geometry("800x520");root.update_idletasks();root.update()
+        if preview_panel.winfo_ismapped():
+            raise RuntimeError("Preview panel crowds narrow layout")
         verify_layout()
         open_voice_library(smoke=True)
         from planner_gui import open_planner

@@ -118,3 +118,11 @@ sau đó tìm cặp hoàn chỉnh trong gói Gyan.FFmpeg được WinGet cài t�
 `%LOCALAPPDATA%/Microsoft/WinGet/Packages`, rồi mới dùng PATH.
 Không quét ổ đĩa hoặc thay đổi PATH hệ thống. Kiểm tra mã hóa H.264
 (libx264 với preset) trước khi xử lý, in đường dẫn ở lệnh --check.
+
+### Xem trước nhẹ
+Chọn clip từ danh sách để xem ảnh đầu cảnh (PNG tối đa 300×260)
+và thông tin kích thước/thời lượng. Với cửa sổ đủ rộng (1180 pixel),
+khung xem trước nằm bên phải; cửa sổ hẹp tự ẩn khung và vẫn có nút
+phát bằng trình phát mặc định. Đọc ảnh trong luồng nền, không tạo
+tệp trung gian hoặc sửa video nguồn. Không phải trình phát timeline
+thời gian thực; có thể mở clip gốc hoặc MP4 vừa xuất để nghe/xem.
