@@ -11,6 +11,9 @@ import { assessProductionCost } from '../services/productionCostPolicy';
 import FreeAiFinder, { loadSavedAiTools, saveAiTools } from './FreeAiFinder';
 import type { AiEntry } from '../services/freeAiDirectory';
 import { getBase64FromUrl } from '../utils/helpers';
+import { LOCAL_VIDEO_MODEL, localVideoOrigin, localBatchShots, runLocalVideoBatch, readLocalVideo } from '../services/localVideoBatch';
+import { getComfyBaseUrl, getLocalModel, checkModelInstalled, runLocalModel } from '../services/localModelService';
+import { videoSizeForAspect } from '../services/localWorkflowFill';
 
 type Props = {
     projectName?: string | null;
@@ -42,6 +45,11 @@ export default function AutoProductionDialog(props: Props) {
     const [count, setCount] = useState(8);
     const [planInput, setPlanInput] = useState('');
     const cost = useProductionCostControls();
+    const latestCost = useRef(cost); latestCost.current = cost;
+    const localRunning = useRef(false);
+    const localCancelled = useRef(false);
+    const [localBusy, setLocalBusy] = useState(false);
+    const [localSeconds, setLocalSeconds] = useState(5);
     const paidJobs = Math.max(1, shots.length ? readiness.missing.length : count);
     const costDecision = assessProductionCost(cost.mode, cost.kind, cost.budget, cost.estimate, paidJobs);
     const [toolId, setToolId] = useState('flow');
@@ -108,6 +116,69 @@ export default function AutoProductionDialog(props: Props) {
             a.click();
         } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     };
+    const renderLocalBatch = async () => {
+        if (active.current || !canAssemble || timelineCount || cost.kind !== 'free') return;
+        const token = {}; active.current = token; localRunning.current = true; localCancelled.current = false;
+        setBusy(true); setLocalBusy(true); setProgress(0); setStatus('Kiểm tra AI cục bộ…');
+        const valid = () => active.current === token && !localCancelled.current && latest.current.canAssemble &&
+            !latest.current.timelineCount && latest.current.shots === shots && latestCost.current.kind === 'free';
+        const staged: { shot: number; url: string }[] = [];
+        const ownedUrls = new Set<string>();
+        let committed = false;
+        let bytes = 0;
+        try {
+            const origin = localVideoOrigin(getComfyBaseUrl());
+            const pending = localBatchShots(shots);
+            if (!pending.length || pending.length > 30 || !Number.isInteger(localSeconds) || localSeconds < 2 || localSeconds > 5)
+                throw new Error('Cần 1–30 cảnh chưa có video và thời lượng 2–5 giây.');
+            const model = getLocalModel(LOCAL_VIDEO_MODEL);
+            if (!model || !(await checkModelInstalled(model)).installed) throw new Error('Cài Wan 2.2 5B trong AI cục bộ và chọn đúng thư mục mô hình ComfyUI trước.');
+            for (const shot of pending) {
+                const frame = shot.startFrameUrl || shot.imageUrl;
+                if (frame && !/^(data:image\/|blob:|file:\/\/)/i.test(frame))
+                    throw new Error('Cảnh ' + shot.shot + ': hãy nhập ảnh tham chiếu từ máy trước; chế độ cục bộ không tải ảnh web.');
+            }
+            const [width,height] = videoSizeForAspect(ratio);
+            let failure: unknown;
+            try {
+                await runLocalVideoBatch(shots, async shot => {
+                    const frame = shot.startFrameUrl || shot.imageUrl;
+                    const image = frame ? await getBase64FromUrl(frame) : undefined;
+                    if (image && (!/^image\/(png|jpeg|webp)$/i.test(image.mimeType) || image.base64.length > 20 * 1024 * 1024)) throw new Error('Ảnh tham chiếu không hợp lệ hoặc quá lớn.');
+                    if (!valid()) throw new Error('Đã dừng.');
+                    const result = await runLocalModel(LOCAL_VIDEO_MODEL, image ? 'i2v' : 't2v', {
+                        prompt: fastShotPrompt(shot,ratio,props.referenceDirection), width,height,durationSeconds:localSeconds,fps:24,
+                        images:image?[image]:undefined, enhance:false,
+                    }, message=>{ if(valid()) setStatus('Cảnh '+shot.shot+': '+message); }, {baseUrl:origin,current:valid});
+                    if (!valid()) throw new Error('Đã dừng.');
+                    const blob = await readLocalVideo(result.url, origin);
+                    if (bytes + blob.size > 500 * 1024 * 1024) throw new Error('Đã đạt giới hạn bộ nhớ 500 MiB mỗi đợt; tiếp tục các cảnh còn lại sau.');
+                    const url = URL.createObjectURL(blob);
+                    ownedUrls.add(url);
+                    try {
+                        await readClipMetadata(url);
+                        if (!valid()) throw new Error('Đã dừng.');
+                        return {url,size:blob.size};
+                    } catch(error) { URL.revokeObjectURL(url); ownedUrls.delete(url); throw error; }
+                },valid,(shot,result)=>{
+                    staged.push({shot:shot.shot,url:result.url}); bytes+=result.size; setProgress(staged.length);
+                });
+            } catch(error) { failure = error; }
+            if (!valid()) throw new Error('Đã dừng hoặc dự án thay đổi. Không nhập video; công việc đang chạy trên ComfyUI có thể vẫn tiếp tục.');
+            if (staged.length) { latest.current.onAttachVideos(staged); committed = true; }
+            if (failure) {
+                setStatus((staged.length ? 'Đã nhập '+staged.length+' cảnh thành công. ' : '') + (failure instanceof Error ? failure.message : String(failure)));
+            } else {
+                assembleAfterImport.current = autoAssemble;
+                setStatus('Đã tự tạo và nhập '+staged.length+' video cục bộ.');
+            }
+        } catch(error) { if(active.current===token) setStatus(error instanceof Error ? error.message : String(error)); }
+        finally {
+            const retained = new Set(committed ? staged.map(item=>item.url) : []);
+            for (const url of ownedUrls) if(!retained.has(url)) URL.revokeObjectURL(url);
+            if(active.current===token) { active.current=null; localRunning.current=false; setBusy(false); setLocalBusy(false); }
+        }
+    };
     const importVideos = async (files: File[]) => {
         if (active.current || !files.length || !canAssemble || timelineCount) return;
         const token = {}; active.current = token; setBusy(true); setImporting(true); setProgress(0); setStatus('');
@@ -143,7 +214,11 @@ export default function AutoProductionDialog(props: Props) {
         if (dialog.current && !dialog.current.open) dialog.current.showModal();
         return () => { active.current = null; };
     }, []);
-    const stop = () => { assembleAfterImport.current = false; active.current = null; setBusy(false); setImporting(false); setStatus('Đã dừng. Không thay đổi Timeline.'); };
+    const stop = () => {
+        assembleAfterImport.current = false;
+        if(localRunning.current) { localCancelled.current=true; setStatus('Đang dừng đợt tạo. Cảnh đang chạy trên ComfyUI có thể vẫn tiếp tục; không gửi cảnh mới.'); return; }
+        active.current = null; setBusy(false); setImporting(false); setStatus('Đã dừng. Không thay đổi Timeline.');
+    };
     const close = () => { active.current = null; dialog.current?.close(); props.onClose(); };
     const run = async () => {
         if (active.current || readiness.state !== 'ready' || !canAssemble) return;
@@ -201,6 +276,15 @@ export default function AutoProductionDialog(props: Props) {
                 <textarea className="app-input w-full" rows={3} value={planInput} disabled={busy} placeholder="Dán JSON danh sách cảnh..." onChange={e=>setPlanInput(e.target.value)}/>
                 <button className="app-button app-primary" type="button" disabled={!planInput.trim() || busy || !canAssemble} onClick={createPlan}>Nhập danh sách cảnh</button>
             </section>}
+            {shots.length > 0 && !timelineCount && <section className="space-y-2 border rounded-lg p-3">
+                <strong>Tự tạo và nhập video · Wan 2.2 5B cục bộ</strong>
+                <p className="text-xs">Cần ComfyUI chạy trên chính máy này và mô hình đã cài trong AI cục bộ. Không gửi prompt tới Flow/Muse, không gọi API đám mây hay tự tải mô hình. GPU và dung lượng đĩa là điều kiện bắt buộc. Chỉ dùng ảnh đã nhập từ máy.</p>
+                <div className="flex flex-wrap gap-2 items-center">
+                    <label>Giây/cảnh <input className="app-input w-20" type="number" min={2} max={5} step={1} value={localSeconds} disabled={busy} onChange={e=>setLocalSeconds(Number(e.target.value))}/></label>
+                    <button className="app-button app-primary" type="button" disabled={busy || !canAssemble || cost.kind!=='free' || !readiness.missing.length} onClick={()=>void renderLocalBatch()}>Tự tạo {readiness.missing.length} video cục bộ</button>
+                </div>
+                <p className="text-xs">Dừng chỉ ngừng gửi cảnh tiếp theo; tác vụ hiện tại trên ComfyUI có thể vẫn chạy. Nếu xảy ra lỗi, giữ các cảnh đã tạo thành công khi dự án chưa thay đổi. Không ghi đè video có sẵn.</p>
+            </section>}
             {shots.length > 0 && <section className="space-y-2 border rounded-lg p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong>Tạo video từng cảnh</strong>
@@ -248,9 +332,9 @@ export default function AutoProductionDialog(props: Props) {
             {readiness.state === 'existing-timeline' && <p role="status">Timeline đã có dữ liệu. Bảo toàn bản dựng hiện tại; không tự ghi đè.</p>}
             {readiness.state === 'ready' && <p role="status">Đủ video để kiểm tra và dựng bản nháp.</p>}
             <button type="button" className="app-button app-primary" disabled={busy || !canAssemble || readiness.state !== 'ready'} onClick={() => void run()}>Bắt đầu dựng tự động</button>
-            {busy && <><progress className="w-full" value={progress} max={Math.max(1,readiness.total)} /><p role="status">{importing ? 'Đã kiểm tra tệp nhập: ' : 'Đã kiểm tra video: '}{progress}/{readiness.total}</p><button type="button" className="app-button app-secondary" onClick={stop}>Dừng</button></>}
+            {busy && <><progress className="w-full" value={progress} max={Math.max(1,readiness.total)} /><p role="status">{localBusy ? 'Đã tạo cục bộ: ' : importing ? 'Đã kiểm tra tệp nhập: ' : 'Đã kiểm tra video: '}{progress}/{readiness.total}</p><button type="button" className="app-button app-secondary" onClick={stop}>Dừng</button></>}
             {status && <p role="status">{status}</p>}
-            <p className="text-xs">Lựa chọn chi phí áp dụng cho chuyển giao video web và Muse API ở Quay phim; không kiểm soát các API khác. Tạo video trên tài khoản web của bạn; giới hạn miễn phí tùy dịch vụ. Chưa tự động gửi prompt hoặc tải video từ bên ngoài; âm thanh và phụ đề hoàn thiện ở Biên tập.</p>
+            <p className="text-xs">Lựa chọn chi phí áp dụng cho chuyển giao video web và Muse API ở Quay phim; không kiểm soát các API khác. Tạo video web bằng tài khoản của bạn hoặc tự tạo bằng mô hình cục bộ đã cài. Giới hạn miễn phí tùy dịch vụ. Chưa tự động gửi prompt sang Flow/Muse; âm thanh và phụ đề hoàn thiện ở Biên tập.</p>
         </div>
     </dialog>;
 }
