@@ -19,9 +19,26 @@ try {
     assert.equal(await page.locator('#fatal-error-overlay').count(), 0);
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
-    const allowed = await page.evaluate(() => fetch('https://example.invalid/').then(() => true, () => false));
-    assert.equal(allowed, false);
-    assert.deepEqual(external, []);
+    // A deliberate probe must be blocked by CSP, not merely fail DNS.
+    // Block the test route too, so no external request can actually leave CI.
+    let probeIntercepted = false;
+    await local.route('https://example.invalid/**', route => {
+        probeIntercepted = true;
+        return route.abort();
+    });
+    const result = await page.evaluate(async () => {
+        const violation = new Promise(resolve => {
+            document.addEventListener('securitypolicyviolation', event => {
+                if (event.effectiveDirective === 'connect-src' && event.blockedURI.startsWith('https://example.invalid')) resolve(true);
+            }, {once: true});
+            setTimeout(() => resolve(false), 3000);
+        });
+        const allowed = await fetch('https://example.invalid/').then(() => true, () => false);
+        return {allowed, violation: await violation};
+    });
+    assert.deepEqual(result, {allowed: false, violation: true});
+    assert.equal(probeIntercepted, false);
+    assert.deepEqual(external.filter(url => url !== 'https://example.invalid/'), []);
     await local.close();
     const hosted = await browser.newContext();
     await hosted.route('**/*', route => route.request().url().startsWith(base + '/') ? route.continue() : route.abort());

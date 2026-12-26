@@ -33,6 +33,13 @@ jobs:
         run: |
           printf '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n' > /tmp/creative-preview-tailwind.css
           npx --no-install tailwindcss -i /tmp/creative-preview-tailwind.css -o public/local-preview-utilities.css --content './src/**/*.{ts,tsx}' --minify
+          # Keep the preview independent of external font servers; use system fallbacks.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('index.css')
+          lines = p.read_text(encoding='utf-8').splitlines(keepends=True)
+          p.write_text(''.join(line for line in lines if not line.startswith('@import url("https://fonts.googleapis.com/')), encoding='utf-8')
+          PY
           npm run build:web
       - name: Smoke test loopback-only studio and verify hosted login remains intact
         run: |
