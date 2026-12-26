@@ -589,7 +589,7 @@ def mix_original_ambience(video, original, volume, work, ffmpeg, ffprobe, cancel
 
 
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
@@ -599,6 +599,9 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
     if type(ambient_volume) is not int or ambient_volume not in VOLUME_LEVELS:
         raise ValueError("Chọn mức tiếng nền gốc hợp lệ.")
     width, height = RATIOS[ratio]
+    if preview:
+        width, height = width//2, height//2
+    preset, crf = ("ultrafast", "28") if preview else ("veryfast", "20")
     dest = Path(output).expanduser().resolve()
     if dest.suffix.lower() != ".mp4" or not dest.parent.is_dir():
         raise ValueError("Chọn thư mục có sẵn và tên kết thúc bằng .mp4.")
@@ -651,7 +654,7 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             if keep_original and not has_audio:
                 args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
             args += ["-map", "0:V:0", "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
-                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+                     "-c:v", "libx264", "-preset", preset, "-crf", crf]
             if keep_original:
                 args += ["-map", "0:a:0" if has_audio else "1:a:0", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest"]
             else:
@@ -696,7 +699,7 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             progress("Đang chèn phụ đề SRT…")
             # Controlled relative filename avoids FFmpeg filter escaping and Windows drive-letter issues.
             filter_="subtitles=captions.srt:force_style='FontName=Arial,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=0,Alignment=2,MarginV=28,MarginL=20,MarginR=20,WrapStyle=0'"
-            run_ffmpeg(ffmpeg,["-i",final,"-map","0:v:0","-map","0:a:0?","-vf",filter_,"-c:v","libx264","-preset","veryfast","-crf","20","-c:a","copy","-movflags","+faststart",rendered],cancelled,cwd=work)
+            run_ffmpeg(ffmpeg,["-i",final,"-map","0:v:0","-map","0:a:0?","-vf",filter_,"-c:v","libx264","-preset",preset,"-crf",crf,"-c:a","copy","-movflags","+faststart",rendered],cancelled,cwd=work)
             final=rendered
         if cancelled.is_set():
             raise RuntimeError("Đã dừng.")
@@ -997,6 +1000,7 @@ def gui(smoke=False):
     ttk.Label(preview_panel,textvariable=preview_info,wraplength=300,style="Muted.TLabel").pack(anchor="w",pady=8)
     preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None
     last_movie=None
+    preview_dirs=[]
     def layout_preview(width):
         if not tools_open.get():
             scroll_host.grid_remove()
@@ -1293,9 +1297,11 @@ def gui(smoke=False):
                 except tk.TclError:preview_info.set("Không hiển thị được ảnh PNG.")
         except queue.Empty:pass
         launch_preview()
-    ttk.Button(preview_panel,text="Phát clip đã chọn",command=play_selected).pack(fill="x",pady=(4,6))
-    output_button=ttk.Button(preview_panel,text="Mở phim vừa xuất",state="disabled",command=play_last)
-    output_button.pack(fill="x")
+    playback_row=ttk.Frame(preview_panel)
+    playback_row.pack(fill="x",pady=(4,0))
+    ttk.Button(playback_row,text="Phát clip gốc",command=play_selected).pack(side="left",padx=(0,6))
+    output_button=ttk.Button(playback_row,text="Mở phim vừa xuất",state="disabled",command=play_last)
+    output_button.pack(side="left")
     listbox.bind("<<ListboxSelect>>",request_preview)
     def refresh():
         display_paths[:]=ordered_inputs(files, reverse.get()) if files else []
@@ -1540,7 +1546,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None):
+    def start(plan=None, *, preview=False):
         nonlocal worker
         if not files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
@@ -1550,12 +1556,14 @@ def gui(smoke=False):
             messagebox.showwarning("Chuyển cảnh","Cần ít nhất 2 clip.");return
         if fade_ms and not plan and not messagebox.askyesno("Xác nhận mờ chồng",f"Phim ngắn hơn {(len(files)-1)*fade_ms/1000:g} giây. Âm thanh mới và SRT cần khớp thời gian mới. Tiếp tục?"):
             return
-        dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
-        if not dest:
-            return
-        if Path(dest).exists():
-            messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
-            return
+        dest = None
+        if not preview:
+            dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
+            if not dest:
+                return
+            if Path(dest).exists():
+                messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
+                return
         values=(list(files),dest,plan.ratio if plan else ratio.get(),plan.mute if plan else mute.get(),
                 (audio.get() or None) if not plan or plan.use_audio else None,plan.reverse if plan else reverse.get())
         captions=(subtitle_path.get() or None) if not plan or plan.use_subtitles else None
@@ -1568,15 +1576,23 @@ def gui(smoke=False):
         selected_ambient=ambient_level.get()
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
+        if preview:
+            try:
+                folder = Path(tempfile.mkdtemp(prefix="Creative-Studio-preview-"))
+            except OSError as error:
+                messagebox.showerror("Không tạo được bản xem thử",str(error),parent=root);return
+            preview_dirs.append(folder)
+            values=(values[0],folder/"Xem-thu.mp4",*values[2:])
         cancel.clear()
+        set_status("Đang dựng bản xem thử…" if preview else "Đang dựng phim…")
         for item in controls:
             item.configure(state="disabled")
         start_button.configure(state="disabled")
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient)
-                events.put(("done", str(assembled)))
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview)
+                events.put(("preview_done" if preview else "done", str(assembled)))
             except Exception as e:
                 events.put(("error", str(e)))
         worker = threading.Thread(target=task, daemon=True)
@@ -1586,6 +1602,8 @@ def gui(smoke=False):
     buttons.pack(fill="x", pady=(0,6))
     start_button = ttk.Button(buttons, text="Dựng và xuất MP4", command=start, style="Primary.TButton")
     start_button.pack(side="left")
+    preview_button=ttk.Button(buttons,text="Xem thử phim",command=lambda:start(preview=True))
+    preview_button.pack(side="left",padx=(8,0));controls.append(preview_button)
     def command_dialog():
         from tkinter import simpledialog
         if not files:
@@ -1627,7 +1645,7 @@ def gui(smoke=False):
             while True:
                 kind, value = events.get_nowait()
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
-                if kind in {"done", "error"}:
+                if kind in {"done", "preview_done", "error"}:
                     for item in controls:
                         item.configure(state="readonly" if item in (sizes,fades) else "normal")
                     start_button.configure(state="normal")
@@ -1635,11 +1653,20 @@ def gui(smoke=False):
                     if kind == "done":
                         last_movie=Path(value);output_button.configure(state="normal")
                         if messagebox.askyesno("Hoàn thành",value+"\nMở phim vừa xuất?",parent=root):play_last()
+                    elif kind == "preview_done":
+                        set_status("Bản xem thử đã sẵn sàng · chưa xuất phim chính thức.", "success")
+                        try:open_local_video(Path(value))
+                        except Exception as error:
+                            messagebox.showerror("Không mở được bản xem thử",str(error)+"\n"+value,parent=root)
                     else:
                         messagebox.showerror("Dừng / lỗi", value)
         except queue.Empty:
             pass
         root.after(100, poll)
+    def destroy_window():
+        for folder in preview_dirs:
+            shutil.rmtree(folder,ignore_errors=True)
+        root.destroy()
     def close():
         if worker and worker.is_alive():
             if not messagebox.askyesno("Đang dựng", "Dừng dựng phim trước khi đóng?"):
@@ -1648,12 +1675,12 @@ def gui(smoke=False):
             set_status("Đang dừng…", "warning")
             root.after(200, close_when_stopped)
         else:
-            root.destroy()
+            destroy_window()
     def close_when_stopped():
         if worker and worker.is_alive():
             root.after(200, close_when_stopped)
         else:
-            root.destroy()
+            destroy_window()
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(100, poll)
     if smoke:
@@ -1663,9 +1690,9 @@ def gui(smoke=False):
         root.update_idletasks()
         root.update()
         def verify_layout():
-            if not start_button.winfo_ismapped() or not command_button.winfo_ismapped():
+            if not start_button.winfo_ismapped() or not command_button.winfo_ismapped() or not preview_button.winfo_ismapped():
                 raise RuntimeError("Export controls are not visible")
-            for button in (start_button,command_button,stop_button,status_label):
+            for button in (start_button,preview_button,command_button,stop_button,status_label):
                 top=button.winfo_rooty()-root.winfo_rooty()
                 if top<0 or top+button.winfo_height()>root.winfo_height():
                     raise RuntimeError("Fixed footer clipped: "+str(button))

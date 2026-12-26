@@ -63,11 +63,15 @@ class LiteTests(unittest.TestCase):
         mixed=assemble([clip],self.root/"mixed.mp4",ratio="1:1",mute=True,audio=voice,ambient_volume=37,progress=lambda _:None)
         replaced=assemble([clip],self.root/"replace.mp4",ratio="1:1",mute=True,audio=voice,progress=lambda _:None)
         dubbed=assemble([clip],self.root/"dubbed.mp4",ratio="1:1",mute=True,dialogue={clip:(voice,"Xin chào")},ambient_volume=25,progress=lambda _:None)
+        preview=assemble([clip],self.root/"preview.mp4",ratio="1:1",mute=True,audio=voice,ambient_volume=37,preview=True,progress=lambda _:None)
+        for out,expected_size in ((preview,(360,360)),(mixed,(720,720))):
+            video=next(stream for stream in probe(out,FFPROBE)["streams"] if stream["codec_type"]=="video")
+            self.assertEqual((video["width"],video["height"]),expected_size)
         def magnitude(path,hz,start,end):
             raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
             values=struct.unpack("<"+"h"*(len(raw)//2),raw)[int(start*16000):int(end*16000)]
             return 2*abs(sum(v*complex(math.cos(2*math.pi*hz*i/16000),math.sin(2*math.pi*hz*i/16000)) for i,v in enumerate(values)))/len(values)/32768
-        for out in (mixed,dubbed):
+        for out in (mixed,dubbed,preview):
             self.assertGreater(magnitude(out,400,.15,.35),.005)
             self.assertGreater(magnitude(out,900,.15,.35),.02)
             self.assertGreater(magnitude(out,400,.75,.95),.005)
@@ -75,6 +79,35 @@ class LiteTests(unittest.TestCase):
             self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),1.2,delta=.1)
         self.assertLess(magnitude(replaced,400,.15,.35),.005)
         self.assertEqual(clip.read_bytes(),original);self.assertEqual(voice.read_bytes(),recording)
+    def test_preview_with_transition_music_and_subtitle(self):
+        clips=[]
+        for i in range(2):
+            clip=self.root/f"scene-{i}.mp4"
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=1",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            clips.append(clip)
+        signal=self.root/"background-test.wav"
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1",str(signal)],check=True)
+        srt=self.root/"caption.srt"
+        srt.write_text("1\n00:00:00,100 --> 00:00:01,300\nXin chào\n",encoding="utf-8")
+        target=self.root/"preview.mp4"
+        assemble(clips,target,ratio="9:16",mute=True,transition_ms=300,music=signal,music_volume=40,
+                 subtitles=srt,preview=True,progress=lambda _:None)
+        data=probe(target,FFPROBE)
+        video=next(stream for stream in data["streams"] if stream["codec_type"]=="video")
+        self.assertEqual((video["width"],video["height"]),(360,640))
+        self.assertTrue(any(stream["codec_type"]=="audio" for stream in data["streams"]))
+        self.assertAlmostEqual(float(data["format"]["duration"]),1.7,delta=.1)
+        frame=subprocess.check_output([FFMPEG,"-v","error","-ss","0.9","-i",str(target),"-frames:v","1","-pix_fmt","gray","-f","rawvideo","-"])
+        self.assertGreater(max(frame),100)
+        before=target.read_bytes()
+        with self.assertRaises(FileExistsError):assemble(clips,target,preview=True,progress=lambda _:None)
+        self.assertEqual(target.read_bytes(),before)
+        cancel=threading.Event();cancel.set()
+        cancelled=self.root/"cancel-preview.mp4"
+        with self.assertRaises(RuntimeError):assemble(clips,cancelled,preview=True,cancelled=cancel,progress=lambda _:None)
+        self.assertFalse(cancelled.exists())
+
     def test_keep_audio_when_sources_silent_and_cancel(self):
         out=assemble([self.a,self.b],self.root/"keep.mp4",ratio="16:9",progress=lambda _:None)
         self.assertTrue(any(s["codec_type"]=="audio" for s in probe(out,FFPROBE)["streams"]))

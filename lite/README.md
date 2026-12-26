@@ -9,6 +9,11 @@
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
 - Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py` (cần FFmpeg/FFprobe trong PATH).
 
+## Xem thử phim trước khi xuất
+- Sau khi chọn clip và chỉnh âm thanh, bấm **Xem thử phim** ở thanh dưới. Phần mềm dựng một MP4 tạm bằng chính quy trình xuất phim (gồm tiếng nền gốc, lời thoại, nhạc nền, thứ tự clip, chuyển cảnh và phụ đề đã chọn).
+- Bản xem thử có chiều rộng và chiều cao bằng một nửa bản xuất chính thức; được mở tự động bằng trình phát mặc định của máy, không phải trình phát nhúng. Nếu có Piper hoặc Whisper, bản xem thử cũng cần chạy các bước này. Có thể bấm Dừng trong khi dựng.
+- Không cần chọn nơi lưu bản xem thử; không ghi đè nguồn hoặc phim đã xuất. Có thể chỉnh các mức âm lượng rồi bấm xem thử lại. Khi đóng Creative Studio, chương trình cố gắng dọn các bản tạm (Windows có thể giữ tệp đang phát). Bấm **Dựng và xuất MP4** để lưu phim chất lượng đầy đủ như trước.
+
 ## Dựng theo lệnh và phụ đề
 - Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
 - Bấm Dựng theo lệnh, kiểm tra kế hoạch rồi xác nhận. Đây là bộ lệnh cục bộ có giới hạn, không phải AI hiểu lệnh tự do.
