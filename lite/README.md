@@ -28,7 +28,7 @@
 - Chế độ này không dùng cùng MP3/SRT chung. Cảnh chưa nhập lời thoại vẫn có tiếng nền gốc nếu chọn mức tiếng nền; chọn Tắt để cảnh im lặng. Có thể thêm nhạc nền riêng; chưa hỗ trợ nhiều câu riêng trong một cảnh. Với Piper/bản thu có sẵn, không cần gọi API.
 
 ## Giữ tiếng môi trường khi lồng tiếng
-- Chọn bản thu hoặc giọng AI, đặt **Nền gốc khi có thoại** ở mức 15%, 25%, 40%, 60% hoặc 100%. Mức 25% là mặc định của dự án mới trong giao diện; chọn **Tắt** nếu muốn thay toàn bộ tiếng gốc như bản cũ.
+- Chọn bản thu hoặc giọng AI, kéo thanh **Nền gốc** từ 0 đến 100% (từng 1%). Mức 25% là mặc định của dự án mới trong giao diện; kéo về 0% nếu muốn thay toàn bộ tiếng gốc như bản cũ.
 - Tiếng gốc được nối theo đúng các clip và chuyển cảnh, không lặp, trộn bên dưới bản thoại. Cả những khoảng không có lời thoại vẫn có tiếng môi trường. Áp dụng cho âm thanh mới chung và lồng tiếng theo cảnh. Không tách riêng tiếng mưa khỏi giọng, nhạc hay tiếng động đã có trong clip; đây là trộn toàn bộ luồng âm thanh gốc ở mức đã chọn.
 - Các dự án cũ không lưu thiết lập này vẫn mở với mức Tắt. Nếu lưu mức lớn hơn 0 trong dự án mới, cần mở bằng phiên bản hỗ trợ trộn nền gốc.
 
@@ -60,7 +60,7 @@
 
 
 ## Nhạc nền tự động
-- Chọn **Chọn nhạc nền**, chọn tệp MP3/WAV có sẵn trên máy và mức 15%, 25% (mặc định) hoặc 40%. Tệp nhạc nền riêng, không thay thế tiếng chính.
+- Chọn **Chọn nhạc nền**, chọn tệp MP3/WAV có sẵn trên máy và kéo thanh **Âm lượng** độc lập từ 0 đến 100% (mặc định 25%). Tệp nhạc nền riêng, không thay thế tiếng chính.
 - Nhạc được lặp nếu ngắn, cắt theo độ dài phim và giảm dần ở đầu/cuối. Khi có lời thoại theo cảnh, phần mềm giảm nhạc xuống 30% của mức đã chọn trong khoảng nói, chuyển nhẹ vào/ra. Ví dụ mức 25% sẽ còn 7,5% lúc nói.
 - Khi sử dụng tiếng gốc hoặc MP3 chung mà không có mốc lời thoại, nhạc giữ mức đã chọn; chưa nhận dạng lời nói hoặc tự đồng bộ theo nhịp nhạc.
 - Lệnh mẫu: `--music my-background.mp3 --music-volume 25`, hoặc “Dựng 5 clip theo tên; chèn nhạc nền; xuất MP4” sau khi chọn tệp. Dùng “không chèn nhạc nền” để bỏ nhạc trong lần dựng đó.

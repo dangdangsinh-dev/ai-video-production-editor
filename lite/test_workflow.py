@@ -16,8 +16,8 @@ class WorkflowTests(unittest.TestCase):
             for p in (a,b,voice,model,music):p.write_bytes(b"fixture")
             Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
             path=base/"Năm mới.cstudio.json"
-            project=EditProject((b,a),ratio="9:16",mute=True,reverse=True,transition_ms=300,music=music,music_volume=15,
-                dialogue={a:(voice,"Chúc mừng năm mới!"),b:(LocalVoice(model,1),"Em chúc anh hạnh phúc.")},ambient_volume=25)
+            project=EditProject((b,a),ratio="9:16",mute=True,reverse=True,transition_ms=300,music=music,music_volume=63,
+                dialogue={a:(voice,"Chúc mừng năm mới!"),b:(LocalVoice(model,1),"Em chúc anh hạnh phúc.")},ambient_volume=37)
             save_edit_project(path,project)
             doc=json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(doc["clips"],[a.name,b.name])
@@ -25,8 +25,8 @@ class WorkflowTests(unittest.TestCase):
             restored=load_edit_project(path)
             self.assertTrue(restored.reverse)
             self.assertEqual(restored.transition_ms,300)
-            self.assertEqual(restored.music_volume,15)
-            self.assertEqual(restored.ambient_volume,25)
+            self.assertEqual(restored.music_volume,63)
+            self.assertEqual(restored.ambient_volume,37)
             self.assertEqual(restored.dialogue[b.resolve()][0].speaker,1)
             moved=base.rename(Path(d)/"Đã chuyển")
             reopened=load_edit_project(moved/path.name)
@@ -292,7 +292,7 @@ with wave.open(a.f,'wb') as out:
                 clips.append(video)
             for name,freq,duration in [("voice",600,1),("background",400,.5)]:
                 subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"sine=frequency={freq}:duration={duration}","-ar","48000","-c:a","pcm_s16le",str(base/f"{name}.wav")],check=True)
-            out=assemble(clips,base/"mixed.mp4",mute=True,dialogue={clips[1]:(base/"voice.wav","Đinh: Chúc mừng năm mới!")},music=base/"background.wav",music_volume=25,progress=lambda _:None)
+            out=assemble(clips,base/"mixed.mp4",mute=True,dialogue={clips[1]:(base/"voice.wav","Đinh: Chúc mừng năm mới!")},music=base/"background.wav",music_volume=37,progress=lambda _:None)
             data=probe(out,shutil.which("ffprobe"))
             self.assertAlmostEqual(float(data["format"]["duration"]),4,delta=.1)
             raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(out),"-map","0:a","-ar","48000","-ac","1","-f","s16le","-"])
@@ -313,7 +313,7 @@ with wave.open(a.f,'wb') as out:
             self.assertAlmostEqual(float(probe(music_only,shutil.which("ffprobe"))["format"]["duration"]),2,delta=.1)
             target=base/"invalid.mp4"
             with self.assertRaises(ValueError):
-                assemble([clips[0]],target,mute=True,music=base/"background.wav",music_volume=90,progress=lambda _:None)
+                assemble([clips[0]],target,mute=True,music=base/"background.wav",music_volume=101,progress=lambda _:None)
             self.assertFalse(target.exists())
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")

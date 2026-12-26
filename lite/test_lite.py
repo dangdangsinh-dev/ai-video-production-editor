@@ -60,7 +60,7 @@ class LiteTests(unittest.TestCase):
             "-f","lavfi","-i","sine=frequency=400:duration=1.2","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",str(clip)],check=True)
         subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=900:duration=0.5",str(voice)],check=True)
         original=clip.read_bytes();recording=voice.read_bytes()
-        mixed=assemble([clip],self.root/"mixed.mp4",ratio="1:1",mute=True,audio=voice,ambient_volume=25,progress=lambda _:None)
+        mixed=assemble([clip],self.root/"mixed.mp4",ratio="1:1",mute=True,audio=voice,ambient_volume=37,progress=lambda _:None)
         replaced=assemble([clip],self.root/"replace.mp4",ratio="1:1",mute=True,audio=voice,progress=lambda _:None)
         dubbed=assemble([clip],self.root/"dubbed.mp4",ratio="1:1",mute=True,dialogue={clip:(voice,"Xin chào")},ambient_volume=25,progress=lambda _:None)
         def magnitude(path,hz,start,end):
