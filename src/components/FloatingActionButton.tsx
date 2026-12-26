@@ -53,12 +53,11 @@ const FloatingActionButton: React.FC<FloatingActionButtonProps> = ({
           className="ai-tool-dock__trigger"
           aria-label={isOpen ? 'Close AI tools' : 'Open AI tools'}
           aria-expanded={isOpen}
+          title={isOpen ? 'Close AI tools' : 'Open AI tools'}
+          style={{ width: 40, height: 40, minWidth: 40, minHeight: 40, padding: 8, justifyContent: 'center' }}
         >
           {isOpen ? <XIcon className="ai-tool-dock__trigger-icon" /> : <MagicWandIcon className="ai-tool-dock__trigger-icon" />}
-          <span>
-            <strong>AI Tools</strong>
-            <small>{isOpen ? 'Close menu' : 'Assistant and live'}</small>
-          </span>
+
         </button>
       </div>
     </div>
