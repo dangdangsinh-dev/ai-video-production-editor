@@ -44,6 +44,30 @@ def mock_voice_server(routes):
 
 
 class VoiceBridgeTests(unittest.TestCase):
+    def test_acting_styles_preserve_dialogue_and_clean_captions(self):
+        for style in bridge.ACTING_STYLES:
+            with self.subTest(style=style):
+                marked=bridge.wrap_acting_style(style," Anh nhớ em. [cười] ")
+                self.assertEqual(marked,f" [{style}: Anh nhớ em. [cười]] ")
+                self.assertEqual(bridge.caption_without_style(marked),"Anh nhớ em. [cười]")
+                self.assertEqual(bridge.voice_request(marked)["text"],marked.strip())
+        self.assertEqual(bridge.caption_without_style("[trầm buồn: Anh [độc thoại: nhớ em]] [thở dài]"),
+                         "Anh nhớ em [thở dài]")
+        for literal in ("[khác: giữ nguyên]", "[trầm buồn: chưa đóng", "[trầm buồn: ]", "Lời nói thường"):
+            self.assertEqual(bridge.caption_without_style(literal),literal)
+        with self.assertRaises(ValueError):
+            bridge.wrap_acting_style("ho","Lời thoại")
+        with self.assertRaises(ValueError):
+            bridge.wrap_acting_style("gấp gáp"," ")
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"take.wav"
+            text="[trầm buồn: Anh nhớ em.] [thở dài]"
+            with patch.object(bridge,"synthesize_to_file",return_value=path) as synth:
+                take=bridge.create_voice_take(path,scene=True,text=text)
+                synth.assert_called_once_with(path,text=text)
+                self.assertEqual(take.text,text)
+                self.assertEqual(take.caption,"Anh nhớ em. [thở dài]")
+
     def test_expression_markers_forwarded_as_text(self):
         from voice_bridge_gui import EXPRESSION_MARKERS, expression_fragment
         markers = dict(EXPRESSION_MARKERS)

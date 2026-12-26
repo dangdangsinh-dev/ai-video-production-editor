@@ -10,6 +10,7 @@ from pathlib import Path
 from vietnamese_voice_bridge import (
     health, list_voices, list_names, voice_request, checked_scene_text, create_voice_take,
     VoicePreferences, voice_preferences_path, load_voice_preferences, save_voice_preferences,
+    ACTING_STYLES, wrap_acting_style,
 )
 
 
@@ -75,7 +76,6 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     ttk.Label(body, text="Lời thoại (1 dòng, tối đa 160 ký tự)" if scene else "Lời thoại").pack(anchor="w", pady=(8, 2))
     expression_row = ttk.Frame(body)
     expression_row.pack(fill="x", pady=(0,4))
-    ttk.Label(expression_row,text="Diễn xuất:").pack(side="left",padx=(0,4))
     expression_buttons=[]
     def insert_expression(marker):
         if busy:
@@ -91,10 +91,44 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
         speech.focus_set()
         invalidate_take()
     for label,marker in EXPRESSION_MARKERS:
-        button=ttk.Button(expression_row,text=label,command=lambda marker=marker:insert_expression(marker))
+        button=ttk.Button(expression_row,text=label,width=max(6,len(label)+1),command=lambda marker=marker:insert_expression(marker))
         button.pack(side="left",padx=(0,4))
         expression_buttons.append(button)
-    speech = tk.Text(body, height=5, wrap="word")
+    def apply_style(style):
+        if busy:
+            return
+        selected=speech.tag_ranges("sel")
+        if not selected:
+            messagebox.showinfo("Kiểu đọc","Bôi đen đoạn lời thoại rồi chọn kiểu đọc.",parent=window)
+            return
+        start,end=selected
+        try:
+            fragment=wrap_acting_style(style,speech.get(start,end))
+        except ValueError as error:
+            messagebox.showwarning("Kiểu đọc",str(error),parent=window)
+            return
+        candidate=speech.get("1.0",start)+fragment+speech.get(end,"end-1c")
+        if scene and len(candidate.strip())>160:
+            messagebox.showwarning("Lời thoại","Lời thoại theo cảnh tối đa 160 ký tự.",parent=window)
+            return
+        speech.delete(start,end)
+        speech.insert(start,fragment)
+        speech.tag_remove("sel","1.0","end")
+        speech.focus_set()
+        invalidate_take()
+
+    style_button=ttk.Menubutton(expression_row,text="Kiểu đọc")
+    style_menu=tk.Menu(style_button,tearoff=False)
+    if palette:
+        style_menu.configure(bg=palette["field"],fg=palette["text"],activebackground=palette["selection"],
+                             activeforeground=palette["text"])
+    for style in ACTING_STYLES:
+        style_menu.add_command(label=style.capitalize(),command=lambda style=style:apply_style(style))
+    style_button.configure(menu=style_menu)
+    style_button.pack(side="left")
+    expression_buttons.append(style_button)
+
+    speech = tk.Text(body, height=5, wrap="word", exportselection=False)
     if palette:
         speech.configure(bg=palette["field"], fg=palette["text"], insertbackground=palette["text"])
     speech.insert("1.0", initial_text)
@@ -178,7 +212,7 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
         if not last_take or not on_audio:
             return
         try:
-            if on_audio(last_take.path, last_take.text):
+            if on_audio(last_take.path, last_take.caption if scene else last_take.text):
                 close()
         except Exception as error:
             messagebox.showerror("Sử dụng bản thu", str(error), parent=window)
@@ -247,7 +281,12 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
             window.destroy()
             if previous_grab is not None and previous_grab.winfo_exists():previous_grab.grab_set()
     if smoke:
+        window.geometry("410x390")
         window.update_idletasks()
+        if any(not button.winfo_ismapped() or button.winfo_width()<button.winfo_reqwidth()-2 or
+               button.winfo_rootx()+button.winfo_width()>window.winfo_rootx()+window.winfo_width()
+               for button in expression_buttons):
+            raise RuntimeError("Acting controls do not fit the compact dialog")
         if ttk.Style(window).lookup("TEntry","fieldbackground") != (palette or {}).get("field",ttk.Style(window).lookup("TEntry","fieldbackground")):
             raise RuntimeError("Voice speed entry does not use dark field")
         last_take=object()
@@ -267,6 +306,12 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
         expression_buttons[0].invoke()
         if speech.get("1.0","end-1c")!="[cười] Xin chào":
             raise RuntimeError("Expression marker must be inserted at the caret")
+        speech.delete("1.0","end")
+        speech.insert("1.0","Anh nhớ em.")
+        speech.tag_add("sel","1.0","end-1c")
+        style_menu.invoke(0)
+        if speech.get("1.0","end-1c")!="[trầm buồn: Anh nhớ em.]":
+            raise RuntimeError("Acting style must wrap the selected words")
         set_busy(True)
         if not all(button.instate(["disabled"]) for button in expression_buttons):
             raise RuntimeError("Expression controls must be disabled during synthesis")

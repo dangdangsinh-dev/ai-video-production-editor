@@ -158,10 +158,52 @@ def checked_scene_text(text):
     return text
 
 
+# Names visible in the supplied AI v4.0 UI; no interpretation is performed
+# locally except removing these direction wrappers from scene subtitles.
+ACTING_STYLES = ("trầm buồn", "hào hứng", "gấp gáp", "độc thoại", "uy nghiêm", "điện thoại", "loa")
+
+
+def wrap_acting_style(style, text):
+    if style not in ACTING_STYLES or not text.strip():
+        raise ValueError("Chọn kiểu đọc và bôi đen đoạn lời thoại.")
+    # Keep selected text, including surrounding whitespace, intact.
+    first=len(text)-len(text.lstrip())
+    last=len(text.rstrip())
+    return text[:first]+f"[{style}: "+text[first:last]+"]"+text[last:]
+
+
+def caption_without_style(text):
+    # Strip only matched, nonempty known wrappers. Keep literal/unknown brackets
+    # and sound cues such as [cười], including those inside a styled segment.
+    stack=[]
+    remove=set()
+    for i, char in enumerate(text):
+        if char=="[":
+            stack.append(i)
+        elif char=="]" and stack:
+            start=stack.pop()
+            for style in ACTING_STYLES:
+                prefix=f"[{style}:"
+                if text.startswith(prefix,start):
+                    end=start+len(prefix)
+                    # Remove exactly one separator introduced by wrap_acting_style.
+                    if end<i and text[end]==" ":
+                        end+=1
+                    if text[end:i].strip():
+                        remove.update(range(start,end))
+                        remove.add(i)
+                    break
+    return "".join(char for i,char in enumerate(text) if i not in remove).strip()
+
+
 @dataclass(frozen=True)
 class VoiceTake:
     path: Path
     text: str
+
+    @property
+    def caption(self):
+        return caption_without_style(self.text)
 
 
 def create_voice_take(dest, *, scene=False, **options):
