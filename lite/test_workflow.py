@@ -20,6 +20,65 @@ class WorkflowTests(unittest.TestCase):
         for command,count in [("Dựng 1 clip; chuyển cảnh nhẹ",1),("Dựng 3 clip; chuyển cảnh 100ms",3),("Dựng 3 clip; chuyển cảnh nhẹ; không chuyển cảnh",3)]:
             with self.assertRaises(ValueError):parse_command(command,count)
 
+    def test_local_voice_validation(self):
+        import json
+        from creative_studio_lite import LocalVoice,checked_voice
+        with tempfile.TemporaryDirectory() as d:
+            model=Path(d)/"giọng Việt.onnx";model.write_bytes(b"test model")
+            config=Path(str(model)+".json")
+            config.write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            self.assertEqual(checked_voice(LocalVoice(model,1)).speaker,1)
+            with self.assertRaises(ValueError):checked_voice(LocalVoice(model,2))
+            config.write_text(json.dumps({"espeak":{"voice":"en-us"},"num_speakers":2}),encoding="utf-8")
+            with self.assertRaises(ValueError):checked_voice(LocalVoice(model,0))
+            config.unlink()
+            with self.assertRaises(ValueError):checked_voice(LocalVoice(model,0))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_piper_pipeline_with_mock_engine(self):
+        import json,sys,array,math
+        from unittest.mock import patch
+        from creative_studio_lite import LocalVoice
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);model=base/"giọng Việt.onnx";model.write_bytes(b"mock")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            script=base/"mock_piper.py"
+            script.write_text("""import argparse, pathlib, wave, struct, math
+p=argparse.ArgumentParser()
+for flag in ('-m','-c','-s','--input-file','-f'):p.add_argument(flag,required=True)
+a=p.parse_args()
+text=pathlib.Path(a.input_file).read_text(encoding='utf-8').strip()
+assert text==('Chúc mừng năm mới!' if a.s=='0' else 'Em chúc anh hạnh phúc!')
+assert pathlib.Path(a.m).is_file() and pathlib.Path(a.c).is_file()
+with wave.open(a.f,'wb') as out:
+    out.setparams((1,2,24000,0,'NONE','not compressed'))
+    out.writeframes(b''.join(struct.pack('<h', int(5000*math.sin(2*math.pi*(400+200*int(a.s))*i/24000))) for i in range(12000)))
+""",encoding="utf-8")
+            clips=[]
+            for i in range(2):
+                video=base/f"shot-{i+1}.mp4"
+                subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=black:s=160x90:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(video)],check=True)
+                clips.append(video)
+            with patch("creative_studio_lite.piper_command",return_value=[sys.executable,str(script)]):
+                out=assemble(clips,base/"tts.mp4",mute=True,dialogue={clips[0]:(LocalVoice(model,0),"Chúc mừng năm mới!"),clips[1]:(LocalVoice(model,1),"Em chúc anh hạnh phúc!")},progress=lambda _:None)
+            self.assertAlmostEqual(float(probe(out,shutil.which("ffprobe"))["format"]["duration"]),2,delta=.1)
+            raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(out),"-map","0:a","-ar","48000","-ac","1","-f","s16le","-"])
+            samples=array.array("h",raw)
+            def magnitude(freq,start):
+                a=samples[round(start*48000):round((start+.2)*48000)]
+                re=sum(x*math.cos(2*math.pi*freq*i/48000) for i,x in enumerate(a))
+                im=sum(x*math.sin(2*math.pi*freq*i/48000) for i,x in enumerate(a))
+                return math.hypot(re,im)*2/len(a)
+            self.assertGreater(magnitude(400,.1),1000)
+            self.assertGreater(magnitude(600,1.1),1000)
+            self.assertLess(magnitude(600,.1),100)
+            self.assertLess(magnitude(400,1.1),100)
+            target=base/"no-engine.mp4"
+            with patch("creative_studio_lite.piper_command",side_effect=RuntimeError("Chưa cài Piper")):
+                with self.assertRaisesRegex(RuntimeError,"Chưa cài Piper"):
+                    assemble(clips,target,mute=True,dialogue={clips[0]:(LocalVoice(model,0),"Chúc mừng năm mới!")},progress=lambda _:None)
+            self.assertFalse(target.exists())
+
     def test_music_command(self):
         self.assertTrue(parse_command("Dựng 2 clip; chèn nhạc nền",2,music=True).use_music)
         self.assertFalse(parse_command("Dựng 2 clip; không chèn nhạc nền",2,music=True).use_music)

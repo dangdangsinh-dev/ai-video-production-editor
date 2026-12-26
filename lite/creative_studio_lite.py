@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
+import importlib.util
+import sys
+import time
+import wave
 import json
 import os
 from pathlib import Path
@@ -141,8 +146,80 @@ def timecode(ms):
     return f"{h:02}:{m:02}:{sec:02},{frac:03}"
 
 
+@dataclass(frozen=True)
+class LocalVoice:
+    model: Path
+    speaker: int = 0
+
+
+def vietnamese_model(model):
+    """Only explicit local Vietnamese eSpeak Piper models; no model lookup/download."""
+    model = Path(model).expanduser().resolve(strict=True)
+    config = Path(str(model)+".json")
+    if model.suffix.lower()!=".onnx" or not model.is_file() or model.stat().st_size==0:
+        raise ValueError("Chọn mô hình giọng Piper ONNX trên máy.")
+    if not config.is_file() or config.stat().st_size>1_000_000:
+        raise ValueError("Thiếu tệp cấu hình .onnx.json cùng thư mục với mô hình.")
+    try:
+        data=json.loads(config.read_text(encoding="utf-8-sig"))
+        lang=data.get("espeak",{}).get("voice","").lower().replace("_","-")
+        speakers=data.get("num_speakers",1)
+        if data.get("phoneme_type","espeak")!="espeak" or not (lang=="vi" or lang.startswith("vi-")):
+            raise ValueError("Chỉ nhận mô hình Piper tiếng Việt (espeak vi).")
+        if type(speakers) is not int or not 1<=speakers<=1000:
+            raise ValueError("Số giọng trong mô hình không hợp lệ.")
+    except (AttributeError,TypeError,json.JSONDecodeError) as error:
+        raise ValueError("Cấu hình giọng Piper không hợp lệ.") from error
+    return model,config,speakers
+
+
+def checked_voice(choice):
+    model,_,speakers=vietnamese_model(choice.model)
+    if type(choice.speaker) is not int or not 0<=choice.speaker<speakers:
+        raise ValueError("Mã giọng vượt ngoài số giọng của mô hình.")
+    return LocalVoice(model,choice.speaker)
+
+
+def piper_command():
+    for module in ("piper_tts","piper"):
+        if importlib.util.find_spec(module) is not None:
+            return [sys.executable,"-m",module]
+    raise RuntimeError("Chưa cài Piper TTS. Cài gói piper-tts vào Python đang chạy ứng dụng; không tự tải hay dùng dịch vụ trả phí.")
+
+
+def synthesize_piper(choice, text, output, cancelled):
+    choice=checked_voice(choice)
+    if cancelled.is_set():
+        raise RuntimeError("Đã dừng.")
+    model,config,_=vietnamese_model(choice.model)
+    line=output.with_suffix(".txt")
+    line.write_text(text+"\n",encoding="utf-8")
+    args=piper_command()+["-m",str(model),"-c",str(config),"-s",str(choice.speaker),
+        "--input-file",str(line),"-f",str(output)]
+    env=dict(os.environ,PYTHONUTF8="1")
+    deadline=time.monotonic()+120
+    with tempfile.TemporaryFile() as logs:
+        with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=logs,stderr=logs,shell=False,env=env,cwd=output.parent) as process:
+            while process.poll() is None:
+                if cancelled.wait(.15) or time.monotonic()>deadline:
+                    process.terminate()
+                    try:process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:process.kill();process.wait()
+                    raise RuntimeError("Đã dừng." if cancelled.is_set() else "Piper quá thời gian tạo giọng (120 giây).")
+            if process.returncode:
+                logs.seek(0,os.SEEK_END);logs.seek(max(0,logs.tell()-1000))
+                raise RuntimeError("Piper không tạo được lời thoại: "+logs.read().decode("utf-8","replace"))
+    try:
+        with wave.open(str(output),"rb") as wav:
+            if wav.getnframes()<=0 or wav.getframerate()<=0 or wav.getnchannels() not in (1,2):
+                raise ValueError("WAV rỗng")
+    except (OSError,EOFError,wave.Error,ValueError) as error:
+        raise RuntimeError("Piper chưa tạo tệp WAV hợp lệ.") from error
+    return output
+
+
 def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe, cancelled, progress):
-    """Place existing voice recordings in the non-overlapping part of each scene."""
+    """Place recordings or local synthetic speech in each scene without overlap."""
     args = ["-i", joined]
     filters = []
     captions = []
@@ -160,13 +237,16 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
         if clip not in dialogue:
             continue
         path, text = dialogue[clip]
+        if isinstance(path,LocalVoice):
+            progress(f"Đang tạo giọng Việt cục bộ cảnh {i+1}…")
+            path=synthesize_piper(path,text,work/f"tts-{i+1:03}.wav",cancelled)
         voice = work / f"voice-{i+1:03}.wav"
         progress(f"Đang đồng bộ lời thoại cảnh {i+1}…")
         run_ffmpeg(ffmpeg, ["-i", path, "-map", "0:a:0", "-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", voice], cancelled)
         info = probe(voice, ffprobe)
         duration_ms = round(float(info["format"]["duration"])*1000)
         if duration_ms <= 0 or start_ms + duration_ms > end_ms:
-            raise ValueError(f"Lời thoại cảnh {i+1} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn bản thu hoặc giảm chuyển cảnh.")
+            raise ValueError(f"Lời thoại cảnh {i+1} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn câu thoại/bản thu hoặc giảm chuyển cảnh.")
         index = len(captions) + 1
         args += ["-i", voice]
         filters.append(f"[{index}:a]asetpts=PTS-STARTPTS,adelay={start_ms}:all=1[voice{index}]")
@@ -231,9 +311,12 @@ def validate_dialogue(clips, dialogue):
         clip = Path(key).resolve(strict=True)
         if clip not in clips or clip in result:
             raise ValueError("Lời thoại phải gắn với một clip đang chọn.")
-        voice = Path(voice).resolve(strict=True)
-        if not voice.is_file() or voice.suffix.lower() not in AUDIO_EXTENSIONS:
-            raise ValueError("Lời thoại cần tệp âm thanh trên máy.")
+        if isinstance(voice,LocalVoice):
+            voice=checked_voice(voice)
+        else:
+            voice = Path(voice).resolve(strict=True)
+            if not voice.is_file() or voice.suffix.lower() not in AUDIO_EXTENSIONS:
+                raise ValueError("Lời thoại cần bản thu hoặc mô hình Việt Piper trên máy.")
         if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
             raise ValueError("Nhập lời thoại một dòng, tối đa 160 ký tự.")
         result[clip] = (voice, text.strip())
@@ -274,6 +357,7 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             raise ValueError("Tệp âm thanh chính và nhạc nền phải khác nhau.")
     caption_data=read_subtitles(subtitles) if subtitles else None
     dialogue = validate_dialogue(clips,dialogue) if dialogue else {}
+    if any(isinstance(v,LocalVoice) for v,_ in dialogue.values()):piper_command()
     if dialogue and (sound or subtitles or not mute):
         raise ValueError("Lồng tiếng theo cảnh cần tắt âm thanh gốc và không chọn MP3/SRT chung.")
     keep_original = not mute and not sound
@@ -532,47 +616,74 @@ def gui(smoke=False):
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip video trước.");return
         window=tk.Toplevel(root);window.title("Lồng tiếng và phụ đề theo cảnh")
-        window.geometry("640x440");window.transient(root);window.grab_set()
+        window.geometry("640x510");window.transient(root);window.grab_set()
         body=ttk.Frame(window,padding=16);body.pack(fill="both",expand=True)
         working=dict(dialogue)
         paths=ordered_inputs(files,reverse.get())
         labels=[f"{i+1}. {p.name}" for i,p in enumerate(paths)]
         selected=tk.StringVar(value=labels[0])
-        voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar()
-        ttk.Label(body,text="Chọn cảnh, bản thu và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Giọng đã thu hoặc xuất từ công cụ khác; chưa tự tạo giọng. Lưu từng cảnh trước khi chuyển cảnh khác. Cảnh không có bản thu sẽ im lặng.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
+        voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar();speaker=tk.StringVar(value="0")
+        ttk.Label(body,text="Chọn cảnh, giọng đọc và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
+        ttk.Label(body,text="Chọn bản thu hoặc mô hình Piper tiếng Việt đã cài. Lưu từng cảnh trước khi chuyển. Mỗi cảnh chưa có lời thoại sẽ im lặng.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
         combo=ttk.Combobox(body,textvariable=selected,values=labels,state="readonly");combo.pack(fill="x")
         def current():return paths[labels.index(selected.get())]
+        def show_choice(v,t):
+            line.set(t)
+            if isinstance(v,LocalVoice):
+                voice.set(str(v.model));speaker.set(str(v.speaker))
+                try:
+                    _,_,n=vietnamese_model(v.model)
+                    speaker_box.configure(values=[str(k) for k in range(n)],state="readonly")
+                except Exception:
+                    speaker_box.configure(state="disabled")
+            else:
+                voice.set(str(v));speaker.set("0");speaker_box.configure(state="disabled",values=["0"])
+        def draft():
+            v=voice.get()
+            return (LocalVoice(Path(v),int(speaker.get())) if Path(v).suffix.lower()==".onnx" else v,line.get())
+        def comparable(v,t):
+            return (v if isinstance(v,LocalVoice) else str(v),t)
         def load_scene(*_):
-            v,t=working.get(current(),("",""));voice.set(str(v));line.set(t)
+            v,t=working.get(current(),("",""));show_choice(v,t)
             count.set(f"Đã thiết lập {len(working)}/{len(paths)} cảnh")
         previous=[labels[0]]
         def scene_changed(*_):
             old=paths[labels.index(previous[0])]
             before=working.get(old,("",""))
-            if (voice.get(),line.get())!=(str(before[0]),before[1]):
+            if draft()!=comparable(*before):
                 if not messagebox.askyesno("Chưa lưu cảnh","Bỏ thay đổi chưa lưu của cảnh trước?",parent=window):
                     selected.set(previous[0]);return
             previous[0]=selected.get();load_scene()
         combo.bind("<<ComboboxSelected>>",scene_changed)
         def pick_voice():
             path=filedialog.askopenfilename(parent=window,filetypes=[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")])
-            if path:voice.set(path)
-        ttk.Button(body,text="Chọn bản thu",command=pick_voice).pack(anchor="w",pady=(8,0))
+            if path:show_choice(path,line.get())
+        def pick_model():
+            path=filedialog.askopenfilename(parent=window,filetypes=[("Mô hình Piper","*.onnx")])
+            if not path:return
+            try:
+                model,_,_=vietnamese_model(path);piper_command();show_choice(LocalVoice(model),line.get())
+            except Exception as error:messagebox.showerror("Giọng cục bộ chưa sẵn sàng",str(error),parent=window)
+        voice_row=ttk.Frame(body);voice_row.pack(fill="x",pady=(8,0))
+        ttk.Button(voice_row,text="Chọn bản thu",command=pick_voice).pack(side="left")
+        ttk.Button(voice_row,text="Chọn giọng AI Piper",command=pick_model).pack(side="left",padx=6)
+        ttk.Label(voice_row,text="Mã giọng:").pack(side="left")
+        speaker_box=ttk.Combobox(voice_row,textvariable=speaker,values=["0"],state="disabled",width=5)
+        speaker_box.pack(side="left",padx=6)
         ttk.Label(body,textvariable=voice,wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Lời thoại tiếng Việt (tối đa 160 ký tự)").pack(anchor="w",pady=(8,0))
+        ttk.Label(body,text="Lời thoại cần đọc (tối đa 160 ký tự; bỏ tên nhân vật nếu không đọc)",wraplength=570).pack(anchor="w",pady=(8,0))
         entry=tk.Entry(body,textvariable=line,bg=c["field"],fg=c["text"],insertbackground=c["text"],font=("Segoe UI",11));entry.pack(fill="x",ipady=6)
         def store_scene():
             try:
-                working.update(validate_dialogue(paths,{current():(voice.get(),line.get())}));load_scene()
+                working.update(validate_dialogue(paths,{current():draft()}));load_scene()
             except Exception as error:messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=window)
         def remove_scene():
             working.pop(current(),None);load_scene()
         def apply_dialogue():
             before=working.get(current(),("",""))
-            if (voice.get(),line.get())!=(str(before[0]),before[1]):
+            if draft()!=comparable(*before):
                 try:
-                    working.update(validate_dialogue(paths,{current():(voice.get(),line.get())}))
+                    working.update(validate_dialogue(paths,{current():draft()}))
                 except Exception as error:
                     messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=window);return
             if working and (audio.get() or subtitle_path.get() or not mute.get()):

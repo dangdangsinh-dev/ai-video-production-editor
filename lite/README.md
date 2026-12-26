@@ -23,9 +23,16 @@
 
 ## Lồng tiếng và phụ đề theo cảnh
 - Chọn toàn bộ video, bấm **Lồng tiếng theo cảnh**, chọn từng cảnh và bản thu MP3/WAV, nhập đúng nội dung lời thoại (tối đa 160 ký tự) rồi lưu cảnh. Bấm Áp dụng và Dựng và xuất MP4.
-- Lời thoại gắn với tên clip; khi đảo thứ tự cũng tự di chuyển theo clip. Phụ đề được tạo từ nội dung đã nhập và thời lượng bản thu, không nhận dạng giọng nói. Chưa tự sinh giọng nam/nữ, chưa đồng bộ khẩu hình.
+- Lời thoại gắn với tên clip; khi đảo thứ tự cũng tự di chuyển theo clip. Phụ đề được tạo từ nội dung đã nhập và thời lượng bản thu, không nhận dạng giọng nói. Có tùy chọn tạo giọng cục bộ Piper; chưa đồng bộ khẩu hình.
 - Cảnh có mờ chồng chỉ đặt lời thoại sau phần chồng đầu cảnh, không cho lấn vào phần chồng cuối cảnh. Nếu bản thu dài quá, chương trình báo lỗi và không xuất phim thiếu lời.
 - Chế độ này thay toàn bộ tiếng gốc, không dùng cùng MP3/SRT chung; cảnh chưa nhập lời thoại sẽ im lặng. Có thể thêm nhạc nền riêng; chưa hỗ trợ nhiều câu riêng trong một cảnh. Không gọi API, không gửi bản thu lên mạng.
+
+## Giọng đọc tiếng Việt cục bộ (Piper — thử nghiệm)
+- Cài riêng Python package Piper TTS từ tài liệu chính thức: https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/CLI.md. Không tự cài đặt thư viện, tự tải giọng hay gọi API đám mây.
+- Chuẩn bị mô hình tiếng Việt tương thích và được phép sử dụng, gồm cặp `.onnx` và `.onnx.json` cùng thư mục; kiểm tra giấy phép từng mô hình trước khi sử dụng. Chỉ nhận cấu hình eSpeak tiếng Việt (vi), không tự gán giới tính hay vùng miền.
+- Trong Lồng tiếng theo cảnh, chọn **Chọn giọng AI Piper**, mở mô hình, chọn mã giọng nếu có nhiều người nói, nhập câu thoại đúng nội dung cần đọc (không nhập tên nhân vật nếu không muốn đọc tên). Lưu từng cảnh. Có thể dùng mô hình khác nhau ở các cảnh khác nhau hoặc giữ bản thu có sẵn.
+- Khi xuất, Piper đọc văn bản UTF-8 cục bộ. Sau đó phần mềm tự đo WAV, đồng bộ phụ đề/nhạc nền. Nếu câu đọc quá dài thì báo lỗi thay vì cắt lời hoặc chuyển sang dịch vụ trả phí.
+- Kiểm thử tự động dùng bộ mô phỏng CLI tạo WAV hai mã giọng, kiểm tra truyền đúng tiếng Việt và đồng bộ đầu ra MP4; chưa chứng nhận chất lượng mô hình thực tế, giọng nam/nữ hay vùng miền. Cần thử giọng thật trên máy có Piper trước khi dùng cho dự án. Mẫu giọng hiện lưu theo cảnh trong phiên làm việc, chưa có thư viện giọng lưu lâu dài.
 
 ## Nhạc nền tự động
 - Chọn **Chọn nhạc nền**, chọn tệp MP3/WAV có sẵn trên máy và mức 15%, 25% (mặc định) hoặc 40%. Tệp nhạc nền riêng, không thay thế tiếng chính.
@@ -38,4 +45,4 @@
 - Giữ tất cả tệp nguồn cùng thư mục, mở ứng dụng, chọn AI lập cảnh.
 - Cần Ollama và mô hình GGUF cài riêng. Tắt Ollama Cloud và khởi động lại trước khi nhập ý tưởng. Xem https://docs.ollama.com/faq — phần mềm không tự xác minh cài đặt cloud.
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
-- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip, giọng nói hay tự nhận dạng phụ đề; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
+- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip hay tự nhận dạng phụ đề; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
