@@ -7,7 +7,7 @@
 - Trong thư mục này chạy `python creative_studio_lite.py`. Chọn nhiều clip, tỷ lệ, giữ/tắt âm thanh gốc hoặc chọn âm thanh mới, bấm Dựng và xuất MP4.
 - Lệnh mẫu: `python creative_studio_lite.py shot-001.mp4 shot-002.mp4 --out phim.mp4 --ratio 9:16 --mute`
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
-- Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py` (cần FFmpeg/FFprobe trong PATH).
+- Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py` (cần FFmpeg/FFprobe trong PATH).
 
 ## Dựng theo lệnh và phụ đề
 - Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
@@ -101,3 +101,9 @@
 - Mặc định **Nguồn video: Clip có sẵn (Flow/Muse)** trong cửa sổ AI lập cảnh. Chọn số cảnh, tỷ lệ (hoặc mở danh sách cảnh đã lưu), chọn **Tạo phim MP4 tự động** và thư mục clip được đánh số shot-001.mp4, shot-002.mp4… Không cần kịch bản AI, Ollama, ComfyUI hay GPU để chạy chế độ này.
 - Dùng chung tùy chỉnh âm thanh, Piper, Whisper, phụ đề SRT và mờ chồng. Clip nguồn giữ nguyên; bản dựng và dự án được lưu cạnh nơi xuất, không cần ghi vào thư mục nguồn. Nếu có danh sách cảnh đang mở, số cảnh và tỷ lệ của danh sách được dùng; nếu không có thì dùng lựa chọn trên cửa sổ.
 - Khi có máy mạnh và workflow phù hợp, đổi **Nguồn video** sang **ComfyUI cục bộ**. Chế độ này cần danh sách cảnh, workflow và mô hình đã cài; không tự chuyển qua lại giữa các cách. Chức năng chọn clip thông thường ở màn hình chính vẫn dùng được với tên file bất kỳ.
+
+## Gói Windows chạy thử có trình khởi động
+- Tải artifact `creative-studio-lite-windows-preview` từ lượt GitHub Actions thành công, giải nén toàn bộ ZIP. Đọc BAT-DAU.txt và bấm START-WINDOWS.cmd. Không chạy trực tiếp trong WinRAR.
+- Trình khởi động kiểm tra Python 3.10+, Tkinter và khả năng gọi FFmpeg/FFprobe trên PATH; báo lỗi nếu thiếu. Chạy `START-WINDOWS.cmd --check` để chỉ kiểm tra điều kiện. Không cài phụ thuộc, không tải mô hình, không yêu cầu quyền quản trị và không thay đổi cài đặt bảo mật.
+- Gói chỉ chứa mã nguồn, hướng dẫn, trình khởi động, BUILD-INFO.txt (commit) và SHA256SUMS.txt. Chưa phải bộ cài EXE/MSI, không kèm Python hoặc FFmpeg. Các thành phần AI tùy chọn cài riêng nếu cần.
+- CI Windows chạy thử trình khởi động từ thư mục đóng gói có khoảng trắng và ký tự tiếng Việt (kiểm tra điều kiện và mở giao diện smoke). Không xác nhận driver/GPU của máy người dùng, không ký số gói. Nếu trình duyệt/Windows cảnh báo, không bỏ qua bảo vệ; kiểm tra nguồn gói trước.

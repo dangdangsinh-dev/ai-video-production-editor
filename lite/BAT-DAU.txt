@@ -1,0 +1,27 @@
+CREATIVE STUDIO LITE — BẢN WINDOWS CHẠY THỬ
+
+1. Giải nén toàn bộ ZIP vào một thư mục riêng. Không chạy trực tiếp
+   bên trong WinRAR hoặc ZIP.
+2. Cần Windows có Python 3.10+ (khuyến nghị 3.12) và Tkinter.
+   Cần FFmpeg và FFprobe trong PATH.
+   Nếu chưa có, đọc hướng dẫn nguồn chính thức ở README.md:
+   https://www.python.org/downloads/windows/
+   https://ffmpeg.org/download.html
+3. Bấm đúp START-WINDOWS.cmd để mở ứng dụng.
+   Nếu thiếu điều kiện, cửa sổ báo cụ thể, không tự tải hay cài đặt.
+   Có thể mở terminal trong thư mục và chạy:
+   START-WINDOWS.cmd --check
+4. Chọn clip đã có, tỷ lệ 9:16 hoặc 16:9, âm thanh/phụ đề nếu cần,
+   rồi bấm Dựng và xuất MP4. Chọn tên mới; không ghi đè video.
+5. AI lập cảnh / Nguồn video mặc định là clip có sẵn từ Flow/Muse.
+   ComfyUI, Ollama, Piper và Whisper không bắt buộc. Chỉ cần cài nếu
+   bạn muốn dùng chức năng tương ứng. Không tự sử dụng API trả phí.
+
+Đây là gói mã nguồn có trình khởi động, KHÔNG phải bộ cài .exe/MSI.
+Không kèm Python, FFmpeg, mô hình AI hoặc trình cài đặt tự động.
+Không tắt Windows Defender, SmartScreen hay bảo vệ trình duyệt.
+Nếu có cảnh báo bảo mật, dừng lại và kiểm tra nguồn gói trước.
+
+BUILD-INFO.txt ghi commit / phiên bản gói.
+SHA256SUMS.txt ghi mã băm từng tệp trong gói (trừ chính danh sách).
+README.md có hướng dẫn kỹ thuật chi tiết.

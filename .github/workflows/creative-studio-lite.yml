@@ -48,11 +48,35 @@ jobs:
           python -c "import tkinter; print('Tkinter imports')"
       - name: Test real MP4 assembly, audio replacement and cancellation
         working-directory: lite
-        run: python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py
+        run: python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py
       - name: Smoke-test Windows interface creation
         if: runner.os == 'Windows'
         working-directory: lite
         run: python creative_studio_lite.py --ui-smoke
+      - name: Stage Windows launch preview
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Creative Studio Việt'
+          python lite/build_windows_preview.py --out $dest --commit $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location $dest
+          try {
+            cmd.exe /d /c START-WINDOWS.cmd --check
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cmd.exe /d /c START-WINDOWS.cmd --ui-smoke
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+      - name: Upload Windows launch preview
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: creative-studio-lite-windows-preview
+          path: ${{ runner.temp }}/Creative Studio Việt
+          if-no-files-found: error
+          retention-days: 7
   source-artifact:
     needs: integration
     runs-on: ubuntu-latest

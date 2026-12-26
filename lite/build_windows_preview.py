@@ -1,0 +1,44 @@
+"""Stage a small, auditable Windows source preview, with per-file hashes."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import shutil
+
+FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
+       "planner_gui.py","comfy_bridge.py","video_skills.json","README.md",
+       "launch_windows.py","START-WINDOWS.cmd","BAT-DAU.txt")
+
+
+def build_preview(source,dest,commit):
+    source=Path(source).resolve(strict=True)
+    dest=Path(dest).absolute()
+    if not re.fullmatch(r"[a-fA-F0-9]{40}|local",commit):
+        raise ValueError("Invalid commit identifier")
+    if dest.exists() or dest.is_symlink():raise FileExistsError("Choose a new staging folder")
+    for name in FILES:
+        path=source/name
+        if not path.is_file() or path.is_symlink():raise ValueError("Missing or linked file: "+name)
+    dest.mkdir()
+    try:
+        for name in FILES:shutil.copyfile(source/name,dest/name)
+        (dest/"BUILD-INFO.txt").write_text("Creative Studio Lite Windows source preview\nCommit: "+commit+"\nNo bundled executable or AI model.\n",encoding="utf-8")
+        hashes=[]
+        for path in sorted(dest.iterdir()):
+            hashes.append(hashlib.sha256(path.read_bytes()).hexdigest()+"  "+path.name)
+        (dest/"SHA256SUMS.txt").write_text("\n".join(hashes)+"\n",encoding="ascii")
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
+    return dest
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--out",required=True)
+    parser.add_argument("--commit",default="local")
+    args=parser.parse_args()
+    print(build_preview(Path(__file__).parent,args.out,args.commit))
+
+
+if __name__=="__main__":main()
