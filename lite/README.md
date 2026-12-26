@@ -82,3 +82,11 @@
 - Mở tệp dự án tin cậy; định dạng không hợp lệ hoặc thiếu nguồn sẽ báo lỗi và giữ nguyên trạng thái đang mở. Không chạy AI hoặc render khi mở dự án. Chỉ kiểm tra tham chiếu/định dạng; các điều kiện tương thích âm thanh/phụ đề, thời lượng, khả năng đọc video và cài đặt thư viện được kiểm tra khi dựng. Không nhận URL/UNC, nhưng không thể xác định mọi ổ đĩa được ánh xạ từ mạng.
 - Lưu phiên bản mới bằng tên mới (không tự lưu nền, không ghi đè). Đây là dự án dựng phim, tách biệt với JSON danh sách cảnh. Chưa có chức năng tự tìm lại tệp nguồn bị di chuyển hoặc cập nhật tự động file dự án cũ.
 - Có thể tự động render từ dự án đã lưu bằng lệnh `python creative_studio_lite.py render-project "D:/video/phim.cstudio.json" --out "D:/video/phim.mp4"`. Lệnh dùng toàn bộ thiết lập đã lưu, không ghi đè đầu ra, không chuyển sang AI trả phí.
+
+## Tạo phim MP4 tự động từ danh sách cảnh (thử nghiệm)
+- Mở hoặc tạo danh sách cảnh, chọn **Tạo phim MP4 tự động**, chọn workflow API JSON ComfyUI cục bộ như phần trên. Có thể chọn một tệp âm thanh mới và phụ đề SRT có sẵn; chọn chuyển cảnh hoặc không. Chọn nơi lưu MP4 và xác nhận một lần.
+- Sau xác nhận, phần mềm tự tạo từng clip, lưu trong thư mục riêng cạnh phim, lưu `film.cstudio.json` rồi dựng và xuất MP4 theo tỷ lệ danh sách cảnh. Không cần nhập lại từng clip. Tất cả tiếng gốc bị tắt; không chọn âm thanh thì video im lặng. Không tự tạo lời thoại, nhận dạng phụ đề, ghép nhạc hoặc đồng bộ khẩu hình trong chế độ này.
+- Kiểm tra cấu hình, FFmpeg/FFprobe, tên đích chưa tồn tại và âm thanh/SRT trước khi gửi tác vụ. Thời lượng clip do workflow quyết định; độ dài phụ đề/chuyển cảnh thực tế được kiểm tra khi dựng. Không ghi đè, không tự chuyển sang AI trả phí, không tự gửi lại tác vụ lỗi. Nếu dựng lỗi, giữ clip và dự án đã lưu để có thể sửa/xuất lại; nếu dừng trước khi lưu dự án, giữ clip. Dừng chờ không nhất thiết hủy tác vụ ComfyUI đang chạy.
+- Kiểm thử tích hợp qua HTTP loopback mô phỏng ComfyUI, khung màu và tín hiệu âm thanh thử, dựng MP4 9:16 thật với chuyển cảnh và SRT. Chưa xác minh GPU/mô hình tạo video thực trên máy người dùng.
+
+- Dòng lệnh xuất tiến trình/lỗi bằng UTF-8 kể cả khi chạy qua cửa sổ hoặc chương trình Windows dùng mã hóa ANSI.

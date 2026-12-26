@@ -17,7 +17,7 @@ GRAPH={
     "2":{"class_type":"CreateVideo","inputs":{}},
     "3":{"class_type":"SaveVideo","inputs":{"format":"mp4","filename_prefix":"ignored","video":["2",0]}}
 }
-PLAN={"shots":[{"shot":1,"prompt":"Original scene one","motionPrompt":"Slow camera"},
+PLAN={"ratio":"9:16","shots":[{"shot":1,"prompt":"Original scene one","motionPrompt":"Slow camera"},
                {"shot":2,"prompt":"Original scene two","motionPrompt":"Pan"}]}
 
 class ComfyTests(unittest.TestCase):
@@ -71,7 +71,67 @@ class ComfyTests(unittest.TestCase):
                 self.assertIn("Original scene two",submitted[1]["1"]["inputs"]["text"])
                 self.assertEqual(GRAPH["1"]["inputs"]["text"],"{{PROMPT}}")
                 self.assertTrue(all(x["type"]==["output"] for x in downloads))
+                # Full pipeline: real loopback transport, mock AI frames, real MP4/SRT/audio render.
+                voice=base/"voice.wav";captions=base/"caption.srt";output=base/"movie.mp4"
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=450:duration=1",str(voice)],check=True)
+                captions.write_text("1\n00:00:00,000 --> 00:00:00,600\nXin chào!\n",encoding="utf-8")
+                with patch.object(cb,"PORT",server.server_port):
+                    movie,project=cb.generate_movie(PLAN,GRAPH,output,True,progress=lambda _:None,audio=voice,subtitles=captions,transition_ms=200)
+                self.assertEqual(movie,output.resolve())
+                self.assertTrue(project.is_file())
+                from creative_studio_lite import load_edit_project
+                saved=load_edit_project(project)
+                self.assertEqual((saved.ratio,saved.mute,saved.transition_ms),("9:16",True,200))
+                self.assertEqual(saved.audio,voice.resolve());self.assertEqual(saved.subtitles,captions.resolve())
+                self.assertEqual([x.name for x in saved.clips],["shot-001.mp4","shot-002.mp4"])
+                info=cb.probe(movie,cb.executable("ffprobe"))
+                video=next(x for x in info["streams"] if x["codec_type"]=="video")
+                self.assertEqual((video["width"],video["height"]),(720,1280))
+                self.assertTrue(any(x["codec_type"]=="audio" for x in info["streams"]))
+                self.assertAlmostEqual(float(info["format"]["duration"]),.8,delta=.12)
+                self.assertEqual(len(submitted),4)
+                self.assertEqual(len(downloads),4)
             finally:server.shutdown();server.server_close();thread.join(timeout=3)
+
+    def test_movie_invalid_setup_never_submits(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);existing=base/"exists.mp4";existing.write_bytes(b"keep")
+            bad=base/"bad.srt";bad.write_text("invalid",encoding="utf-8")
+            with patch.object(cb,"generate_batch") as batch:
+                for output,confirmed,opts in (
+                    (existing,True,{}),(base/"new.mp4",False,{}),(base/"new.mov",True,{}),
+                    (base/"new.mp4",True,{"transition_ms":100}),(base/"new.mp4",True,{"subtitles":bad})):
+                    with self.subTest(opts=opts,output=output),self.assertRaises(ValueError):
+                        cb.generate_movie(PLAN,GRAPH,output,confirmed,progress=lambda _:None,**opts)
+                batch.assert_not_called()
+            self.assertEqual(existing.read_bytes(),b"keep")
+            self.assertFalse((base/"new.mp4").exists())
+
+    def test_movie_cancel_after_generation_keeps_clips(self):
+        cancel=threading.Event()
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"batch";folder.mkdir()
+            clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
+            for x in clips:x.write_bytes(b"fixture")
+            def fake(*args,**kwargs):
+                cancel.set();return clips
+            with patch.object(cb,"generate_batch",side_effect=fake):
+                with self.assertRaisesRegex(RuntimeError,"Các clip đã tạo vẫn ở"):
+                    cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,cancelled=cancel,progress=lambda _:None)
+            self.assertTrue(all(x.exists() for x in clips))
+            self.assertFalse((base/"movie.mp4").exists())
+
+    def test_movie_render_failure_keeps_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"batch";folder.mkdir()
+            clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
+            for x in clips:x.write_bytes(b"fixture")
+            with patch.object(cb,"generate_batch",return_value=clips),patch("creative_studio_lite.render_edit_project",side_effect=RuntimeError("render failed")):
+                with self.assertRaisesRegex(RuntimeError,"Mở lại dự án"):
+                    cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,progress=lambda _:None)
+            self.assertTrue((folder/"film.cstudio.json").is_file())
+            self.assertTrue(all(x.exists() for x in clips))
+            self.assertFalse((base/"movie.mp4").exists())
 
     def test_stop_after_submit_does_not_retry(self):
         cancel=threading.Event();posts=[]

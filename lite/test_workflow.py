@@ -72,7 +72,7 @@ class WorkflowTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_project_cli_real_mp4(self):
-        import sys
+        import sys,os
         from creative_studio_lite import EditProject,save_edit_project
         with tempfile.TemporaryDirectory() as d:
             base=Path(d);a=base/"shot-001.mp4"
@@ -81,7 +81,9 @@ class WorkflowTests(unittest.TestCase):
             save_edit_project(path,EditProject((a,),ratio="9:16",mute=True))
             result=base/"done.mp4"
             cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),"render-project",str(path),"--out",str(result)]
-            subprocess.run(cmd,check=True,capture_output=True,timeout=60)
+            env={**os.environ,"PYTHONIOENCODING":"cp1252"}
+            proc=subprocess.run(cmd,capture_output=True,timeout=60,env=env)
+            self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace")+"\n"+proc.stdout.decode("utf-8",errors="replace"))
             video=next(x for x in probe(result,shutil.which("ffprobe"))["streams"] if x["codec_type"]=="video")
             self.assertEqual((video["width"],video["height"]),(720,1280))
             before=result.read_bytes()

@@ -1355,6 +1355,11 @@ def gui(smoke=False):
 
 
 if __name__ == "__main__":
+    # Windows redirected stdout/stderr can default to an ANSI code page that
+    # cannot represent Vietnamese progress. Keep CLI output deterministic.
+    for stream in (sys.stdout,sys.stderr):
+        if hasattr(stream,"reconfigure"):
+            stream.reconfigure(encoding="utf-8",errors="backslashreplace")
     if len(sys.argv)>1 and sys.argv[1]=="render-project":
         project_parser=argparse.ArgumentParser(description="Dựng MP4 từ dự án Creative Studio Lite đã lưu.")
         project_parser.add_argument("project");project_parser.add_argument("--out",required=True)

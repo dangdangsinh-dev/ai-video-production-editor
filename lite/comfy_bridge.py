@@ -179,3 +179,53 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
     except Exception as error:
         raise RuntimeError(f"{error}\nĐã lưu {len(clips)}/{len(shots)} cảnh tại {dest}. Không tự gửi lại.") from error
     return clips
+
+
+def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0):
+    """Create clips, save a recoverable edit project, then assemble an MP4 locally."""
+    from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
+        project_path,save_edit_project,render_edit_project)
+    from assembly_workflow import read_subtitles
+    if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
+    cancelled=cancelled or threading.Event()
+    shots=plan.get("shots") if isinstance(plan,dict) else None
+    ratio=plan.get("ratio") if isinstance(plan,dict) else None
+    if not isinstance(shots,list) or not 1<=len(shots)<=30 or ratio not in tuple(RATIOS):
+        raise ValueError("Danh sách cảnh hoặc tỷ lệ không hợp lệ.")
+    if type(transition_ms) is not int or transition_ms not in TRANSITIONS.values() or (transition_ms and len(shots)<2):
+        raise ValueError("Chuyển cảnh cần giá trị hợp lệ và ít nhất hai cảnh.")
+    out=Path(output).expanduser().absolute()
+    parent=project_path(out.parent)
+    dest=parent/out.name
+    if not parent.is_dir() or dest.suffix.lower()!=".mp4" or dest.exists() or dest.is_symlink():
+        raise ValueError("Chọn tên MP4 mới trong thư mục có sẵn; không ghi đè.")
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    executable("ffmpeg");ffprobe=executable("ffprobe")
+    sound=None;captions=None
+    if audio:
+        sound=project_path(Path(audio).expanduser().absolute())
+        if not sound.is_file() or sound.suffix.lower() not in AUDIO_EXTENSIONS or not any(s.get("codec_type")=="audio" for s in probe(sound,ffprobe)["streams"]):
+            raise ValueError("Tệp âm thanh không hợp lệ.")
+    if subtitles:
+        captions=project_path(Path(subtitles).expanduser().absolute())
+        read_subtitles(captions)
+    validate_workflow(workflow)
+    progress("Bước 1/3: tạo clip cục bộ.")
+    clips=generate_batch(plan,workflow,parent,True,cancelled,progress)
+    # generate_batch only returns after all numbered scenes are verified and published.
+    # Retain those sources even if rendering fails or is cancelled.
+    if len(clips)!=len(shots):
+        raise RuntimeError("Chưa đủ clip; không dựng phim.")
+    folder=clips[0].parent
+    project=folder/"film.cstudio.json"
+    try:
+        if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
+        progress("Bước 2/3: lưu dự án dựng phim.")
+        save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=True,transition_ms=transition_ms,
+            audio=sound,subtitles=captions))
+        if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
+        progress("Bước 3/3: dựng và xuất MP4.")
+        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled)
+        return movie,project
+    except Exception as error:
+        raise RuntimeError(f"{error}\\nCác clip đã tạo vẫn ở {folder}. "+(f"Mở lại dự án {project} để sửa và xuất lại." if project.is_file() else "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")) from error
