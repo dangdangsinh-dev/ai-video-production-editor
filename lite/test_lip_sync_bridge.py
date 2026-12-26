@@ -115,6 +115,15 @@ class LipSyncTests(unittest.TestCase):
 
 
 class CPUSetupHelperTests(unittest.TestCase):
+    def test_setup_cli_handles_legacy_console_encoding(self):
+        # The real CLI configures its output; exercise that path without installing.
+        with tempfile.TemporaryDirectory() as d:
+            result=subprocess.run([sys.executable,str(Path(__file__).with_name("setup_facefusion_cpu.py")),d],
+                capture_output=True,timeout=30,env={**os.environ,"PYTHONIOENCODING":"cp1252"})
+            self.assertEqual(result.returncode,1)
+            self.assertIn("DỪNG:",result.stderr.decode("utf-8"))
+            self.assertFalse((Path(d)/".venv").exists())
+
     def test_installer_variants_and_reject_unknown(self):
         from setup_facefusion_cpu import installer_args
         self.assertEqual(installer_args("usage: install.py --onnxruntime {default,cuda} --skip-conda"),
@@ -134,12 +143,12 @@ class CPUSetupHelperTests(unittest.TestCase):
                 (repo / name).touch()
             runner = Mock()
             with patch("setup_facefusion_cpu.sys.version_info", (3, 12, 0)), patch("setup_facefusion_cpu.struct.calcsize", return_value=8):
-                self.assertIsNone(setup(repo, confirm=lambda _: "NO", run=runner))
+                self.assertIsNone(setup(repo, confirm=lambda _: "NO", run=runner, report=lambda *_:None))
                 self.assertFalse((repo / ".venv").exists())
                 runner.assert_not_called()
                 (repo / ".venv").mkdir()
                 with self.assertRaises(FileExistsError):
-                    setup(repo, confirm=lambda _: "CAI DAT", run=runner)
+                    setup(repo, confirm=lambda _: "CAI DAT", run=runner, report=lambda *_:None)
                 runner.assert_not_called()
 
     def test_install_checks_private_pip_and_cpu(self):
@@ -160,7 +169,7 @@ class CPUSetupHelperTests(unittest.TestCase):
                     pip.touch()
                 return SimpleNamespace(stdout="usage: install.py {default,cuda} --skip-conda", stderr="")
             with patch("setup_facefusion_cpu.sys.version_info", (3, 12, 0)), patch("setup_facefusion_cpu.struct.calcsize", return_value=8), patch("setup_facefusion_cpu.shutil.which", return_value=str(pip)), patch.dict(os.environ, {"PIP_TARGET":"unsafe","PYTHONPATH":"unsafe"}):
-                self.assertEqual(setup(repo, confirm=lambda _: "CAI DAT", run=runner), python)
+                self.assertEqual(setup(repo, confirm=lambda _: "CAI DAT", run=runner, report=lambda *_:None), python)
             self.assertEqual(calls[2][0][-2:], ["default", "--skip-conda"])
             for args, kw in calls[1:]:
                 self.assertEqual(args[0], str(python))

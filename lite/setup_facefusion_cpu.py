@@ -42,15 +42,15 @@ def isolated_env(python):
     return env
 
 
-def setup(repo, *, confirm=input, run=subprocess.run):
+def setup(repo, *, confirm=input, run=subprocess.run, report=print):
     if sys.version_info[:2] != (3, 12) or struct.calcsize("P") != 8:
         raise RuntimeError("Cần Python 3.12 64-bit riêng cho FaceFusion: https://www.python.org/downloads/")
     repo = source_folder(repo)
-    print("Nguồn FaceFusion:", repo)
-    print("Sẽ tạo .venv riêng và tải gói CPU qua mạng. Không cài CUDA, không tải mô hình chủ động.")
-    print("Chỉ tiếp tục nếu bạn tin cậy mã nguồn FaceFusion và đồng ý tải các gói phụ thuộc.")
+    report("Nguồn FaceFusion:", repo)
+    report("Sẽ tạo .venv riêng và tải gói CPU qua mạng. Không cài CUDA, không tải mô hình chủ động.")
+    report("Chỉ tiếp tục nếu bạn tin cậy mã nguồn FaceFusion và đồng ý tải các gói phụ thuộc.")
     if confirm("Gõ CAI DAT để xác nhận: ").strip() != "CAI DAT":
-        print("Đã hủy. Không tạo môi trường.")
+        report("Đã hủy. Không tạo môi trường.")
         return None
     venv = repo / ".venv"
     # Reserve the path exclusively; never reuse an existing environment.
@@ -71,9 +71,9 @@ def setup(repo, *, confirm=input, run=subprocess.run):
     run([str(python), "-I", "-c",
          "import onnxruntime as o; assert 'CPUExecutionProvider' in o.get_available_providers()"],
         cwd=repo, env=env, check=True, timeout=60)
-    print("Đã kiểm tra ONNX Runtime CPU:", python)
-    print("Mở Creative Studio > Khẩu hình AI > chọn thư mục FaceFusion > Kiểm tra cài đặt.")
-    print("Chưa chạy mô hình hoặc xác nhận khả năng tạo khẩu hình.")
+    report("Đã kiểm tra ONNX Runtime CPU:", python)
+    report("Mở Creative Studio > Khẩu hình AI > chọn thư mục FaceFusion > Kiểm tra cài đặt.")
+    report("Chưa chạy mô hình hoặc xác nhận khả năng tạo khẩu hình.")
     return python
 
 
