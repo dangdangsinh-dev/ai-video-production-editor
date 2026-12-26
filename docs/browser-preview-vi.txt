@@ -5,8 +5,10 @@ Chỉ sử dụng khi workflow quét bảo mật thành công và trình duyệt
 
 1. Giải nén creative-studio-browser-preview.zip.
 2. Nếu bạn đã có Python 3, mở thư mục đã giải nén trong Terminal/Command Prompt.
-3. Chạy: py -m http.server 8765 --bind 127.0.0.1 --directory site
-4. Mở Chrome: http://127.0.0.1:8765/
+3. Chạy: py -m http.server 8766 --bind 127.0.0.1 --directory site
+4. Mở Chrome: http://127.0.0.1:8766/local-preview.html
+   Không mở studio.html (đây là trang thương mại gốc, cần tài khoản riêng).
+   Bản thử cục bộ không cần đăng nhập, không có quyền truy cập dịch vụ thương mại.
 5. Dừng bằng Ctrl+C trong Terminal.
 
 Nếu chưa có Python, sử dụng bản Python chính thức từ python.org hoặc chờ hướng dẫn.
@@ -15,7 +17,8 @@ Không cần cài Electron, không cần vô hiệu hóa bảo vệ của Window
 Thử bằng một dự án mới, không dùng dữ liệu hoặc khóa API nhạy cảm trong bản thử.
 Các chức năng phụ thuộc Electron (quản lý tệp và mô hình, một số tác vụ xuất phim,
 AI cục bộ và cầu nối desktop) có thể không khả dụng. Chưa nghiệm thu bằng máy Windows.
-Không gọi AI trả phí. Bản này không thay thế bản desktop và không xác nhận
+Không gọi API AI bên ngoài: trình duyệt chặn kết nối ra ngoài từ trang thử cục bộ.
+Có thể nhập phương tiện đã có để thử giao diện; không phải bản tự động tạo phim. Bản này không thay thế bản desktop và không xác nhận
 bản cài desktop đã an toàn. Không có dịch vụ web công khai được triển khai.
 
 Có thể kiểm tra SHA-256 của ZIP bằng Get-FileHash trong PowerShell và so sánh với preview-zip-SHA256.txt. Nếu không khớp, không mở tệp.

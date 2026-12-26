@@ -1,3 +1,4 @@
+import { isLocalPreview } from './lib/localPreview';
 
 import { FAL_VIDEO_CATALOG } from './services/falVideoCatalog';
 import { clipLocalSourceTime, normalizeSpeedRamp, type SpeedRamp } from './playback/speedRamp';
@@ -936,9 +937,10 @@ const nextPaint = () =>
     });
 
 function App() {
+    const localPreview = isLocalPreview();
     // Authentication State
-    const [user, setUser] = useState<User | null>(null);
-    const [authStatus, setAuthStatus] = useState<'checking' | 'signed_in' | 'signed_out'>('checking');
+    const [user, setUser] = useState<User | null>(localPreview ? { id: 'local-preview', name: 'Thử nghiệm cục bộ', email: 'preview@local.test', plan: 'free' } : null);
+    const [authStatus, setAuthStatus] = useState<'checking' | 'signed_in' | 'signed_out'>(localPreview ? 'signed_in' : 'checking');
     const [teamId, setTeamId] = useState<string | null>(null);
     const [billingStatus, setBillingStatus] = useState<BillingStatus | null>(null);
     const [showAbout, setShowAbout] = useState(false);
@@ -1089,6 +1091,7 @@ function App() {
     const [startupPreferences, setStartupPreferences] = useState<StartupPreferences>(getInitialStartupPreferences);
     const [studioAgentYieldedToManualControl, setStudioAgentYieldedToManualControl] = useState(false);
     const [showOnboarding, setShowOnboarding] = useState(() => {
+        if (localPreview) return false;
         if (typeof window === 'undefined') return false;
         return window.localStorage.getItem(ONBOARDING_COMPLETED_KEY) !== 'true';
     });
@@ -2827,6 +2830,7 @@ function App() {
     };
 
     const handleLogout = async () => {
+        if (localPreview) return;
         if (!isElectron && getSupabase()) {
             await logoutStudio();
         }
@@ -2892,6 +2896,8 @@ function App() {
     }, [isElectron]);
 
     useEffect(() => {
+        // Standalone loopback-only workspace; never creates a hosted account.
+        if (localPreview) return;
         // FORCE LOCAL DEV LOGIN
         if (import.meta.env.DEV) {
              setUser({
@@ -2928,12 +2934,12 @@ function App() {
         return () => {
             unsubscribe?.();
         };
-    }, [isElectron, mapAuthUser, refreshWebUser]);
+    }, [isElectron, localPreview, mapAuthUser, refreshWebUser]);
 
     useEffect(() => {
-        if (!user || isElectron) return;
+        if (!user || isElectron || localPreview) return;
         bootstrapBilling();
-    }, [bootstrapBilling, isElectron, user]);
+    }, [bootstrapBilling, isElectron, localPreview, user]);
 
     useEffect(() => {
         if (isElectron || !teamId) return;
@@ -7849,6 +7855,7 @@ function App() {
     };
 
     const planLabel = (() => {
+        if (localPreview) return 'Bản thử cục bộ · Không gọi AI';
         if (isElectron) return 'Desktop';
         if (!billingStatus) return 'Free';
         if (billingStatus.mode === 'trial') {
@@ -7930,6 +7937,7 @@ function App() {
         units?: number;
         credits?: number;
     }) => {
+        if (localPreview) return { ok: false as const, message: 'Bản thử cục bộ không gọi API AI. Hãy nhập tệp đã có.' };
         if (isElectron || isByokMode) return { ok: true as const };
         if (!isHostedPlan) return { ok: true as const };
 
@@ -7999,7 +8007,7 @@ function App() {
         }
 
         return { ok: true as const };
-    }, [billingStatus?.credit_balance_cents, isByokMode, isElectron, isHostedPlan, teamId]);
+    }, [billingStatus?.credit_balance_cents, isByokMode, isElectron, isHostedPlan, localPreview, teamId]);
 
     useEffect(() => {
         try {
@@ -9406,7 +9414,7 @@ function App() {
                     : { label: 'Choose a folder', tone: 'attention' };
 
     return (
-        <div className="app-shell app-frame">
+        <div className="app-shell app-frame" data-local-preview={localPreview ? "true" : undefined}>
             <Header
                 onUndo={undo}
                 onRedo={redo}
@@ -9424,10 +9432,10 @@ function App() {
                 onOpenProjectFolder={handleOpenProjectFolder}
                 onCloseProject={handleCloseProject}
                 user={user}
-                onLogout={handleLogout}
+                onLogout={localPreview ? undefined : handleLogout}
                 onOpenAbout={() => setShowAbout(true)}
                 onOpenSettings={() => setShowSettings(true)}
-                onOpenPricing={() => setShowPricing(true)}
+                onOpenPricing={localPreview ? undefined : () => setShowPricing(true)}
                 onOpenDesignSystem={() => {
                     if (canOpenDesignSystem) {
                         setShowDesignSystem(true);
@@ -9704,7 +9712,7 @@ function App() {
                 onSelectUIMode={setUiMode}
             />
 
-            {(!showOnboarding && showSettings) && (
+            {(!localPreview && !showOnboarding && showSettings) && (
                 <ApiKeyModal
                     onKeySelected={() => {
                         setApiKeyReady(true);
@@ -9724,7 +9732,7 @@ function App() {
                     }}
                 />
             )}
-            {showPricing && (
+            {!localPreview && showPricing && (
                 <PricingScreen
                     onSelectPlan={(plan) => {
                         if (!user) return;

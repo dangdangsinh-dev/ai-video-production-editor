@@ -30,6 +30,7 @@ export default defineConfig({
         agb: resolve(__dirname, 'agb.html'),
         widerruf: resolve(__dirname, 'widerruf.html'),
         studio: resolve(__dirname, 'studio.html'),
+        ...(process.env.VITE_CREATIVE_LOCAL_PREVIEW === '1' ? { localPreview: resolve(__dirname, 'local-preview.html') } : {}),
         embed: resolve(__dirname, 'embed.html'),
         'embed-host-demo': resolve(__dirname, 'embed-host-demo.html'),
         portal: resolve(__dirname, 'portal.html'),

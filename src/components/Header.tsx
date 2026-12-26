@@ -434,9 +434,9 @@ const Header: React.FC<HeaderProps> = ({
                                             <SettingsIcon className="w-4 h-4" /> <span>{t("Settings & API Keys…")}</span>
                                             <kbd className="app-menu-item__kbd">⌘,</kbd>
                                         </button>
-                                        <button onClick={() => { onOpenPricing?.(); setShowProfileMenu(false); }} className="app-menu-item">
+                                        {onOpenPricing && (<button onClick={() => { onOpenPricing?.(); setShowProfileMenu(false); }} className="app-menu-item">
                                             Pricing & Usage
-                                        </button>
+                                        </button>)}
                                         <button onClick={() => { onOpenAbout?.(); setShowProfileMenu(false); }} className="app-menu-item">
                                             <InfoIcon className="w-4 h-4" /> <span>{t("About & Updates")}</span>
                                         </button>
@@ -485,9 +485,9 @@ const Header: React.FC<HeaderProps> = ({
                                     </div>
 
                                     <div className="app-menu__section app-menu__section--list">
-                                        <button onClick={() => { onLogout?.(); setShowProfileMenu(false); }} className="app-menu-item app-menu-item--danger">
+                                        {onLogout && (<button onClick={() => { onLogout?.(); setShowProfileMenu(false); }} className="app-menu-item app-menu-item--danger">
                                             Exit Studio
-                                        </button>
+                                        </button>)}
                                     </div>
                                 </div>
                             )}
