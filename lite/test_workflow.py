@@ -17,7 +17,7 @@ class WorkflowTests(unittest.TestCase):
             Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
             path=base/"Năm mới.cstudio.json"
             project=EditProject((b,a),ratio="9:16",mute=True,reverse=True,transition_ms=300,music=music,music_volume=15,
-                dialogue={a:(voice,"Chúc mừng năm mới!"),b:(LocalVoice(model,1),"Em chúc anh hạnh phúc.")})
+                dialogue={a:(voice,"Chúc mừng năm mới!"),b:(LocalVoice(model,1),"Em chúc anh hạnh phúc.")},ambient_volume=25)
             save_edit_project(path,project)
             doc=json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(doc["clips"],[a.name,b.name])
@@ -26,6 +26,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(restored.reverse)
             self.assertEqual(restored.transition_ms,300)
             self.assertEqual(restored.music_volume,15)
+            self.assertEqual(restored.ambient_volume,25)
             self.assertEqual(restored.dialogue[b.resolve()][0].speaker,1)
             moved=base.rename(Path(d)/"Đã chuyển")
             reopened=load_edit_project(moved/path.name)
@@ -61,7 +62,8 @@ class WorkflowTests(unittest.TestCase):
             save_edit_project(path,p);old=path.read_bytes();data=json.loads(old)
             with self.assertRaises(FileExistsError):save_edit_project(path,p)
             self.assertEqual(path.read_bytes(),old)
-            cases=[{"schemaVersion":True},{"ratio":[]},{"mute":1},{"musicVolume":True},{"clips":["../shot-001.mp4"]},
+            self.assertEqual(load_edit_project(path).ambient_volume,0)
+            cases=[{"schemaVersion":True},{"ratio":[]},{"mute":1},{"musicVolume":True},{"ambientVolume":True},{"ambientVolume":101},{"clips":["../shot-001.mp4"]},
                    {"clips":["//server/share/test.mp4"]},{"clips":["https://invalid.test/test.mp4"]},
                    {"clips":["shot-001.mp4","shot-001.mp4"]},{"clips":["missing.mp4"]},{"dialogue":[{"clip":"shot-001.mp4"}]},{"extra":"x"}]
             for bad in cases:
@@ -382,3 +384,4 @@ with wave.open(a.f,'wb') as out:
             self.assertFalse(target.exists())
 
 if __name__=="__main__":unittest.main()
+

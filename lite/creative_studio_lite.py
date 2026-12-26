@@ -23,6 +23,7 @@ from assembly_workflow import parse_command, read_subtitles
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv"}
 MUSIC_LEVELS = {"15%": 15, "25%": 25, "40%": 40}
+AMBIENT_LEVELS = {"Tắt": 0, "15%": 15, "25%": 25, "40%": 40, "60%": 60, "100%": 100}
 TRANSITIONS = {"Không": 0, "Mờ chồng 0,2 giây": 200, "Mờ chồng 0,3 giây": 300, "Mờ chồng 0,5 giây": 500}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 
@@ -572,14 +573,32 @@ def recognize_captions(video,model,work,ffmpeg,ffprobe,cancelled):
     return captions
 
 
+def mix_original_ambience(video, original, volume, work, ffmpeg, ffprobe, cancelled):
+    """Mix the aligned original soundtrack beneath new speech, never loop it."""
+    info=probe(video,ffprobe)
+    stream=next(s for s in info["streams"] if s["codec_type"]=="video")
+    duration=float(stream.get("duration") or info["format"]["duration"])
+    if duration<=0:raise ValueError("Không xác định được thời lượng phim.")
+    graph=(f"[0:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=duration={duration:.6f}[voice];"
+           f"[1:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,volume={volume/100:.2f},apad,atrim=duration={duration:.6f}[ambience];"
+           "[voice][ambience]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:level=0:latency=1[mix]")
+    result=work/"ambience-mixed.mp4"
+    run_ffmpeg(ffmpeg,["-filter_complex_threads","1","-i",video,"-i",original,"-filter_complex",graph,
+        "-map","0:v:0","-map","[mix]","-c:v","copy","-c:a","aac","-b:a","160k","-ar","48000","-ac","2",
+        "-t",f"{duration:.6f}","-movflags","+faststart",result],cancelled)
+    return result
+
+
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
         raise ValueError("Chọn chuyển cảnh hợp lệ và ít nhất 2 clip.")
     if ratio not in RATIOS:
         raise ValueError("Tỷ lệ không hợp lệ.")
+    if type(ambient_volume) is not int or ambient_volume not in AMBIENT_LEVELS.values():
+        raise ValueError("Chọn mức tiếng nền gốc hợp lệ.")
     width, height = RATIOS[ratio]
     dest = Path(output).expanduser().resolve()
     if dest.suffix.lower() != ".mp4" or not dest.parent.is_dir():
@@ -616,7 +635,8 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         if subtitles or dialogue or (mute and not sound):
             raise ValueError("Phụ đề tự động cần âm thanh chính; không dùng cùng SRT hoặc lồng tiếng theo cảnh.")
         asr_worker_command()
-    keep_original = not mute and not sound
+    mix_ambience = bool(ambient_volume and (sound or dialogue))
+    keep_original = (not mute and not sound) or mix_ambience
     with tempfile.TemporaryDirectory(prefix=".creative-studio-", dir=dest.parent) as temp:
         work = Path(temp)
         for i, clip in enumerate(clips, 1):
@@ -659,6 +679,9 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         if asr:
             progress("Đang nhận dạng tiếng Việt bằng Whisper trên máy…")
             caption_data=recognize_captions(final,asr,work,ffmpeg,ffprobe,cancelled)
+        if mix_ambience:
+            progress("Đang trộn tiếng môi trường gốc với lời thoại…")
+            final=mix_original_ambience(final,joined,ambient_volume,work,ffmpeg,ffprobe,cancelled)
         if background:
             progress("Đang ghép nhạc nền theo mốc lời thoại…")
             final=mix_background(final,background,music_volume,work,ffmpeg,ffprobe,cancelled,intervals)
@@ -769,6 +792,7 @@ class EditProject:
     music_volume: int = 25
     asr_model: Path | None = None
     dialogue: dict | None = None
+    ambient_volume: int = 0
 
 
 def project_path(value, folder=None):
@@ -799,7 +823,8 @@ def checked_project(project):
     if (not isinstance(project,EditProject) or project.ratio not in tuple(RATIOS)
         or type(project.mute) is not bool or type(project.reverse) is not bool
         or type(project.transition_ms) is not int or project.transition_ms not in TRANSITIONS.values()
-        or type(project.music_volume) is not int or project.music_volume not in MUSIC_LEVELS.values()):
+        or type(project.music_volume) is not int or project.music_volume not in MUSIC_LEVELS.values()
+        or type(project.ambient_volume) is not int or project.ambient_volume not in AMBIENT_LEVELS.values()):
         raise ValueError("Thiết lập dự án không hợp lệ.")
     clips=tuple(ordered_inputs([project_path(p) for p in project.clips]))
     def asset(value,extensions):
@@ -822,7 +847,7 @@ def checked_project(project):
     dialogue=validate_dialogue(clips,dialogue)
     # Drafts may temporarily contain incompatible render options. Check those at export,
     # not during save; the user can still preserve and fix unfinished work.
-    return EditProject(clips,project.ratio,project.mute,project.reverse,project.transition_ms,audio,subtitles,music,project.music_volume,asr,dialogue)
+    return EditProject(clips,project.ratio,project.mute,project.reverse,project.transition_ms,audio,subtitles,music,project.music_volume,asr,dialogue,project.ambient_volume)
 
 
 def encode_project(project,folder):
@@ -836,7 +861,8 @@ def encode_project(project,folder):
         lines.append({"clip":ref(clip),"voice":source,"text":line})
     return {"schemaVersion":1,"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
         "mute":p.mute,"reverse":p.reverse,"transitionMs":p.transition_ms,"audio":ref(p.audio),"subtitles":ref(p.subtitles),
-        "music":ref(p.music),"musicVolume":p.music_volume,"asrModel":ref(p.asr_model),"dialogue":lines}
+        "music":ref(p.music),"musicVolume":p.music_volume,"asrModel":ref(p.asr_model),"dialogue":lines,
+        **({"ambientVolume":p.ambient_volume} if p.ambient_volume else {})}
 
 
 def save_edit_project(path,project):
@@ -864,7 +890,7 @@ def load_edit_project(path):
     if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
     data=json.loads(raw.decode("utf-8-sig"))
     fields={"schemaVersion","kind","clips","ratio","mute","reverse","transitionMs","audio","subtitles","music","musicVolume","asrModel","dialogue"}
-    if (not isinstance(data,dict) or set(data)!=fields or type(data["schemaVersion"]) is not int
+    if (not isinstance(data,dict) or set(data) not in (fields,fields|{"ambientVolume"}) or type(data["schemaVersion"]) is not int
         or data["schemaVersion"]!=1 or data["kind"]!="creative-studio-edit"
         or not isinstance(data["clips"],list) or not 1<=len(data["clips"])<=30
         or not isinstance(data["dialogue"],list) or len(data["dialogue"])>30):
@@ -887,14 +913,14 @@ def load_edit_project(path):
         else:raise ValueError("Loại giọng không hợp lệ.")
         dialogue[clip]=(source,row["text"])
     return checked_project(EditProject(clips,data["ratio"],data["mute"],data["reverse"],data["transitionMs"],
-        ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue))
+        ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue,data.get("ambientVolume",0)))
 
 
 def render_edit_project(path,output,progress=print,cancelled=None):
     project=load_edit_project(path)
     return assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
-        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model)
+        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume)
 
 
 def gui(smoke=False):
@@ -1143,7 +1169,7 @@ def gui(smoke=False):
                 return False
             if audio.get() and not messagebox.askyesno("Thay âm thanh","Thay âm thanh chính đang chọn bằng bản thu mới?",parent=root):return False
             audio.set(str(path));mute.set(True)
-            set_status("Đã chọn giọng AI làm âm thanh chính.","success")
+            set_status("Đã chọn giọng AI · nền gốc: "+ambient_level.get(),"success")
             return True
         open_voice_bridge(root,on_audio=use_audio,palette=UI_COLORS)
     bridge_button=ttk.Button(panel,text="Giọng AI v4.0",command=voice_bridge)
@@ -1155,6 +1181,7 @@ def gui(smoke=False):
     music_path = tk.StringVar()
     music_name = tk.StringVar(value="Chưa chọn")
     music_volume = tk.StringVar(value="25%")
+    ambient_level = tk.StringVar(value="25%")
     subtitle_path=tk.StringVar()
     asr_model=tk.StringVar()
     asr_name=tk.StringVar(value="Chưa chọn")
@@ -1178,7 +1205,7 @@ def gui(smoke=False):
         try:
             def opt(value):return Path(value.get()) if value.get() else None
             saved=save_edit_project(path,EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
-                opt(audio),opt(subtitle_path),opt(music_path),MUSIC_LEVELS[music_volume.get()],opt(asr_model),dict(dialogue)))
+                opt(audio),opt(subtitle_path),opt(music_path),MUSIC_LEVELS[music_volume.get()],opt(asr_model),dict(dialogue),AMBIENT_LEVELS[ambient_level.get()]))
             project_name.set("Bản lưu: "+saved.name);set_status("Đã lưu thiết lập dự án: "+str(saved),"success")
         except Exception as error:messagebox.showerror("Không lưu được dự án",str(error),parent=root)
     def open_project_ui():
@@ -1193,6 +1220,7 @@ def gui(smoke=False):
         audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
         music_path.set(str(p.music or ""));music_name.set(p.music.name if p.music else "Chưa chọn")
         music_volume.set(next(k for k,v in MUSIC_LEVELS.items() if v==p.music_volume))
+        ambient_level.set(next(k for k,v in AMBIENT_LEVELS.items() if v==p.ambient_volume))
         asr_model.set(str(p.asr_model or ""));asr_name.set(p.asr_model.name if p.asr_model else "Chưa chọn")
         dialogue.clear();dialogue.update(p.dialogue);dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại")
         project_name.set("Đã mở: "+Path(path).name);refresh()
@@ -1312,9 +1340,13 @@ def gui(smoke=False):
     fades=ttk.Combobox(fade_row,textvariable=transition,values=list(TRANSITIONS),state="readonly",width=22)
     fades.pack(side="left",padx=6);controls.append(fades)
     ttk.Label(fade_row,text="Mờ chồng rút ngắn phim.",style="Muted.TLabel").pack(side="left")
-    mic = ttk.Checkbutton(panel, text="Tắt âm thanh gốc", variable=mute)
-    mic.pack(anchor="w")
+    original_row=ttk.Frame(panel);original_row.pack(fill="x",pady=(0,3))
+    mic = ttk.Checkbutton(original_row, text="Tắt gốc (không thoại)", variable=mute)
+    mic.pack(side="left")
     controls.append(mic)
+    ttk.Label(original_row,text="Nền gốc khi có thoại:").pack(side="left",padx=(8,3))
+    ambient_box=ttk.Combobox(original_row,textvariable=ambient_level,values=list(AMBIENT_LEVELS),state="readonly",width=5)
+    ambient_box.pack(side="left");controls.append(ambient_box)
     def pick_audio():
         picked = filedialog.askopenfilename(filetypes=[("Âm thanh", "*.mp3 *.wav *.m4a *.aac *.flac *.ogg")])
         if picked:
@@ -1379,7 +1411,7 @@ def gui(smoke=False):
         selected=tk.StringVar(value=labels[0])
         voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar();speaker=tk.StringVar(value="0")
         ttk.Label(body,text="Chọn cảnh, giọng đọc và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Chọn bản thu, Piper hoặc Giọng AI v4.0. Lưu từng cảnh trước khi chuyển; cảnh chưa có lời thoại sẽ im lặng.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
+        ttk.Label(body,text="Chọn bản thu, Piper hoặc Giọng AI v4.0. Lưu từng cảnh; tiếng nền gốc theo mức đã chọn ở màn hình chính.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
         combo=ttk.Combobox(body,textvariable=selected,values=labels,state="readonly");combo.pack(fill="x")
         def current():return paths[labels.index(selected.get())]
         def show_choice(v,t):
@@ -1468,7 +1500,7 @@ def gui(smoke=False):
             if working and asr_model.get():
                 messagebox.showwarning("Chọn một kiểu phụ đề","Bỏ phụ đề tự động trước khi áp dụng lời thoại theo cảnh.",parent=window);return
             if working and (audio.get() or subtitle_path.get() or not mute.get()):
-                if not messagebox.askyesno("Thay âm thanh và phụ đề","Bỏ MP3/SRT chung nếu đã chọn và tắt tiếng gốc?",parent=window):return
+                if not messagebox.askyesno("Thay âm thanh và phụ đề","Bỏ MP3/SRT chung và dùng lời thoại theo cảnh? Tiếng nền gốc theo mức đã chọn.",parent=window):return
             if working:
                 audio.set("");subtitle_path.set("");mute.set(True)
             dialogue.clear();dialogue.update(working);dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại");window.destroy()
@@ -1524,6 +1556,7 @@ def gui(smoke=False):
             messagebox.showwarning("Phụ đề tự động","Cần giữ âm thanh gốc hoặc chọn âm thanh mới; không dùng đồng thời SRT/lời thoại theo cảnh.");return
         selected_music=(music_path.get() or None) if not plan or plan.use_music else None
         selected_volume=MUSIC_LEVELS[music_volume.get()]
+        selected_ambient=AMBIENT_LEVELS[ambient_level.get()]
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
         cancel.clear()
@@ -1533,7 +1566,7 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient)
                 events.put(("done", str(assembled)))
             except Exception as e:
                 events.put(("error", str(e)))
@@ -1558,7 +1591,8 @@ def gui(smoke=False):
             if plan.use_asr:
                 description+="\nNhận dạng tiếng Việt cục bộ từ âm thanh chính trước khi ghép nhạc."
             if dialogue:
-                description+="\nLồng tiếng và phụ đề theo cảnh đã thiết lập (thay tiếng gốc)."
+                description+="\nLồng tiếng và phụ đề theo cảnh đã thiết lập."
+            if plan.use_audio or dialogue:description+="\nTiếng nền gốc khi có thoại: "+ambient_level.get()
             if plan.use_music:
                 description+=f"\nNhạc nền: {music_name.get()} · {music_volume.get()} · lặp nếu ngắn; tự giảm tại lời thoại theo cảnh."
             if plan.transition_ms:
@@ -1586,7 +1620,7 @@ def gui(smoke=False):
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "error"}:
                     for item in controls:
-                        item.configure(state="readonly" if item in (sizes,fades,music_level) else "normal")
+                        item.configure(state="readonly" if item in (sizes,fades,music_level,ambient_box) else "normal")
                     start_button.configure(state="normal")
                     stop_button.configure(state="disabled")
                     if kind == "done":

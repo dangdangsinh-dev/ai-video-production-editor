@@ -25,7 +25,12 @@
 - Chọn toàn bộ video, bấm **Lồng tiếng theo cảnh**, chọn từng cảnh và bản thu MP3/WAV, nhập đúng nội dung lời thoại (tối đa 160 ký tự) rồi lưu cảnh. Bấm Áp dụng và Dựng và xuất MP4.
 - Lời thoại gắn với tên clip; khi đảo thứ tự cũng tự di chuyển theo clip. Phụ đề được tạo từ nội dung đã nhập và thời lượng bản thu, không nhận dạng giọng nói. Có tùy chọn tạo giọng cục bộ Piper; chưa đồng bộ khẩu hình.
 - Cảnh có mờ chồng chỉ đặt lời thoại sau phần chồng đầu cảnh, không cho lấn vào phần chồng cuối cảnh. Nếu bản thu dài quá, chương trình báo lỗi và không xuất phim thiếu lời.
-- Chế độ này thay toàn bộ tiếng gốc, không dùng cùng MP3/SRT chung; cảnh chưa nhập lời thoại sẽ im lặng. Có thể thêm nhạc nền riêng; chưa hỗ trợ nhiều câu riêng trong một cảnh. Không gọi API, không gửi bản thu lên mạng.
+- Chế độ này không dùng cùng MP3/SRT chung. Cảnh chưa nhập lời thoại vẫn có tiếng nền gốc nếu chọn mức tiếng nền; chọn Tắt để cảnh im lặng. Có thể thêm nhạc nền riêng; chưa hỗ trợ nhiều câu riêng trong một cảnh. Với Piper/bản thu có sẵn, không cần gọi API.
+
+## Giữ tiếng môi trường khi lồng tiếng
+- Chọn bản thu hoặc giọng AI, đặt **Nền gốc khi có thoại** ở mức 15%, 25%, 40%, 60% hoặc 100%. Mức 25% là mặc định của dự án mới trong giao diện; chọn **Tắt** nếu muốn thay toàn bộ tiếng gốc như bản cũ.
+- Tiếng gốc được nối theo đúng các clip và chuyển cảnh, không lặp, trộn bên dưới bản thoại. Cả những khoảng không có lời thoại vẫn có tiếng môi trường. Áp dụng cho âm thanh mới chung và lồng tiếng theo cảnh. Không tách riêng tiếng mưa khỏi giọng, nhạc hay tiếng động đã có trong clip; đây là trộn toàn bộ luồng âm thanh gốc ở mức đã chọn.
+- Các dự án cũ không lưu thiết lập này vẫn mở với mức Tắt. Nếu lưu mức lớn hơn 0 trong dự án mới, cần mở bằng phiên bản hỗ trợ trộn nền gốc.
 
 ## Giọng đọc tiếng Việt cục bộ (Piper — thử nghiệm)
 - Cài riêng Python package Piper TTS từ tài liệu chính thức: https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/CLI.md. Không tự cài đặt thư viện, tự tải giọng hay gọi API đám mây.

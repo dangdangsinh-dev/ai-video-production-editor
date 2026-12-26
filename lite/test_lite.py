@@ -53,6 +53,28 @@ class LiteTests(unittest.TestCase):
         data=probe(out,FFPROBE)
         self.assertTrue(any(s["codec_name"]=="aac" for s in data["streams"]))
         self.assertAlmostEqual(float(data["format"]["duration"]),0.8,delta=0.12)
+    def test_mix_keeps_original_under_voice_and_after_voice_ends(self):
+        import math,struct
+        clip=self.root/"rain.mp4";voice=self.root/"speech.wav"
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=1.2",
+            "-f","lavfi","-i","sine=frequency=400:duration=1.2","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",str(clip)],check=True)
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=900:duration=0.5",str(voice)],check=True)
+        original=clip.read_bytes();recording=voice.read_bytes()
+        mixed=assemble([clip],self.root/"mixed.mp4",ratio="1:1",mute=True,audio=voice,ambient_volume=25,progress=lambda _:None)
+        replaced=assemble([clip],self.root/"replace.mp4",ratio="1:1",mute=True,audio=voice,progress=lambda _:None)
+        dubbed=assemble([clip],self.root/"dubbed.mp4",ratio="1:1",mute=True,dialogue={clip:(voice,"Xin chào")},ambient_volume=25,progress=lambda _:None)
+        def magnitude(path,hz,start,end):
+            raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
+            values=struct.unpack("<"+"h"*(len(raw)//2),raw)[int(start*16000):int(end*16000)]
+            return 2*abs(sum(v*complex(math.cos(2*math.pi*hz*i/16000),math.sin(2*math.pi*hz*i/16000)) for i,v in enumerate(values)))/len(values)/32768
+        for out in (mixed,dubbed):
+            self.assertGreater(magnitude(out,400,.15,.35),.005)
+            self.assertGreater(magnitude(out,900,.15,.35),.02)
+            self.assertGreater(magnitude(out,400,.75,.95),.005)
+            self.assertLess(magnitude(out,900,.75,.95),.005)
+            self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),1.2,delta=.1)
+        self.assertLess(magnitude(replaced,400,.15,.35),.005)
+        self.assertEqual(clip.read_bytes(),original);self.assertEqual(voice.read_bytes(),recording)
     def test_keep_audio_when_sources_silent_and_cancel(self):
         out=assemble([self.a,self.b],self.root/"keep.mp4",ratio="16:9",progress=lambda _:None)
         self.assertTrue(any(s["codec_type"]=="audio" for s in probe(out,FFPROBE)["streams"]))
@@ -74,3 +96,4 @@ class PaletteTests(unittest.TestCase):
         self.assertGreaterEqual(contrast_ratio(UI_COLORS["border"],UI_COLORS["field"]),3)
 
 if __name__=="__main__":unittest.main()
+
