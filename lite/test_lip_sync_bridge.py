@@ -169,3 +169,27 @@ class CPUSetupHelperTests(unittest.TestCase):
                 self.assertEqual(kw["env"]["PIP_REQUIRE_VIRTUALENV"], "1")
                 self.assertEqual(kw["env"]["PATH"].split(os.pathsep)[0], str(python.parent))
             self.assertIn("CPUExecutionProvider", calls[-1][0][-1])
+
+
+class LipSyncDialogDispatchTests(unittest.TestCase):
+    def test_dialog_fields_reach_correct_engine_parameters(self):
+        from lip_sync_gui import run_selected_lip_sync
+        from unittest.mock import Mock, call
+        cancel=threading.Event()
+        progress=Mock()
+        fields=dict(video="clip.mp4",voice="speech.wav",repo="D:/FaceFusion",
+                    python="D:/FaceFusion/.venv/Scripts/python.exe",output_parent="D:/Output")
+        with patch("lip_sync_gui.check_lip_sync_setup") as check, patch("lip_sync_gui.run_lip_sync") as run:
+            ordered=Mock()
+            ordered.attach_mock(check,"check")
+            ordered.attach_mock(run,"run")
+            result=run_selected_lip_sync(**fields,progress=progress,cancelled=cancel)
+            self.assertIs(result,run.return_value)
+            self.assertEqual(ordered.mock_calls,[
+                call.check(python=fields["python"],repo=fields["repo"],cancelled=cancel),
+                call.run(**fields,progress=progress,cancelled=cancel)])
+            ordered.reset_mock()
+            check.side_effect=RuntimeError("CPU không sẵn sàng")
+            with self.assertRaisesRegex(RuntimeError,"CPU không"):
+                run_selected_lip_sync(**fields,progress=progress,cancelled=cancel)
+            run.assert_not_called()

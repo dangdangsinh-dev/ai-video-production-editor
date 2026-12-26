@@ -1194,6 +1194,7 @@ def gui(smoke=False):
             set_status(f"Đã chọn giọng AI · nền gốc: {ambient_level.get()}%","success")
             return True
         open_voice_bridge(root,on_audio=use_audio,palette=UI_COLORS)
+    lip_sync_settings = {}  # Remember only within this application session.
     def lip_sync_dialog():
         from lip_sync_gui import open_lip_sync
         clip=selected_clip()
@@ -1204,7 +1205,7 @@ def gui(smoke=False):
             if isinstance(source,Path):take=str(source)
         elif len(files)==1:
             take=audio.get()
-        open_lip_sync(root,video=str(clip or ""),voice=take)
+        open_lip_sync(root,video=str(clip or ""),voice=take,settings=lip_sync_settings)
     ai_row=ttk.Frame(panel);ai_row.pack(fill="x",pady=(0,5))
     bridge_button=ttk.Button(ai_row,text="Giọng AI v4.0",command=voice_bridge)
     bridge_button.pack(side="left")
