@@ -12,15 +12,17 @@ class AssemblyPlan:
     ratio:str
     use_audio:bool
     use_subtitles:bool
+    transition_ms:int=0
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
-def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False):
+def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
     if ratio not in ("9:16","16:9","1:1"):raise ValueError("Tỷ lệ không hợp lệ.")
+    if transition_ms not in (0,200,300,500):raise ValueError("Chuyển cảnh không hợp lệ.")
     seen=set()
     def once(key):
         if key in seen:raise ValueError("Lệnh mâu thuẫn hoặc bị lặp: "+key)
@@ -55,11 +57,15 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             subtitles=True
         elif part in ("khong chen phu de","khong ghep phu de"):
             once("phụ đề");subtitles=False
+        elif part in ("chuyen canh nhe","chuyen canh 200ms","chuyen canh 300ms","chuyen canh 500ms","khong chuyen canh"):
+            once("chuyển cảnh")
+            transition_ms=0 if part.startswith("khong") else 300 if part.endswith("nhe") else int(part.split()[-1][:-2])
         elif part=="xuat mp4":once("xuất MP4")
         else:raise ValueError("Chưa hỗ trợ phần lệnh: "+part+". Không thực hiện một phần lệnh.")
     if "dựng" not in seen:raise ValueError("Bắt đầu bằng ‘Dựng … clip’.")
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles)
+    if transition_ms and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms)
 
 STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")

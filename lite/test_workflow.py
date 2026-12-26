@@ -13,6 +13,31 @@ class WorkflowTests(unittest.TestCase):
         for bad in ["Dựng 4 clip","Dựng 5 clip; tạo giọng nữ","Dựng 5 clip; chèn phụ đề","Dựng 5 clip; 9:16; 1:1","Dựng 5 clip; dùng AI trả phí"]:
             with self.assertRaises(ValueError):parse_command(bad,5)
         with self.assertRaises(ValueError):parse_command("Dựng 5 clip; giữ âm thanh gốc",5,audio=True)
+    def test_transition_command(self):
+        plan=parse_command("Dựng 3 clip; chuyển cảnh 300ms; xuất MP4",3)
+        self.assertEqual(plan.transition_ms,300)
+        self.assertEqual(parse_command("Dựng 3 clip; không chuyển cảnh",3,transition_ms=500).transition_ms,0)
+        for command,count in [("Dựng 1 clip; chuyển cảnh nhẹ",1),("Dựng 3 clip; chuyển cảnh 100ms",3),("Dựng 3 clip; chuyển cảnh nhẹ; không chuyển cảnh",3)]:
+            with self.assertRaises(ValueError):parse_command(command,count)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_real_crossfade(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d); clips=[]
+            for i,color in enumerate(("red","blue","green"),1):
+                video=base/f"shot-{i}.mp4"
+                subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=1","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","1","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",str(video)],check=True)
+                clips.append(video)
+            out=assemble(clips,base/"fade.mp4",ratio="16:9",transition_ms=300,progress=lambda _:None)
+            data=probe(out,shutil.which("ffprobe"))
+            self.assertAlmostEqual(float(data["format"]["duration"]),2.4,delta=.1)
+            self.assertTrue(any(x["codec_type"]=="audio" for x in data["streams"]))
+            raw=subprocess.check_output(["ffmpeg","-v","error","-ss","0.85","-i",str(out),"-frames:v","1","-vf","scale=1:1","-pix_fmt","rgb24","-f","rawvideo","-"])
+            self.assertGreater(raw[0],60);self.assertGreater(raw[2],60)
+            target=base/"invalid.mp4"
+            with self.assertRaises(ValueError):assemble([clips[0]],target,transition_ms=300,progress=lambda _:None)
+            self.assertFalse(target.exists())
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_real_subtitles(self):
         with tempfile.TemporaryDirectory() as d:

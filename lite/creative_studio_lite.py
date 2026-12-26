@@ -16,6 +16,7 @@ from assembly_workflow import parse_command, read_subtitles
 
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv"}
+TRANSITIONS = {"Không": 0, "Mờ chồng 0,2 giây": 200, "Mờ chồng 0,3 giây": 300, "Mờ chồng 0,5 giây": 500}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 
 
@@ -96,10 +97,48 @@ def publish_exclusive(source: Path, dest: Path):
                 raise
 
 
+def join_crossfade(work, count, transition_ms, keep_audio, ffmpeg, ffprobe, cancelled):
+    """Overlap normalized 30fps clips; audio follows the same frame-based timeline."""
+    fade_frames = transition_ms * 30 // 1000
+    frames = []
+    args = ["-filter_complex_threads", "1"]
+    for i in range(1, count+1):
+        path = work / f"clip-{i:03}.mp4"
+        stream = next(s for s in probe(path, ffprobe)["streams"] if s["codec_type"] == "video")
+        n = int(stream["nb_frames"])
+        if n <= 2 * fade_frames:
+            raise ValueError(f"Cảnh {i} quá ngắn cho chuyển cảnh đã chọn; giảm thời lượng mờ chồng.")
+        frames.append(n)
+        args += ["-threads", "1", "-i", path]
+    filters = []
+    for i, n in enumerate(frames):
+        filters.append(f"[{i}:v]setpts=PTS-STARTPTS,fps=30,format=yuv444p[v{i}]")
+        if keep_audio:
+            filters.append(f"[{i}:a]aresample=48000,apad,atrim=end_sample={n*1600},asetpts=PTS-STARTPTS[a{i}]")
+    total = frames[0]
+    v, a = "v0", "a0"
+    for i in range(1, count):
+        filters.append(f"[{v}][v{i}]xfade=transition=fade:duration={transition_ms/1000:.3f}:offset={(total-fade_frames)/30:.6f},setpts=PTS-STARTPTS,fps=30,format=yuv444p[x{i}]")
+        v = f"x{i}"
+        if keep_audio:
+            filters.append(f"[{a}][a{i}]acrossfade=ns={fade_frames*1600}[y{i}]")
+            a = f"y{i}"
+        total += frames[i]-fade_frames
+    args += ["-filter_complex", ";".join(filters), "-map", f"[{v}]", "-c:v", "libx264",
+             "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-threads", "2"]
+    if keep_audio:
+        args += ["-map", f"[{a}]", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+    else:
+        args += ["-an"]
+    args += ["-t", f"{total/30:.6f}", "-movflags", "+faststart", work/"joined.mp4"]
+    run_ffmpeg(ffmpeg, args, cancelled)
+
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
+    if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
+        raise ValueError("Chọn chuyển cảnh hợp lệ và ít nhất 2 clip.")
     if ratio not in RATIOS:
         raise ValueError("Tỷ lệ không hợp lệ.")
     width, height = RATIOS[ratio]
@@ -143,7 +182,11 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         manifest.write_text("".join(f"file 'clip-{i:03}.mp4'\n" for i in range(1, len(clips)+1)), encoding="utf-8")
         joined = work / "joined.mp4"
         progress("Đang nối các cảnh…")
-        run_ffmpeg(ffmpeg, ["-f", "concat", "-safe", "1", "-i", manifest, "-c", "copy", "-movflags", "+faststart", joined], cancelled)
+        if transition_ms:
+            progress("Đang làm mượt chuyển cảnh và nối âm thanh gốc (nếu giữ)…")
+            join_crossfade(work,len(clips),transition_ms,keep_original,ffmpeg,ffprobe,cancelled)
+        else:
+            run_ffmpeg(ffmpeg, ["-f", "concat", "-safe", "1", "-i", manifest, "-c", "copy", "-movflags", "+faststart", joined], cancelled)
         final = joined
         if sound:
             progress("Đang ghép âm thanh mới…")
@@ -271,6 +314,7 @@ def gui(smoke=False):
     ratio = tk.StringVar(value="9:16")
     mute = tk.BooleanVar(value=True)
     reverse = tk.BooleanVar(value=False)
+    transition = tk.StringVar(value="Không")
     status = tk.StringVar(value="Chọn các clip video để bắt đầu.")
     events = queue.Queue()
     cancel = threading.Event()
@@ -314,6 +358,11 @@ def gui(smoke=False):
     rev = ttk.Checkbutton(opts, text="Thứ tự đảo ngược", variable=reverse, command=refresh)
     rev.pack(side="left", padx=8)
     controls.append(rev)
+    fade_row=ttk.Frame(panel);fade_row.pack(fill="x",pady=(0,8))
+    ttk.Label(fade_row,text="Chuyển cảnh:").pack(side="left")
+    fades=ttk.Combobox(fade_row,textvariable=transition,values=list(TRANSITIONS),state="readonly",width=22)
+    fades.pack(side="left",padx=6);controls.append(fades)
+    ttk.Label(fade_row,text="Mờ chồng rút ngắn phim.",style="Muted.TLabel").pack(side="left")
     mic = ttk.Checkbutton(panel, text="Tắt âm thanh gốc", variable=mute)
     mic.pack(anchor="w")
     controls.append(mic)
@@ -346,6 +395,11 @@ def gui(smoke=False):
         if not files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
             return
+        fade_ms=plan.transition_ms if plan else TRANSITIONS[transition.get()]
+        if fade_ms and len(files)<2:
+            messagebox.showwarning("Chuyển cảnh","Cần ít nhất 2 clip.");return
+        if fade_ms and not plan and not messagebox.askyesno("Xác nhận mờ chồng",f"Phim ngắn hơn {(len(files)-1)*fade_ms/1000:g} giây. Âm thanh mới và SRT cần khớp thời gian mới. Tiếp tục?"):
+            return
         dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
         if not dest:
             return
@@ -362,7 +416,7 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms)
                 events.put(("done", str(assembled)))
             except Exception as e:
                 events.put(("error", str(e)))
@@ -376,13 +430,17 @@ def gui(smoke=False):
         from tkinter import simpledialog
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
+        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
             initialvalue=f"Dựng {len(files)} clip theo tên; tắt âm thanh gốc; tỷ lệ {ratio.get()}; xuất MP4",parent=root)
         if command is None:return
         try:
-            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()))
+            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()])
             names="\n".join(p.name for p in ordered_inputs(files,plan.reverse))
             description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
+            if plan.transition_ms:
+                description+=f"\n\nMờ chồng {plan.transition_ms}ms: phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây. Âm thanh mới và SRT phải khớp thời gian mới."
+            else:
+                description+="\n\nKhông mờ chồng."
             if messagebox.askyesno("Xác nhận kế hoạch dựng",description,parent=root):start(plan)
         except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
@@ -402,7 +460,7 @@ def gui(smoke=False):
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "error"}:
                     for item in controls:
-                        item.configure(state="readonly" if item is sizes else "normal")
+                        item.configure(state="readonly" if item in (sizes,fades) else "normal")
                     start_button.configure(state="normal")
                     stop_button.configure(state="disabled")
                     if kind == "done":
@@ -447,6 +505,7 @@ if __name__ == "__main__":
     parser.add_argument("--audio")
     parser.add_argument("--subtitles")
     parser.add_argument("--command")
+    parser.add_argument("--transition-ms",type=int,choices=list(TRANSITIONS.values()),default=0)
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -454,9 +513,9 @@ if __name__ == "__main__":
         if not args.out:
             parser.error("Cần --out.")
         if args.command:
-            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles))
-            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None)
+            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms)
+            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms)
         else:
-            assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles)
+            assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms)
     else:
         gui(smoke=args.ui_smoke)
