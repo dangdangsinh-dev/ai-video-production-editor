@@ -4,6 +4,7 @@ import { productionReadiness, productionShotSignature, inspectProductionVideos }
 import { readClipMetadata, externalClipMime } from '../services/externalFilming';
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import { orderDirectVideos } from '../services/directVideoAssembly';
+import { parseAssemblyCommand, filesForAssemblyPlan, type AssemblyCommandPlan } from '../services/assemblyCommand';
 import { createOllamaPlan, listInstalledOllamaModels } from '../services/ollamaPlanning';
 import { VIDEO_SKILLS, getVideoSkill, suggestVideoSkill } from '../services/videoSkills';
 import { loadCustomSkills, saveCustomSkills, type VideoSkillSelection } from '../services/customVideoSkills';
@@ -85,6 +86,8 @@ export default function AutoProductionDialog(props: Props) {
     const [directFiles, setDirectFiles] = useState<File[]>([]);
     const [muteOriginalAudio, setMuteOriginalAudio] = useState(true);
     const [directBusy, setDirectBusy] = useState(false);
+    const [assemblyCommand,setAssemblyCommand]=useState('Dựng clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16');
+    const [commandPreview,setCommandPreview]=useState<{plan:AssemblyCommandPlan;files:File[];command:string;defaultMute:boolean}|null>(null);
     const selected = shots.find(s => s.shot === selectedShot) || shots.find(s => !s.videoUrl) || shots[0];
     const tool = externalVideoTool(toolId) || savedAi.find(entry=>entry.id===toolId && entry.webVideo);
     const copy = async (value: string) => {
@@ -224,10 +227,19 @@ export default function AutoProductionDialog(props: Props) {
     };
     const chooseDirectFiles = (files: File[]) => {
         if (active.current || !canAssemble || timelineCount || !files.length) return;
+        setCommandPreview(null);
         try { setDirectFiles(orderDirectVideos(files)); setStatus(''); }
         catch(error) { setDirectFiles([]); setStatus(error instanceof Error ? error.message : String(error)); }
     };
-    const assembleDirect = async () => {
+    const previewCommand = () => {
+        setCommandPreview(null);
+        try {
+            const plan=parseAssemblyCommand(assemblyCommand,directFiles.length,muteOriginalAudio);
+            setCommandPreview({plan,files:directFiles,command:assemblyCommand,defaultMute:muteOriginalAudio});
+            setStatus('Đã lập kế hoạch cục bộ. Kiểm tra rồi bấm Dựng theo lệnh.');
+        } catch(error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const assembleDirect = async (commandPlan?:AssemblyCommandPlan) => {
         if (active.current || !canAssemble || timelineCount || !directFiles.length) return;
         const token = {}; active.current = token;
         setBusy(true); setDirectBusy(true); setProgress(0); setStatus('');
@@ -235,7 +247,7 @@ export default function AutoProductionDialog(props: Props) {
         let committed = false;
         const valid = () => active.current === token && latest.current.canAssemble && !latest.current.timelineCount;
         try {
-            const ordered = orderDirectVideos(directFiles);
+            const ordered = commandPlan?filesForAssemblyPlan(directFiles,commandPlan):orderDirectVideos(directFiles);
             const media: MediaItem[] = [];
             const frames: {width:number;height:number}[] = [];
             for (const [index,file] of ordered.entries()) {
@@ -249,7 +261,7 @@ export default function AutoProductionDialog(props: Props) {
                 setProgress(index+1);
             }
             if (!valid()) throw new Error('Đã dừng hoặc Timeline đã thay đổi.');
-            latest.current.onAssemble(media, chooseRoughCutAspectRatio(frames,ratio), muteOriginalAudio);
+            latest.current.onAssemble(media, commandPlan&&commandPlan.ratio!=='source'?commandPlan.ratio:chooseRoughCutAspectRatio(frames,ratio),commandPlan?commandPlan.muteOriginalAudio:muteOriginalAudio);
             committed = true;
             close();
         } catch(error) {
@@ -357,7 +369,19 @@ export default function AutoProductionDialog(props: Props) {
                 {directFiles.length>0 && <ol className="list-decimal pl-6 text-sm max-h-36 overflow-auto">{directFiles.map(file=><li key={file.name}>{file.name}</li>)}</ol>}
                 <label className="flex items-center gap-2"><input type="checkbox" checked={muteOriginalAudio} disabled={busy} onChange={event=>setMuteOriginalAudio(event.target.checked)}/> Tắt âm thanh gốc để lồng tiếng sau</label>
                 <button className="app-button app-primary" disabled={busy || !canAssemble || !directFiles.length} type="button" onClick={()=>void assembleDirect()}>Dựng ngay {directFiles.length || ''} clip</button>
-                <p className="text-xs">Tỷ lệ nguồn đồng nhất sẽ được giữ nguyên. Không tự thay bản dựng đã có; chuyển cảnh, giọng đọc và xuất phim vẫn là bước riêng.</p>
+                <p className="text-xs">Tỷ lệ nguồn đồng nhất sẽ được giữ nguyên khi dựng ngay. Không tự thay bản dựng đã có; chuyển cảnh, giọng đọc và xuất phim vẫn là bước riêng.</p>
+                <div className="space-y-2 border rounded-lg p-2">
+                    <strong>Dựng theo câu lệnh tiếng Việt (cục bộ)</strong>
+                    <textarea aria-label="Câu lệnh dựng phim" className="app-input w-full" rows={2} maxLength={500} disabled={busy} value={assemblyCommand}
+                        onChange={event=>{setAssemblyCommand(event.target.value);setCommandPreview(null);}}/>
+                    <p className="text-xs">Lệnh hỗ trợ: dựng/ghép N clip theo tên tăng hoặc giảm dần; tắt/giữ âm thanh gốc; tỷ lệ 9:16, 16:9, 1:1, 4:3, 3:4 hoặc gốc. Ngăn cách các phần bằng dấu chấm phẩy. Chưa hiểu lệnh tự do ngoài các thao tác này, không gửi dữ liệu tới AI.</p>
+                    <button className="app-button app-secondary" type="button" disabled={busy||!canAssemble||!directFiles.length||!assemblyCommand.trim()} onClick={previewCommand}>Kiểm tra câu lệnh</button>
+                    {commandPreview&&commandPreview.files===directFiles&&commandPreview.command===assemblyCommand&&commandPreview.defaultMute===muteOriginalAudio&&<div className="space-y-2 border rounded p-2" aria-label="Kế hoạch dựng phim">
+                        <p>{commandPreview.plan.count} clip · {commandPreview.plan.ratio==='source'?'Giữ tỷ lệ nguồn nếu đồng nhất':commandPreview.plan.ratio} · {commandPreview.plan.muteOriginalAudio?'Tắt âm thanh gốc':'Giữ âm thanh gốc'}</p>
+                        <ol className="list-decimal pl-6 text-sm max-h-36 overflow-auto">{filesForAssemblyPlan(directFiles,commandPreview.plan).map(file=><li key={file.name}>{file.name}</li>)}</ol>
+                        <button className="app-button app-primary" disabled={busy||!canAssemble} type="button" onClick={()=>void assembleDirect(commandPreview.plan)}>Dựng theo lệnh</button>
+                    </div>}
+                </div>
             </section>}
             <section className="space-y-2 border rounded-lg p-3">
                 <label className="flex flex-wrap gap-2 items-center"><strong>Kỹ năng theo chủ đề</strong>
