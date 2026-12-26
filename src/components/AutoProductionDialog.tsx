@@ -5,7 +5,7 @@ import { readClipMetadata, externalClipMime } from '../services/externalFilming'
 import { chooseRoughCutAspectRatio } from '../services/roughCutTimeline';
 import { EXTERNAL_VIDEO_TOOLS, externalVideoTool } from '../services/externalVideoTools';
 import { planBatchVideoImport } from '../services/externalHandoffPack';
-import { fastPlanRequest, parseFastPlan, fastShotPrompt, type FastRatio } from '../services/fastProduction';
+import { fastPlanRequest, parseFastPlan, fastShotPrompt, fastMissingShotPack, type FastRatio } from '../services/fastProduction';
 import { ProductionCostControls, useProductionCostControls, confirmExternalCost } from './ProductionCostControls';
 import { assessProductionCost } from '../services/productionCostPolicy';
 import FreeAiFinder, { loadSavedAiTools, saveAiTools } from './FreeAiFinder';
@@ -81,6 +81,20 @@ export default function AutoProductionDialog(props: Props) {
         if (!selected) return;
         try { await copy(fastShotPrompt(selected, ratio, props.referenceDirection)); }
         catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
+    };
+    const exportMissingPrompts = async (download: boolean) => {
+        try {
+            const pack = fastMissingShotPack(shots, ratio, props.referenceDirection);
+            if (!pack.count) { setStatus('Không còn cảnh thiếu video.'); return; }
+            if (download) {
+                const url = URL.createObjectURL(new Blob([pack.text], {type:'text/plain;charset=utf-8'}));
+                try {
+                    const a = document.createElement('a');
+                    a.href = url; a.download = 'creative-studio-missing-prompts.txt'; a.click();
+                } finally { setTimeout(()=>URL.revokeObjectURL(url), 1000); }
+            } else { await navigator.clipboard.writeText(pack.text); }
+            setStatus((download ? 'Đã yêu cầu tải tệp prompt ' : 'Đã sao chép prompt ') + pack.count + ' cảnh chưa có video.');
+        } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     };
     const downloadFrame = async () => {
         const image = selected?.startFrameUrl || selected?.imageUrl;
@@ -194,6 +208,10 @@ export default function AutoProductionDialog(props: Props) {
                         {EXTERNAL_VIDEO_TOOLS.map(t=><option key={t.id} value={t.id}>{t.label} — Web</option>)}
                         {savedAi.filter(t=>t.webVideo).map(t=><option key={t.id} value={t.id}>{t.label} — Web (đã lưu)</option>)}
                     </select>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                    <button className="app-button app-secondary" type="button" disabled={busy || !readiness.missing.length} onClick={()=>void exportMissingPrompts(false)}>Sao chép tất cả prompt còn thiếu ({readiness.missing.length})</button>
+                    <button className="app-button app-secondary" type="button" disabled={busy || !readiness.missing.length} onClick={()=>void exportMissingPrompts(true)}>Tải tệp prompt TXT</button>
                 </div>
                 <div className="flex flex-wrap gap-1">
                     {shots.map(s=><button type="button" key={s.shot} className={'app-button ' + (selected?.shot===s.shot?'app-primary':'app-secondary')} disabled={busy} aria-pressed={selected?.shot===s.shot} onClick={()=>setSelectedShot(s.shot)} title={s.videoUrl?'Đã có video':'Chưa có video'}>{s.shot}{s.videoUrl?' ✓':''}</button>)}

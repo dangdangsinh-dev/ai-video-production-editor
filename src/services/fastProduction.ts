@@ -55,3 +55,22 @@ export function fastShotPrompt(shot: ShotPrompt, ratio: FastRatio, direction: st
         'Final audio requirement: no intelligible speech, no music and no captions. Preserve natural ambient sounds only.'
     ].filter(Boolean).join('\n\n');
 }
+
+/** A local handoff for missing clips; no provider calls or changes to the project. */
+export function fastMissingShotPack(shots: readonly ShotPrompt[], ratio: FastRatio, direction: string): { count: number; text: string } {
+    if (!RATIOS.includes(ratio)) throw new Error('Tỷ lệ không hợp lệ.');
+    const ids = new Set<number>();
+    for (const shot of shots) {
+        if (!Number.isSafeInteger(shot.shot) || shot.shot < 1 || ids.has(shot.shot)) throw new Error('Số cảnh không hợp lệ hoặc bị trùng.');
+        ids.add(shot.shot);
+    }
+    const missing = shots.filter(shot => !shot.videoUrl?.trim()).sort((a,b) => a.shot - b.shot);
+    if (!missing.length) return { count: 0, text: '' };
+    const blocks = missing.map(shot => [
+        '=== CẢNH ' + shot.shot + ' | shot-' + String(shot.shot).padStart(3,'0') + '.mp4 ===',
+        fastShotPrompt(shot, ratio, direction)
+    ].join('\n\n'));
+    return { count: missing.length, text: ['Creative Studio — ' + missing.length + ' cảnh chưa có video',
+        'Dán từng prompt vào công cụ tạo video đã chọn; lưu video theo đúng tên cảnh. Không tự gửi prompt hay gọi API.',
+        ...blocks].join('\n\n') };
+}
