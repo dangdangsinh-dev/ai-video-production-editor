@@ -93,6 +93,45 @@ class ComfyTests(unittest.TestCase):
                 self.assertEqual(len(downloads),4)
             finally:server.shutdown();server.server_close();thread.join(timeout=3)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_existing_movie_does_not_contact_comfyui(self):
+        from creative_studio_lite import load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);source=base/"source";source.mkdir();outdir=base/"exports";outdir.mkdir()
+            clips=[source/"shot-001.mp4.mp4",source/"shot-002.mp4"]
+            for x,color in zip(clips,("red","blue")):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",str(x)],check=True)
+            original={x.name:x.read_bytes() for x in clips}
+            dest=outdir/"movie.mp4"
+            # No storyboard text, Ollama or ComfyUI server needed.
+            plan={"ratio":"9:16","shots":[{"shot":1},{"shot":2}]}
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("must not generate")),patch.object(cb.http.client,"HTTPConnection",side_effect=AssertionError("must not connect")):
+                movie,project=cb.assemble_existing_movie(plan,source,dest,True,progress=lambda _:None)
+            self.assertEqual(movie,dest.resolve())
+            self.assertEqual(project.parent.parent,outdir.resolve())
+            p=load_edit_project(project)
+            self.assertEqual(p.clips,tuple(x.resolve() for x in clips))
+            self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
+            info=cb.probe(movie,cb.executable("ffprobe"))
+            self.assertAlmostEqual(float(info["format"]["duration"]),1,delta=.1)
+            video=next(x for x in info["streams"] if x["codec_type"]=="video")
+            self.assertEqual((video["width"],video["height"]),(720,1280))
+            self.assertFalse(any(x["codec_type"]=="audio" for x in info["streams"]))
+
+    def test_existing_movie_invalid_sources_no_project(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);source=base/"source";source.mkdir()
+            outdir=base/"exports";outdir.mkdir()
+            (source/"shot-001.mp4").write_bytes(b"fixture")
+            with patch.object(cb,"generate_batch") as batch:
+                with self.assertRaisesRegex(ValueError,"Thiếu cảnh"):
+                    cb.assemble_existing_movie(PLAN,source,outdir/"movie.mp4",True,progress=lambda _:None)
+                (source/"shot-002.mp4").write_bytes(b"not video")
+                with self.assertRaises(ValueError):
+                    cb.assemble_existing_movie(PLAN,source,outdir/"movie.mp4",True,progress=lambda _:None)
+                batch.assert_not_called()
+            self.assertFalse(list(outdir.iterdir()))
+
     def test_movie_dialogue_parse_and_free_policy(self):
         from creative_studio_lite import LocalVoice
         voices={"Đinh":LocalVoice(Path("male.onnx"),0),"Ninh":LocalVoice(Path("female.onnx"),1)}

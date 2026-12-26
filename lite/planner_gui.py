@@ -53,16 +53,19 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         nonlocal busy
         busy=value
         for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button):button.configure(state="disabled" if value else "normal")
-        for combo in (model,skill,count,ratio):combo.configure(state="disabled" if value else "readonly")
+        for combo in (model,skill,count,ratio,source_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
         if not value and plan is None:
-            save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled");movie_button.configure(state="disabled")
+            save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
+        update_movie_button()
+    def update_movie_button(*_):
+        movie_button.configure(state="disabled" if busy or (source_mode.get()=="ComfyUI cục bộ" and plan is None) else "normal")
     def launch(kind,fn):
         nonlocal busy_kind
         if busy:return
         busy_kind=kind
-        set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang kiểm tra workflow ComfyUI…","warning")
+        set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang chuẩn bị phim…" if kind=="movie" else "Đang kiểm tra workflow ComfyUI…","warning")
         stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","movie") else "disabled")
         def task():
             try:events.put((kind,fn()))
@@ -134,7 +137,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         try:graph,_,_=load_workflow(workflow)
         except Exception as error:messagebox.showerror("Workflow không hợp lệ",str(error),parent=window);return
         if movie:
-            setup_movie(graph,generate_movie)
+            setup_movie(graph,generate_movie,plan)
             return
         dest=filedialog.askdirectory(parent=window,title="Chọn thư mục lưu clip")
         if not dest:return
@@ -142,11 +145,21 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             f"Tạo {len(plan['shots'])} clip bằng ComfyUI tại 127.0.0.1:8188. Cần workflow và mô hình đã cài, máy có thể xử lý lâu. Tỷ lệ, độ phân giải và thời lượng do workflow quyết định. Chỉ gửi node core đã hỗ trợ; xác nhận bạn tin cậy máy chủ cục bộ và không bật dịch vụ trả phí. Tiếp tục?",parent=window):return
         batch_cancel.clear()
         launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v))))
-    def setup_movie(graph,generate_movie):
+    def start_movie():
+        if source_mode.get()=="ComfyUI cục bộ":
+            start_comfy(True);return
+        from comfy_bridge import assemble_existing_movie
+        movie_plan=plan if plan is not None else {"ratio":ratio.get(),"shots":[{"shot":i} for i in range(1,int(count.get())+1)]}
+        folder=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)")
+        if not folder:return
+        try:find_scene_clips(folder,len(movie_plan["shots"]))
+        except Exception as error:messagebox.showerror("Kiểm tra thư mục cảnh",str(error),parent=window);return
+        setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=folder)
+    def setup_movie(graph,run_movie,movie_plan,existing_folder=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(600,460);settings.transient(window);settings.grab_set()
         body=ttk.Frame(settings,padding=16);body.pack(fill="both",expand=True)
-        ttk.Label(body,text=f"{len(plan['shots'])} cảnh · {plan['ratio']} · chỉ cục bộ",style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(body,text=f"{len(movie_plan['shots'])} cảnh · {movie_plan['ratio']} · "+("Clip có sẵn" if existing_folder else "ComfyUI cục bộ"),style="Heading.TLabel").pack(anchor="w")
         ttk.Label(body,text="Tắt tiếng gốc. Chọn lồng tiếng Piper theo cảnh hoặc âm thanh có sẵn; có thể tạo phụ đề cục bộ. Nếu không chọn tiếng, phim sẽ im lặng.",wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=8)
         sound=tk.StringVar();captions=tk.StringVar();fade=tk.StringVar(value="Không")
         whisper=tk.StringVar();dialogue_text=tk.StringVar();voice_status=tk.StringVar(value="Chưa có lời thoại")
@@ -182,7 +195,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             editor=tk.Text(area,height=9,wrap="word",bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
             editor.pack(fill="both",expand=True,pady=8);editor.insert("1.0",dialogue_text.get())
             def done_dialogue():
-                try:checked=parse_movie_dialogue(editor.get("1.0","end-1c"),len(plan["shots"]),profiles)
+                try:checked=parse_movie_dialogue(editor.get("1.0","end-1c"),len(movie_plan["shots"]),profiles)
                 except Exception as error:messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=w);return
                 dialogue.clear();dialogue.update(checked);dialogue_text.set(editor.get("1.0","end-1c"))
                 voice_status.set(f"{len(dialogue)} cảnh có lời thoại" if dialogue else "Chưa có lời thoại")
@@ -198,8 +211,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         ttk.Button(row,text="Bỏ",command=clear_dialogue).pack(side="left")
         row=ttk.Frame(body);row.pack(fill="x",pady=8)
         ttk.Label(row,text="Chuyển cảnh:").pack(side="left")
-        ttk.Combobox(row,textvariable=fade,values=["Không","Mờ chồng 0,3 giây"] if len(plan["shots"])>1 else ["Không"],state="readonly",width=22).pack(side="left",padx=8)
-        ttk.Label(body,text="Mờ chồng làm phim ngắn hơn; âm thanh và SRT phải phù hợp thời lượng cuối. Tạo video cần ComfyUI và mô hình đã cài; không tự gọi API trả phí.",wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=6)
+        ttk.Combobox(row,textvariable=fade,values=["Không","Mờ chồng 0,3 giây"] if len(movie_plan["shots"])>1 else ["Không"],state="readonly",width=22).pack(side="left",padx=8)
+        ttk.Label(body,text="Mờ chồng làm phim ngắn hơn; âm thanh và SRT phải phù hợp thời lượng cuối. "+("Không cần AI tạo clip; giữ nguyên file nguồn." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=6)
         def dismiss():
             settings.destroy();window.grab_set()
         def execute():
@@ -209,17 +222,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
                 messagebox.showwarning("Chọn một kiểu phụ đề","Whisper cần âm thanh mới và không dùng cùng SRT.",parent=settings);return
             dest=filedialog.asksaveasfilename(parent=settings,defaultextension=".mp4",initialfile="Creative-Studio.mp4",filetypes=[("MP4","*.mp4")])
             if not dest:return
-            if not messagebox.askyesno("Xác nhận tạo phim",f"Tạo {len(plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí. Tiếp tục?",parent=settings):return
+            confirmation=(f"Dựng {len(movie_plan['shots'])} clip có sẵn và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn. Tiếp tục?" if existing_folder else
+                f"Tạo {len(movie_plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí. Tiếp tục?")
+            if not messagebox.askyesno("Xác nhận tạo phim",confirmation,parent=settings):return
             args=(sound.get() or None,captions.get() or None,300 if fade.get()!="Không" else 0,dict(dialogue),whisper.get() or None)
             dismiss();batch_cancel.clear()
-            launch("movie",lambda:generate_movie(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),audio=args[0],subtitles=args[1],transition_ms=args[2],dialogue=args[3],asr_model=args[4]))
+            launch("movie",lambda:run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),audio=args[0],subtitles=args[1],transition_ms=args[2],dialogue=args[3],asr_model=args[4]))
         ttk.Button(body,text="Chọn nơi lưu và tạo phim",style="Primary.TButton",command=execute).pack(anchor="e",pady=8)
         settings.protocol("WM_DELETE_WINDOW",dismiss)
     comfy_button=ttk.Button(video_actions,text="Tạo clip ComfyUI cục bộ",command=start_comfy,state="disabled");comfy_button.pack(side="left")
     stop_comfy=ttk.Button(video_actions,text="Dừng chờ",command=batch_cancel.set,state="disabled");stop_comfy.pack(side="left",padx=8)
     folder_button=ttk.Button(video_actions,text="Nhập clip từ thư mục",command=import_folder,state="disabled");folder_button.pack(side="left",padx=8)
     movie_row=ttk.Frame(frame);movie_row.pack(fill="x",before=result,pady=(0,6))
-    movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=lambda:start_comfy(True),state="disabled");movie_button.pack(side="left")
+    ttk.Label(movie_row,text="Nguồn video:").pack(side="left")
+    source_mode=tk.StringVar(value="Clip có sẵn (Flow/Muse)")
+    source_combo=ttk.Combobox(movie_row,textvariable=source_mode,values=["Clip có sẵn (Flow/Muse)","ComfyUI cục bộ"],state="readonly",width=24)
+    source_combo.pack(side="left",padx=6);source_combo.bind("<<ComboboxSelected>>",update_movie_button)
+    movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=start_movie);movie_button.pack(side="left")
+    update_movie_button()
     def poll():
         nonlocal plan,used_skill,poll_id
         if not active:return

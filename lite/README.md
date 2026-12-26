@@ -96,3 +96,8 @@
 - Sau khi tạo clip, dự án tự gắn từng câu với clip tương ứng. Piper tạo WAV, phần dựng đặt lời thoại vào cảnh và sinh phụ đề theo chính nội dung/thời lượng giọng đọc. Không dùng đồng thời âm thanh mới, SRT hoặc Whisper. Nếu lời thoại dài hơn cảnh, giữ dự án để sửa; không cắt lời.
 - Nếu có tệp âm thanh mới, có thể chọn **Phụ đề Whisper** và thư mục mô hình cục bộ để tự nhận dạng tiếng Việt. Không chọn đồng thời SRT hoặc Piper. Cần cài mô hình và thư viện trước; kiểm tra các điều kiện này trước khi gửi tác vụ tạo clip.
 - Không tự tải giọng/mô hình, không gọi AI trả phí. Kiểm thử dùng bộ giọng/nhận dạng mô phỏng và video thử, không xác nhận chất lượng phát âm thật hay GPU.
+
+## Chọn nguồn video: nhẹ trên máy cũ hoặc ComfyUI
+- Mặc định **Nguồn video: Clip có sẵn (Flow/Muse)** trong cửa sổ AI lập cảnh. Chọn số cảnh, tỷ lệ (hoặc mở danh sách cảnh đã lưu), chọn **Tạo phim MP4 tự động** và thư mục clip được đánh số shot-001.mp4, shot-002.mp4… Không cần kịch bản AI, Ollama, ComfyUI hay GPU để chạy chế độ này.
+- Dùng chung tùy chỉnh âm thanh, Piper, Whisper, phụ đề SRT và mờ chồng. Clip nguồn giữ nguyên; bản dựng và dự án được lưu cạnh nơi xuất, không cần ghi vào thư mục nguồn. Nếu có danh sách cảnh đang mở, số cảnh và tỷ lệ của danh sách được dùng; nếu không có thì dùng lựa chọn trên cửa sổ.
+- Khi có máy mạnh và workflow phù hợp, đổi **Nguồn video** sang **ComfyUI cục bộ**. Chế độ này cần danh sách cảnh, workflow và mô hình đã cài; không tự chuyển qua lại giữa các cách. Chức năng chọn clip thông thường ở màn hình chính vẫn dùng được với tên file bất kỳ.

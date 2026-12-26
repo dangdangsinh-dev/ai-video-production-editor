@@ -202,11 +202,24 @@ def parse_movie_dialogue(text,count,profiles):
 
 
 def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None):
-    """Create clips, save a recoverable edit project, then assemble an MP4 locally."""
+    """Create clips with ComfyUI, then assemble a recoverable local movie."""
+    return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model)
+
+
+def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None):
+    """No AI video server needed: assemble numbered local clips from any source."""
+    if folder is None:raise ValueError("Chọn thư mục clip có sẵn.")
+    return _movie_pipeline(plan,None,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,existing_folder=folder)
+
+
+def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,existing_folder=None):
+    """Common validation, project persistence and render for both source modes."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
         project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command)
     from assembly_workflow import read_subtitles
-    if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
+    if confirmed is not True:raise ValueError("Cần xác nhận nguồn clip/workflow cục bộ tin cậy.")
     cancelled=cancelled or threading.Event()
     shots=plan.get("shots") if isinstance(plan,dict) else None
     ratio=plan.get("ratio") if isinstance(plan,dict) else None
@@ -247,15 +260,30 @@ def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,
             raise ValueError("Whisper cần âm thanh mới và không dùng cùng SRT/lời thoại theo cảnh.")
         asr=checked_asr_model(project_path(Path(asr_model).expanduser().absolute()))
         asr_worker_command()
-    validate_workflow(workflow)
-    progress("Bước 1/3: tạo clip cục bộ.")
-    clips=generate_batch(plan,workflow,parent,True,cancelled,progress)
-    # generate_batch only returns after all numbered scenes are verified and published.
-    # Retain those sources even if rendering fails or is cancelled.
-    if len(clips)!=len(shots):
-        raise RuntimeError("Chưa đủ clip; không dựng phim.")
-    folder=clips[0].parent
-    project=folder/"film.cstudio.json"
+    if existing_folder is None:
+        validate_workflow(workflow)
+        progress("Bước 1/3: tạo clip cục bộ bằng ComfyUI.")
+        clips=generate_batch(plan,workflow,parent,True,cancelled,progress)
+        # generate_batch returns only once all verified output clips are published.
+        if len(clips)!=len(shots):raise RuntimeError("Chưa đủ clip; không dựng phim.")
+        source_folder=clips[0].parent
+        project_folder=source_folder
+    else:
+        from production_planner import find_scene_clips
+        source_folder=project_path(Path(existing_folder).expanduser().absolute())
+        progress("Bước 1/3: kiểm tra clip có sẵn (không gọi ComfyUI).")
+        clips=find_scene_clips(source_folder,len(shots))
+        # Verify media before creating the project or rendering.
+        for clip in clips:
+            if cancelled.is_set():raise RuntimeError("Đã dừng.")
+            info=probe(clip,ffprobe)
+            if not any(s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic") for s in info["streams"]):
+                raise ValueError(f"Tệp không có video: {clip.name}")
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        # Do not place new files in the user's source folder.
+        project_folder=parent/("CreativeStudio-"+uuid.uuid4().hex[:10])
+        project_folder.mkdir()
+    project=project_folder/"film.cstudio.json"
     try:
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 2/3: lưu dự án dựng phim.")
@@ -266,4 +294,4 @@ def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,
         movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled)
         return movie,project
     except Exception as error:
-        raise RuntimeError(f"{error}\\nCác clip đã tạo vẫn ở {folder}. "+(f"Mở lại dự án {project} để sửa và xuất lại." if project.is_file() else "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")) from error
+        raise RuntimeError(f"{error}\nCác clip đã tạo vẫn ở {source_folder}. "+(f"Mở lại dự án {project} để sửa và xuất lại." if project.is_file() else "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")) from error
