@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from production_planner import load_skills,suggest_skill,list_models,create_plan,prompt_pack
+from production_planner import load_skills,suggest_skill,list_models,create_plan,prompt_pack,load_saved_plan,find_scene_clips
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     skills=load_skills()
@@ -46,18 +46,18 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     status=tk.StringVar(value="Chọn hoặc tìm mô hình Ollama đã cài.")
     status_label=ttk.Label(frame,textvariable=status,style="Status.TLabel",wraplength=620)
     status_label.pack(fill="x",pady=(8,0))
-    events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None
+    events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
         if not value and plan is None:
-            save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled")
+            save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
     def launch(kind,fn):
         nonlocal busy_kind
         if busy:return
@@ -69,7 +69,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             except Exception as error:events.put(("error",str(error)))
         threading.Thread(target=task,daemon=True).start()
     def generate_plan():
-        nonlocal plan,used_skill
+        nonlocal pending_skill
         if not consent.get():
             messagebox.showwarning("Chưa xác nhận","Tắt Ollama Cloud trước khi gửi ý tưởng.",parent=window);return
         content=idea.get("1.0","end-1c")
@@ -77,10 +77,39 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         if chosen is None:chosen=next(s for s in skills if s["id"]==suggest_skill(content,skills))
         if not content.strip() or not model.get():
             messagebox.showwarning("Thiếu thông tin","Nhập ý tưởng và chọn mô hình.",parent=window);return
-        plan=None;used_skill=chosen
-        result.configure(state="normal");result.delete("1.0","end");result.configure(state="disabled")
+        if plan is not None and not messagebox.askyesno("Tạo danh sách mới","Thay danh sách đang mở nếu AI trả về kết quả hợp lệ?",parent=window):return
+        pending_skill=chosen
         args=(content,int(count.get()),ratio.get(),chosen,model.get(),True)
         launch("plan",lambda:create_plan(*args))
+    def show_plan():
+        result.configure(state="normal");result.delete("1.0","end")
+        result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
+        mark(f"Đã có {len(plan['shots'])} cảnh · {plan['ratio']} · {used_skill['title']}. Kiểm tra trước khi tạo/nhập clip.","success")
+    def open_saved():
+        nonlocal plan,used_skill
+        path=filedialog.askopenfilename(parent=window,title="Mở danh sách cảnh đã lưu",filetypes=[("JSON","*.json")])
+        if not path:return
+        try:new_plan,new_skill=load_saved_plan(path,skills)
+        except Exception as error:
+            messagebox.showerror("Không mở được danh sách cảnh",str(error),parent=window);return
+        if plan is not None and not messagebox.askyesno("Mở danh sách khác","Thay danh sách cảnh đang mở?",parent=window):return
+        plan,used_skill=new_plan,new_skill
+        count.set(str(len(plan["shots"])));ratio.set(plan["ratio"]);skill.set(used_skill["title"])
+        idea.delete("1.0","end")
+        show_plan();set_busy(False)
+    def import_folder():
+        if not plan:return
+        path=filedialog.askdirectory(parent=window,title="Chọn thư mục chứa shot-001.mp4, shot-002.mp4…")
+        if not path:return
+        try:clips=find_scene_clips(path,len(plan["shots"]))
+        except Exception as error:
+            messagebox.showerror("Chưa đủ bộ cảnh",str(error),parent=window);return
+        if not on_clips:
+            mark(f"Đủ {len(clips)} tệp đúng số cảnh.","success");return
+        if not messagebox.askyesno("Nhập bộ clip",f"Nhập {len(clips)} tệp theo số cảnh 1–{len(clips)}, tỷ lệ {plan['ratio']}? Tệp gốc giữ nguyên.",parent=window):return
+        try:
+            if on_clips(clips,plan["ratio"]):close()
+        except Exception as error:messagebox.showerror("Không nhập được clip",str(error),parent=window)
     def save(kind):
         if not plan:return
         suffix=".json" if kind=="json" else ".txt"
@@ -96,6 +125,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
     save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
     save_prompts=ttk.Button(actions,text="Lưu prompt từng cảnh",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
+    open_json=ttk.Button(actions,text="Mở JSON",command=open_saved);open_json.pack(side="left",padx=8)
     def start_comfy():
         if not plan:return
         from comfy_bridge import load_workflow,generate_batch
@@ -111,8 +141,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v))))
     comfy_button=ttk.Button(video_actions,text="Tạo clip ComfyUI cục bộ",command=start_comfy,state="disabled");comfy_button.pack(side="left")
     stop_comfy=ttk.Button(video_actions,text="Dừng chờ",command=batch_cancel.set,state="disabled");stop_comfy.pack(side="left",padx=8)
+    folder_button=ttk.Button(video_actions,text="Nhập clip từ thư mục",command=import_folder,state="disabled");folder_button.pack(side="left",padx=8)
     def poll():
-        nonlocal plan,poll_id
+        nonlocal plan,used_skill,poll_id
         if not active:return
         try:
             while True:
@@ -124,13 +155,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
                     model.set(value[0] if value else "")
                     mark(f"Tìm thấy {len(value)} mô hình cục bộ." if value else "Chưa tìm thấy mô hình GGUF.","success" if value else "warning")
                 elif kind=="plan":
-                    plan=value
-                    result.configure(state="normal");result.delete("1.0","end");result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
-                    mark(f"Đã tạo {len(plan['shots'])} cảnh · {used_skill['title']}. Kiểm tra trước khi tạo clip.","success")
+                    plan=value;used_skill=pending_skill
+                    show_plan()
                 elif kind=="comfy":
                     mark(f"Đã lưu {len(value)} clip tại {value[0].parent}","success")
                     if on_clips and messagebox.askyesno("Nhập clip","Đưa toàn bộ clip mới vào màn hình dựng phim?",parent=window):
-                        try:on_clips(value,plan["ratio"])
+                        try:
+                            if on_clips(value,plan["ratio"]):
+                                set_busy(False);close();return
                         except Exception as error:messagebox.showerror("Không nhập được clip",str(error),parent=window)
                 else:mark("Lỗi: "+value,"error")
                 stop_comfy.configure(state="disabled")

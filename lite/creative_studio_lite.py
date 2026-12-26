@@ -692,7 +692,8 @@ def gui(smoke=False):
                     return
                 files[:]=selected;dialogue.clear();dialogue_label.set("Chưa có lời thoại")
                 ratio.set(new_ratio);reverse.set(False);refresh()
-                set_status(f"Đã nhập {len(files)} clip ComfyUI.","success")
+                set_status(f"Đã nhập {len(files)} clip theo thứ tự cảnh. Kiểm tra âm thanh/phụ đề rồi xuất MP4.","success")
+                return True
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)

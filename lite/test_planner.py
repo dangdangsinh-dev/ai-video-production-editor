@@ -1,6 +1,10 @@
 import unittest
+import copy
+import json
+from pathlib import Path
+import tempfile
 from unittest.mock import patch,MagicMock
-from production_planner import load_skills,suggest_skill,list_models,create_plan,prompt_pack,local_request
+from production_planner import load_skills,suggest_skill,list_models,create_plan,prompt_pack,local_request,validate_plan,load_saved_plan,find_scene_clips
 
 LOCAL={"name":"qwen:7b","size":1000,"details":{"format":"gguf"}}
 SHOT={"description":"Cảnh thật","prompt":"Original scene","motionPrompt":"Steady camera","characters":["Đinh","Ninh"],"environment":"Cafe"}
@@ -37,6 +41,47 @@ class PlannerTests(unittest.TestCase):
             if path=="/api/tags":return {"models":[LOCAL]}
             return {"done":True,"message":{"content":'{"shots":[]}'}}
         with self.assertRaises(ValueError):create_plan("x",1,"9:16",self.skill,LOCAL["name"],True,wrong)
+    def test_saved_plan_round_trip_offline(self):
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"cảnh.json"
+            path.write_text(json.dumps(plan,ensure_ascii=False),encoding="utf-8-sig")
+            with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+                restored,skill=load_saved_plan(path,self.skills)
+            self.assertEqual(restored,plan)
+            self.assertEqual(skill,self.skill)
+            self.assertEqual(prompt_pack(restored,skill),prompt_pack(plan,self.skill))
+    def test_bad_saved_plan_rejected(self):
+        original=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        variants=[]
+        for key,value in (("schemaVersion",True),("schemaVersion",2),("ratio","4:3"),("skillId","unknown"),("shots",[]),("shots",[{}]*31)):
+            variants.append({**original,key:value})
+        wrong=copy.deepcopy(original);wrong["shots"][1]["shot"]=1;variants.append(wrong)
+        wrong=copy.deepcopy(original);wrong["shots"][0]["shot"]=True;variants.append(wrong)
+        wrong=copy.deepcopy(original);wrong["shots"][0]["unexpected"]="x";variants.append(wrong)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"plan.json"
+            for variant in variants:
+                path.write_text(json.dumps(variant),encoding="utf-8")
+                with self.subTest(variant=variant),self.assertRaises(ValueError):load_saved_plan(path)
+    def test_numbered_folder_order_and_double_extension(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            names=["shot-010.mp4","SHOT-003.MP4","shot-001.mp4.mp4","shot-002.webm"]+[f"shot-{i:03}.mov" for i in range(4,10)]
+            for name in names:(folder/name).write_bytes(b"fixture")
+            (folder/"unrelated.mp4").write_bytes(b"unrelated")
+            (folder/"notes.txt").write_text("notes",encoding="utf-8")
+            self.assertEqual([x.name for x in find_scene_clips(folder,10)],[names[2],names[3],names[1],*names[4:],names[0]])
+            self.assertEqual((folder/"shot-001.mp4.mp4").read_bytes(),b"fixture")
+    def test_numbered_folder_missing_duplicate_and_extra(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for name in ("shot-001.mp4","shot-1.mov","shot-004.mp4"):(folder/name).write_bytes(b"x")
+            with self.assertRaisesRegex(ValueError,"Thiếu cảnh: 2, 3; Trùng cảnh: 1; Cảnh ngoài danh sách: 4"):
+                find_scene_clips(folder,3)
+            (folder/"shot-1.mov").unlink();(folder/"shot-004.mp4").unlink()
+            (folder/"shot-002.mp4").write_bytes(b"")
+            with self.assertRaisesRegex(ValueError,"Tệp cảnh không hợp lệ"):find_scene_clips(folder,3)
     def test_fixed_endpoint_and_redirect_rejected(self):
         with patch("production_planner.http.client.HTTPConnection") as factory:
             conn=factory.return_value

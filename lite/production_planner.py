@@ -119,6 +119,65 @@ def create_plan(idea,count,ratio,skill,model,cloud_disabled,request=local_reques
         raise ValueError("JSON AI không hợp lệ.") from error
     return validate_plan(data,count,ratio,skill["id"])
 
+def load_saved_plan(path, skills=None):
+    """Read our versioned storyboard without contacting an AI service."""
+    file=Path(path).expanduser().resolve(strict=True)
+    if not file.is_file() or file.suffix.lower()!=".json" or file.stat().st_size>4_000_000:
+        raise ValueError("Chọn danh sách cảnh JSON tối đa 4 MB.")
+    with file.open("rb") as f:
+        raw=f.read(4_000_001)
+    if len(raw)>4_000_000:
+        raise ValueError("Danh sách cảnh quá lớn.")
+    data=json.loads(raw.decode("utf-8-sig"))
+    if (not isinstance(data,dict) or set(data)!={"schemaVersion","skillId","ratio","shots"}
+        or type(data["schemaVersion"]) is not int or data["schemaVersion"]!=1
+        or data["ratio"] not in RATIOS or not isinstance(data["shots"],list)
+        or not 1<=len(data["shots"])<=30):
+        raise ValueError("Danh sách cảnh không đúng định dạng Creative Studio Lite v1.")
+    skill=next((x for x in (load_skills() if skills is None else skills) if x["id"]==data["skillId"]),None)
+    if skill is None:
+        raise ValueError("Skill trong danh sách cảnh không được hỗ trợ.")
+    rows=[]
+    for i,shot in enumerate(data["shots"],1):
+        if not isinstance(shot,dict) or type(shot.get("shot")) is not int or shot["shot"]!=i:
+            raise ValueError(f"Số thứ tự cảnh {i} không hợp lệ.")
+        rows.append({k:v for k,v in shot.items() if k!="shot"})
+    return validate_plan({"shots":rows},len(rows),data["ratio"],skill["id"]),skill
+
+
+# A repeated extension is common on Windows when Explorer hides known extensions.
+_NUMBERED_VIDEO=re.compile(r"shot-(\d{1,3})(\.mp4|\.mov|\.webm|\.mkv)(?:\2)?",re.I)
+
+def find_scene_clips(directory,count):
+    """Match scene numbers exactly; never guess, rename or silently skip a scene."""
+    if type(count) is not int or not 1<=count<=30:
+        raise ValueError("Số cảnh phải từ 1 đến 30.")
+    folder=Path(directory).expanduser().resolve(strict=True)
+    if not folder.is_dir():
+        raise ValueError("Chọn thư mục clip.")
+    matches={}
+    duplicates=set();extra=set()
+    for path in folder.iterdir():
+        match=_NUMBERED_VIDEO.fullmatch(path.name)
+        if not match:
+            continue
+        number=int(match[1])
+        if path.is_symlink() or not path.is_file() or path.stat().st_size==0:
+            raise ValueError(f"Tệp cảnh không hợp lệ: {path.name}")
+        if not 1<=number<=count:
+            extra.add(number);continue
+        if number in matches:
+            duplicates.add(number)
+        matches[number]=path
+    missing=set(range(1,count+1))-matches.keys()
+    issues=[]
+    for label,values in (("Thiếu cảnh",missing),("Trùng cảnh",duplicates),("Cảnh ngoài danh sách",extra)):
+        if values:issues.append(label+": "+", ".join(map(str,sorted(values))))
+    if issues:
+        raise ValueError("; ".join(issues)+". Không nhập bộ clip chưa khớp.")
+    return [matches[i] for i in range(1,count+1)]
+
+
 def prompt_pack(plan,skill):
     blocks=[]
     for shot in plan["shots"]:
