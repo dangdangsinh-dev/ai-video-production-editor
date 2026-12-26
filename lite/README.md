@@ -7,10 +7,16 @@
 - Trong thư mục này chạy `python creative_studio_lite.py`. Chọn nhiều clip, tỷ lệ, giữ/tắt âm thanh gốc hoặc chọn âm thanh mới, bấm Dựng và xuất MP4.
 - Lệnh mẫu: `python creative_studio_lite.py shot-001.mp4 shot-002.mp4 --out phim.mp4 --ratio 9:16 --mute`
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
-- Kiểm thử: `python -m unittest -v test_lite.py test_planner.py` (cần FFmpeg/FFprobe trong PATH).
+- Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py` (cần FFmpeg/FFprobe trong PATH).
+
+## Dựng theo lệnh và phụ đề
+- Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
+- Bấm Dựng theo lệnh, kiểm tra kế hoạch rồi xác nhận. Đây là bộ lệnh cục bộ có giới hạn, không phải AI hiểu lệnh tự do.
+- Phụ đề được chèn trực tiếp vào hình ảnh; cần FFmpeg có bộ lọc subtitles/libass. Lưu tên MP4 mới; không ghi đè. Phần mềm từ chối SRT sai mốc hoặc dài hơn video.
+- CLI thêm `--subtitles captions.srt` hoặc `--command "Dựng 5 clip theo tên; chèn phụ đề; xuất MP4"`.
 
 ## AI lập cảnh (tùy chọn)
 - Giữ tất cả tệp nguồn cùng thư mục, mở ứng dụng, chọn AI lập cảnh.
 - Cần Ollama và mô hình GGUF cài riêng. Tắt Ollama Cloud và khởi động lại trước khi nhập ý tưởng. Xem https://docs.ollama.com/faq — phần mềm không tự xác minh cài đặt cloud.
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
-- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip, chuyển cảnh, giọng nói hay phụ đề tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
+- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip, chuyển cảnh, giọng nói hay tự nhận dạng phụ đề; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.

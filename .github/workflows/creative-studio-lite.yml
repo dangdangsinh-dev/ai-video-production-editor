@@ -48,7 +48,7 @@ jobs:
           python -c "import tkinter; print('Tkinter imports')"
       - name: Test real MP4 assembly, audio replacement and cancellation
         working-directory: lite
-        run: python -m unittest -v test_lite.py test_planner.py
+        run: python -m unittest -v test_lite.py test_planner.py test_workflow.py
       - name: Smoke-test Windows interface creation
         if: runner.os == 'Windows'
         working-directory: lite
@@ -67,5 +67,6 @@ jobs:
             lite/production_planner.py
             lite/planner_gui.py
             lite/video_skills.json
+            lite/assembly_workflow.py
           if-no-files-found: error
           retention-days: 7

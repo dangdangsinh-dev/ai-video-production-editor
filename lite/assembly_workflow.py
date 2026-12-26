@@ -1,0 +1,91 @@
+"""Validated, local-only assembly commands and UTF-8 SRT subtitles."""
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import unicodedata
+
+@dataclass(frozen=True)
+class AssemblyPlan:
+    count:int
+    reverse:bool
+    mute:bool
+    ratio:str
+    use_audio:bool
+    use_subtitles:bool
+
+def fold(text):
+    text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False):
+    if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
+        raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
+    if ratio not in ("9:16","16:9","1:1"):raise ValueError("Tỷ lệ không hợp lệ.")
+    seen=set()
+    def once(key):
+        if key in seen:raise ValueError("Lệnh mâu thuẫn hoặc bị lặp: "+key)
+        seen.add(key)
+    keep_explicit=False
+    for part in re.split(r"\s*[,;]\s*|\s+va\s+",fold(command.replace("\n",";")).rstrip(".!?")):
+        if not part:continue
+        match=re.fullmatch(r"(?:hay )?(?:dung|ghep|noi)(?: phim| video)?(?: (?:tat ca|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so)(?: (tang dan|giam dan))?| theo thu tu)?",part)
+        if match:
+            once("dựng")
+            requested=re.search(r"\b(\d{1,2}) (?:clip|canh|video)\b",part)
+            if requested and int(requested[1])!=count:raise ValueError("Số clip đã chọn không khớp câu lệnh; không tự bỏ clip.")
+            if " theo " in part:
+                once("thứ tự");reverse=match[1]=="giam dan"
+        elif part in ("ten tang dan","ten giam dan","theo ten tang dan","theo ten giam dan"):
+            once("thứ tự");reverse=part.endswith("giam dan")
+        elif re.fullmatch(r"(?:tat|bo|loai bo) (?:am thanh|tieng) goc",part):
+            once("âm thanh gốc");mute=True
+        elif re.fullmatch(r"giu(?: nguyen)? (?:am thanh|tieng) goc",part):
+            once("âm thanh gốc");mute=False;keep_explicit=True
+        elif re.fullmatch(r"(?:(?:ty le|khung hinh) )?(9:16|16:9|1:1)",part):
+            once("tỷ lệ");ratio=part.split()[-1]
+        elif part in ("ghep am thanh moi","chen am thanh moi"):
+            once("âm thanh mới")
+            if not audio:raise ValueError("Chưa chọn tệp âm thanh mới.")
+            audio=True
+        elif part in ("khong ghep am thanh moi","khong chen am thanh moi"):
+            once("âm thanh mới");audio=False
+        elif part in ("chen phu de","ghep phu de","chen phu de srt"):
+            once("phụ đề")
+            if not subtitles:raise ValueError("Chưa chọn tệp phụ đề SRT.")
+            subtitles=True
+        elif part in ("khong chen phu de","khong ghep phu de"):
+            once("phụ đề");subtitles=False
+        elif part=="xuat mp4":once("xuất MP4")
+        else:raise ValueError("Chưa hỗ trợ phần lệnh: "+part+". Không thực hiện một phần lệnh.")
+    if "dựng" not in seen:raise ValueError("Bắt đầu bằng ‘Dựng … clip’.")
+    if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles)
+
+STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
+TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")
+def _seconds(parts):
+    h,m,s,ms=map(int,parts)
+    if m>59 or s>59:raise ValueError("Mốc phụ đề không hợp lệ.")
+    return ((h*60+m)*60+s)+ms/1000
+
+def read_subtitles(path):
+    path=Path(path).expanduser().resolve(strict=True)
+    if path.suffix.lower()!=".srt" or not path.is_file() or path.stat().st_size>1_000_000:
+        raise ValueError("Chỉ nhận SRT UTF-8, tối đa 1 MB.")
+    raw=path.read_text(encoding="utf-8-sig")
+    blocks=re.split(r"\n[ \t]*\n",raw.strip())
+    if not raw.strip() or len(blocks)>10000:raise ValueError("Phụ đề trống hoặc quá nhiều dòng.")
+    normalized=[];last_start=-1;max_end=0
+    for index,block in enumerate(blocks,1):
+        lines=block.splitlines()
+        if len(lines)<3 or not lines[0].strip().isdigit():raise ValueError(f"SRT mục {index}: thiếu số thứ tự hoặc nội dung.")
+        match=TIMING.fullmatch(lines[1].strip())
+        if not match:raise ValueError(f"SRT mục {index}: mốc thời gian sai.")
+        start,end=_seconds(match.groups()[:4]),_seconds(match.groups()[4:])
+        if start<last_start or end<=start:raise ValueError(f"SRT mục {index}: thời gian không hợp lệ.")
+        text="\n".join(lines[2:]).strip()
+        if not text or len(text)>500 or any(ord(c)<32 and c not in "\n\t" for c in text):
+            raise ValueError(f"SRT mục {index}: nội dung trống hoặc quá dài.")
+        normalized.append(f"{index}\n{lines[1].strip()}\n"+text)
+        last_start=start;max_end=max(max_end,end)
+    return "\n\n".join(normalized)+"\n",max_end

@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import threading
 from typing import Callable
+from assembly_workflow import parse_command, read_subtitles
 
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv"}
@@ -57,12 +58,12 @@ def probe(path: Path, ffprobe: str) -> dict:
     return data
 
 
-def run_ffmpeg(ffmpeg, args, cancelled: threading.Event):
+def run_ffmpeg(ffmpeg, args, cancelled: threading.Event, cwd=None):
     if cancelled.is_set():
         raise RuntimeError("Đã dừng.")
     with tempfile.TemporaryFile() as logs:
         with subprocess.Popen([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", *map(str, args)],
-                              stdout=logs, stderr=logs, shell=False) as process:
+                              stdout=logs, stderr=logs, shell=False, cwd=cwd) as process:
             while process.poll() is None:
                 if cancelled.wait(0.15):
                     process.terminate()
@@ -96,7 +97,7 @@ def publish_exclusive(source: Path, dest: Path):
 
 
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
     if ratio not in RATIOS:
@@ -114,6 +115,7 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             raise ValueError("Chỉ nhận tệp âm thanh đã có trên máy.")
         if not any(s.get("codec_type") == "audio" for s in probe(sound, ffprobe)["streams"]):
             raise ValueError("Tệp không có luồng âm thanh.")
+    caption_data=read_subtitles(subtitles) if subtitles else None
     keep_original = not mute and not sound
     with tempfile.TemporaryDirectory(prefix=".creative-studio-", dir=dest.parent) as temp:
         work = Path(temp)
@@ -147,6 +149,20 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             progress("Đang ghép âm thanh mới…")
             final = work / "final.mp4"
             run_ffmpeg(ffmpeg, ["-i", joined, "-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest", "-movflags", "+faststart", final], cancelled)
+        if caption_data:
+            caption_text,caption_end=caption_data
+            video_info=probe(final,ffprobe)
+            video=next(s for s in video_info["streams"] if s.get("codec_type")=="video")
+            duration=float(video.get("duration") or video_info["format"]["duration"])
+            if caption_end>duration+0.15:
+                raise ValueError("Phụ đề dài hơn video. Hãy chỉnh mốc thời gian SRT trước khi xuất.")
+            (work/"captions.srt").write_text(caption_text,encoding="utf-8")
+            rendered=work/"captioned.mp4"
+            progress("Đang chèn phụ đề SRT…")
+            # Controlled relative filename avoids FFmpeg filter escaping and Windows drive-letter issues.
+            filter_="subtitles=captions.srt:force_style='FontName=Arial,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=0,Alignment=2,MarginV=28,MarginL=20,MarginR=20,WrapStyle=0'"
+            run_ffmpeg(ffmpeg,["-i",final,"-map","0:v:0","-map","0:a:0?","-vf",filter_,"-c:v","libx264","-preset","veryfast","-crf","20","-c:a","copy","-movflags","+faststart",rendered],cancelled,cwd=work)
+            final=rendered
         if cancelled.is_set():
             raise RuntimeError("Đã dừng.")
         info = probe(final, ffprobe)
@@ -233,8 +249,8 @@ def gui(smoke=False):
 
     root = tk.Tk()
     root.title("Creative Studio Lite")
-    root.geometry("760x660")
-    root.minsize(620, 560)
+    root.geometry("800x710")
+    root.minsize(650, 625)
     configure_dark_theme(root, ttk)
     panel = ttk.Frame(root, padding=16)
     panel.pack(fill="both", expand=True)
@@ -251,6 +267,7 @@ def gui(smoke=False):
     planner_button.pack(side="right")
     files = []
     audio = tk.StringVar()
+    subtitle_path=tk.StringVar()
     ratio = tk.StringVar(value="9:16")
     mute = tk.BooleanVar(value=True)
     reverse = tk.BooleanVar(value=False)
@@ -314,7 +331,17 @@ def gui(smoke=False):
     clear.pack(side="left")
     controls.append(clear)
     ttk.Label(panel, text="Âm thanh mới (nếu chọn) sẽ thay toàn bộ âm thanh gốc.", style="Muted.TLabel", wraplength=560).pack(anchor="w")
-    def start():
+    subtitle_row=ttk.Frame(panel);subtitle_row.pack(fill="x",pady=(8,0))
+    def pick_subtitles():
+        picked=filedialog.askopenfilename(filetypes=[("Phụ đề SRT","*.srt")])
+        if picked:
+            try:read_subtitles(picked);subtitle_path.set(picked)
+            except Exception as error:messagebox.showerror("Phụ đề không hợp lệ",str(error))
+    sub_button=ttk.Button(subtitle_row,text="Chọn phụ đề SRT",command=pick_subtitles);sub_button.pack(side="left")
+    ttk.Label(subtitle_row,textvariable=subtitle_path,width=35).pack(side="left",padx=8)
+    sub_clear=ttk.Button(subtitle_row,text="Bỏ",command=lambda:subtitle_path.set(""));sub_clear.pack(side="left")
+    controls.extend([sub_button,sub_clear])
+    def start(plan=None):
         nonlocal worker
         if not files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
@@ -325,7 +352,9 @@ def gui(smoke=False):
         if Path(dest).exists():
             messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
             return
-        values = (list(files), dest, ratio.get(), mute.get(), audio.get() or None, reverse.get())
+        values=(list(files),dest,plan.ratio if plan else ratio.get(),plan.mute if plan else mute.get(),
+                (audio.get() or None) if not plan or plan.use_audio else None,plan.reverse if plan else reverse.get())
+        captions=(subtitle_path.get() or None) if not plan or plan.use_subtitles else None
         cancel.clear()
         for item in controls:
             item.configure(state="disabled")
@@ -333,7 +362,7 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions)
                 events.put(("done", str(assembled)))
             except Exception as e:
                 events.put(("error", str(e)))
@@ -343,6 +372,21 @@ def gui(smoke=False):
     buttons.pack(fill="x", pady=10)
     start_button = ttk.Button(buttons, text="Dựng và xuất MP4", command=start, style="Primary.TButton")
     start_button.pack(side="left")
+    def command_dialog():
+        from tkinter import simpledialog
+        if not files:
+            messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
+        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
+            initialvalue=f"Dựng {len(files)} clip theo tên; tắt âm thanh gốc; tỷ lệ {ratio.get()}; xuất MP4",parent=root)
+        if command is None:return
+        try:
+            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()))
+            names="\n".join(p.name for p in ordered_inputs(files,plan.reverse))
+            description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
+            if messagebox.askyesno("Xác nhận kế hoạch dựng",description,parent=root):start(plan)
+        except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
+    command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
+    command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
     stop_button.pack(side="left", padx=8)
     status_label=ttk.Label(panel,textvariable=status,style="Status.TLabel",wraplength=560)
@@ -401,12 +445,18 @@ if __name__ == "__main__":
     parser.add_argument("--ratio", choices=RATIOS, default="9:16")
     parser.add_argument("--mute", action="store_true")
     parser.add_argument("--audio")
+    parser.add_argument("--subtitles")
+    parser.add_argument("--command")
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.clips:
         if not args.out:
             parser.error("Cần --out.")
-        assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse)
+        if args.command:
+            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles))
+            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None)
+        else:
+            assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles)
     else:
         gui(smoke=args.ui_smoke)
