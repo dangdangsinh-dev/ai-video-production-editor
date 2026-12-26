@@ -7,7 +7,7 @@
 - Trong thư mục này chạy `python creative_studio_lite.py`. Chọn nhiều clip, tỷ lệ, giữ/tắt âm thanh gốc hoặc chọn âm thanh mới, bấm Dựng và xuất MP4.
 - Lệnh mẫu: `python creative_studio_lite.py shot-001.mp4 shot-002.mp4 --out phim.mp4 --ratio 9:16 --mute`
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
-- Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py` (cần FFmpeg/FFprobe trong PATH).
+- Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py` (cần FFmpeg/FFprobe trong PATH).
 
 ## Dựng theo lệnh và phụ đề
 - Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
@@ -60,4 +60,12 @@
 - Giữ tất cả tệp nguồn cùng thư mục, mở ứng dụng, chọn AI lập cảnh.
 - Cần Ollama và mô hình GGUF cài riêng. Tắt Ollama Cloud và khởi động lại trước khi nhập ý tưởng. Xem https://docs.ollama.com/faq — phần mềm không tự xác minh cài đặt cloud.
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
-- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip; nhận dạng phụ đề bằng Whisper cục bộ còn ở mức thử nghiệm; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
+- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Tạo clip qua ComfyUI cục bộ và nhận dạng phụ đề bằng Whisper cục bộ còn ở mức thử nghiệm; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
+
+## Tạo clip bằng ComfyUI cục bộ (thử nghiệm)
+- Cài sẵn ComfyUI và mô hình video phù hợp, chạy máy chủ tại 127.0.0.1:8188. Cần workflow video API JSON của bạn, không phải JSON bố cục canvas. Trong node CLIPTextEncode chứa prompt chính, đặt toàn bộ text thành `{{PROMPT}}`. Cần đúng một node SaveVideo chọn MP4.
+- Trong AI lập cảnh, lập danh sách cảnh rồi bấm **Tạo clip ComfyUI cục bộ**. Chọn workflow API và thư mục lưu, xác nhận chạy trên máy. Phần mềm tự gửi từng prompt (kèm chuyển động) vào workflow và nhận MP4 theo thứ tự. Sau khi hoàn tất, có thể nhập cả bộ clip vào màn hình dựng.
+- Giới hạn các node core đã hỗ trợ, kiểm tra metadata cục bộ; không nhận custom node, API node, máy chủ từ xa, không tự tải mô hình hoặc chuyển sang dịch vụ trả phí. Bộ kết nối không đăng nhập, không gửi khóa API. Bạn cần bảo đảm bản cài ComfyUI tin cậy; phần mềm không thể kiểm chứng tất cả hành vi nội bộ/ngoại tuyến của máy chủ.
+- Tỷ lệ, thời lượng, độ phân giải, seed, ảnh tham chiếu và mô hình giữ theo workflow sẵn có. Không tự chuyển cấu hình canvas hoặc tự tải ảnh tham chiếu. Cần workflow xuất MP4 thực sự; không giả định mọi workflow video đều tương thích. Chỉ kiểm tra những file xuất từ SaveVideo đúng tác vụ.
+- Mỗi lần tạo dùng một thư mục riêng và tên shot-001.mp4, shot-002.mp4… Không ghi đè. Khi dừng chờ, hết thời gian hoặc lỗi, giữ các cảnh đã tải; không tự gửi lại hay hủy toàn bộ queue (tác vụ ComfyUI đang chạy có thể tiếp tục). Không tự nhập bộ cảnh thiếu.
+- CI dùng máy chủ HTTP giả lập trên loopback và MP4 tạo từ khung màu để kiểm thử gửi, nhận, thứ tự, giới hạn node và dừng chờ. Chưa kiểm thử mô hình video thật, tốc độ hoặc chất lượng trên GPU người dùng. Tài liệu API chính thức: https://github.com/Comfy-Org/docs/blob/main/development/comfyui-server/comms_routes.mdx

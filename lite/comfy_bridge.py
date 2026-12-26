@@ -1,0 +1,181 @@
+"""Loopback-only bridge for a user-prepared, core-node ComfyUI video workflow."""
+from __future__ import annotations
+
+import copy
+import http.client
+import json
+from pathlib import Path
+import re
+import tempfile
+import threading
+import time
+import uuid
+from urllib.parse import quote, urlencode
+
+from creative_studio_lite import executable, probe, publish_exclusive
+
+HOST="127.0.0.1"
+PORT=8188
+MAX_JSON=8_000_000
+MAX_VIDEO=512*1024*1024
+# Conservative initial support for local video workflows; no custom/API nodes.
+CORE_NODES=frozenset("""
+CLIPTextEncode CLIPTextEncodeSDXL SaveVideo CreateVideo VAEDecode VAEEncode VAELoader
+CLIPLoader DualCLIPLoader TripleCLIPLoader UNETLoader CheckpointLoaderSimple
+ModelSamplingSD3 ModelSamplingDiscrete ModelSamplingFlux KSampler KSamplerAdvanced
+EmptyHunyuanLatentVideo EmptyHunyuanVideo15Latent EmptyLatentVideo EmptyLatentImage
+WanImageToVideo Wan22ImageToVideoLatent WanFirstLastFrameToVideo EmptyLTXVLatentVideo
+LTXVConditioning LTXVImgToVideo LoadImage ImageScale ImageScaleBy CLIPVisionLoader
+CLIPVisionEncode ConditioningZeroOut LoraLoaderModelOnly LoraLoader
+VideoLinearCFGGuidance SVD_img2vid_Conditioning BasicGuider KSamplerSelect RandomNoise
+BasicScheduler SamplerCustomAdvanced
+""".split())
+ID=re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+def load_workflow(path):
+    path=Path(path).expanduser().resolve(strict=True)
+    if path.suffix.lower()!=".json" or not path.is_file() or path.stat().st_size>1_000_000:
+        raise ValueError("Chọn workflow API JSON tối đa 1 MB.")
+    return validate_workflow(json.loads(path.read_text(encoding="utf-8-sig")))
+
+def validate_workflow(graph):
+    if not isinstance(graph,dict) or not 1<=len(graph)<=100:
+        raise ValueError("Workflow API cần 1–100 node.")
+    prompt_ids=[];save_ids=[]
+    for node_id,node in graph.items():
+        if not isinstance(node_id,str) or not ID.fullmatch(node_id) or not isinstance(node,dict):
+            raise ValueError("Workflow không phải định dạng API JSON.")
+        cls=node.get("class_type");inputs=node.get("inputs")
+        if not isinstance(cls,str) or cls not in CORE_NODES or not isinstance(inputs,dict):
+            raise ValueError(f"Node chưa được hỗ trợ cục bộ: {cls!s}. Không chạy node tùy chỉnh/API.")
+        if set(node)-{"class_type","inputs","_meta"}:
+            raise ValueError("Workflow chứa trường node không được hỗ trợ.")
+        if cls=="CLIPTextEncode" and inputs.get("text")=="{{PROMPT}}":prompt_ids.append(node_id)
+        if cls=="SaveVideo":
+            save_ids.append(node_id)
+            fmt=inputs.get("format")
+            if fmt!="mp4" and not (isinstance(fmt,dict) and fmt.get("format")=="mp4"):
+                raise ValueError("SaveVideo cần chọn định dạng MP4.")
+    if len(prompt_ids)!=1 or len(save_ids)!=1:
+        raise ValueError("Cần đúng một CLIPTextEncode chứa {{PROMPT}} và đúng một SaveVideo MP4.")
+    return graph,prompt_ids[0],save_ids[0]
+
+def json_request(path,payload=None):
+    if not (path.startswith("/object_info/") or path=="/prompt" or path.startswith("/history/")):
+        raise ValueError("Đường dẫn ComfyUI không được hỗ trợ.")
+    conn=http.client.HTTPConnection(HOST,PORT,timeout=10)
+    try:
+        conn.request("GET" if payload is None else "POST",path,body=None if payload is None else json.dumps(payload,ensure_ascii=False).encode("utf-8"),headers={"Content-Type":"application/json","Accept":"application/json"})
+        with conn.getresponse() as res:
+            if res.status!=200:raise RuntimeError(f"ComfyUI trả HTTP {res.status}; không chuyển sang dịch vụ khác.")
+            raw=res.read(MAX_JSON+1)
+            if len(raw)>MAX_JSON:raise ValueError("Phản hồi ComfyUI quá lớn.")
+            return json.loads(raw)
+    except OSError as error:
+        raise RuntimeError("Không kết nối được ComfyUI tại 127.0.0.1:8188.") from error
+    finally:conn.close()
+
+def preflight(graph,request=json_request):
+    for cls in sorted({node["class_type"] for node in graph.values()}):
+        response=request("/object_info/"+quote(cls,safe=""))
+        info=response.get(cls) if isinstance(response,dict) else None
+        mod=info.get("python_module","") if isinstance(info,dict) else ""
+        if not isinstance(mod,str) or not (mod=="nodes" or mod.startswith("comfy_extras.")) or info.get("api_node") or info.get("dev_only"):
+            raise ValueError(f"Node {cls} thiếu thông tin core cục bộ hoặc là API node; không gửi workflow.")
+
+def extract_output(record,save_id,folder,stem):
+    status=record.get("status",{})
+    if status.get("status_str")=="error" or not status.get("completed"):
+        raise RuntimeError("ComfyUI chưa hoàn thành thành công.")
+    data=record.get("outputs",{}).get(save_id,{})
+    matches=[]
+    for value in data.values():
+        if not isinstance(value,list):continue
+        for item in value:
+            if not isinstance(item,dict):continue
+            name=item.get("filename");sub=item.get("subfolder")
+            if (isinstance(name,str) and re.fullmatch(re.escape(stem)+r"_[A-Za-z0-9_-]+\.mp4",name,re.I)
+                and isinstance(sub,str) and sub.replace("\\","/")==folder and item.get("type")=="output"):
+                matches.append((name,folder))
+    if len(set(matches))!=1:
+        raise ValueError("Không tìm thấy đúng một MP4 của cảnh trong SaveVideo.")
+    return matches[0]
+
+def download_output(name,folder,target,cancelled):
+    query=urlencode({"filename":name,"subfolder":folder,"type":"output"})
+    conn=http.client.HTTPConnection(HOST,PORT,timeout=15)
+    try:
+        conn.request("GET","/view?"+query)
+        with conn.getresponse() as res:
+            if res.status!=200:raise RuntimeError(f"Không tải được MP4 (HTTP {res.status}).")
+            size=int(res.getheader("Content-Length","0"))
+            if size>MAX_VIDEO:raise ValueError("MP4 vượt giới hạn 512 MB.")
+            total=0
+            with target.open("xb") as file:
+                while True:
+                    if cancelled.is_set():raise RuntimeError("Đã dừng; tác vụ hiện tại có thể còn chạy trong ComfyUI.")
+                    data=res.read(1024*1024)
+                    if not data:break
+                    total+=len(data)
+                    if total>MAX_VIDEO:raise ValueError("MP4 vượt giới hạn 512 MB.")
+                    file.write(data)
+            if not total or (size and size!=total):raise ValueError("Tệp MP4 chưa tải đủ.")
+    finally:conn.close()
+
+def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800):
+    """Submit one scene at a time; never resubmit a lost request or overwrite a clip."""
+    if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
+    cancelled=cancelled or threading.Event()
+    graph,prompt_id,save_id=validate_workflow(workflow)
+    shots=plan.get("shots") if isinstance(plan,dict) else None
+    if not isinstance(shots,list) or not 1<=len(shots)<=30:raise ValueError("Danh sách cảnh không hợp lệ.")
+    prompts=[]
+    for i,shot in enumerate(shots,1):
+        if not isinstance(shot,dict) or shot.get("shot")!=i:raise ValueError("Số thứ tự cảnh không khớp.")
+        text=shot.get("prompt");motion=shot.get("motionPrompt","")
+        if not isinstance(text,str) or not text.strip() or len(text)>12000 or not isinstance(motion,str) or len(motion)>6000:
+            raise ValueError(f"Prompt cảnh {i} không hợp lệ.")
+        prompts.append(text+"\nMotion: "+motion+"\nNo generated soundtrack, music, dialogue or subtitles.")
+    outdir=Path(outdir).expanduser().resolve(strict=True)
+    if not outdir.is_dir():raise ValueError("Chọn thư mục có sẵn.")
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    preflight(graph,request)
+    batch=uuid.uuid4().hex;folder="CreativeStudioLite/"+batch
+    dest=outdir/("CreativeStudio-"+batch[:10]);dest.mkdir()
+    clips=[]
+    try:
+        for i,prompt in enumerate(prompts,1):
+            if cancelled.is_set():raise RuntimeError("Đã dừng.")
+            stem=f"shot-{i:03}"
+            g=copy.deepcopy(graph)
+            g[prompt_id]["inputs"]["text"]=prompt
+            g[save_id]["inputs"]["filename_prefix"]=folder+"/"+stem
+            progress(f"ComfyUI: đang gửi cảnh {i}/{len(shots)}…")
+            response=request("/prompt",{"prompt":g,"client_id":batch})
+            pid=response.get("prompt_id") if isinstance(response,dict) else None
+            if not isinstance(pid,str) or not ID.fullmatch(pid) or response.get("node_errors"):
+                raise RuntimeError("ComfyUI từ chối tác vụ; kiểm tra workflow hoặc mô hình.")
+            progress(f"ComfyUI: đang chờ cảnh {i}/{len(shots)}…")
+            deadline=time.monotonic()+timeout
+            while True:
+                if cancelled.is_set():raise RuntimeError("Đã dừng; cảnh đang chạy có thể vẫn tiếp tục trong ComfyUI.")
+                if time.monotonic()>deadline:raise RuntimeError("Hết thời gian chờ; không tự gửi lại tác vụ.")
+                history=request("/history/"+quote(pid,safe=""))
+                record=history.get(pid) if isinstance(history,dict) else None
+                if isinstance(record,dict) and (record.get("status",{}).get("completed") or record.get("status",{}).get("status_str")=="error"):
+                    name,sub=extract_output(record,save_id,folder,stem);break
+                cancelled.wait(wait_seconds)
+            with tempfile.TemporaryDirectory(prefix=".download-",dir=dest) as work:
+                tmp=Path(work)/"clip.mp4"
+                download(name,sub,tmp,cancelled)
+                data=probe(tmp,executable("ffprobe"))
+                if "mp4" not in data.get("format",{}).get("format_name","").split(",") or float(data.get("format",{}).get("duration",0))<=0:
+                    raise ValueError("Tệp tải về không phải MP4 có thời lượng hợp lệ.")
+                if not any(s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic") for s in data["streams"]):
+                    raise ValueError("Tệp tải về không có video.")
+                if cancelled.is_set():raise RuntimeError("Đã dừng.")
+                path=dest/(stem+".mp4");publish_exclusive(tmp,path);clips.append(path)
+            progress(f"Đã lưu cảnh {i}/{len(shots)}: {path.name}")
+    except Exception as error:
+        raise RuntimeError(f"{error}\nĐã lưu {len(clips)}/{len(shots)} cảnh tại {dest}. Không tự gửi lại.") from error
+    return clips

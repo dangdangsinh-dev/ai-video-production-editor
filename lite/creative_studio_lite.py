@@ -686,7 +686,14 @@ def gui(smoke=False):
     def planner():
         try:
             from planner_gui import open_planner
-            open_planner(root,UI_COLORS,ratio.get())
+            def import_clips(paths,new_ratio):
+                selected=ordered_inputs(paths)
+                if files and not messagebox.askyesno("Nhập clip mới","Thay danh sách clip đang chọn và bỏ lời thoại theo cảnh hiện có?",parent=root):
+                    return
+                files[:]=selected;dialogue.clear();dialogue_label.set("Chưa có lời thoại")
+                ratio.set(new_ratio);reverse.set(False);refresh()
+                set_status(f"Đã nhập {len(files)} clip ComfyUI.","success")
+            open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)

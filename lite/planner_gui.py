@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from production_planner import load_skills,suggest_skill,list_models,create_plan,prompt_pack
 
-def open_planner(parent,palette,initial_ratio="9:16",smoke=False):
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -41,25 +41,29 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False):
     row=ttk.Frame(frame);row.pack(fill="x",pady=8)
     model=ttk.Combobox(row,state="readonly",width=23);model.pack(side="left",padx=(0,8))
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=(0,6))
+    video_actions=ttk.Frame(frame);video_actions.pack(fill="x",pady=(0,6))
     result=text_area(10);result.configure(state="disabled");result.pack(fill="both",expand=True)
     status=tk.StringVar(value="Chọn hoặc tìm mô hình Ollama đã cài.")
     status_label=ttk.Label(frame,textvariable=status,style="Status.TLabel",wraplength=620)
     status_label.pack(fill="x",pady=(8,0))
-    events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None
+    events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
         if not value and plan is None:
-            save_json.configure(state="disabled");save_prompts.configure(state="disabled")
+            save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled")
     def launch(kind,fn):
+        nonlocal busy_kind
         if busy:return
-        set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…","warning")
+        busy_kind=kind
+        set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang kiểm tra workflow ComfyUI…","warning")
+        stop_comfy.configure(state="normal" if kind=="comfy" else "disabled")
         def task():
             try:events.put((kind,fn()))
             except Exception as error:events.put(("error",str(error)))
@@ -92,12 +96,29 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False):
     generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
     save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
     save_prompts=ttk.Button(actions,text="Lưu prompt từng cảnh",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
+    def start_comfy():
+        if not plan:return
+        from comfy_bridge import load_workflow,generate_batch
+        workflow=filedialog.askopenfilename(parent=window,title="Chọn workflow API JSON cục bộ ({{PROMPT}} và SaveVideo MP4)",filetypes=[("Workflow API JSON","*.json")])
+        if not workflow:return
+        try:graph,_,_=load_workflow(workflow)
+        except Exception as error:messagebox.showerror("Workflow không hợp lệ",str(error),parent=window);return
+        dest=filedialog.askdirectory(parent=window,title="Chọn thư mục lưu clip")
+        if not dest:return
+        if not messagebox.askyesno("Chạy ComfyUI cục bộ",
+            f"Tạo {len(plan['shots'])} clip bằng ComfyUI tại 127.0.0.1:8188. Cần workflow và mô hình đã cài, máy có thể xử lý lâu. Tỷ lệ, độ phân giải và thời lượng do workflow quyết định. Chỉ gửi node core đã hỗ trợ; xác nhận bạn tin cậy máy chủ cục bộ và không bật dịch vụ trả phí. Tiếp tục?",parent=window):return
+        batch_cancel.clear()
+        launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v))))
+    comfy_button=ttk.Button(video_actions,text="Tạo clip ComfyUI cục bộ",command=start_comfy,state="disabled");comfy_button.pack(side="left")
+    stop_comfy=ttk.Button(video_actions,text="Dừng chờ",command=batch_cancel.set,state="disabled");stop_comfy.pack(side="left",padx=8)
     def poll():
         nonlocal plan,poll_id
         if not active:return
         try:
             while True:
                 kind,value=events.get_nowait()
+                if kind=="progress":
+                    mark(value,"warning");continue
                 if kind=="models":
                     model.configure(values=value)
                     model.set(value[0] if value else "")
@@ -106,13 +127,20 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False):
                     plan=value
                     result.configure(state="normal");result.delete("1.0","end");result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
                     mark(f"Đã tạo {len(plan['shots'])} cảnh · {used_skill['title']}. Kiểm tra trước khi tạo clip.","success")
+                elif kind=="comfy":
+                    mark(f"Đã lưu {len(value)} clip tại {value[0].parent}","success")
+                    if on_clips and messagebox.askyesno("Nhập clip","Đưa toàn bộ clip mới vào màn hình dựng phim?",parent=window):
+                        try:on_clips(value,plan["ratio"])
+                        except Exception as error:messagebox.showerror("Không nhập được clip",str(error),parent=window)
                 else:mark("Lỗi: "+value,"error")
+                stop_comfy.configure(state="disabled")
                 set_busy(False)
         except queue.Empty:pass
         poll_id=window.after(100,poll)
     def close():
         nonlocal active
-        if busy and not messagebox.askyesno("AI đang xử lý","Đóng cửa sổ? Ollama có thể vẫn chạy đến khi hết thời gian.",parent=window):return
+        if busy and not messagebox.askyesno("AI đang xử lý","Đóng cửa sổ? Tác vụ hiện tại trên máy chủ có thể vẫn chạy.",parent=window):return
+        if busy_kind=="comfy":batch_cancel.set()
         active=False
         if poll_id is not None:window.after_cancel(poll_id)
         window.destroy()
