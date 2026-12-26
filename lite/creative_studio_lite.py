@@ -16,6 +16,7 @@ from assembly_workflow import parse_command, read_subtitles
 
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv"}
+MUSIC_LEVELS = {"15%": 15, "25%": 25, "40%": 40}
 TRANSITIONS = {"Không": 0, "Mờ chồng 0,2 giây": 200, "Mờ chồng 0,3 giây": 300, "Mờ chồng 0,5 giây": 500}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg"}
 
@@ -145,6 +146,7 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
     args = ["-i", joined]
     filters = []
     captions = []
+    intervals = []
     elapsed_frames = 0
     fade_frames = transition_ms * 30 // 1000
     total_frames = 0
@@ -168,6 +170,7 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
         index = len(captions) + 1
         args += ["-i", voice]
         filters.append(f"[{index}:a]asetpts=PTS-STARTPTS,adelay={start_ms}:all=1[voice{index}]")
+        intervals.append((start_ms/1000,(start_ms+duration_ms)/1000))
         captions.append(f"{index}\n{timecode(start_ms)} --> {timecode(start_ms+duration_ms)}\n{text}\n")
     duration = total_frames / 30
     inputs = "".join(f"[voice{i}]" for i in range(1,len(captions)+1))
@@ -175,7 +178,51 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
     final = work / "dubbed.mp4"
     run_ffmpeg(ffmpeg, args+["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[dub]",
         "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", final], cancelled)
-    return final, ("\n".join(captions),duration)
+    return final, ("\n".join(captions),duration), intervals
+
+
+def mix_background(video, music, volume, work, ffmpeg, ffprobe, cancelled, intervals=()):
+    """Mix local background audio using known dialogue timing for deterministic ducking."""
+    info = probe(video, ffprobe)
+    stream = next(s for s in info["streams"] if s["codec_type"] == "video")
+    duration = float(stream.get("duration") or info["format"]["duration"])
+    if duration <= 0:
+        raise ValueError("Không xác định được thời lượng video.")
+    # Prepare a finite, frame-aligned bed before mixing: separate loop decoding
+    # from the multi-input filtergraph to avoid early EOF at loop boundaries.
+    bed = work / "background.wav"
+    run_ffmpeg(ffmpeg, ["-stream_loop", "-1", "-i", music, "-map", "0:a:0", "-vn",
+        "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", "-t", f"{duration:.6f}", bed], cancelled)
+    fade = min(0.35, duration / 3)
+    # Lower the bed to 30% of its chosen level during each known dialogue interval.
+    # Smooth ramps (120ms down, 250ms up), bounded even for adjacent lines.
+    envelope = "1"
+    for start,end in intervals:
+        down=max(0,start-.12)
+        # min/max expression with linear ramps; all values are from decoded audio timing.
+        if start>down:
+            before=f"if(lt(t,{start:.6f}),1-0.7*(t-{down:.6f})/{start-down:.6f},"
+        else:
+            before=""
+        after=f"if(lte(t,{end:.6f}),0.3, min(1,0.3+0.7*(t-{end:.6f})/0.25))"
+        if before:after=before+after+")"
+        factor=f"if(lt(t,{down:.6f}),1,{after})"
+        envelope=f"min({envelope},{factor})"
+    gain=f"volume='{volume/100:.2f}*if(isnan(t),1,{envelope})':eval=frame"
+    music_filter = (f"[1:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,"
+                    f"atrim=duration={duration:.6f},{gain},"
+                    f"afade=t=in:d={fade:.6f},afade=t=out:st={duration-fade:.6f}:d={fade:.6f}")
+    if any(s["codec_type"] == "audio" for s in info["streams"]):
+        graph = (music_filter + "[bg];"
+                 f"[0:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=duration={duration:.6f}[main];"
+                 "[main][bg]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:level=0:latency=1[mix]")
+    else:
+        graph = music_filter + ",alimiter=limit=0.95:level=0:latency=1[mix]"
+    final = work / "mixed.mp4"
+    run_ffmpeg(ffmpeg, ["-filter_complex_threads", "1", "-i", video, "-i", bed, "-filter_complex", graph,
+        "-map", "0:v:0", "-map", "[mix]", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
+        "-ar", "48000", "-ac", "2", "-t", f"{duration:.6f}", "-movflags", "+faststart", final], cancelled)
+    return final
 
 
 def validate_dialogue(clips, dialogue):
@@ -194,7 +241,7 @@ def validate_dialogue(clips, dialogue):
 
 
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
@@ -214,6 +261,17 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             raise ValueError("Chỉ nhận tệp âm thanh đã có trên máy.")
         if not any(s.get("codec_type") == "audio" for s in probe(sound, ffprobe)["streams"]):
             raise ValueError("Tệp không có luồng âm thanh.")
+    background = Path(music).expanduser().resolve(strict=True) if music else None
+    if background:
+        if music_volume not in MUSIC_LEVELS.values():
+            raise ValueError("Chọn mức nhạc nền 15%, 25% hoặc 40%.")
+        if not background.is_file() or background.suffix.lower() not in AUDIO_EXTENSIONS:
+            raise ValueError("Chọn tệp nhạc nền trên máy.")
+        info = probe(background, ffprobe)
+        if not any(s.get("codec_type")=="audio" for s in info["streams"]) or float(info["format"].get("duration",0)) <= 0:
+            raise ValueError("Tệp nhạc nền không có âm thanh hoặc thời lượng hợp lệ.")
+        if background == sound:
+            raise ValueError("Tệp âm thanh chính và nhạc nền phải khác nhau.")
     caption_data=read_subtitles(subtitles) if subtitles else None
     dialogue = validate_dialogue(clips,dialogue) if dialogue else {}
     if dialogue and (sound or subtitles or not mute):
@@ -255,8 +313,12 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             progress("Đang ghép âm thanh mới…")
             final = work / "final.mp4"
             run_ffmpeg(ffmpeg, ["-i", joined, "-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest", "-movflags", "+faststart", final], cancelled)
+        intervals=[]
         if dialogue:
-            final,caption_data=build_dialogue(clips,dialogue,work,joined,transition_ms,ffmpeg,ffprobe,cancelled,progress)
+            final,caption_data,intervals=build_dialogue(clips,dialogue,work,joined,transition_ms,ffmpeg,ffprobe,cancelled,progress)
+        if background:
+            progress("Đang ghép nhạc nền theo mốc lời thoại…")
+            final=mix_background(final,background,music_volume,work,ffmpeg,ffprobe,cancelled,intervals)
         if caption_data:
             caption_text,caption_end=caption_data
             video_info=probe(final,ffprobe)
@@ -377,6 +439,9 @@ def gui(smoke=False):
     dialogue = {}
     dialogue_label = tk.StringVar(value="Chưa có lời thoại")
     audio = tk.StringVar()
+    music_path = tk.StringVar()
+    music_name = tk.StringVar(value="Chưa chọn")
+    music_volume = tk.StringVar(value="25%")
     subtitle_path=tk.StringVar()
     ratio = tk.StringVar(value="9:16")
     mute = tk.BooleanVar(value=True)
@@ -392,7 +457,7 @@ def gui(smoke=False):
     list_frame = ttk.Frame(panel)
     list_frame.pack(fill="both",expand=True,pady=(8,10))
     c=UI_COLORS
-    listbox=tk.Listbox(list_frame,height=8,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
+    listbox=tk.Listbox(list_frame,height=5,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
                       selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
                       highlightthickness=1,borderwidth=0,activestyle="dotbox",font=("Segoe UI",11))
     scrollbar=ttk.Scrollbar(list_frame,orient="vertical",command=listbox.yview)
@@ -528,6 +593,20 @@ def gui(smoke=False):
         dialogue.clear();dialogue_label.set("Chưa có lời thoại")
     dialogue_clear=ttk.Button(dialogue_row,text="Bỏ",command=clear_dialogue);dialogue_clear.pack(side="left")
     controls.extend([dialogue_button,dialogue_clear])
+    music_row=ttk.Frame(panel);music_row.pack(fill="x",pady=(8,0))
+    def pick_music():
+        path=filedialog.askopenfilename(filetypes=[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")])
+        if path:
+            music_path.set(path);music_name.set(Path(path).name)
+    def clear_music():
+        music_path.set("");music_name.set("Chưa chọn")
+    music_button=ttk.Button(music_row,text="Chọn nhạc nền",command=pick_music);music_button.pack(side="left")
+    ttk.Label(music_row,textvariable=music_name,width=22).pack(side="left",padx=6)
+    ttk.Label(music_row,text="Âm lượng:").pack(side="left")
+    music_level=ttk.Combobox(music_row,textvariable=music_volume,values=list(MUSIC_LEVELS),state="readonly",width=5)
+    music_level.pack(side="left",padx=6)
+    music_clear=ttk.Button(music_row,text="Bỏ",command=clear_music);music_clear.pack(side="left")
+    controls.extend([music_button,music_level,music_clear])
     def start(plan=None):
         nonlocal worker
         if not files:
@@ -548,6 +627,8 @@ def gui(smoke=False):
                 (audio.get() or None) if not plan or plan.use_audio else None,plan.reverse if plan else reverse.get())
         captions=(subtitle_path.get() or None) if not plan or plan.use_subtitles else None
         selected_dialogue=dict(dialogue)
+        selected_music=(music_path.get() or None) if not plan or plan.use_music else None
+        selected_volume=MUSIC_LEVELS[music_volume.get()]
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
         cancel.clear()
@@ -557,7 +638,7 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume)
                 events.put(("done", str(assembled)))
             except Exception as e:
                 events.put(("error", str(e)))
@@ -571,15 +652,17 @@ def gui(smoke=False):
         from tkinter import simpledialog
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
+        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; chèn nhạc nền; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
             initialvalue=f"Dựng {len(files)} clip theo tên; tắt âm thanh gốc; tỷ lệ {ratio.get()}; xuất MP4",parent=root)
         if command is None:return
         try:
-            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()])
+            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()))
             names="\n".join(p.name for p in ordered_inputs(files,plan.reverse))
             description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
             if dialogue:
                 description+="\nLồng tiếng và phụ đề theo cảnh đã thiết lập (thay tiếng gốc)."
+            if plan.use_music:
+                description+=f"\nNhạc nền: {music_name.get()} · {music_volume.get()} · lặp nếu ngắn; tự giảm tại lời thoại theo cảnh."
             if plan.transition_ms:
                 description+=f"\n\nMờ chồng {plan.transition_ms}ms: phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây. Âm thanh mới và SRT phải khớp thời gian mới."
             else:
@@ -603,7 +686,7 @@ def gui(smoke=False):
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "error"}:
                     for item in controls:
-                        item.configure(state="readonly" if item in (sizes,fades) else "normal")
+                        item.configure(state="readonly" if item in (sizes,fades,music_level) else "normal")
                     start_button.configure(state="normal")
                     stop_button.configure(state="disabled")
                     if kind == "done":
@@ -646,6 +729,8 @@ if __name__ == "__main__":
     parser.add_argument("--ratio", choices=RATIOS, default="9:16")
     parser.add_argument("--mute", action="store_true")
     parser.add_argument("--audio")
+    parser.add_argument("--music")
+    parser.add_argument("--music-volume",type=int,choices=list(MUSIC_LEVELS.values()),default=25)
     parser.add_argument("--subtitles")
     parser.add_argument("--command")
     parser.add_argument("--transition-ms",type=int,choices=list(TRANSITIONS.values()),default=0)
@@ -656,9 +741,9 @@ if __name__ == "__main__":
         if not args.out:
             parser.error("Cần --out.")
         if args.command:
-            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms)
-            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms)
+            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music))
+            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=args.music_volume)
         else:
-            assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms)
+            assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume)
     else:
         gui(smoke=args.ui_smoke)

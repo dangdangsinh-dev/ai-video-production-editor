@@ -20,6 +20,47 @@ class WorkflowTests(unittest.TestCase):
         for command,count in [("Dựng 1 clip; chuyển cảnh nhẹ",1),("Dựng 3 clip; chuyển cảnh 100ms",3),("Dựng 3 clip; chuyển cảnh nhẹ; không chuyển cảnh",3)]:
             with self.assertRaises(ValueError):parse_command(command,count)
 
+    def test_music_command(self):
+        self.assertTrue(parse_command("Dựng 2 clip; chèn nhạc nền",2,music=True).use_music)
+        self.assertFalse(parse_command("Dựng 2 clip; không chèn nhạc nền",2,music=True).use_music)
+        with self.assertRaises(ValueError):
+            parse_command("Dựng 2 clip; chèn nhạc nền",2)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_background_ducking_and_loop(self):
+        import array,math
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d); clips=[]
+            for i in range(1,3):
+                video=base/f"shot-{i}.mp4"
+                subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=black:s=160x90:r=30:d=2","-c:v","libx264","-pix_fmt","yuv420p",str(video)],check=True)
+                clips.append(video)
+            for name,freq,duration in [("voice",600,1),("background",400,.5)]:
+                subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"sine=frequency={freq}:duration={duration}","-ar","48000","-c:a","pcm_s16le",str(base/f"{name}.wav")],check=True)
+            out=assemble(clips,base/"mixed.mp4",mute=True,dialogue={clips[1]:(base/"voice.wav","Đinh: Chúc mừng năm mới!")},music=base/"background.wav",music_volume=25,progress=lambda _:None)
+            data=probe(out,shutil.which("ffprobe"))
+            self.assertAlmostEqual(float(data["format"]["duration"]),4,delta=.1)
+            raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(out),"-map","0:a","-ar","48000","-ac","1","-f","s16le","-"])
+            samples=array.array("h",raw)
+            def magnitude(freq, start, end):
+                a=samples[round(start*48000):round(end*48000)]
+                re=sum(x*math.cos(2*math.pi*freq*i/48000) for i,x in enumerate(a))
+                im=sum(x*math.sin(2*math.pi*freq*i/48000) for i,x in enumerate(a))
+                return math.hypot(re,im)*2/len(a)
+            normal=magnitude(400,1,1.3)
+            ducked=magnitude(400,2.4,2.7)
+            self.assertGreater(normal,300)
+            self.assertLess(ducked,normal*.65)
+            self.assertGreater(magnitude(600,2.4,2.7),1500)
+            self.assertGreater(magnitude(400,3.4,3.6),normal*.7)
+            self.assertLess(magnitude(400,3.93,3.99),normal*.3)
+            music_only=assemble([clips[0]],base/"music_only.mp4",mute=True,music=base/"background.wav",progress=lambda _:None)
+            self.assertAlmostEqual(float(probe(music_only,shutil.which("ffprobe"))["format"]["duration"]),2,delta=.1)
+            target=base/"invalid.mp4"
+            with self.assertRaises(ValueError):
+                assemble([clips[0]],target,mute=True,music=base/"background.wav",music_volume=90,progress=lambda _:None)
+            self.assertFalse(target.exists())
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_dialogue_alignment(self):
         import array

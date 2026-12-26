@@ -13,12 +13,13 @@ class AssemblyPlan:
     use_audio:bool
     use_subtitles:bool
     transition_ms:int=0
+    use_music:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
-def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0):
+def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
     if ratio not in ("9:16","16:9","1:1"):raise ValueError("Tỷ lệ không hợp lệ.")
@@ -57,6 +58,12 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             subtitles=True
         elif part in ("khong chen phu de","khong ghep phu de"):
             once("phụ đề");subtitles=False
+        elif part in ("chen nhac nen","ghep nhac nen"):
+            once("nhạc nền")
+            if not music:raise ValueError("Chưa chọn tệp nhạc nền.")
+            music=True
+        elif part in ("khong chen nhac nen","khong ghep nhac nen"):
+            once("nhạc nền");music=False
         elif part in ("chuyen canh nhe","chuyen canh 200ms","chuyen canh 300ms","chuyen canh 500ms","khong chuyen canh"):
             once("chuyển cảnh")
             transition_ms=0 if part.startswith("khong") else 300 if part.endswith("nhe") else int(part.split()[-1][:-2])
@@ -65,7 +72,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "dựng" not in seen:raise ValueError("Bắt đầu bằng ‘Dựng … clip’.")
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
     if transition_ms and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music)
 
 STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")

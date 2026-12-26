@@ -25,7 +25,14 @@
 - Chọn toàn bộ video, bấm **Lồng tiếng theo cảnh**, chọn từng cảnh và bản thu MP3/WAV, nhập đúng nội dung lời thoại (tối đa 160 ký tự) rồi lưu cảnh. Bấm Áp dụng và Dựng và xuất MP4.
 - Lời thoại gắn với tên clip; khi đảo thứ tự cũng tự di chuyển theo clip. Phụ đề được tạo từ nội dung đã nhập và thời lượng bản thu, không nhận dạng giọng nói. Chưa tự sinh giọng nam/nữ, chưa đồng bộ khẩu hình.
 - Cảnh có mờ chồng chỉ đặt lời thoại sau phần chồng đầu cảnh, không cho lấn vào phần chồng cuối cảnh. Nếu bản thu dài quá, chương trình báo lỗi và không xuất phim thiếu lời.
-- Chế độ này thay toàn bộ tiếng gốc, không dùng cùng MP3/SRT chung; cảnh chưa nhập lời thoại sẽ im lặng. Chưa hỗ trợ nhạc nền đồng thời hoặc nhiều câu riêng trong một cảnh. Không gọi API, không gửi bản thu lên mạng.
+- Chế độ này thay toàn bộ tiếng gốc, không dùng cùng MP3/SRT chung; cảnh chưa nhập lời thoại sẽ im lặng. Có thể thêm nhạc nền riêng; chưa hỗ trợ nhiều câu riêng trong một cảnh. Không gọi API, không gửi bản thu lên mạng.
+
+## Nhạc nền tự động
+- Chọn **Chọn nhạc nền**, chọn tệp MP3/WAV có sẵn trên máy và mức 15%, 25% (mặc định) hoặc 40%. Tệp nhạc nền riêng, không thay thế tiếng chính.
+- Nhạc được lặp nếu ngắn, cắt theo độ dài phim và giảm dần ở đầu/cuối. Khi có lời thoại theo cảnh, phần mềm giảm nhạc xuống 30% của mức đã chọn trong khoảng nói, chuyển nhẹ vào/ra. Ví dụ mức 25% sẽ còn 7,5% lúc nói.
+- Khi sử dụng tiếng gốc hoặc MP3 chung mà không có mốc lời thoại, nhạc giữ mức đã chọn; chưa nhận dạng lời nói hoặc tự đồng bộ theo nhịp nhạc.
+- Lệnh mẫu: `--music my-background.mp3 --music-volume 25`, hoặc “Dựng 5 clip theo tên; chèn nhạc nền; xuất MP4” sau khi chọn tệp. Dùng “không chèn nhạc nền” để bỏ nhạc trong lần dựng đó.
+- Chỉ sử dụng tệp âm thanh bạn cung cấp; hoàn toàn cục bộ.
 
 ## AI lập cảnh (tùy chọn)
 - Giữ tất cả tệp nguồn cùng thư mục, mở ứng dụng, chọn AI lập cảnh.
