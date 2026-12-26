@@ -7,7 +7,10 @@ import sys
 import threading
 from pathlib import Path
 
-from vietnamese_voice_bridge import health, list_voices, list_names, voice_request, checked_scene_text, create_voice_take
+from vietnamese_voice_bridge import (
+    health, list_voices, list_names, voice_request, checked_scene_text, create_voice_take,
+    VoicePreferences, voice_preferences_path, load_voice_preferences, save_voice_preferences,
+)
 
 
 def open_saved_audio(path):
@@ -38,10 +41,12 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     body = ttk.Frame(window, padding=12)
     body.pack(fill="both", expand=True)
     status = tk.StringVar(value="Chưa kết nối · 127.0.0.1:18024")
-    mode = tk.StringVar(value="v3nano")
-    voice = tk.StringVar(value="Minh Quân")
-    fmt = tk.StringVar(value="wav")
-    speed = tk.StringVar(value="1.0")
+    prefs_path = voice_preferences_path(scene)
+    prefs = VoicePreferences() if smoke else load_voice_preferences(prefs_path)
+    mode = tk.StringVar(value=prefs.mode)
+    voice = tk.StringVar(value=prefs.voice)
+    fmt = tk.StringVar(value=prefs.format)
+    speed = tk.StringVar(value=str(prefs.speed))
     results = queue.Queue()
     busy = False
     last_take = None
@@ -61,6 +66,7 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     if palette:
         speech.configure(bg=palette["field"], fg=palette["text"], insertbackground=palette["text"])
     speech.insert("1.0", initial_text)
+    speech.edit_modified(False)
     speech.pack(fill="both", expand=True)
     row = ttk.Frame(body); row.pack(fill="x", pady=6)
     ttk.Label(row, text="Tốc độ").pack(side="left")
@@ -114,7 +120,16 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
         chosen = filedialog.asksaveasfilename(parent=window, defaultextension=ext,
             initialfile="Loi-thoai" + ext, filetypes=[("Âm thanh", "*" + ext)])
         if chosen:
-            launch("generate", lambda: create_voice_take(Path(chosen), scene=scene, **options))
+            def operation():
+                take = create_voice_take(Path(chosen), scene=scene, **options)
+                # Settings are optional: an unavailable data directory must not invalidate saved audio.
+                try:
+                    save_voice_preferences(prefs_path, VoicePreferences(
+                        options["voice"], options["mode"], options["format"], options["speed"]))
+                except (OSError, ValueError):
+                    return take, False
+                return take, True
+            launch("generate", operation)
 
     buttons_row = ttk.Frame(body); buttons_row.pack(fill="x", pady=(2, 8))
     check = ttk.Button(buttons_row, text="Kết nối / lấy giọng", command=connect)
@@ -140,6 +155,29 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     use = ttk.Button(take_row, text="Dùng bản thu cho cảnh" if scene else "Dùng làm âm thanh phim",
                      state="disabled", command=use_take)
     if on_audio:use.pack(side="left", padx=6)
+    def invalidate_take(*_):
+        nonlocal last_take
+        if last_take is not None and not busy:
+            last_take = None
+            listen.configure(state="disabled")
+            use.configure(state="disabled")
+            status.set("Đã đổi nội dung hoặc giọng · tạo bản thu mới.")
+
+    def changed_text(_event):
+        if speech.edit_modified():
+            speech.edit_modified(False)
+            invalidate_take()
+
+    def changed_mode(*_):
+        invalidate_take()
+        voice_box.configure(values=())
+        status.set("Đã đổi chế độ · bấm Kết nối / lấy giọng.")
+
+    for variable in (voice, fmt, speed):
+        variable.trace_add("write", invalidate_take)
+    mode.trace_add("write", changed_mode)
+    speech.bind("<<Modified>>", changed_text)
+
     ttk.Label(body, text="Phần mềm giọng nói cần đang mở. Có thể dùng Piper hoặc nhập MP3/WAV nếu kết nối lỗi.",
               wraplength=470).pack(anchor="w")
 
@@ -157,12 +195,14 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
                 names = list_names(value)
                 voice_box.configure(values=names)
                 if names and voice.get() not in names:
+                    last_take = None
                     voice.set(names[0])
                 status.set(f"Đã kết nối · {len(names)} tên giọng" if names else
                            "Đã kết nối · chưa nhận diện danh sách; có thể nhập tên giọng.")
             else:
-                last_take = value
-                status.set("Đã lưu: " + value.path.name)
+                last_take, remembered = value
+                status.set("Đã lưu: " + last_take.path.name +
+                           ("" if remembered else " · chưa lưu được thiết lập giọng."))
             set_busy(False)
         poll_id = window.after(100, poll)
 
@@ -176,6 +216,23 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
             if previous_grab is not None and previous_grab.winfo_exists():previous_grab.grab_set()
     if smoke:
         window.update_idletasks()
+        if ttk.Style(window).lookup("TEntry","fieldbackground") != (palette or {}).get("field",ttk.Style(window).lookup("TEntry","fieldbackground")):
+            raise RuntimeError("Voice speed entry does not use dark field")
+        last_take=object()
+        set_busy(False)
+        voice.set("Giọng kiểm thử")
+        if last_take is not None or not listen.instate(["disabled"]):
+            raise RuntimeError("Changing voice must invalidate the previous take")
+        last_take=object()
+        set_busy(False)
+        speech.insert("end"," thử")
+        changed_text(None)
+        if last_take is not None or not listen.instate(["disabled"]):
+            raise RuntimeError("Changing text must invalidate the previous take")
+        voice_box.configure(values=("Giọng cũ",))
+        mode.set("v3turbo")
+        if voice_box.cget("values"):
+            raise RuntimeError("Changing mode must clear stale voice choices")
         close()
         return
     window.protocol("WM_DELETE_WINDOW", close)

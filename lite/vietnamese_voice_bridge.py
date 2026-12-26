@@ -5,6 +5,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 import math
+import os
+import tempfile
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -95,6 +97,59 @@ def voice_request(text, voice="Minh Quân", mode="v3nano", format="wav", speed=1
             "speed": speed, "temperature": 0.8, "pitch": 0.0,
             "effect": "none", "bgm_preset": "none"}
 
+
+
+@dataclass(frozen=True)
+class VoicePreferences:
+    voice: str = "Minh Quân"
+    mode: str = "v3nano"
+    format: str = "wav"
+    speed: float = 1.0
+
+
+def voice_preferences_path(scene=False):
+    base = Path(os.environ["LOCALAPPDATA"]) / "CreativeStudioLite" if os.name == "nt" and os.environ.get("LOCALAPPDATA") else Path.home() / ".creative-studio-lite" / "data"
+    return base / ("voice-bridge-scene.json" if scene else "voice-bridge-film.json")
+
+
+def checked_preferences(voice, mode, format, speed):
+    if not isinstance(voice, str) or not 1 <= len(voice.strip()) <= 250 or any(ord(c) < 32 for c in voice):
+        raise ValueError("Tên giọng không hợp lệ.")
+    if type(speed) not in (int, float):
+        raise ValueError("Tốc độ không hợp lệ.")
+    choice = voice_request("Kiểm tra", voice, mode, format, speed)
+    return VoicePreferences(choice["voice"], choice["mode"], choice["format"], float(choice["speed"]))
+
+
+def load_voice_preferences(path):
+    try:
+        path = Path(path)
+        if path.stat().st_size > 16384:
+            raise ValueError("Tệp thiết lập quá lớn.")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("version") != 1:
+            raise ValueError("Phiên bản thiết lập không hợp lệ.")
+        return checked_preferences(data["voice"], data["mode"], data["format"], data["speed"])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return VoicePreferences()
+
+
+def save_voice_preferences(path, preferences):
+    prefs = checked_preferences(preferences.voice, preferences.mode, preferences.format, preferences.speed)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".voice-bridge-", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump({"version": 1, "voice": prefs.voice, "mode": prefs.mode, "format": prefs.format,
+                       "speed": prefs.speed}, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 def checked_scene_text(text):
     text = text.strip()

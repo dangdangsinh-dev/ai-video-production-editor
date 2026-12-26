@@ -37,7 +37,8 @@ Nếu lỗi, gửi nội dung cửa sổ terminal để kiểm tra FFmpeg/codec.
 GIAO DIỆN MÀN HÌNH NHỎ
 Thanh cuộn bên phải cuộn toàn bộ phần thiết lập (riêng danh sách clip
 có thanh cuộn riêng). Có thể dùng bánh xe chuột trên phần thiết lập.
-Nút Dựng và xuất MP4, Dựng theo lệnh, Dừng được cố định phía dưới.
+Nút Dựng và xuất MP4, Xem thử phim, Dựng theo lệnh và Dừng
+được cố định phía dưới.
 
 NẾU FFMPEG BÁO "Unrecognized option 'preset'" HOẶC THIẾU LIBX264
 Kiểm tra where ffmpeg và ffmpeg -version trong CMD. Phiên bản mới
@@ -61,9 +62,12 @@ Khi cửa sổ rộng từ 1180 pixel, khung bên phải hiện ảnh đầu cli
 đã chọn, độ phân giải và thời lượng. Chỉ đọc ảnh PNG nhỏ trong RAM,
 không dựng lại clip. Nút Phát clip đã chọn mở trình phát của Windows.
 Cửa sổ hẹp ẩn khung ảnh nhưng vẫn có nút Phát clip đã chọn.
-Sau khi xuất MP4, chọn mở phim vừa xuất để kiểm tra toàn bộ phim.
+Bấm Xem thử phim để kiểm tra cả lời thoại, tiếng nền, nhạc nền và
+phụ đề trước khi xuất MP4. Bản tạm có độ phân giải thấp hơn và mở
+bằng trình phát mặc định. Sau khi xuất MP4, chọn mở phim vừa xuất. 
 
 GIAO DIỆN GỌN
 Nút phụ và ô chọn thấp hơn, nút Bỏ ngắn và thẳng hàng bên phải.
 Tên tệp âm thanh/SRT hiển thị tên tệp thay vì đường dẫn dài;
 đường dẫn đầy đủ vẫn được lưu trong dự án. Cỡ chữ giữ nguyên.
+

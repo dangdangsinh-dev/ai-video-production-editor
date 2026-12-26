@@ -44,6 +44,30 @@ def mock_voice_server(routes):
 
 
 class VoiceBridgeTests(unittest.TestCase):
+    def test_voice_preferences_roundtrip_and_independence(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            p=base/"voice-bridge-film.json"
+            scene=base/"voice-bridge-scene.json"
+            piper=base/"voices.json"
+            piper.write_bytes(b"existing library")
+            self.assertEqual(bridge.load_voice_preferences(p),bridge.VoicePreferences())
+            prefs=bridge.VoicePreferences("Ái Hân","v3turbo","mp3",0.85)
+            bridge.save_voice_preferences(p,prefs)
+            self.assertEqual(bridge.load_voice_preferences(p),prefs)
+            self.assertEqual(bridge.load_voice_preferences(scene),bridge.VoicePreferences())
+            self.assertEqual(piper.read_bytes(),b"existing library")
+            data=json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(set(data),{"version","voice","mode","format","speed"})
+            self.assertNotEqual(bridge.voice_preferences_path(),bridge.voice_preferences_path(True))
+            before=p.read_bytes()
+            with self.assertRaises(ValueError):
+                bridge.save_voice_preferences(p,bridge.VoicePreferences(speed=float("nan")))
+            self.assertEqual(p.read_bytes(),before)
+            for bad in ("not json", "[]", '{"version":2}', '{"version":1,"voice":"X","mode":"v3nano","format":"wav","speed":true}'):
+                p.write_text(bad,encoding="utf-8")
+                self.assertEqual(bridge.load_voice_preferences(p),bridge.VoicePreferences())
+
     def test_request_defaults_and_validation(self):
         body = bridge.voice_request("  Chào em  ")
         self.assertEqual(body["text"], "Chào em")

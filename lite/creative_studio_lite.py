@@ -764,6 +764,10 @@ def configure_dark_theme(root, ttk):
     style.map("TCheckbutton", background=[("active",c["panel"])],
               foreground=[("disabled",c["disabled_text"])],
               indicatorcolor=[("selected",c["selection"]),("!selected",c["field"])])
+    style.configure("TEntry",fieldbackground=c["field"],foreground=c["text"],insertcolor=c["text"],
+                    bordercolor=c["border"],selectbackground=c["selection"],selectforeground=c["text"],padding=(5,3))
+    style.map("TEntry",fieldbackground=[("disabled",c["disabled"]),("readonly",c["field"])],
+              foreground=[("disabled",c["disabled_text"])],bordercolor=[("focus",c["primary"])])
     style.configure("TCombobox", fieldbackground=c["field"], background=c["secondary"],
                     foreground=c["text"], arrowcolor=c["text"], bordercolor=c["border"], padding=(5,3))
     style.map("TCombobox", fieldbackground=[("readonly",c["field"]),("disabled",c["disabled"])],
