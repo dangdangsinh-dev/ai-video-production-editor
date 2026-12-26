@@ -55,6 +55,7 @@
 ## Voice Bridge — giọng nói AI v4.0 (thử nghiệm)
 
 - Mở phần mềm giọng nói AI v4.0 trước. Bấm **Giọng AI v4.0** trong khung công cụ và **Kết nối / lấy giọng**. Chỉ gửi yêu cầu đến máy chủ cục bộ 127.0.0.1:18024 khi người dùng bấm nút.
+- **Diễn xuất (thử nghiệm):** bấm Cười, Thở dài hoặc Hắng giọng để chèn dấu tương ứng vào vị trí con trỏ trong lời thoại. Các dấu được chuyển nguyên văn sang API AI v4.0; tài liệu OpenAPI không mô tả cú pháp biểu cảm, cần nghe thử trên máy thật để xác nhận engine hỗ trợ. Phụ đề theo cảnh giữ dấu biểu cảm như chú thích âm thanh; tiếng ho riêng chưa xác nhận.
 - Chọn Nano/Turbo, tên giọng, lời thoại, WAV/MP3 và tốc độ; bấm **Tạo và lưu âm thanh**. Chọn tệp mới trên máy. Không ghi đè bản thu có sẵn.
 - Nếu phản hồi API có tên tệp hoặc URL âm thanh nhận diện được, chương trình tải tệp và đề nghị dùng làm âm thanh chính. Nếu chưa nhận diện được cấu trúc phản hồi, hãy xuất WAV/MP3 từ ứng dụng giọng nói và nhập thủ công. Chưa xác minh phản hồi thực tế của máy chủ v4.0.
 - Sau khi tạo thành công, phần mềm ghi nhớ tên giọng, chế độ, tốc độ và WAV/MP3 riêng cho lời thoại toàn phim và lồng tiếng từng cảnh. Không lưu nội dung lời thoại vào thiết lập này, không sửa thư viện Piper. Khi đổi chế độ, bấm **Kết nối / lấy giọng** để cập nhật danh sách mới. Nếu sửa giọng hoặc lời thoại sau khi tạo, cần tạo bản thu mới trước khi nghe/dùng; tệp âm thanh đã lưu không bị xóa.

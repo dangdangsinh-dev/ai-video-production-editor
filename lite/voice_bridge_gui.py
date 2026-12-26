@@ -13,6 +13,17 @@ from vietnamese_voice_bridge import (
 )
 
 
+# Inline markers visible in the user's AI v4.0 interface. The API document
+# does not specify their interpretation, so leave synthesis to that engine.
+EXPRESSION_MARKERS = (("Cười", "[cười]"), ("Thở dài", "[thở dài]"), ("Hắng giọng", "[hắng giọng]"))
+
+
+def expression_fragment(marker, before="", after=""):
+    if marker not in dict(EXPRESSION_MARKERS).values():
+        raise ValueError("Chưa xác nhận dấu chèn biểu cảm này.")
+    return (" " if before and not before[-1].isspace() else "") + marker + (" " if after and not after[0].isspace() else "")
+
+
 def open_saved_audio(path):
     path = Path(path).resolve(strict=True)
     if not path.is_file() or path.suffix.lower() not in (".wav", ".mp3"):
@@ -62,6 +73,27 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     voice_box = ttk.Combobox(row, textvariable=voice, width=19)
     voice_box.pack(side="left", fill="x", expand=True, padx=6)
     ttk.Label(body, text="Lời thoại (1 dòng, tối đa 160 ký tự)" if scene else "Lời thoại").pack(anchor="w", pady=(8, 2))
+    expression_row = ttk.Frame(body)
+    expression_row.pack(fill="x", pady=(0,4))
+    ttk.Label(expression_row,text="Diễn xuất:").pack(side="left",padx=(0,4))
+    expression_buttons=[]
+    def insert_expression(marker):
+        if busy:
+            return
+        before=speech.get("insert-1c","insert")
+        after=speech.get("insert","insert+1c")
+        fragment=expression_fragment(marker,before,after)
+        candidate=speech.get("1.0","insert")+fragment+speech.get("insert","end-1c")
+        if scene and len(candidate.strip())>160:
+            messagebox.showwarning("Lời thoại", "Lời thoại theo cảnh tối đa 160 ký tự.",parent=window)
+            return
+        speech.insert("insert",fragment)
+        speech.focus_set()
+        invalidate_take()
+    for label,marker in EXPRESSION_MARKERS:
+        button=ttk.Button(expression_row,text=label,command=lambda marker=marker:insert_expression(marker))
+        button.pack(side="left",padx=(0,4))
+        expression_buttons.append(button)
     speech = tk.Text(body, height=5, wrap="word")
     if palette:
         speech.configure(bg=palette["field"], fg=palette["text"], insertbackground=palette["text"])
@@ -77,7 +109,7 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     def set_busy(value):
         nonlocal busy
         busy = value
-        for button in buttons:
+        for button in (*buttons,*expression_buttons):
             button.configure(state="disabled" if value else "normal")
         mode_box.configure(state="disabled" if value else "readonly")
         format_box.configure(state="disabled" if value else "readonly")
@@ -229,6 +261,16 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
         changed_text(None)
         if last_take is not None or not listen.instate(["disabled"]):
             raise RuntimeError("Changing text must invalidate the previous take")
+        speech.delete("1.0","end")
+        speech.insert("1.0","Xin chào")
+        speech.mark_set("insert","1.0")
+        expression_buttons[0].invoke()
+        if speech.get("1.0","end-1c")!="[cười] Xin chào":
+            raise RuntimeError("Expression marker must be inserted at the caret")
+        set_busy(True)
+        if not all(button.instate(["disabled"]) for button in expression_buttons):
+            raise RuntimeError("Expression controls must be disabled during synthesis")
+        set_busy(False)
         voice_box.configure(values=("Giọng cũ",))
         mode.set("v3turbo")
         if voice_box.cget("values"):

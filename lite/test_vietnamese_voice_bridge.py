@@ -44,6 +44,23 @@ def mock_voice_server(routes):
 
 
 class VoiceBridgeTests(unittest.TestCase):
+    def test_expression_markers_forwarded_as_text(self):
+        from voice_bridge_gui import EXPRESSION_MARKERS, expression_fragment
+        markers = dict(EXPRESSION_MARKERS)
+        self.assertEqual(expression_fragment(markers["Cười"],"a","b")," [cười] ")
+        self.assertEqual(expression_fragment(markers["Thở dài"]),"[thở dài]")
+        self.assertEqual(expression_fragment(markers["Hắng giọng"]," "," "),"[hắng giọng]")
+        with self.assertRaises(ValueError):
+            expression_fragment("[ho]")
+        text="Ninh ơi! [thở dài] Anh nhớ em. [cười] [hắng giọng]"
+        self.assertEqual(bridge.voice_request(text)["text"],text)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"take.wav"
+            with patch.object(bridge,"synthesize_to_file",return_value=path) as synth:
+                take=bridge.create_voice_take(path,scene=True,text=text)
+                synth.assert_called_once_with(path,text=text)
+                self.assertEqual(take.text,text)
+
     def test_voice_preferences_roundtrip_and_independence(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
