@@ -1,0 +1,39 @@
+name: Creative Studio installer diagnostics (no distribution)
+on:
+  push:
+    branches:
+      - creative-studio/security-diagnostics
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch quarantined build from the failed scan
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51849773925
+          artifact-ids: 17873757913
+          path: quarantine
+      - name: Install scanner and update signatures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav clamav-freshclam p7zip-full unzip
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --stdout
+      - name: Fetch verified upstream binary and compare without running it
+        run: bash scripts/diagnose-electron-installer.sh quarantine diagnostics
+      - name: Upload text reports only (no installer)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-diagnostic-text-only
+          path: diagnostics/*.txt
+          if-no-files-found: warn
+          retention-days: 7
