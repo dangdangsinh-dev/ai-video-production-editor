@@ -14,12 +14,13 @@ class AssemblyPlan:
     use_subtitles:bool
     transition_ms:int=0
     use_music:bool=False
+    use_asr:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
-def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False):
+def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
     if ratio not in ("9:16","16:9","1:1"):raise ValueError("Tỷ lệ không hợp lệ.")
@@ -55,9 +56,15 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         elif part in ("chen phu de","ghep phu de","chen phu de srt"):
             once("phụ đề")
             if not subtitles:raise ValueError("Chưa chọn tệp phụ đề SRT.")
-            subtitles=True
+            subtitles=True;asr=False
         elif part in ("khong chen phu de","khong ghep phu de"):
-            once("phụ đề");subtitles=False
+            once("phụ đề");subtitles=False;asr=False
+        elif part in ("tao phu de tu dong","nhan dang loi noi"):
+            once("phụ đề")
+            if not asr:raise ValueError("Chưa chọn mô hình Whisper cục bộ.")
+            asr=True;subtitles=False
+        elif part in ("khong tao phu de tu dong","khong nhan dang loi noi"):
+            once("phụ đề");asr=False
         elif part in ("chen nhac nen","ghep nhac nen"):
             once("nhạc nền")
             if not music:raise ValueError("Chưa chọn tệp nhạc nền.")
@@ -72,7 +79,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "dựng" not in seen:raise ValueError("Bắt đầu bằng ‘Dựng … clip’.")
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
     if transition_ms and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music)
+    if asr and (subtitles or (mute and not audio)):raise ValueError("Phụ đề tự động cần âm thanh chính và không ghép đồng thời SRT.")
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr)
 
 STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")

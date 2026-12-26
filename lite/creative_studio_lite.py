@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import importlib.util
+import math
 import sys
 import time
 import wave
@@ -405,8 +406,89 @@ def validate_dialogue(clips, dialogue):
     return result
 
 
+def checked_asr_model(model):
+    model=Path(model).expanduser().resolve(strict=True)
+    if not model.is_dir():raise ValueError("Chọn thư mục mô hình Whisper CTranslate2 trên máy.")
+    for name in ("model.bin","config.json","tokenizer.json"):
+        file=model/name
+        if not file.is_file() or file.stat().st_size==0:
+            raise ValueError(f"Mô hình Whisper thiếu {name}; không tự tải.")
+    if not any((model/name).is_file() and (model/name).stat().st_size>0 for name in ("vocabulary.txt","vocabulary.json")):
+        raise ValueError("Mô hình Whisper thiếu từ vựng cục bộ.")
+    return model
+
+
+def asr_worker_command():
+    if importlib.util.find_spec("faster_whisper") is None:
+        raise RuntimeError("Chưa cài faster-whisper vào Python của ứng dụng. Không tự tải hay sử dụng API.")
+    return [sys.executable,str(Path(__file__).resolve()),"--asr-worker"]
+
+
+def segments_to_srt(segments,duration):
+    if not math.isfinite(duration) or duration<=0 or duration>359999:
+        raise ValueError("Thời lượng nhận dạng không hợp lệ.")
+    blocks=[];previous_end=0
+    limit=round(duration*1000)
+    for segment in segments:
+        start=float(segment.start);end=float(segment.end)
+        text=" ".join(segment.text.split())
+        if not text:continue
+        if not (math.isfinite(start) and math.isfinite(end) and 0<=start<end<=duration+.5):
+            raise ValueError("Mốc phụ đề AI không hợp lệ.")
+        a=max(previous_end,round(start*1000));b=min(limit,round(end*1000))
+        if b<=a:continue
+        if len(text)>500 or len(blocks)>=10000:
+            raise ValueError("Phụ đề AI quá dài; cần xử lý đoạn ngắn hơn.")
+        blocks.append(f"{len(blocks)+1}\n{timecode(a)} --> {timecode(b)}\n{text}\n")
+        previous_end=b
+    if not blocks:raise ValueError("Không phát hiện lời nói tiếng Việt; kiểm tra âm thanh nguồn.")
+    result="\n".join(blocks)
+    if len(result.encode("utf-8"))>1_000_000:raise ValueError("Phụ đề AI vượt quá 1 MB.")
+    return result
+
+
+def asr_worker(model,audio,out,duration):
+    model=checked_asr_model(model)
+    # Disable model-hub downloads and usage telemetry for this child process.
+    os.environ.update(HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1")
+    from faster_whisper import WhisperModel
+    engine=WhisperModel(str(model),device="cpu",compute_type="int8",local_files_only=True)
+    if not engine.model.is_multilingual:
+        raise ValueError("Mô hình chỉ hỗ trợ tiếng Anh; chọn Whisper đa ngôn ngữ.")
+    segments,_=engine.transcribe(str(audio),language="vi",task="transcribe",beam_size=3,vad_filter=True,condition_on_previous_text=False)
+    Path(out).write_text(segments_to_srt(segments,float(duration)),encoding="utf-8")
+
+
+def recognize_captions(video,model,work,ffmpeg,ffprobe,cancelled):
+    info=probe(video,ffprobe)
+    if not any(s["codec_type"]=="audio" for s in info["streams"]):
+        raise ValueError("Không có tiếng chính để tạo phụ đề tự động.")
+    v=next(s for s in info["streams"] if s["codec_type"]=="video")
+    duration=float(v.get("duration") or info["format"]["duration"])
+    audio=work/"asr-input.wav";out=work/"asr-output.srt"
+    run_ffmpeg(ffmpeg,["-i",video,"-map","0:a:0","-vn","-ac","1","-ar","16000","-c:a","pcm_s16le","-t",f"{duration:.6f}",audio],cancelled)
+    args=asr_worker_command()+[str(model),str(audio),str(out),str(duration)]
+    env=dict(os.environ,HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1",PYTHONUTF8="1")
+    deadline=time.monotonic()+1800
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    with tempfile.TemporaryFile() as logs:
+        with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=logs,stderr=logs,env=env,cwd=work,shell=False) as process:
+            while process.poll() is None:
+                if cancelled.wait(.15) or time.monotonic()>deadline:
+                    process.terminate()
+                    try:process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:process.kill();process.wait()
+                    raise RuntimeError("Đã dừng." if cancelled.is_set() else "Whisper quá thời gian nhận dạng (30 phút).")
+            if process.returncode:
+                logs.seek(0,os.SEEK_END);logs.seek(max(0,logs.tell()-1200))
+                raise RuntimeError("Whisper không tạo được phụ đề: "+logs.read().decode("utf-8","replace"))
+    captions=read_subtitles(out)
+    if captions[1]>duration+.15:raise ValueError("Mốc phụ đề AI dài hơn phim.")
+    return captions
+
+
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
@@ -442,6 +524,11 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
     if any(isinstance(v,LocalVoice) for v,_ in dialogue.values()):piper_command()
     if dialogue and (sound or subtitles or not mute):
         raise ValueError("Lồng tiếng theo cảnh cần tắt âm thanh gốc và không chọn MP3/SRT chung.")
+    asr=checked_asr_model(asr_model) if asr_model else None
+    if asr:
+        if subtitles or dialogue or (mute and not sound):
+            raise ValueError("Phụ đề tự động cần âm thanh chính; không dùng cùng SRT hoặc lồng tiếng theo cảnh.")
+        asr_worker_command()
     keep_original = not mute and not sound
     with tempfile.TemporaryDirectory(prefix=".creative-studio-", dir=dest.parent) as temp:
         work = Path(temp)
@@ -482,6 +569,9 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         intervals=[]
         if dialogue:
             final,caption_data,intervals=build_dialogue(clips,dialogue,work,joined,transition_ms,ffmpeg,ffprobe,cancelled,progress)
+        if asr:
+            progress("Đang nhận dạng tiếng Việt bằng Whisper trên máy…")
+            caption_data=recognize_captions(final,asr,work,ffmpeg,ffprobe,cancelled)
         if background:
             progress("Đang ghép nhạc nền theo mốc lời thoại…")
             final=mix_background(final,background,music_volume,work,ffmpeg,ffprobe,cancelled,intervals)
@@ -731,6 +821,8 @@ def gui(smoke=False):
     music_name = tk.StringVar(value="Chưa chọn")
     music_volume = tk.StringVar(value="25%")
     subtitle_path=tk.StringVar()
+    asr_model=tk.StringVar()
+    asr_name=tk.StringVar(value="Chưa chọn")
     ratio = tk.StringVar(value="9:16")
     mute = tk.BooleanVar(value=True)
     reverse = tk.BooleanVar(value=False)
@@ -745,7 +837,7 @@ def gui(smoke=False):
     list_frame = ttk.Frame(panel)
     list_frame.pack(fill="both",expand=True,pady=(8,10))
     c=UI_COLORS
-    listbox=tk.Listbox(list_frame,height=5,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
+    listbox=tk.Listbox(list_frame,height=4,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
                       selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
                       highlightthickness=1,borderwidth=0,activestyle="dotbox",font=("Segoe UI",11))
     scrollbar=ttk.Scrollbar(list_frame,orient="vertical",command=listbox.yview)
@@ -808,6 +900,8 @@ def gui(smoke=False):
     ttk.Label(panel, text="Âm thanh mới (nếu chọn) sẽ thay toàn bộ âm thanh gốc.", style="Muted.TLabel", wraplength=560).pack(anchor="w")
     subtitle_row=ttk.Frame(panel);subtitle_row.pack(fill="x",pady=(8,0))
     def pick_subtitles():
+        if asr_model.get():
+            messagebox.showwarning("Chọn một kiểu phụ đề","Bỏ phụ đề tự động trước khi chọn SRT.");return
         picked=filedialog.askopenfilename(filetypes=[("Phụ đề SRT","*.srt")])
         if picked:
             try:read_subtitles(picked);subtitle_path.set(picked)
@@ -816,6 +910,25 @@ def gui(smoke=False):
     ttk.Label(subtitle_row,textvariable=subtitle_path,width=35).pack(side="left",padx=8)
     sub_clear=ttk.Button(subtitle_row,text="Bỏ",command=lambda:subtitle_path.set(""));sub_clear.pack(side="left")
     controls.extend([sub_button,sub_clear])
+    asr_row=ttk.Frame(panel);asr_row.pack(fill="x",pady=(8,0))
+    def choose_asr():
+        path=filedialog.askdirectory(title="Chọn thư mục mô hình Whisper đa ngôn ngữ trên máy")
+        if not path:return
+        try:
+            model=checked_asr_model(path);asr_worker_command()
+            if subtitle_path.get() or dialogue:
+                messagebox.showwarning("Chọn một kiểu phụ đề","Bỏ SRT và lời thoại theo cảnh trước khi bật nhận dạng.");return
+            if mute.get() and not audio.get():
+                if not messagebox.askyesno("Cần tiếng nói","Giữ âm thanh gốc để nhận dạng tiếng Việt?"):return
+                mute.set(False)
+            asr_model.set(str(model));asr_name.set(model.name)
+        except Exception as error:messagebox.showerror("Whisper chưa sẵn sàng",str(error))
+    def clear_asr():
+        asr_model.set("");asr_name.set("Chưa chọn")
+    asr_button=ttk.Button(asr_row,text="Phụ đề tự động (Whisper)",command=choose_asr);asr_button.pack(side="left")
+    ttk.Label(asr_row,textvariable=asr_name,width=22).pack(side="left",padx=8)
+    asr_clear=ttk.Button(asr_row,text="Bỏ",command=clear_asr);asr_clear.pack(side="left")
+    controls.extend([asr_button,asr_clear])
     def edit_dialogue():
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip video trước.");return
@@ -903,6 +1016,8 @@ def gui(smoke=False):
                     working.update(validate_dialogue(paths,{current():draft()}))
                 except Exception as error:
                     messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=window);return
+            if working and asr_model.get():
+                messagebox.showwarning("Chọn một kiểu phụ đề","Bỏ phụ đề tự động trước khi áp dụng lời thoại theo cảnh.",parent=window);return
             if working and (audio.get() or subtitle_path.get() or not mute.get()):
                 if not messagebox.askyesno("Thay âm thanh và phụ đề","Bỏ MP3/SRT chung nếu đã chọn và tắt tiếng gốc?",parent=window):return
             if working:
@@ -955,6 +1070,9 @@ def gui(smoke=False):
                 (audio.get() or None) if not plan or plan.use_audio else None,plan.reverse if plan else reverse.get())
         captions=(subtitle_path.get() or None) if not plan or plan.use_subtitles else None
         selected_dialogue=dict(dialogue)
+        selected_asr=(asr_model.get() or None) if not plan or plan.use_asr else None
+        if selected_asr and (captions or selected_dialogue or (values[3] and not values[4])):
+            messagebox.showwarning("Phụ đề tự động","Cần giữ âm thanh gốc hoặc chọn âm thanh mới; không dùng đồng thời SRT/lời thoại theo cảnh.");return
         selected_music=(music_path.get() or None) if not plan or plan.use_music else None
         selected_volume=MUSIC_LEVELS[music_volume.get()]
         if selected_dialogue and (values[4] or captions or not values[3]):
@@ -966,7 +1084,7 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr)
                 events.put(("done", str(assembled)))
             except Exception as e:
                 events.put(("error", str(e)))
@@ -980,13 +1098,15 @@ def gui(smoke=False):
         from tkinter import simpledialog
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; chèn nhạc nền; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
+        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
             initialvalue=f"Dựng {len(files)} clip theo tên; tắt âm thanh gốc; tỷ lệ {ratio.get()}; xuất MP4",parent=root)
         if command is None:return
         try:
-            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()))
+            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()))
             names="\n".join(p.name for p in ordered_inputs(files,plan.reverse))
-            description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
+            description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("Whisper tự động" if plan.use_asr else "SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
+            if plan.use_asr:
+                description+="\nNhận dạng tiếng Việt cục bộ từ âm thanh chính trước khi ghép nhạc."
             if dialogue:
                 description+="\nLồng tiếng và phụ đề theo cảnh đã thiết lập (thay tiếng gốc)."
             if plan.use_music:
@@ -1061,18 +1181,22 @@ if __name__ == "__main__":
     parser.add_argument("--music")
     parser.add_argument("--music-volume",type=int,choices=list(MUSIC_LEVELS.values()),default=25)
     parser.add_argument("--subtitles")
+    parser.add_argument("--asr-model")
+    parser.add_argument("--asr-worker",nargs=4,help=argparse.SUPPRESS)
     parser.add_argument("--command")
     parser.add_argument("--transition-ms",type=int,choices=list(TRANSITIONS.values()),default=0)
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.clips:
+    if args.asr_worker:
+        asr_worker(*args.asr_worker)
+    elif args.clips:
         if not args.out:
             parser.error("Cần --out.")
         if args.command:
-            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music))
-            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=args.music_volume)
+            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model))
+            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=args.music_volume,asr_model=args.asr_model if plan.use_asr else None)
         else:
-            assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume)
+            assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model)
     else:
         gui(smoke=args.ui_smoke)

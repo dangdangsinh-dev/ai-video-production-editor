@@ -48,8 +48,16 @@
 - Lệnh mẫu: `--music my-background.mp3 --music-volume 25`, hoặc “Dựng 5 clip theo tên; chèn nhạc nền; xuất MP4” sau khi chọn tệp. Dùng “không chèn nhạc nền” để bỏ nhạc trong lần dựng đó.
 - Chỉ sử dụng tệp âm thanh bạn cung cấp; hoàn toàn cục bộ.
 
+## Phụ đề tiếng Việt tự động (Whisper — thử nghiệm)
+- Cài riêng package `faster-whisper` cùng một mô hình đa ngôn ngữ CTranslate2 đã tải sẵn. Tài liệu: https://github.com/SYSTRAN/faster-whisper. Thư mục cần model.bin, config.json, tokenizer.json và vocabulary.txt hoặc vocabulary.json. Không chọn model tiếng Anh (.en).
+- Chọn **Phụ đề tự động (Whisper)**, chọn thư mục mô hình. Giữ âm thanh gốc hoặc dùng âm thanh mới; không dùng cùng SRT/lời thoại theo cảnh. Nhấn Dựng và xuất MP4.
+- Nhận dạng tiếng Việt chạy CPU int8 trên âm thanh chính sau khi sắp xếp/chuyển cảnh và trước khi thêm nhạc nền. Không dịch, không tự xác định người nói. Phụ đề được chèn trực tiếp vào MP4; chưa có màn hình chỉnh văn bản nhận dạng trước khi xuất hay xuất SRT riêng.
+- Không tự tải mô hình hoặc gọi dịch vụ trả phí. Dùng đường dẫn tuyệt đối, local_files_only và biến môi trường offline. Nếu thiếu mô hình, thiếu thư viện hoặc không tìm thấy lời nói, phần mềm báo lỗi thay vì xuất phim thiếu phụ đề.
+- Lệnh mẫu: `--asr-model D:/models/whisper-small` (giữ âm thanh gốc) hoặc “Dựng 5 clip theo tên; giữ âm thanh gốc; tạo phụ đề tự động; xuất MP4”. Thời gian xử lý tùy CPU và mô hình, có thể dừng.
+- Kiểm thử mô phỏng bộ nhận dạng để xác minh lựa chọn ngôn ngữ, mốc thời gian và việc chèn phụ đề thực tế vào MP4. Chưa kiểm chứng mức độ chính xác của mô hình thật trên máy của người dùng.
+
 ## AI lập cảnh (tùy chọn)
 - Giữ tất cả tệp nguồn cùng thư mục, mở ứng dụng, chọn AI lập cảnh.
 - Cần Ollama và mô hình GGUF cài riêng. Tắt Ollama Cloud và khởi động lại trước khi nhập ý tưởng. Xem https://docs.ollama.com/faq — phần mềm không tự xác minh cài đặt cloud.
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
-- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip hay tự nhận dạng phụ đề; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
+- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip; nhận dạng phụ đề bằng Whisper cục bộ còn ở mức thử nghiệm; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.

@@ -20,6 +20,68 @@ class WorkflowTests(unittest.TestCase):
         for command,count in [("Dựng 1 clip; chuyển cảnh nhẹ",1),("Dựng 3 clip; chuyển cảnh 100ms",3),("Dựng 3 clip; chuyển cảnh nhẹ; không chuyển cảnh",3)]:
             with self.assertRaises(ValueError):parse_command(command,count)
 
+    def test_asr_plan_and_segments(self):
+        from types import SimpleNamespace
+        from creative_studio_lite import segments_to_srt
+        plan=parse_command("Dựng 2 clip; giữ âm thanh gốc; tạo phụ đề tự động",2,asr=True)
+        self.assertTrue(plan.use_asr)
+        self.assertFalse(parse_command("Dựng 2 clip; không tạo phụ đề tự động",2,asr=True).use_asr)
+        for command,available in [("Dựng 2 clip; tạo phụ đề tự động",False),("Dựng 2 clip; tắt âm thanh gốc; tạo phụ đề tự động",True),("Dựng 2 clip; tạo phụ đề tự động; không tạo phụ đề tự động",True)]:
+            with self.assertRaises(ValueError):parse_command(command,2,asr=available)
+        result=segments_to_srt([SimpleNamespace(start=.1,end=.6,text=" Xin chào! "),SimpleNamespace(start=.5,end=1.1,text=" Chúc mừng năm mới! ")],1)
+        self.assertIn("00:00:00,100 --> 00:00:00,600",result)
+        self.assertIn("00:00:00,600 --> 00:00:01,000",result)
+        self.assertIn("Chúc mừng năm mới!",result)
+        with self.assertRaises(ValueError):segments_to_srt([],1)
+        with self.assertRaises(ValueError):segments_to_srt([SimpleNamespace(start=float("nan"),end=.5,text="Sai")],1)
+
+    def test_asr_worker_local_options(self):
+        import sys,types,os
+        from unittest.mock import patch,MagicMock
+        from creative_studio_lite import asr_worker,checked_asr_model
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);model=base/"model";model.mkdir()
+            for n in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(model/n).write_bytes(b"mock")
+            mock=MagicMock()
+            mock.model.is_multilingual=True
+            mock.transcribe.return_value=([types.SimpleNamespace(start=.1,end=.8,text="Xin chào!")],None)
+            factory=MagicMock(return_value=mock)
+            with patch.dict(sys.modules,{"faster_whisper":types.SimpleNamespace(WhisperModel=factory)}),patch.dict(os.environ,{},clear=False):
+                asr_worker(model,base/"voice.wav",base/"result.srt",1)
+                self.assertEqual(os.environ["HF_HUB_OFFLINE"],"1")
+            factory.assert_called_once_with(str(model.resolve()),device="cpu",compute_type="int8",local_files_only=True)
+            self.assertEqual(mock.transcribe.call_args.kwargs["language"],"vi")
+            self.assertEqual(mock.transcribe.call_args.kwargs["task"],"transcribe")
+            self.assertIn("Xin chào!",(base/"result.srt").read_text(encoding="utf-8"))
+            (model/"tokenizer.json").unlink()
+            with self.assertRaises(ValueError):checked_asr_model(model)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_asr_pipeline_mock_engine(self):
+        import sys
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);video=base/"shot-1.mp4";model=base/"whisper model";model.mkdir()
+            for n in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(model/n).write_bytes(b"mock")
+            subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=black:s=160x90:r=30:d=1","-f","lavfi","-i","sine=frequency=600:duration=1","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",str(video)],check=True)
+            script=base/"mock_asr.py"
+            script.write_text("""import sys,os,wave,pathlib
+model,audio,out,duration=sys.argv[1:]
+assert os.environ['HF_HUB_OFFLINE']=='1'
+assert pathlib.Path(model,'tokenizer.json').is_file()
+with wave.open(audio,'rb') as w:
+    assert w.getframerate()==16000 and w.getnchannels()==1 and w.getnframes()>10000
+pathlib.Path(out).write_text('1\n00:00:00,100 --> 00:00:00,800\nXin chào Việt Nam!\n',encoding='utf-8')
+""".replace("1\n00:00:00,100 --> 00:00:00,800\nXin chào Việt Nam!\n","1\\n00:00:00,100 --> 00:00:00,800\\nXin chào Việt Nam!\\n"),encoding="utf-8")
+            with patch("creative_studio_lite.asr_worker_command",return_value=[sys.executable,str(script)]):
+                out=assemble([video],base/"recognized.mp4",mute=False,asr_model=model,progress=lambda _:None)
+            frame=subprocess.check_output(["ffmpeg","-v","error","-ss","0.4","-i",str(out),"-frames:v","1","-pix_fmt","gray","-f","rawvideo","-"])
+            self.assertGreater(max(frame),100)
+            self.assertTrue(any(x["codec_type"]=="audio" for x in probe(out,shutil.which("ffprobe"))["streams"]))
+            target=base/"invalid.mp4"
+            with self.assertRaises(ValueError):assemble([video],target,mute=True,asr_model=model,progress=lambda _:None)
+            self.assertFalse(target.exists())
+
     def test_voice_library_persistence_and_corruption(self):
         import json
         from creative_studio_lite import LocalVoice,save_voice_profile,load_voice_library,remove_voice_profile,checked_voice
@@ -59,7 +121,7 @@ class WorkflowTests(unittest.TestCase):
                     w.setparams((1,2,24000,0,"NONE","not compressed"));w.writeframes(b"\x00\x00"*1200)
                 return out
             with patch("creative_studio_lite.synthesize_piper",side_effect=fake):
-                self.assertEqual(preview_voice(LocalVoice(base/"fake.onnx"),"Xin chào!",dest,cancel),dest)
+                self.assertTrue(preview_voice(LocalVoice(base/"fake.onnx"),"Xin chào!",dest,cancel).samefile(dest))
                 with wave.open(str(dest),"rb") as w:self.assertEqual(w.getnframes(),1200)
                 original=dest.read_bytes()
                 with self.assertRaises(FileExistsError):preview_voice(LocalVoice(base/"fake.onnx"),"Xin chào!",dest,cancel)
