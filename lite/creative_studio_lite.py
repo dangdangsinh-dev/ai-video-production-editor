@@ -46,9 +46,30 @@ def ordered_inputs(files, reverse=False) -> list[Path]:
     return sorted(paths, key=natural_key, reverse=reverse)
 
 
-def resolve_tool(name, folder=None, which=None):
-    """Prefer a complete, explicitly supplied portable FFmpeg pair, not a random PATH binary."""
+def winget_ffmpeg_pair(local_appdata):
+    """Recognize the installed Gyan FFmpeg package, never search arbitrary folders."""
+    if not local_appdata:return None
+    package=Path(local_appdata)/"Microsoft"/"WinGet"/"Packages"/"Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
+    candidates=[]
+    try:
+        for folder in package.iterdir():
+            match=re.fullmatch(r"ffmpeg-(\d+(?:\.\d+)*)(?:-full_build|-essentials_build)",folder.name,flags=re.I)
+            if not match:continue
+            pair=tuple(folder/"bin"/(name+".exe") for name in ("ffmpeg","ffprobe"))
+            if all(p.is_file() for p in pair):
+                candidates.append((tuple(map(int,match[1].split("."))),"full_build" in folder.name.casefold(),pair))
+    except OSError:
+        return None
+    if not candidates:return None
+    return tuple(str(p.resolve()) for p in max(candidates,key=lambda item:item[:2])[2])
+
+
+def resolve_tool(name, folder=None, which=None, local_appdata=None):
+    """Prefer a complete portable pair, then the known WinGet package, then PATH."""
     folder=Path(folder) if folder is not None else Path(__file__).resolve().parent
+    # Tests and other callers supplying their own PATH lookup do not inspect the host.
+    if local_appdata is None and os.name=="nt" and (which is None or which is shutil.which):
+        local_appdata=os.environ.get("LOCALAPPDATA")
     which=which or shutil.which
     if name in ("ffmpeg","ffprobe"):
         portable=folder/"ffmpeg"/"bin"
@@ -58,6 +79,8 @@ def resolve_tool(name, folder=None, which=None):
             if not all(path.is_file() for path in paths):
                 raise RuntimeError("Thư mục ffmpeg/bin thiếu ffmpeg hoặc ffprobe. Cần đủ cả hai từ cùng một bản FFmpeg.")
             return str(paths[0 if name=="ffmpeg" else 1].resolve())
+        installed=winget_ffmpeg_pair(local_appdata)
+        if installed:return installed[0 if name=="ffmpeg" else 1]
     return which(name)
 
 

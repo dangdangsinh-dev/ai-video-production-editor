@@ -111,3 +111,10 @@
 ### Kiểm tra khả năng xuất MP4 ngay trong gói Windows
 - Chạy `.\START-WINDOWS.cmd --self-test` để tự kiểm tra dựng hai clip tổng hợp, chèn tín hiệu âm thanh thử và phụ đề tiếng Việt, xuất H.264 720x1280, xác minh kích thước/codec/thời lượng/âm thanh rồi dọn thư mục tạm. Không sử dụng AI hay media cá nhân; không sửa các tệp ứng dụng.
 - Lượt đóng gói sẽ chạy chính phép thử này từ gói staged, ngoài kiểm tra điều kiện và giao diện. Công cụ đóng gói xuất log UTF-8 để hỗ trợ đường dẫn tiếng Việt kể cả khi Windows dùng mã hóa ANSI.
+
+### Chọn đúng FFmpeg khi Windows có nhiều phiên bản
+Ưu tiên cặp FFmpeg/FFprobe do người dùng cung cấp trong `ffmpeg/bin`,
+sau đó tìm cặp hoàn chỉnh trong gói Gyan.FFmpeg được WinGet cài tại
+`%LOCALAPPDATA%/Microsoft/WinGet/Packages`, rồi mới dùng PATH.
+Không quét ổ đĩa hoặc thay đổi PATH hệ thống. Kiểm tra mã hóa H.264
+(libx264 với preset) trước khi xử lý, in đường dẫn ở lệnh --check.

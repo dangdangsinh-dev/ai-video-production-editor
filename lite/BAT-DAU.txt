@@ -47,3 +47,11 @@ Giải nén ffmpeg.exe và ffprobe.exe cùng một bản vào ffmpeg\bin bên
 cạnh START-WINDOWS.cmd. Không cần đổi PATH toàn hệ thống. Nếu bản
 FFmpeg có thêm DLL, giữ đầy đủ các DLL trong bin. Không tự tải/cài.
 Chạy .\START-WINDOWS.cmd --check trước rồi --self-test để xác nhận.
+
+TỰ CHỌN FFMPEG TRÊN WINDOWS
+Nếu máy đã cài Gyan.FFmpeg qua WinGet, Creative Studio tìm đúng cặp
+ffmpeg.exe và ffprobe.exe trong gói này (phiên bản mới nhất
+nhận diện được có đủ cặp, ưu tiên full nếu cùng phiên bản), ưu tiên hơn bản Playwright/npm trên PATH.
+Thư mục ffmpeg\bin tự cung cấp vẫn có ưu tiên cao nhất.
+Trình khởi động kiểm tra H.264 thực tế và in đường dẫn đang dùng.
+Không sửa PATH hệ thống, không tải phần mềm, không xóa phiên bản khác.

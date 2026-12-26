@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 from build_windows_preview import build_preview, FILES
 from launch_windows import check_requirements
-from creative_studio_lite import resolve_tool
+from creative_studio_lite import resolve_tool, winget_ffmpeg_pair
 
 
 SOURCE=Path(__file__).resolve().parent
@@ -96,6 +96,21 @@ class WindowsPreviewTests(unittest.TestCase):
             second=bin_dir/("ffprobe"+suffix);second.touch()
             self.assertEqual(resolve_tool("ffmpeg",root,lambda name:"system-"+name),str(first.resolve()))
             self.assertEqual(resolve_tool("ffprobe",root,lambda name:"system-"+name),str(second.resolve()))
+
+    def test_winget_full_pair_wins_over_playwright_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);app=root/"studio";app.mkdir()
+            packages=root/"Microsoft"/"WinGet"/"Packages"/"Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
+            for version in ("7.1.1","9.0.2","10.0.0"):
+                bin_dir=packages/f"ffmpeg-{version}-full_build"/"bin";bin_dir.mkdir(parents=True)
+                (bin_dir/"ffmpeg.exe").touch()
+                if version!="10.0.0":(bin_dir/"ffprobe.exe").touch()
+            expected=packages/"ffmpeg-9.0.2-full_build"/"bin"
+            wrong=lambda name: "npm/playwright/"+name
+            self.assertEqual(resolve_tool("ffmpeg",app,wrong,root),str((expected/"ffmpeg.exe").resolve()))
+            self.assertEqual(resolve_tool("ffprobe",app,wrong,root),str((expected/"ffprobe.exe").resolve()))
+            self.assertIsNone(winget_ffmpeg_pair(root/"missing"))
+            self.assertEqual(resolve_tool("ffmpeg",app,wrong,root/"missing"),wrong("ffmpeg"))
 
     def test_missing_source_does_not_create_package(self):
         with tempfile.TemporaryDirectory() as d:
