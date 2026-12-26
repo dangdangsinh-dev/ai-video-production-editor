@@ -32,6 +32,11 @@
 - Cảnh có mờ chồng chỉ đặt lời thoại sau phần chồng đầu cảnh, không cho lấn vào phần chồng cuối cảnh. Nếu bản thu dài quá, chương trình báo lỗi và không xuất phim thiếu lời.
 - Chế độ này không dùng cùng MP3/SRT chung. Cảnh chưa nhập lời thoại vẫn có tiếng nền gốc nếu chọn mức tiếng nền; chọn Tắt để cảnh im lặng. Có thể thêm nhạc nền riêng; chưa hỗ trợ nhiều câu riêng trong một cảnh. Với Piper/bản thu có sẵn, không cần gọi API.
 
+## Cân chỉnh ba nguồn âm thanh
+- Thanh **Lời thoại** cạnh âm thanh thay thế điều chỉnh 0–100% cho bản thu chung, giọng AI hoặc lồng tiếng theo cảnh. 100% (mặc định) giữ nguyên mức của các phiên bản trước; 0% tắt lời thoại nhưng không tắt tiếng nền gốc hoặc nhạc nền. Không tác động đến tiếng gốc của clip khi không có lời thoại.
+- Dùng các thanh Nền gốc, Lời thoại và Âm lượng nhạc nền độc lập, sau đó bấm Xem thử phim. Chức năng xuất MP4 và xem thử dùng cùng mức. Khi lời thoại ở 0%, nhạc nền không tự giảm âm theo mốc thoại. Phụ đề vẫn được giữ, Whisper nhận dạng trước khi giảm âm lượng thoại.
+- Dự án lưu mức lời thoại; dự án cũ mặc định 100%. Dự án lưu mức khác 100% cần bản mới để đọc. CLI dùng `--voice-volume 80`.
+
 ## Giữ tiếng môi trường khi lồng tiếng
 - Chọn bản thu hoặc giọng AI, kéo thanh **Nền gốc** từ 0 đến 100% (từng 1%). Mức 25% là mặc định của dự án mới trong giao diện; kéo về 0% nếu muốn thay toàn bộ tiếng gốc như bản cũ.
 - Tiếng gốc được nối theo đúng các clip và chuyển cảnh, không lặp, trộn bên dưới bản thoại. Cả những khoảng không có lời thoại vẫn có tiếng môi trường. Áp dụng cho âm thanh mới chung và lồng tiếng theo cảnh. Không tách riêng tiếng mưa khỏi giọng, nhạc hay tiếng động đã có trong clip; đây là trộn toàn bộ luồng âm thanh gốc ở mức đã chọn.
@@ -55,7 +60,7 @@
 ## Voice Bridge — giọng nói AI v4.0 (thử nghiệm)
 
 - Mở phần mềm giọng nói AI v4.0 trước. Bấm **Giọng AI v4.0** trong khung công cụ và **Kết nối / lấy giọng**. Chỉ gửi yêu cầu đến máy chủ cục bộ 127.0.0.1:18024 khi người dùng bấm nút.
-- **Diễn xuất (thử nghiệm):** bấm Cười, Thở dài hoặc Hắng giọng để chèn dấu tương ứng vào vị trí con trỏ trong lời thoại. Các dấu được chuyển nguyên văn sang API AI v4.0; tài liệu OpenAPI không mô tả cú pháp biểu cảm, cần nghe thử trên máy thật để xác nhận engine hỗ trợ. Chọn đoạn thoại rồi mở **Kiểu đọc** để thêm Trầm buồn, Hào hứng, Gấp gáp, Độc thoại, Uy nghiêm, Điện thoại hoặc Loa. Chỉ dẫn kiểu đọc được gửi nguyên văn cho engine, nhưng bỏ phần bao chỉ dẫn khỏi phụ đề theo cảnh; giữ nguyên lời nói và dấu âm thanh như [cười]. Tiếng ho riêng chưa xác nhận.
+- **Diễn xuất (thử nghiệm):** bấm Cười, Thở dài hoặc Hắng giọng để chèn dấu tương ứng vào vị trí con trỏ trong lời thoại. Các dấu được chuyển nguyên văn sang API AI v4.0; tài liệu OpenAPI không mô tả cú pháp biểu cảm, cần nghe thử trên máy thật để xác nhận engine hỗ trợ. Hàng nút tự xuống hai hàng khi cửa sổ hẹp. Chọn đoạn thoại rồi mở **Kiểu đọc** để thêm Trầm buồn, Hào hứng, Gấp gáp, Độc thoại, Uy nghiêm, Điện thoại hoặc Loa. Chỉ dẫn kiểu đọc được gửi nguyên văn cho engine, nhưng bỏ phần bao chỉ dẫn khỏi phụ đề theo cảnh; giữ nguyên lời nói và dấu âm thanh như [cười]. Tiếng ho riêng chưa xác nhận.
 - Chọn Nano/Turbo, tên giọng, lời thoại, WAV/MP3 và tốc độ; bấm **Tạo và lưu âm thanh**. Chọn tệp mới trên máy. Không ghi đè bản thu có sẵn.
 - Nếu phản hồi API có tên tệp hoặc URL âm thanh nhận diện được, chương trình tải tệp và đề nghị dùng làm âm thanh chính. Nếu chưa nhận diện được cấu trúc phản hồi, hãy xuất WAV/MP3 từ ứng dụng giọng nói và nhập thủ công. Chưa xác minh phản hồi thực tế của máy chủ v4.0.
 - Sau khi tạo thành công, phần mềm ghi nhớ tên giọng, chế độ, tốc độ và WAV/MP3 riêng cho lời thoại toàn phim và lồng tiếng từng cảnh. Không lưu nội dung lời thoại vào thiết lập này, không sửa thư viện Piper. Khi đổi chế độ, bấm **Kết nối / lấy giọng** để cập nhật danh sách mới. Nếu sửa giọng hoặc lời thoại sau khi tạo, cần tạo bản thu mới trước khi nghe/dùng; tệp âm thanh đã lưu không bị xóa.

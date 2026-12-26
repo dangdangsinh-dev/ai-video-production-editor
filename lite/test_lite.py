@@ -77,6 +77,21 @@ class LiteTests(unittest.TestCase):
             self.assertGreater(magnitude(out,400,.75,.95),.005)
             self.assertLess(magnitude(out,900,.75,.95),.005)
             self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),1.2,delta=.1)
+        bed=self.root/"bed-test.wav"
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1.2",str(bed)],check=True)
+        reduced=assemble([clip],self.root/"quieter-preview.mp4",ratio="1:1",mute=True,audio=voice,
+            ambient_volume=37,voice_volume=50,music=bed,music_volume=40,preview=True,progress=lambda _:None)
+        silenced=assemble([clip],self.root/"silent-dub.mp4",ratio="1:1",mute=True,dialogue={clip:(voice,"Xin chào")},
+            ambient_volume=37,voice_volume=0,music=bed,music_volume=40,preview=True,progress=lambda _:None)
+        self.assertAlmostEqual(magnitude(reduced,900,.15,.35)/magnitude(mixed,900,.15,.35),.5,delta=.12)
+        for out in (reduced,silenced):
+            self.assertAlmostEqual(magnitude(out,400,.15,.35)/magnitude(mixed,400,.15,.35),1,delta=.2)
+            self.assertGreater(magnitude(out,600,.5,.7),.01)
+            self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),1.2,delta=.1)
+        self.assertLess(magnitude(silenced,900,.15,.35),.005)
+        invalid=self.root/"invalid-volume.mp4"
+        with self.assertRaises(ValueError):assemble([clip],invalid,voice_volume=101,progress=lambda _:None)
+        self.assertFalse(invalid.exists())
         self.assertLess(magnitude(replaced,400,.15,.35),.005)
         self.assertEqual(clip.read_bytes(),original);self.assertEqual(voice.read_bytes(),recording)
     def test_preview_with_transition_music_and_subtitle(self):

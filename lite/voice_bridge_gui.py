@@ -92,7 +92,6 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
         invalidate_take()
     for label,marker in EXPRESSION_MARKERS:
         button=ttk.Button(expression_row,text=label,width=max(6,len(label)+1),command=lambda marker=marker:insert_expression(marker))
-        button.pack(side="left",padx=(0,4))
         expression_buttons.append(button)
     def apply_style(style):
         if busy:
@@ -125,8 +124,19 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     for style in ACTING_STYLES:
         style_menu.add_command(label=style.capitalize(),command=lambda style=style:apply_style(style))
     style_button.configure(menu=style_menu)
-    style_button.pack(side="left")
     expression_buttons.append(style_button)
+    acting_columns=None
+    def layout_acting(width):
+        nonlocal acting_columns
+        needed=sum(button.winfo_reqwidth()+4 for button in expression_buttons)
+        columns=4 if width>=needed else 2
+        if columns==acting_columns:
+            return
+        acting_columns=columns
+        for i,button in enumerate(expression_buttons):
+            button.grid(row=i//columns,column=i%columns,padx=(0,4),pady=(0,2),sticky="w")
+    layout_acting(0)
+    expression_row.bind("<Configure>",lambda event:layout_acting(event.width))
 
     speech = tk.Text(body, height=5, wrap="word", exportselection=False)
     if palette:
@@ -282,6 +292,9 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
             if previous_grab is not None and previous_grab.winfo_exists():previous_grab.grab_set()
     if smoke:
         window.geometry("410x390")
+        window.update_idletasks()
+        window.update()
+        layout_acting(expression_row.winfo_width())
         window.update_idletasks()
         if any(not button.winfo_ismapped() or button.winfo_width()<button.winfo_reqwidth()-2 or
                button.winfo_rootx()+button.winfo_width()>window.winfo_rootx()+window.winfo_width()
