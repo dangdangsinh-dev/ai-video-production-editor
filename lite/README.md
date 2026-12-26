@@ -21,6 +21,12 @@
 - Cần từ 2 clip và mỗi clip phải dài hơn hai lần thời lượng mờ chồng. Cần FFmpeg có xfade/acrossfade. Đây là hiệu ứng dựng cục bộ, không tạo thêm hình ảnh bằng AI.
 - CLI: `--transition-ms 300`, hoặc câu lệnh “Dựng 5 clip theo tên; chuyển cảnh 300ms; xuất MP4”. Các mức: 200ms, 300ms, 500ms hoặc không chuyển cảnh.
 
+## Lồng tiếng và phụ đề theo cảnh
+- Chọn toàn bộ video, bấm **Lồng tiếng theo cảnh**, chọn từng cảnh và bản thu MP3/WAV, nhập đúng nội dung lời thoại (tối đa 160 ký tự) rồi lưu cảnh. Bấm Áp dụng và Dựng và xuất MP4.
+- Lời thoại gắn với tên clip; khi đảo thứ tự cũng tự di chuyển theo clip. Phụ đề được tạo từ nội dung đã nhập và thời lượng bản thu, không nhận dạng giọng nói. Chưa tự sinh giọng nam/nữ, chưa đồng bộ khẩu hình.
+- Cảnh có mờ chồng chỉ đặt lời thoại sau phần chồng đầu cảnh, không cho lấn vào phần chồng cuối cảnh. Nếu bản thu dài quá, chương trình báo lỗi và không xuất phim thiếu lời.
+- Chế độ này thay toàn bộ tiếng gốc, không dùng cùng MP3/SRT chung; cảnh chưa nhập lời thoại sẽ im lặng. Chưa hỗ trợ nhạc nền đồng thời hoặc nhiều câu riêng trong một cảnh. Không gọi API, không gửi bản thu lên mạng.
+
 ## AI lập cảnh (tùy chọn)
 - Giữ tất cả tệp nguồn cùng thư mục, mở ứng dụng, chọn AI lập cảnh.
 - Cần Ollama và mô hình GGUF cài riêng. Tắt Ollama Cloud và khởi động lại trước khi nhập ý tưởng. Xem https://docs.ollama.com/faq — phần mềm không tự xác minh cài đặt cloud.

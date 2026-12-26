@@ -133,8 +133,68 @@ def join_crossfade(work, count, transition_ms, keep_audio, ffmpeg, ffprobe, canc
     args += ["-t", f"{total/30:.6f}", "-movflags", "+faststart", work/"joined.mp4"]
     run_ffmpeg(ffmpeg, args, cancelled)
 
+def timecode(ms):
+    h, remain = divmod(ms, 3600000)
+    m, remain = divmod(remain, 60000)
+    sec, frac = divmod(remain, 1000)
+    return f"{h:02}:{m:02}:{sec:02},{frac:03}"
+
+
+def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe, cancelled, progress):
+    """Place existing voice recordings in the non-overlapping part of each scene."""
+    args = ["-i", joined]
+    filters = []
+    captions = []
+    elapsed_frames = 0
+    fade_frames = transition_ms * 30 // 1000
+    total_frames = 0
+    for i, clip in enumerate(clips):
+        stream = next(s for s in probe(work / f"clip-{i+1:03}.mp4", ffprobe)["streams"] if s["codec_type"] == "video")
+        n = int(stream["nb_frames"])
+        start_ms = round((elapsed_frames + (fade_frames if i else 0)) * 1000 / 30)
+        end_ms = round((elapsed_frames + n - (fade_frames if i < len(clips)-1 else 0)) * 1000 / 30)
+        elapsed_frames += n - fade_frames
+        total_frames = elapsed_frames + fade_frames
+        if clip not in dialogue:
+            continue
+        path, text = dialogue[clip]
+        voice = work / f"voice-{i+1:03}.wav"
+        progress(f"Đang đồng bộ lời thoại cảnh {i+1}…")
+        run_ffmpeg(ffmpeg, ["-i", path, "-map", "0:a:0", "-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", voice], cancelled)
+        info = probe(voice, ffprobe)
+        duration_ms = round(float(info["format"]["duration"])*1000)
+        if duration_ms <= 0 or start_ms + duration_ms > end_ms:
+            raise ValueError(f"Lời thoại cảnh {i+1} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn bản thu hoặc giảm chuyển cảnh.")
+        index = len(captions) + 1
+        args += ["-i", voice]
+        filters.append(f"[{index}:a]asetpts=PTS-STARTPTS,adelay={start_ms}:all=1[voice{index}]")
+        captions.append(f"{index}\n{timecode(start_ms)} --> {timecode(start_ms+duration_ms)}\n{text}\n")
+    duration = total_frames / 30
+    inputs = "".join(f"[voice{i}]" for i in range(1,len(captions)+1))
+    filters.append(f"{inputs}amix=inputs={len(captions)}:duration=longest:normalize=0,apad,atrim=duration={duration:.6f}[dub]")
+    final = work / "dubbed.mp4"
+    run_ffmpeg(ffmpeg, args+["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[dub]",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", final], cancelled)
+    return final, ("\n".join(captions),duration)
+
+
+def validate_dialogue(clips, dialogue):
+    result = {}
+    for key, (voice, text) in dialogue.items():
+        clip = Path(key).resolve(strict=True)
+        if clip not in clips or clip in result:
+            raise ValueError("Lời thoại phải gắn với một clip đang chọn.")
+        voice = Path(voice).resolve(strict=True)
+        if not voice.is_file() or voice.suffix.lower() not in AUDIO_EXTENSIONS:
+            raise ValueError("Lời thoại cần tệp âm thanh trên máy.")
+        if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
+            raise ValueError("Nhập lời thoại một dòng, tối đa 160 ký tự.")
+        result[clip] = (voice, text.strip())
+    return result
+
+
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
@@ -155,6 +215,9 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         if not any(s.get("codec_type") == "audio" for s in probe(sound, ffprobe)["streams"]):
             raise ValueError("Tệp không có luồng âm thanh.")
     caption_data=read_subtitles(subtitles) if subtitles else None
+    dialogue = validate_dialogue(clips,dialogue) if dialogue else {}
+    if dialogue and (sound or subtitles or not mute):
+        raise ValueError("Lồng tiếng theo cảnh cần tắt âm thanh gốc và không chọn MP3/SRT chung.")
     keep_original = not mute and not sound
     with tempfile.TemporaryDirectory(prefix=".creative-studio-", dir=dest.parent) as temp:
         work = Path(temp)
@@ -192,6 +255,8 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             progress("Đang ghép âm thanh mới…")
             final = work / "final.mp4"
             run_ffmpeg(ffmpeg, ["-i", joined, "-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest", "-movflags", "+faststart", final], cancelled)
+        if dialogue:
+            final,caption_data=build_dialogue(clips,dialogue,work,joined,transition_ms,ffmpeg,ffprobe,cancelled,progress)
         if caption_data:
             caption_text,caption_end=caption_data
             video_info=probe(final,ffprobe)
@@ -309,6 +374,8 @@ def gui(smoke=False):
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
     planner_button.pack(side="right")
     files = []
+    dialogue = {}
+    dialogue_label = tk.StringVar(value="Chưa có lời thoại")
     audio = tk.StringVar()
     subtitle_path=tk.StringVar()
     ratio = tk.StringVar(value="9:16")
@@ -341,7 +408,13 @@ def gui(smoke=False):
         picked = filedialog.askopenfilenames(filetypes=[("Video", "*.mp4 *.webm *.mov *.mkv")])
         if picked:
             try:
-                files[:] = ordered_inputs(picked)
+                selected=ordered_inputs(picked)
+                if dialogue and set(selected)!=set(files):
+                    if not messagebox.askyesno("Thay clip","Thay danh sách clip sẽ bỏ thiết lập lời thoại hiện tại. Tiếp tục?"):
+                        return
+                    dialogue.clear()
+                    dialogue_label.set("Chưa có lời thoại")
+                files[:] = selected
                 refresh()
                 set_status(f"Đã chọn {len(files)} clip.", "success")
             except (OSError, ValueError) as e:
@@ -390,6 +463,71 @@ def gui(smoke=False):
     ttk.Label(subtitle_row,textvariable=subtitle_path,width=35).pack(side="left",padx=8)
     sub_clear=ttk.Button(subtitle_row,text="Bỏ",command=lambda:subtitle_path.set(""));sub_clear.pack(side="left")
     controls.extend([sub_button,sub_clear])
+    def edit_dialogue():
+        if not files:
+            messagebox.showwarning("Chưa có clip","Chọn clip video trước.");return
+        window=tk.Toplevel(root);window.title("Lồng tiếng và phụ đề theo cảnh")
+        window.geometry("640x440");window.transient(root);window.grab_set()
+        body=ttk.Frame(window,padding=16);body.pack(fill="both",expand=True)
+        working=dict(dialogue)
+        paths=ordered_inputs(files,reverse.get())
+        labels=[f"{i+1}. {p.name}" for i,p in enumerate(paths)]
+        selected=tk.StringVar(value=labels[0])
+        voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar()
+        ttk.Label(body,text="Chọn cảnh, bản thu và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
+        ttk.Label(body,text="Giọng đã thu hoặc xuất từ công cụ khác; chưa tự tạo giọng. Lưu từng cảnh trước khi chuyển cảnh khác. Cảnh không có bản thu sẽ im lặng.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
+        combo=ttk.Combobox(body,textvariable=selected,values=labels,state="readonly");combo.pack(fill="x")
+        def current():return paths[labels.index(selected.get())]
+        def load_scene(*_):
+            v,t=working.get(current(),("",""));voice.set(str(v));line.set(t)
+            count.set(f"Đã thiết lập {len(working)}/{len(paths)} cảnh")
+        previous=[labels[0]]
+        def scene_changed(*_):
+            old=paths[labels.index(previous[0])]
+            before=working.get(old,("",""))
+            if (voice.get(),line.get())!=(str(before[0]),before[1]):
+                if not messagebox.askyesno("Chưa lưu cảnh","Bỏ thay đổi chưa lưu của cảnh trước?",parent=window):
+                    selected.set(previous[0]);return
+            previous[0]=selected.get();load_scene()
+        combo.bind("<<ComboboxSelected>>",scene_changed)
+        def pick_voice():
+            path=filedialog.askopenfilename(parent=window,filetypes=[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")])
+            if path:voice.set(path)
+        ttk.Button(body,text="Chọn bản thu",command=pick_voice).pack(anchor="w",pady=(8,0))
+        ttk.Label(body,textvariable=voice,wraplength=570).pack(anchor="w")
+        ttk.Label(body,text="Lời thoại tiếng Việt (tối đa 160 ký tự)").pack(anchor="w",pady=(8,0))
+        entry=tk.Entry(body,textvariable=line,bg=c["field"],fg=c["text"],insertbackground=c["text"],font=("Segoe UI",11));entry.pack(fill="x",ipady=6)
+        def store_scene():
+            try:
+                working.update(validate_dialogue(paths,{current():(voice.get(),line.get())}));load_scene()
+            except Exception as error:messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=window)
+        def remove_scene():
+            working.pop(current(),None);load_scene()
+        def apply_dialogue():
+            before=working.get(current(),("",""))
+            if (voice.get(),line.get())!=(str(before[0]),before[1]):
+                try:
+                    working.update(validate_dialogue(paths,{current():(voice.get(),line.get())}))
+                except Exception as error:
+                    messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=window);return
+            if working and (audio.get() or subtitle_path.get() or not mute.get()):
+                if not messagebox.askyesno("Thay âm thanh và phụ đề","Bỏ MP3/SRT chung nếu đã chọn và tắt tiếng gốc?",parent=window):return
+            if working:
+                audio.set("");subtitle_path.set("");mute.set(True)
+            dialogue.clear();dialogue.update(working);dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại");window.destroy()
+        actions=ttk.Frame(body);actions.pack(fill="x",pady=8)
+        ttk.Button(actions,text="Lưu cảnh này",command=store_scene).pack(side="left")
+        ttk.Button(actions,text="Bỏ lời thoại cảnh",command=remove_scene).pack(side="left",padx=6)
+        ttk.Label(body,textvariable=count).pack(anchor="w")
+        ttk.Button(body,text="Áp dụng",command=apply_dialogue,style="Primary.TButton").pack(anchor="e",pady=6)
+        load_scene()
+    dialogue_row=ttk.Frame(panel);dialogue_row.pack(fill="x",pady=(8,0))
+    dialogue_button=ttk.Button(dialogue_row,text="Lồng tiếng theo cảnh",command=edit_dialogue);dialogue_button.pack(side="left")
+    ttk.Label(dialogue_row,textvariable=dialogue_label).pack(side="left",padx=8)
+    def clear_dialogue():
+        dialogue.clear();dialogue_label.set("Chưa có lời thoại")
+    dialogue_clear=ttk.Button(dialogue_row,text="Bỏ",command=clear_dialogue);dialogue_clear.pack(side="left")
+    controls.extend([dialogue_button,dialogue_clear])
     def start(plan=None):
         nonlocal worker
         if not files:
@@ -409,6 +547,9 @@ def gui(smoke=False):
         values=(list(files),dest,plan.ratio if plan else ratio.get(),plan.mute if plan else mute.get(),
                 (audio.get() or None) if not plan or plan.use_audio else None,plan.reverse if plan else reverse.get())
         captions=(subtitle_path.get() or None) if not plan or plan.use_subtitles else None
+        selected_dialogue=dict(dialogue)
+        if selected_dialogue and (values[4] or captions or not values[3]):
+            messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
         cancel.clear()
         for item in controls:
             item.configure(state="disabled")
@@ -416,7 +557,7 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue)
                 events.put(("done", str(assembled)))
             except Exception as e:
                 events.put(("error", str(e)))
@@ -437,6 +578,8 @@ def gui(smoke=False):
             plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()])
             names="\n".join(p.name for p in ordered_inputs(files,plan.reverse))
             description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
+            if dialogue:
+                description+="\nLồng tiếng và phụ đề theo cảnh đã thiết lập (thay tiếng gốc)."
             if plan.transition_ms:
                 description+=f"\n\nMờ chồng {plan.transition_ms}ms: phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây. Âm thanh mới và SRT phải khớp thời gian mới."
             else:
