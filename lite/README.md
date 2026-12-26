@@ -1,12 +1,16 @@
 # Creative Studio Lite — thử nghiệm kỹ thuật
 
-Ứng dụng độc lập bằng Python chuẩn + FFmpeg có sẵn trên máy. Không dùng Electron, không tải mô hình hoặc thư viện web, không gọi mạng, không sử dụng AI trả phí. Không cài hoặc thay thế bản Creative Studio cũ.
+Ứng dụng độc lập bằng Python chuẩn + FFmpeg có sẵn trên máy. Không dùng Electron, không tự tải mô hình hoặc thư viện web, không sử dụng AI trả phí. Phần dựng phim chạy ngoại tuyến; AI lập cảnh tùy chọn chỉ kết nối Ollama tại 127.0.0.1:11434. Không cài hoặc thay thế bản Creative Studio cũ.
 
 ## Chạy trên Windows
 - Python 3.10+ có Tkinter, FFmpeg và FFprobe từ nguồn đáng tin cậy, đặt trong PATH.
 - Trong thư mục này chạy `python creative_studio_lite.py`. Chọn nhiều clip, tỷ lệ, giữ/tắt âm thanh gốc hoặc chọn âm thanh mới, bấm Dựng và xuất MP4.
 - Lệnh mẫu: `python creative_studio_lite.py shot-001.mp4 shot-002.mp4 --out phim.mp4 --ratio 9:16 --mute`
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
-- Kiểm thử: `python -m unittest -v test_lite.py` (cần FFmpeg/FFprobe trong PATH).
+- Kiểm thử: `python -m unittest -v test_lite.py test_planner.py` (cần FFmpeg/FFprobe trong PATH).
 
-Đây là prototype dựng cục bộ, chưa tích hợp AI điều phối, thư viện Skill, chuyển cảnh, tạo giọng hay phụ đề; chưa kiểm thử GUI trên Windows. Không kèm Python hoặc FFmpeg dưới dạng file thực thi.
+## AI lập cảnh (tùy chọn)
+- Giữ tất cả tệp nguồn cùng thư mục, mở ứng dụng, chọn AI lập cảnh.
+- Cần Ollama và mô hình GGUF cài riêng. Tắt Ollama Cloud và khởi động lại trước khi nhập ý tưởng. Xem https://docs.ollama.com/faq — phần mềm không tự xác minh cài đặt cloud.
+- Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
+- Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Chưa có AI tự tạo clip, chuyển cảnh, giọng nói hay phụ đề tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.

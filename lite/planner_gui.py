@@ -1,0 +1,122 @@
+"""Optional storyboard dialog. Does not require AI for the MP4 editor."""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+from pathlib import Path
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox
+from production_planner import load_skills,suggest_skill,list_models,create_plan,prompt_pack
+
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False):
+    skills=load_skills()
+    window=tk.Toplevel(parent)
+    window.title("Creative Studio Lite — Lập cảnh AI")
+    window.geometry("760x720")
+    window.minsize(620,560)
+    window.configure(bg=palette["bg"])
+    window.transient(parent)
+    if not smoke:window.grab_set()
+    frame=ttk.Frame(window,padding=16)
+    frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text="AI lập danh sách cảnh",style="Heading.TLabel").pack(anchor="w")
+    ttk.Label(frame,text="Ý tưởng / kịch bản").pack(anchor="w",pady=(10,3))
+    def text_area(height):
+        return tk.Text(frame,height=height,wrap="word",bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],
+            selectbackground=palette["selection"],selectforeground=palette["text"],highlightbackground=palette["border"],highlightcolor=palette["primary"],
+            highlightthickness=1,borderwidth=0,font=("Segoe UI",11))
+    idea=text_area(4);idea.pack(fill="x")
+    options=ttk.Frame(frame);options.pack(fill="x",pady=8)
+    values=["Tự gợi ý"]+[s["title"] for s in skills]
+    skill=ttk.Combobox(options,values=values,state="readonly",width=28);skill.current(0);skill.pack(side="left")
+    ttk.Label(options,text="Số cảnh").pack(side="left",padx=(8,3))
+    count=ttk.Combobox(options,values=[str(i) for i in range(1,31)],state="readonly",width=4);count.set("5");count.pack(side="left")
+    ttk.Label(options,text="Tỷ lệ").pack(side="left",padx=(8,3))
+    ratio=ttk.Combobox(options,values=["9:16","16:9","1:1"],state="readonly",width=6);ratio.set(initial_ratio);ratio.pack(side="left")
+    consent=tk.BooleanVar(value=False)
+    check=ttk.Checkbutton(frame,text="Tôi đã tắt Ollama Cloud và khởi động lại Ollama",variable=consent)
+    check.pack(anchor="w")
+    ttk.Label(frame,text="Chỉ dùng mô hình GGUF đã cài trên máy. Không tự tải mô hình hoặc dùng API trả phí.",style="Muted.TLabel",wraplength=620).pack(anchor="w")
+    row=ttk.Frame(frame);row.pack(fill="x",pady=8)
+    model=ttk.Combobox(row,state="readonly",width=23);model.pack(side="left",padx=(0,8))
+    actions=ttk.Frame(frame);actions.pack(fill="x",pady=(0,6))
+    result=text_area(10);result.configure(state="disabled");result.pack(fill="both",expand=True)
+    status=tk.StringVar(value="Chọn hoặc tìm mô hình Ollama đã cài.")
+    status_label=ttk.Label(frame,textvariable=status,style="Status.TLabel",wraplength=620)
+    status_label.pack(fill="x",pady=(8,0))
+    events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None
+    def mark(text,kind="normal"):
+        status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
+    def set_busy(value):
+        nonlocal busy
+        busy=value
+        for button in (detect,generate,save_json,save_prompts):button.configure(state="disabled" if value else "normal")
+        for combo in (model,skill,count,ratio):combo.configure(state="disabled" if value else "readonly")
+        check.configure(state="disabled" if value else "normal")
+        idea.configure(state="disabled" if value else "normal")
+        if not value and plan is None:
+            save_json.configure(state="disabled");save_prompts.configure(state="disabled")
+    def launch(kind,fn):
+        if busy:return
+        set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…","warning")
+        def task():
+            try:events.put((kind,fn()))
+            except Exception as error:events.put(("error",str(error)))
+        threading.Thread(target=task,daemon=True).start()
+    def generate_plan():
+        nonlocal plan,used_skill
+        if not consent.get():
+            messagebox.showwarning("Chưa xác nhận","Tắt Ollama Cloud trước khi gửi ý tưởng.",parent=window);return
+        content=idea.get("1.0","end-1c")
+        chosen=next((s for s in skills if s["title"]==skill.get()),None)
+        if chosen is None:chosen=next(s for s in skills if s["id"]==suggest_skill(content,skills))
+        if not content.strip() or not model.get():
+            messagebox.showwarning("Thiếu thông tin","Nhập ý tưởng và chọn mô hình.",parent=window);return
+        plan=None;used_skill=chosen
+        result.configure(state="normal");result.delete("1.0","end");result.configure(state="disabled")
+        args=(content,int(count.get()),ratio.get(),chosen,model.get(),True)
+        launch("plan",lambda:create_plan(*args))
+    def save(kind):
+        if not plan:return
+        suffix=".json" if kind=="json" else ".txt"
+        path=filedialog.asksaveasfilename(parent=window,defaultextension=suffix,initialfile="creative-studio-scenes"+suffix,
+            filetypes=[("JSON","*.json")] if kind=="json" else [("Văn bản","*.txt")])
+        if not path:return
+        try:
+            with Path(path).open("x",encoding="utf-8") as file:
+                file.write(json.dumps(plan,ensure_ascii=False,indent=2) if kind=="json" else prompt_pack(plan,used_skill))
+            mark("Đã lưu: "+path,"success")
+        except OSError as error:mark("Không lưu được (không ghi đè): "+str(error),"error")
+    detect=ttk.Button(row,text="Tìm mô hình trên máy",command=lambda:launch("models",list_models));detect.pack(side="left")
+    generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
+    save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
+    save_prompts=ttk.Button(actions,text="Lưu prompt từng cảnh",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
+    def poll():
+        nonlocal plan,poll_id
+        if not active:return
+        try:
+            while True:
+                kind,value=events.get_nowait()
+                if kind=="models":
+                    model.configure(values=value)
+                    model.set(value[0] if value else "")
+                    mark(f"Tìm thấy {len(value)} mô hình cục bộ." if value else "Chưa tìm thấy mô hình GGUF.","success" if value else "warning")
+                elif kind=="plan":
+                    plan=value
+                    result.configure(state="normal");result.delete("1.0","end");result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
+                    mark(f"Đã tạo {len(plan['shots'])} cảnh · {used_skill['title']}. Kiểm tra trước khi tạo clip.","success")
+                else:mark("Lỗi: "+value,"error")
+                set_busy(False)
+        except queue.Empty:pass
+        poll_id=window.after(100,poll)
+    def close():
+        nonlocal active
+        if busy and not messagebox.askyesno("AI đang xử lý","Đóng cửa sổ? Ollama có thể vẫn chạy đến khi hết thời gian.",parent=window):return
+        active=False
+        if poll_id is not None:window.after_cancel(poll_id)
+        window.destroy()
+    window.protocol("WM_DELETE_WINDOW",close)
+    if smoke:
+        window.update_idletasks();window.destroy();return
+    poll_id=window.after(100,poll)

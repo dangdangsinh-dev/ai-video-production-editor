@@ -238,7 +238,17 @@ def gui(smoke=False):
     configure_dark_theme(root, ttk)
     panel = ttk.Frame(root, padding=16)
     panel.pack(fill="both", expand=True)
-    ttk.Label(panel, text="Dựng phim từ clip có sẵn", style="Heading.TLabel").pack(anchor="w", pady=(0, 12))
+    header=ttk.Frame(panel)
+    header.pack(fill="x",pady=(0,12))
+    ttk.Label(header,text="Dựng phim từ clip có sẵn",style="Heading.TLabel").pack(side="left")
+    def planner():
+        try:
+            from planner_gui import open_planner
+            open_planner(root,UI_COLORS,ratio.get())
+        except Exception as error:
+            messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
+    planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
+    planner_button.pack(side="right")
     files = []
     audio = tk.StringVar()
     ratio = tk.StringVar(value="9:16")
@@ -248,7 +258,7 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = []
+    controls = [planner_button]
     list_heading = tk.StringVar(value="Video (0)")
     ttk.Label(panel,textvariable=list_heading,style="Section.TLabel").pack(anchor="w")
     list_frame = ttk.Frame(panel)
@@ -375,6 +385,8 @@ def gui(smoke=False):
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(100, poll)
     if smoke:
+        from planner_gui import open_planner
+        open_planner(root,UI_COLORS,ratio.get(),smoke=True)
         root.update_idletasks()
         root.update()
         root.destroy()
