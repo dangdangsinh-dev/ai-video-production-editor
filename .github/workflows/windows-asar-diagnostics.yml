@@ -1,0 +1,47 @@
+name: Creative Studio ASAR diagnostics (no distribution)
+on:
+  push:
+    branches:
+      - creative-studio/security-asar
+permissions:
+  contents: read
+  actions: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch quarantined build from failed scan
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 51849773925
+          artifact-ids: 17873757913
+          merge-multiple: true
+          path: quarantine
+      - name: Install locked ASAR reader without lifecycle scripts
+        run: |
+          npm ci --ignore-scripts --no-audit --fund=false
+          node -e "const p=require('@electron/asar/package.json'); if(p.version !== '3.4.1') process.exit(1); console.log('Locked ASAR reader:',p.version);"
+      - name: Install scanner and update signatures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clamav clamav-freshclam p7zip-full unzip
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --stdout
+      - name: Extract and scan archived app contents without executing them
+        run: bash scripts/diagnose-asar-content.sh quarantine asar-diagnostics
+      - name: Upload text reports only (no installer)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: asar-diagnostic-text-only
+          path: asar-diagnostics/*.txt
+          if-no-files-found: warn
+          retention-days: 7
