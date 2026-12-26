@@ -4,6 +4,7 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
+import sys
 
 FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
        "planner_gui.py","comfy_bridge.py","video_skills.json","README.md",
@@ -34,6 +35,9 @@ def build_preview(source,dest,commit):
 
 
 def main():
+    for stream in (sys.stdout,sys.stderr):
+        if hasattr(stream,"reconfigure"):
+            stream.reconfigure(encoding="utf-8",errors="backslashreplace")
     parser=argparse.ArgumentParser()
     parser.add_argument("--out",required=True)
     parser.add_argument("--commit",default="local")

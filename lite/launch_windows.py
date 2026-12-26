@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 RUNTIME_FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
                "planner_gui.py","comfy_bridge.py","video_skills.json")
@@ -36,10 +37,43 @@ def check_requirements(folder,version=None,find_spec=importlib.util.find_spec,wh
     return issues
 
 
+def self_test():
+    """Short real render using synthetic fixtures in a temporary directory only."""
+    from creative_studio_lite import assemble,executable,probe
+    ffmpeg=executable("ffmpeg");ffprobe=executable("ffprobe")
+    with tempfile.TemporaryDirectory(prefix="Creative-Studio-test-") as directory:
+        root=Path(directory);clips=[]
+        def fixture(args):
+            proc=subprocess.run([ffmpeg,"-nostdin","-v","error",*map(str,args)],
+                stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=30,check=False)
+            if proc.returncode:
+                raise RuntimeError("Không tạo được clip kiểm thử: "+proc.stderr.decode("utf-8","replace")[-500:])
+        for i,color in enumerate(("red","blue"),1):
+            clip=root/f"shot-{i:03}.mp4"
+            fixture(["-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",clip])
+            clips.append(clip)
+        voice=root/"signal.wav"
+        fixture(["-f","lavfi","-i","sine=frequency=450:duration=1",voice])
+        captions=root/"test.srt"
+        captions.write_text("1\n00:00:00,000 --> 00:00:00,500\nKiểm tra tiếng Việt\n",encoding="utf-8")
+        movie=assemble(clips,root/"test.mp4",ratio="9:16",mute=True,audio=voice,subtitles=captions)
+        data=probe(movie,ffprobe)
+        if not any(s.get("codec_name")=="h264" and s.get("width")==720 and s.get("height")==1280 for s in data["streams"]):
+            raise RuntimeError("MP4 kiểm thử không đúng kích thước/codec.")
+        if not any(s.get("codec_type")=="audio" for s in data["streams"]):
+            raise RuntimeError("MP4 kiểm thử thiếu âm thanh.")
+        if abs(float(data["format"]["duration"])-1)>0.15:
+            raise RuntimeError("MP4 kiểm thử sai thời lượng.")
+    print("KIỂM THỬ MP4 THÀNH CÔNG: 2 clip, 720x1280, H.264, âm thanh và phụ đề.")
+    print("Đã dọn tệp kiểm thử tạm; không dùng AI hoặc tệp cá nhân.")
+
+
 def main():
     parser=argparse.ArgumentParser(description="Khởi động Creative Studio Lite")
-    parser.add_argument("--check",action="store_true",help="Chỉ kiểm tra điều kiện chạy")
-    parser.add_argument("--ui-smoke",action="store_true",help=argparse.SUPPRESS)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--check",action="store_true",help="Chỉ kiểm tra điều kiện chạy")
+    mode.add_argument("--self-test",action="store_true",help="Dựng MP4 kiểm thử bằng tệp tạm")
+    mode.add_argument("--ui-smoke",action="store_true",help=argparse.SUPPRESS)
     args=parser.parse_args()
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,"reconfigure"):
@@ -55,10 +89,13 @@ def main():
     print("Chế độ dựng clip có sẵn không cần Ollama, ComfyUI, Piper hoặc Whisper.")
     if args.check:return 0
     try:
-        from creative_studio_lite import gui
-        gui(smoke=args.ui_smoke)
+        if args.self_test:
+            self_test()
+        else:
+            from creative_studio_lite import gui
+            gui(smoke=args.ui_smoke)
     except Exception as error:
-        print("Không mở được Creative Studio Lite: "+str(error),file=sys.stderr)
+        print("Không hoàn thành tác vụ Creative Studio Lite: "+str(error),file=sys.stderr)
         return 1
     return 0
 

@@ -10,7 +10,7 @@ CREATIVE STUDIO LITE — BẢN WINDOWS CHẠY THỬ
 3. Bấm đúp START-WINDOWS.cmd để mở ứng dụng.
    Nếu thiếu điều kiện, cửa sổ báo cụ thể, không tự tải hay cài đặt.
    Có thể mở terminal trong thư mục và chạy:
-   START-WINDOWS.cmd --check
+   .\START-WINDOWS.cmd --check
 4. Chọn clip đã có, tỷ lệ 9:16 hoặc 16:9, âm thanh/phụ đề nếu cần,
    rồi bấm Dựng và xuất MP4. Chọn tên mới; không ghi đè video.
 5. AI lập cảnh / Nguồn video mặc định là clip có sẵn từ Flow/Muse.
@@ -25,3 +25,11 @@ Nếu có cảnh báo bảo mật, dừng lại và kiểm tra nguồn gói trư
 BUILD-INFO.txt ghi commit / phiên bản gói.
 SHA256SUMS.txt ghi mã băm từng tệp trong gói (trừ chính danh sách).
 README.md có hướng dẫn kỹ thuật chi tiết.
+
+KIỂM TRA KHẢ NĂNG DỰNG VIDEO TRÊN MÁY CỦA BẠN
+Trong terminal tại thư mục đã giải nén:
+.\START-WINDOWS.cmd --self-test
+Phần mềm tạo hai clip màu, tín hiệu âm thanh thử và phụ đề tiếng Việt
+trong thư mục tạm, dựng MP4 720x1280 H.264, kiểm tra rồi dọn tệp.
+Không dùng AI, không đọc tệp cá nhân, không tải dữ liệu lên mạng.
+Nếu lỗi, gửi nội dung cửa sổ terminal để kiểm tra FFmpeg/codec.

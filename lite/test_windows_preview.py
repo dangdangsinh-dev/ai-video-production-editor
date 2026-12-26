@@ -1,4 +1,5 @@
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,30 @@ class WindowsPreviewTests(unittest.TestCase):
             self.assertEqual((target/"SHA256SUMS.txt").read_bytes(),before)
             result=subprocess.run([sys.executable,str(target/"launch_windows.py"),"--check"],cwd=target,capture_output=True,timeout=30)
             self.assertEqual(result.returncode,0,result.stderr.decode("utf-8","replace")+result.stdout.decode("utf-8","replace"))
+
+    def test_build_cli_unicode_with_ansi_console(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/"Creative Studio Việt"
+            env={**os.environ,"PYTHONIOENCODING":"cp1252"}
+            proc=subprocess.run([sys.executable,str(SOURCE/"build_windows_preview.py"),"--out",str(target),"--commit","a"*40],
+                capture_output=True,timeout=30,env=env)
+            self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8","replace"))
+            self.assertIn("Việt",proc.stdout.decode("utf-8"))
+            self.assertTrue((target/"SHA256SUMS.txt").is_file())
+
+    def test_packaged_self_test_real_mp4_and_cleanup(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);target=base/"Creative Studio Việt";temp=base/"temp";temp.mkdir()
+            build_preview(SOURCE,target,"local")
+            before={x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in target.iterdir()}
+            env={**os.environ,"PYTHONIOENCODING":"cp1252","PYTHONDONTWRITEBYTECODE":"1",
+                 "TMPDIR":str(temp),"TEMP":str(temp),"TMP":str(temp)}
+            proc=subprocess.run([sys.executable,str(target/"launch_windows.py"),"--self-test"],
+                cwd=target,capture_output=True,timeout=120,env=env)
+            self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8","replace")+proc.stdout.decode("utf-8","replace"))
+            self.assertIn("KIỂM THỬ MP4 THÀNH CÔNG",proc.stdout.decode("utf-8"))
+            self.assertEqual({x.name:hashlib.sha256(x.read_bytes()).hexdigest() for x in target.iterdir()},before)
+            self.assertEqual(list(temp.iterdir()),[])
 
     def test_reports_missing_prerequisites(self):
         with tempfile.TemporaryDirectory() as d:

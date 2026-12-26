@@ -104,6 +104,10 @@
 
 ## Gói Windows chạy thử có trình khởi động
 - Tải artifact `creative-studio-lite-windows-preview` từ lượt GitHub Actions thành công, giải nén toàn bộ ZIP. Đọc BAT-DAU.txt và bấm START-WINDOWS.cmd. Không chạy trực tiếp trong WinRAR.
-- Trình khởi động kiểm tra Python 3.10+, Tkinter và khả năng gọi FFmpeg/FFprobe trên PATH; báo lỗi nếu thiếu. Chạy `START-WINDOWS.cmd --check` để chỉ kiểm tra điều kiện. Không cài phụ thuộc, không tải mô hình, không yêu cầu quyền quản trị và không thay đổi cài đặt bảo mật.
+- Trình khởi động kiểm tra Python 3.10+, Tkinter và khả năng gọi FFmpeg/FFprobe trên PATH; báo lỗi nếu thiếu. Chạy `.\START-WINDOWS.cmd --check` để chỉ kiểm tra điều kiện. Không cài phụ thuộc, không tải mô hình, không yêu cầu quyền quản trị và không thay đổi cài đặt bảo mật.
 - Gói chỉ chứa mã nguồn, hướng dẫn, trình khởi động, BUILD-INFO.txt (commit) và SHA256SUMS.txt. Chưa phải bộ cài EXE/MSI, không kèm Python hoặc FFmpeg. Các thành phần AI tùy chọn cài riêng nếu cần.
 - CI Windows chạy thử trình khởi động từ thư mục đóng gói có khoảng trắng và ký tự tiếng Việt (kiểm tra điều kiện và mở giao diện smoke). Không xác nhận driver/GPU của máy người dùng, không ký số gói. Nếu trình duyệt/Windows cảnh báo, không bỏ qua bảo vệ; kiểm tra nguồn gói trước.
+
+### Kiểm tra khả năng xuất MP4 ngay trong gói Windows
+- Chạy `.\START-WINDOWS.cmd --self-test` để tự kiểm tra dựng hai clip tổng hợp, chèn tín hiệu âm thanh thử và phụ đề tiếng Việt, xuất H.264 720x1280, xác minh kích thước/codec/thời lượng/âm thanh rồi dọn thư mục tạm. Không sử dụng AI hay media cá nhân; không sửa các tệp ứng dụng.
+- Lượt đóng gói sẽ chạy chính phép thử này từ gói staged, ngoài kiểm tra điều kiện và giao diện. Công cụ đóng gói xuất log UTF-8 để hỗ trợ đường dẫn tiếng Việt kể cả khi Windows dùng mã hóa ANSI.
