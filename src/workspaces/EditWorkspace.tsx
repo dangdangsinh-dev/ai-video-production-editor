@@ -789,10 +789,22 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
     const isPro = pro.workspace !== 'classic';
     const isProRef = useRef(isPro);
     isProRef.current = isPro;
+    const latestProLayout = useRef(pro);
     useEffect(() => {
+        latestProLayout.current = pro;
         const id = window.setTimeout(() => saveProLayoutState(safeStorage(), pro), 250);
         return () => window.clearTimeout(id);
     }, [pro]);
+    // Flush the latest committed preference if switching away or closing the page
+    // before the debounced write has had a chance to run.
+    useEffect(() => {
+        const flush = () => saveProLayoutState(safeStorage(), latestProLayout.current);
+        window.addEventListener('pagehide', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, []);
     const [proStageRef, proStageSize] = useElementSize();
     const [savedLayouts, setSavedLayouts] = useState<LayoutPreset[]>(loadSavedLayouts);
     const [activeLayoutName, setActiveLayoutName] = useState<string>(() => {

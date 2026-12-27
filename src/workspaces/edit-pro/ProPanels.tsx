@@ -1084,7 +1084,7 @@ export const WorkspaceBar: React.FC<{
     useEffect(() => { setMenuOpen(false); }, [state.workspace]);
     useEffect(() => {
         if (!menuOpen) return;
-        menuListRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+        menuListRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
         const close = (event: MouseEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false); };
         const esc = (event: KeyboardEvent) => { if (event.key === 'Escape') { setMenuOpen(false); menuButtonRef.current?.focus(); } };
         window.addEventListener('mousedown', close);
@@ -1093,6 +1093,7 @@ export const WorkspaceBar: React.FC<{
     }, [menuOpen]);
     const docked = state.workspace === 'classic' ? [] : listPanels(state.layouts[state.workspace]);
     const activeLayout = state.workspace === 'classic' ? null : state.layouts[state.workspace];
+    const hasSnapshot = state.workspace !== 'classic' && Boolean(state.savedLayouts?.[state.workspace]);
     return (
         <div className={`ppx-wsbar ${state.workspace !== 'classic' ? 'ppx-wsbar--pro' : ''}`} data-automation-id="pp.workspace-bar">
             <nav className="ppx-wsbar__tabs" aria-label="Arbeitsbereiche">
@@ -1133,11 +1134,26 @@ export const WorkspaceBar: React.FC<{
                         {menuOpen && (
                             <div ref={menuListRef} className="ppx-menu__list" role="menu" aria-label="Mở hoặc ẩn panel"
                                 onKeyDown={(event) => {
-                                    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]'));
+                                    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role^="menuitem"]:not(:disabled)'));
                                     const index = items.indexOf(document.activeElement as HTMLButtonElement);
                                     const next = nextWorkspaceMenuIndex(index, items.length, event.key);
                                     if (next !== undefined) { event.preventDefault(); event.stopPropagation(); items[next]?.focus(); }
                                 }}>
+                                <button type="button" role="menuitem" tabIndex={-1} className="ppx-menu__item"
+                                    data-automation-id="pp.workspace.snapshot.save"
+                                    onClick={() => dispatch({ type: 'saveWorkspaceSnapshot' })}>
+                                    {hasSnapshot ? 'Cập nhật bố cục đã lưu' : 'Lưu bố cục hiện tại'}
+                                </button>
+                                <button type="button" role="menuitem" tabIndex={-1} className="ppx-menu__item" disabled={!hasSnapshot}
+                                    data-automation-id="pp.workspace.snapshot.restore"
+                                    onClick={() => {
+                                        dispatch({ type: 'restoreWorkspaceSnapshot' });
+                                        setMenuOpen(false);
+                                        menuButtonRef.current?.focus();
+                                    }}>
+                                    Khôi phục bố cục đã lưu
+                                </button>
+                                <div className="ppx-menu__sep" role="separator" />
                                 {ALL_PANEL_IDS.map((panel) => {
                                     const isDocked = docked.includes(panel);
                                     return (

@@ -196,3 +196,67 @@ test('focus can toggle off, does not recreate closed panels, and ignores classic
     st = proLayoutReducer(st, { type: 'setWorkspace', workspace: 'classic' });
     assert.equal(proLayoutReducer(st, { type: 'focusPanelFull', panel: 'timeline' }), st);
 });
+
+test('saved workspace snapshot restores only dock geometry and preserves current project controls', () => {
+    let state = createDefaultProLayoutState();
+    state = proLayoutReducer(state, { type: 'resize', splitId: 'top', sizes: [0.35, 0.65] });
+    state = proLayoutReducer(state, { type: 'closePanel', panel: 'history' });
+    const custom = state.layouts.editing;
+    state = proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' });
+    assert.deepEqual(state.savedLayouts?.editing, custom);
+    state = proLayoutReducer(state, { type: 'resetWorkspace' });
+    state = proLayoutReducer(state, { type: 'setTool', tool: 'razor' });
+    state = proLayoutReducer(state, { type: 'toggleTrackHidden', trackId: 'video1' });
+    state = proLayoutReducer(state, { type: 'focusPanelFull', panel: 'timeline' });
+    const other = state.layouts.audio;
+    state = proLayoutReducer(state, { type: 'restoreWorkspaceSnapshot' });
+    assert.deepEqual(state.layouts.editing, custom);
+    assert.equal(state.layouts.audio, other);
+    assert.equal(state.tool, 'razor');
+    assert.deepEqual(state.hiddenTrackIds, ['video1']);
+    assert.equal(state.maximizedGroupId, null);
+    assert.deepEqual(state.savedLayouts?.editing, custom);
+});
+
+test('snapshots are isolated per workspace and an explicit save replaces only that checkpoint', () => {
+    let state = proLayoutReducer(createDefaultProLayoutState(), { type: 'saveWorkspaceSnapshot' });
+    const edit = state.savedLayouts?.editing;
+    state = proLayoutReducer(state, { type: 'setWorkspace', workspace: 'audio' });
+    assert.equal(proLayoutReducer(state, { type: 'restoreWorkspaceSnapshot' }), state);
+    state = proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' });
+    state = proLayoutReducer(state, { type: 'closePanel', panel: 'project' });
+    state = proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' });
+    assert.equal(state.savedLayouts?.editing, edit);
+    assert.deepEqual(state.savedLayouts?.audio, state.layouts.audio);
+    assert.ok(!listPanels(state.savedLayouts!.audio!).includes('project'));
+    state = proLayoutReducer(state, { type: 'setWorkspace', workspace: 'classic' });
+    assert.equal(proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' }), state);
+    assert.equal(proLayoutReducer(state, { type: 'restoreWorkspaceSnapshot' }), state);
+});
+
+test('snapshot persistence supports older storage and rejects damaged snapshots independently', () => {
+    let state = createDefaultProLayoutState();
+    state = proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' });
+    state = proLayoutReducer(state, { type: 'setWorkspace', workspace: 'color' });
+    state = proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' });
+    assert.deepEqual(deserializeProLayoutState(serializeProLayoutState(state)), state);
+    const raw = JSON.parse(serializeProLayoutState(state));
+    raw.savedLayouts.color = { kind: 'group', id: 'bad', tabs: ['invalid'] };
+    const restored = deserializeProLayoutState(JSON.stringify(raw));
+    assert.deepEqual(restored.savedLayouts?.editing, state.savedLayouts?.editing);
+    assert.equal(restored.savedLayouts?.color, undefined);
+    assert.deepEqual(restored.layouts, state.layouts);
+    delete raw.savedLayouts;
+    assert.deepEqual(deserializeProLayoutState(JSON.stringify(raw)).savedLayouts, {});
+});
+
+test('snapshot restore repairs a focused panel which is absent from the saved geometry', () => {
+    let state = createDefaultProLayoutState();
+    state = proLayoutReducer(state, { type: 'closePanel', panel: 'history' });
+    state = proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' });
+    state = proLayoutReducer(state, { type: 'openPanel', panel: 'history' });
+    assert.equal(state.focusedPanel, 'history');
+    state = proLayoutReducer(state, { type: 'restoreWorkspaceSnapshot' });
+    assert.equal(state.focusedPanel, 'timeline');
+    assert.ok(!listPanels(state.layouts.editing).includes('history'));
+});

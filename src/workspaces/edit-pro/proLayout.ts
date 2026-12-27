@@ -62,6 +62,8 @@ export type ProLayoutState = {
     version: 1;
     workspace: ProWorkspaceId;
     layouts: Record<DockWorkspaceId, DockNode>;
+    /** Optional personal checkpoint per dock workspace, independent of automatic layout saving. */
+    savedLayouts?: Partial<Record<DockWorkspaceId, DockNode>>;
     tool: EditorToolId;
     maximizedGroupId: string | null;
     focusedPanel: ProPanelId | null;
@@ -185,6 +187,7 @@ export function createDefaultProLayoutState(): ProLayoutState {
             effects: createDefaultLayout('effects'),
             audio: createDefaultLayout('audio'),
         },
+        savedLayouts: {},
         tool: 'selection',
         maximizedGroupId: null,
         focusedPanel: 'timeline',
@@ -283,6 +286,8 @@ export function splitFlexibility(node: DockSplit): boolean[] {
 export type ProLayoutAction =
     | { type: 'setWorkspace'; workspace: ProWorkspaceId }
     | { type: 'resetWorkspace'; workspace?: DockWorkspaceId }
+    | { type: 'saveWorkspaceSnapshot' }
+    | { type: 'restoreWorkspaceSnapshot' }
     | { type: 'resize'; splitId: string; sizes: number[] }
     | { type: 'activateTab'; groupId: string; panel: ProPanelId }
     | { type: 'moveTab'; panel: ProPanelId; toGroupId: string; index?: number }
@@ -315,6 +320,21 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             const target = action.workspace ?? (state.workspace === 'classic' ? null : state.workspace);
             if (!target) return state;
             return { ...state, layouts: { ...state.layouts, [target]: createDefaultLayout(target) }, maximizedGroupId: null };
+        }
+        case 'saveWorkspaceSnapshot': {
+            if (state.workspace === 'classic') return state;
+            const snapshot = validateNode(state.layouts[state.workspace]);
+            if (!snapshot) return state;
+            return { ...state, savedLayouts: { ...state.savedLayouts, [state.workspace]: snapshot } };
+        }
+        case 'restoreWorkspaceSnapshot': {
+            if (state.workspace === 'classic') return state;
+            const snapshot = validateNode(state.savedLayouts?.[state.workspace]);
+            if (!snapshot) return state;
+            const focusedPanel = state.focusedPanel && findGroupOfPanel(snapshot, state.focusedPanel)
+                ? state.focusedPanel
+                : findGroupOfPanel(snapshot, 'timeline') ? 'timeline' : null;
+            return { ...state, layouts: { ...state.layouts, [state.workspace]: snapshot }, maximizedGroupId: null, focusedPanel };
         }
         case 'resize':
             return withLayout(state, (layout) => mapSplit(layout, action.splitId, (entry) => {
@@ -493,6 +513,13 @@ export function deserializeProLayoutState(raw: string | null | undefined): ProLa
         const node = validateNode(rawLayouts[workspace]);
         if (node) layouts[workspace] = node;
     });
+    const savedLayouts: Partial<Record<DockWorkspaceId, DockNode>> = {};
+    const rawSaved = parsed.savedLayouts && typeof parsed.savedLayouts === 'object'
+        ? parsed.savedLayouts as Record<string, unknown> : {};
+    (Object.keys(layouts) as DockWorkspaceId[]).forEach((workspace) => {
+        const node = validateNode(rawSaved[workspace]);
+        if (node) savedLayouts[workspace] = node;
+    });
     const workspace = PRO_WORKSPACES.some((entry) => entry.id === parsed.workspace) ? parsed.workspace as ProWorkspaceId : fallback.workspace;
     const tool = TOOL_IDS.includes(parsed.tool as EditorToolId) ? parsed.tool as EditorToolId : fallback.tool;
     const zoom = MONITOR_ZOOMS.includes(parsed.monitorZoom as MonitorZoom) ? parsed.monitorZoom as MonitorZoom : fallback.monitorZoom;
@@ -503,6 +530,7 @@ export function deserializeProLayoutState(raw: string | null | undefined): ProLa
         version: 1,
         workspace,
         layouts,
+        savedLayouts,
         tool,
         maximizedGroupId: maximized,
         focusedPanel: isPanelId(parsed.focusedPanel) ? parsed.focusedPanel : fallback.focusedPanel,
