@@ -15,6 +15,12 @@
 - Lưu **Hồ sơ phim** mới để giữ danh sách cảnh đã sửa và đánh dấu làm lại. Không tự xóa, đổi tên hay tạo lại clip. Không gọi Ollama khi sửa thủ công.
 - Nhận diện cả tên lặp đuôi như `shot-001.mp4..mp4`; vẫn báo trùng nếu có thêm tệp cùng số cảnh. Nên dùng tên chuẩn `shot-001.mp4`.
 
+## Xem và duyệt clip từng cảnh
+- Trong **Tiến độ từng cảnh**, chọn thư mục clip và một cảnh có đúng một tệp. Bấm **Xem clip** để mở trình phát mặc định của hệ điều hành. Không mở tệp thiếu, trùng hay liên kết.
+- Sau khi kiểm tra nội dung, bấm **Duyệt clip** và xác nhận; phần mềm bỏ cờ làm lại của cảnh nếu có. Trạng thái duyệt chỉ có trong phiên cửa sổ này; quét lại hoặc sửa cảnh yêu cầu duyệt lại. Không kiểm tra nội dung bằng AI và không tự bảo đảm chất lượng clip.
+- Nếu clip bị thay thế sau khi mở, phải xem lại trước khi duyệt. Bấm **Đánh dấu làm lại** nếu clip sai. Lưu Hồ sơ phim mới để giữ cờ làm lại, không lưu chứng nhận đã duyệt.
+- Quy trình xuất MP4 không bị thay đổi; vẫn cần kiểm tra nội dung trước khi dựng.
+
 ## Xem thử phim trước khi xuất
 - Sau khi chọn clip và chỉnh âm thanh, bấm **Xem thử phim** ở thanh dưới. Phần mềm dựng một MP4 tạm bằng chính quy trình xuất phim (gồm tiếng nền gốc, lời thoại, nhạc nền, thứ tự clip, chuyển cảnh và phụ đề đã chọn).
 - Bản xem thử có chiều rộng và chiều cao bằng một nửa bản xuất chính thức; được mở tự động bằng trình phát mặc định của máy, không phải trình phát nhúng. Nếu có Piper hoặc Whisper, bản xem thử cũng cần chạy các bước này. Có thể bấm Dừng trong khi dựng.

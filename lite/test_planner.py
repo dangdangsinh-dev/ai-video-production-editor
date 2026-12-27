@@ -855,11 +855,31 @@ class SceneProgressTests(unittest.TestCase):
         from production_planner import scan_scene_clips,scene_file_status
         with tempfile.TemporaryDirectory() as d:
             folder=Path(d);clip=folder/"shot-001.mp4..mp4";clip.write_bytes(b"fixture")
-            self.assertEqual(find_scene_clips(folder,1),[clip])
+            self.assertEqual(find_scene_clips(folder,1),[clip.resolve()])
             (folder/"shot-001.mp4").write_bytes(b"other")
             self.assertEqual(scene_file_status(scan_scene_clips(folder,1)["rows"][1]),"duplicate")
             with self.assertRaises(ValueError):find_scene_clips(folder,1)
             self.assertEqual(clip.read_bytes(),b"fixture")
+
+    def test_scene_review_rescans_and_detects_replacement(self):
+        from scene_progress import scene_review_clip
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d);clip=folder/"shot-001.mp4"
+            with self.assertRaises(ValueError):scene_review_clip(folder,2,1)
+            clip.write_bytes(b"fixture")
+            path,signature=scene_review_clip(folder,2,1)
+            self.assertEqual(path,clip.resolve())
+            self.assertEqual(scene_review_clip(folder,2,1),(path,signature))
+            clip.write_bytes(b"new longer fixture")
+            self.assertNotEqual(scene_review_clip(folder,2,1),(path,signature))
+            self.assertEqual(clip.read_bytes(),b"new longer fixture")
+            (folder/"shot-001.mov").write_bytes(b"duplicate")
+            with self.assertRaises(ValueError):scene_review_clip(folder,2,1)
+            (folder/"shot-001.mov").unlink()
+            clip.write_bytes(b"")
+            with self.assertRaises(ValueError):scene_review_clip(folder,2,1)
+            with self.assertRaises(ValueError):scene_review_clip(folder,2,True)
+            with self.assertRaises(ValueError):scene_review_clip(folder,2,3)
 
     def test_workspace_v2_roundtrip_and_v1_compatibility(self):
         from planning_workspace import save_workspace,load_workspace,validate_workspace

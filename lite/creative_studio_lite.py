@@ -1081,7 +1081,7 @@ def gui(smoke=False):
             from production_memory import audio_context
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
-                         on_editor_settings=apply_experience)
+                         on_editor_settings=apply_experience,on_play=open_local_video)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -1883,7 +1883,10 @@ def gui(smoke=False):
         postflight_dialog(smoke=True)
         experience_dialog(smoke=True)
         from planner_gui import open_planner
-        open_planner(root,UI_COLORS,ratio.get(),smoke=True)
+        opened=[]
+        open_planner(root,UI_COLORS,ratio.get(),smoke=True,on_play=opened.append)
+        if len(opened)!=1 or opened[0].name!="shot-001.mp4":
+            raise RuntimeError("Scene review did not open selected clip")
         root.update_idletasks()
         root.update()
         root.destroy()

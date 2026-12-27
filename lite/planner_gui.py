@@ -21,7 +21,7 @@ from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
 
-def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None):
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None):
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -275,7 +275,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             nonlocal plan,scene_progress,progress_folder
             plan,scene_progress,progress_folder=new_plan,new_progress,folder
             show_plan()
-        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=progress_folder,on_edit=revised,smoke=smoke)
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=progress_folder,on_edit=revised,on_play=on_play,smoke=smoke)
     def show_plan():
         sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")

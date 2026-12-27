@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from production_planner import scene_file_status,validate_saved_plan
+from production_planner import scene_file_status,validate_saved_plan,scan_scene_clips
 
 
 def plan_digest(plan):
@@ -68,3 +68,20 @@ def edit_scene(plan,progress,number,fields):
     revised,_=validate_saved_plan(candidate)
     if revised==plan:return plan,current
     return revised,{"planSha256":plan_digest(revised),"redo":sorted(set(current["redo"])|{number})}
+
+
+def scene_review_clip(folder,count,number):
+    """Rescan before opening or approving; one nonempty, nonlinked clip only."""
+    if type(number) is not int or not 1<=number<=count:
+        raise ValueError("Chọn đúng một cảnh để xem.")
+    inventory=scan_scene_clips(folder,count)
+    row=inventory["rows"][number]
+    if scene_file_status(row)!="present":
+        raise ValueError("Cảnh chưa có đúng một clip hợp lệ. Hãy quét lại.")
+    path=row["files"][0]
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Tệp clip không còn hợp lệ.")
+    stat=path.stat()
+    if not stat.st_size:raise ValueError("Tệp clip trống.")
+    # Session-local evidence only: do not claim cryptographic content identity.
+    return path,(stat.st_size,stat.st_mtime_ns,stat.st_ino,stat.st_dev)
