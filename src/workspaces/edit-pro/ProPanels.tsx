@@ -62,6 +62,7 @@ import {
     PRO_WORKSPACES,
     listPanels,
     findGroupOfPanel,
+    editFocusGroupIds,
     type EditorToolId,
     type ProLayoutAction,
     type ProLayoutState,
@@ -1124,7 +1125,12 @@ export const WorkspaceBar: React.FC<{
                             title={active ? 'Khôi phục bố cục' : panel === 'program' ? 'Phóng to khung xem video' : 'Phóng to timeline'}
                             onClick={() => dispatch({ type: 'focusPanelFull', panel })}>{panel === 'program' ? 'Xem phim' : 'Timeline'}</button>;
                     })}
-                    {state.maximizedGroupId && <button type="button" className="ppx-btn" data-automation-id="pp.focus.restore"
+                    <button type="button" className={`ppx-btn ${state.editFocus ? 'ppx-btn--on' : ''}`}
+                        disabled={!state.editFocus && !(activeLayout && editFocusGroupIds(activeLayout))}
+                        aria-pressed={Boolean(state.editFocus)} data-automation-id="pp.focus.edit"
+                        title={state.editFocus ? 'Khôi phục mọi panel' : activeLayout && editFocusGroupIds(activeLayout) ? 'Chỉ giữ khung xem video, timeline và công cụ dựng' : 'Cần mở khung xem và timeline ở hai nhóm panel riêng'}
+                        onClick={() => dispatch({ type: 'toggleEditFocus' })}>Dựng tập trung</button>
+                    {(state.maximizedGroupId || state.editFocus) && <button type="button" className="ppx-btn" data-automation-id="pp.focus.restore"
                         onClick={() => dispatch({ type: 'restoreDock' })}>Khôi phục</button>}
                     <div className="ppx-menu" ref={menuRef} onBlur={(event) => {
                         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false);

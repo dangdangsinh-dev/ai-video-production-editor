@@ -66,6 +66,8 @@ export type ProLayoutState = {
     savedLayouts?: Partial<Record<DockWorkspaceId, DockNode>>;
     tool: EditorToolId;
     maximizedGroupId: string | null;
+    /** Temporary monitor + timeline focus; never persisted. */
+    editFocus?: boolean;
     focusedPanel: ProPanelId | null;
     /** Track ids hidden in the program monitor (eye toggle). UI-only, not exported. */
     hiddenTrackIds: string[];
@@ -190,6 +192,7 @@ export function createDefaultProLayoutState(): ProLayoutState {
         savedLayouts: {},
         tool: 'selection',
         maximizedGroupId: null,
+        editFocus: false,
         focusedPanel: 'timeline',
         hiddenTrackIds: [],
         safeMargins: false,
@@ -231,6 +234,30 @@ export function dockFocusChildIndex(node: DockSplit, maximizedGroupId: string | 
 
 export function findGroupOfPanel(node: DockNode, panel: ProPanelId): DockGroup | null {
     return listGroups(node).find((entry) => entry.tabs.includes(panel)) ?? null;
+}
+
+/** Focus both editing surfaces, retaining the tool strip only beside the timeline. */
+export function editFocusGroupIds(layout: DockNode): string[] | null {
+    const program = findGroupOfPanel(layout, 'program');
+    const timeline = findGroupOfPanel(layout, 'timeline');
+    if (!program || !timeline || program.compact || timeline.compact || program.id === timeline.id) return null;
+    const ids = [program.id, timeline.id];
+    const tools = findGroupOfPanel(layout, 'tools');
+    function hasSiblingTools(node: DockNode): boolean {
+        return node.kind === 'split' && (
+            (node.children.some(child => child.id === timeline!.id) && node.children.some(child => child.id === tools?.id))
+            || node.children.some(hasSiblingTools)
+        );
+    }
+    if (tools?.compact && hasSiblingTools(layout)) ids.push(tools.id);
+    return ids;
+}
+
+/** Visible branch indices in temporary focus; null means the normal dock. */
+export function dockVisibleChildIndexes(node: DockSplit, groupIds: readonly string[] | null): number[] {
+    if (!groupIds?.length) return node.children.map((_, index) => index);
+    const wanted = new Set(groupIds);
+    return node.children.flatMap((child, index) => listGroups(child).some(group => wanted.has(group.id)) ? [index] : []);
 }
 
 /** Never leave a normal dock stranded with only narrow utility strips. */
@@ -390,6 +417,7 @@ export type ProLayoutAction =
     | { type: 'openPanel'; panel: ProPanelId; groupId?: string }
     | { type: 'toggleMaximize'; groupId?: string }
     | { type: 'focusPanelFull'; panel: ProPanelId }
+    | { type: 'toggleEditFocus' }
     | { type: 'restoreDock' }
     | { type: 'setTool'; tool: EditorToolId }
     | { type: 'focusPanel'; panel: ProPanelId | null }
@@ -407,6 +435,7 @@ const withLayout = (state: ProLayoutState, fn: (layout: DockNode) => DockNode): 
         ...state,
         layouts: { ...state.layouts, [state.workspace]: next },
         maximizedGroupId: state.maximizedGroupId && !findGroup(next, state.maximizedGroupId) ? null : state.maximizedGroupId,
+        editFocus: false,
     };
 };
 
@@ -414,11 +443,11 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
     switch (action.type) {
         case 'setWorkspace':
             if (state.workspace === action.workspace) return state;
-            return { ...state, workspace: action.workspace, maximizedGroupId: null };
+            return { ...state, workspace: action.workspace, maximizedGroupId: null, editFocus: false };
         case 'resetWorkspace': {
             const target = action.workspace ?? (state.workspace === 'classic' ? null : state.workspace);
             if (!target) return state;
-            return { ...state, layouts: { ...state.layouts, [target]: createDefaultLayout(target) }, maximizedGroupId: null };
+            return { ...state, layouts: { ...state.layouts, [target]: createDefaultLayout(target) }, maximizedGroupId: null, editFocus: false };
         }
         case 'saveWorkspaceSnapshot': {
             if (state.workspace === 'classic') return state;
@@ -433,9 +462,10 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             const focusedPanel = state.focusedPanel && findGroupOfPanel(snapshot, state.focusedPanel)
                 ? state.focusedPanel
                 : findGroupOfPanel(snapshot, 'timeline') ? 'timeline' : null;
-            return { ...state, layouts: { ...state.layouts, [state.workspace]: snapshot }, maximizedGroupId: null, focusedPanel };
+            return { ...state, layouts: { ...state.layouts, [state.workspace]: snapshot }, maximizedGroupId: null, editFocus: false, focusedPanel };
         }
         case 'resize':
+            if (state.editFocus) return state;
             if (action.workspace && action.workspace !== state.workspace) return state;
             return withLayout(state, (layout) => mapSplit(layout, action.splitId, (entry) => {
                 if (action.sizes.length !== entry.children.length || action.sizes.some((value) => !Number.isFinite(value) || value < 0)) return entry;
@@ -445,7 +475,7 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             }));
         case 'activateTab':
             return withLayout(state, (layout) => mapGroups(layout, (entry) => (
-                entry.id === action.groupId && entry.tabs.includes(action.panel) ? { ...entry, active: action.panel } : entry
+                entry.id === action.groupId && entry.tabs.includes(action.panel) && entry.active !== action.panel ? { ...entry, active: action.panel } : entry
             )) ?? layout);
         case 'moveTab':
             return withLayout(state, (layout) => {
@@ -518,11 +548,25 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             const owner = findGroupOfPanel(next.layouts[workspace], action.panel);
             if (!owner) return state;
             const maximizedGroupId = next.maximizedGroupId === owner.id ? next.maximizedGroupId : null;
-            if (next === state && next.focusedPanel === action.panel && next.maximizedGroupId === maximizedGroupId) return state;
-            return { ...next, focusedPanel: action.panel, maximizedGroupId };
+            if (next === state && next.focusedPanel === action.panel && next.maximizedGroupId === maximizedGroupId && !state.editFocus) return state;
+            return { ...next, focusedPanel: action.panel, maximizedGroupId, editFocus: false };
         }
         case 'restoreDock':
-            return state.maximizedGroupId ? { ...state, maximizedGroupId: null } : state;
+            return state.maximizedGroupId || state.editFocus ? { ...state, maximizedGroupId: null, editFocus: false } : state;
+        case 'toggleEditFocus': {
+            if (state.workspace === 'classic') return state;
+            if (state.editFocus) return { ...state, editFocus: false };
+            const layout = state.layouts[state.workspace];
+            if (!editFocusGroupIds(layout)) return state;
+            // Select the two working tabs if they were docked behind another
+            // tab. Do not remove groups or change any saved split ratios.
+            const program = findGroupOfPanel(layout, 'program')!;
+            const timeline = findGroupOfPanel(layout, 'timeline')!;
+            let next = state;
+            if (program.active !== 'program') next = proLayoutReducer(next, { type: 'activateTab', groupId: program.id, panel: 'program' });
+            if (timeline.active !== 'timeline') next = proLayoutReducer(next, { type: 'activateTab', groupId: timeline.id, panel: 'timeline' });
+            return { ...next, maximizedGroupId: null, editFocus: true, focusedPanel: 'timeline' };
+        }
         case 'focusPanelFull': {
             if (state.workspace === 'classic') return state;
             const layout = state.layouts[state.workspace];
@@ -532,7 +576,7 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
                 return { ...state, maximizedGroupId: null };
             }
             const next = group.active === action.panel ? state : proLayoutReducer(state, { type: 'activateTab', groupId: group.id, panel: action.panel });
-            return { ...next, focusedPanel: action.panel, maximizedGroupId: group.id };
+            return { ...next, focusedPanel: action.panel, maximizedGroupId: group.id, editFocus: false };
         }
         case 'toggleMaximize': {
             if (state.workspace === 'classic') return state;
@@ -541,7 +585,7 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             const targetId = action.groupId ?? (state.focusedPanel ? findGroupOfPanel(layout, state.focusedPanel)?.id : undefined);
             const target = targetId ? findGroup(layout, targetId) : null;
             if (!target || target.compact) return state;
-            return { ...state, maximizedGroupId: target.id };
+            return { ...state, maximizedGroupId: target.id, editFocus: false };
         }
         case 'setTool':
             return TOOL_IDS.includes(action.tool) && state.tool !== action.tool ? { ...state, tool: action.tool } : state;
@@ -605,7 +649,7 @@ export function validateNode(raw: unknown, seenPanels = new Set<ProPanelId>(), s
 }
 
 export function serializeProLayoutState(state: ProLayoutState): string {
-    return JSON.stringify(state);
+    return JSON.stringify({ ...state, editFocus: false });
 }
 
 export function deserializeProLayoutState(raw: string | null | undefined): ProLayoutState {
@@ -646,6 +690,7 @@ export function deserializeProLayoutState(raw: string | null | undefined): ProLa
         savedLayouts,
         tool,
         maximizedGroupId: maximized,
+        editFocus: false,
         focusedPanel: isPanelId(parsed.focusedPanel) ? parsed.focusedPanel : fallback.focusedPanel,
         hiddenTrackIds: Array.isArray(parsed.hiddenTrackIds) ? parsed.hiddenTrackIds.filter((id): id is string => typeof id === 'string').slice(0, 64) : [],
         safeMargins: parsed.safeMargins === true,

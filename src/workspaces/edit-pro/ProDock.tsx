@@ -15,7 +15,8 @@ import {
     dockResizeFromPixels,
     dockResizeKeyDelta,
     dockDividerPercent,
-    dockFocusChildIndex,
+    dockVisibleChildIndexes,
+    editFocusGroupIds,
     splitFlexibility,
     type DockResizePlan,
     type DockWorkspaceId,
@@ -36,6 +37,7 @@ type DockContext = {
     state: ProLayoutState;
     dispatch: (action: ProLayoutAction) => void;
     renderPanel: (panel: ProPanelId) => React.ReactNode;
+    focusGroupIds?: string[] | null;
     /** Optional per-panel header extras (right side of the tab strip). */
     renderHeaderExtras?: (panel: ProPanelId) => React.ReactNode;
 };
@@ -79,7 +81,9 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
     const ref = useRef<HTMLDivElement>(null);
     const drag = useRef<DockDrag | null>(null);
     const flexible = splitFlexibility(node);
-    const focusedChild = dockFocusChildIndex(node, ctx.state.maximizedGroupId);
+    const focusIds = ctx.state.maximizedGroupId ? [ctx.state.maximizedGroupId] : ctx.focusGroupIds ?? null;
+    const visibleIndexes = dockVisibleChildIndexes(node, focusIds);
+    const focusActive = Boolean(focusIds?.length);
     const topology = JSON.stringify([node.id, node.dir, node.children.map((child) => [child.id, child.kind === 'group' ? child.fixedPx : null])]);
     const horizontal = node.dir === 'row';
     const endResize = useCallback(() => {
@@ -95,7 +99,7 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
         window.addEventListener('blur', endResize);
         return () => { window.removeEventListener('blur', endResize); endResize(); };
     }, [endResize]);
-    useEffect(() => endResize, [ctx.state.workspace, ctx.state.maximizedGroupId, topology, endResize]);
+    useEffect(() => endResize, [ctx.state.workspace, ctx.state.maximizedGroupId, ctx.state.editFocus, topology, endResize]);
 
     const planFor = (index: number) => {
         const element = ref.current;
@@ -146,7 +150,7 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
                 const fixed = child.kind === 'group' && child.fixedPx ? child.fixedPx : null;
                 return (
                     <React.Fragment key={child.id}>
-                        {index > 0 && focusedChild === -1 && (
+                        {index > 0 && !focusActive && (
                             <Divider
                                 dir={node.dir}
                                 enabled={canResizeAt(flexible, index - 1)}
@@ -160,8 +164,8 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
                         )}
                         <div
                             className="ppx-split__cell"
-                            hidden={focusedChild >= 0 && focusedChild !== index}
-                            style={focusedChild === index ? { flex: '1 1 0px' } : fixed ? { flex: `0 0 ${fixed}px` } : { flex: `${Math.max(0.0001, node.sizes[index] ?? 1)} 1 0px` }}
+                            hidden={!visibleIndexes.includes(index)}
+                            style={focusActive && visibleIndexes.length === 1 && visibleIndexes[0] === index ? { flex: '1 1 0px' } : fixed ? { flex: `0 0 ${fixed}px` } : { flex: `${Math.max(0.0001, node.sizes[index] ?? 1)} 1 0px` }}
                         >
                             <NodeView node={child} ctx={ctx} />
                         </div>
@@ -186,7 +190,7 @@ const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
         if (returnFocus) trigger.current?.focus({ preventScroll: true });
     }, []);
 
-    useEffect(() => { dismiss(); }, [ctx.state.workspace, node.active, dismiss]);
+    useEffect(() => { dismiss(); }, [ctx.state.workspace, ctx.state.editFocus, node.active, dismiss]);
     useEffect(() => {
         if (ctx.state.maximizedGroupId && ctx.state.maximizedGroupId !== node.id) dismiss();
     }, [ctx.state.maximizedGroupId, node.id, dismiss]);
@@ -381,7 +385,7 @@ const NodeView: React.FC<{ node: DockNode; ctx: DockContext }> = ({ node, ctx })
 const ProDock: React.FC<DockContext & { layout: DockNode }> = ({ layout, ...ctx }) => {
     return (
         <div className="ppx-dock" data-automation-id="pp.dock">
-            <NodeView node={layout} ctx={ctx} />
+            <NodeView node={layout} ctx={{ ...ctx, focusGroupIds: ctx.state.editFocus ? editFocusGroupIds(layout) : null }} />
         </div>
     );
 };

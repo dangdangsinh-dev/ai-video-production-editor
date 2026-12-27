@@ -11,6 +11,8 @@ import {
     dockResizeKeyDelta,
     dockDividerPercent,
     dockFocusChildIndex,
+    dockVisibleChildIndexes,
+    editFocusGroupIds,
     createDefaultProLayoutState,
     deserializeProLayoutState,
     findGroup,
@@ -394,4 +396,73 @@ test('focus travels through dock branches without changing geometry or hiding on
     assert.equal(dockFocusChildIndex(root, null), -1);
     assert.equal(dockFocusChildIndex(root, 'missing'), -1);
     assert.deepEqual(root, createDefaultLayout('editing'));
+});
+
+test('editing focus preserves dock proportions and hides auxiliary groups', () => {
+    for (const workspace of WORKSPACES) {
+        const original = proLayoutReducer(createDefaultProLayoutState(), { type: 'setWorkspace', workspace });
+        const layout = original.layouts[workspace];
+        const focused = proLayoutReducer(original, { type: 'toggleEditFocus' });
+        assert.equal(focused.editFocus, true);
+        assert.equal(focused.layouts, original.layouts);
+        const ids = editFocusGroupIds(layout)!;
+        assert.deepEqual(ids, ['g-program', 'g-timeline', 'g-tools']);
+        assert.deepEqual(listGroups(layout).filter(g => ids.includes(g.id)).map(g => g.active).sort(), ['program', 'timeline', 'tools']);
+        const root = layout as DockSplit;
+        assert.deepEqual(dockVisibleChildIndexes(root, ids), [0, 1]);
+        assert.equal(dockVisibleChildIndexes(root.children[0] as DockSplit, ids).length, 1);
+        assert.deepEqual(dockVisibleChildIndexes(root.children[1] as DockSplit, ids), [1, 2]);
+        const restored = proLayoutReducer(focused, { type: 'restoreDock' });
+        assert.equal(restored.editFocus, false);
+        assert.equal(restored.layouts, original.layouts);
+    }
+});
+
+test('editing focus stays temporary and transitions to single-panel maximize', () => {
+    const initial = createDefaultProLayoutState();
+    const focused = proLayoutReducer(initial, { type: 'toggleEditFocus' });
+    assert.equal(deserializeProLayoutState(serializeProLayoutState(focused)).editFocus, false);
+    assert.equal(proLayoutReducer(focused, { type: 'toggleEditFocus' }).editFocus, false);
+    assert.equal(proLayoutReducer(focused, { type: 'resize', splitId: 'top', sizes: [0.1, 0.9] }), focused);
+    assert.equal(proLayoutReducer(focused, { type: 'activateTab', groupId: 'g-program', panel: 'program' }), focused);
+    const max = proLayoutReducer(focused, { type: 'focusPanelFull', panel: 'program' });
+    assert.equal(max.editFocus, false);
+    assert.equal(max.maximizedGroupId, 'g-program');
+    const paired = proLayoutReducer(max, { type: 'toggleEditFocus' });
+    assert.equal(paired.editFocus, true);
+    assert.equal(paired.maximizedGroupId, null);
+});
+
+test('opening, closing or moving a panel exits editing focus safely', () => {
+    const focused = proLayoutReducer(createDefaultProLayoutState(), { type: 'toggleEditFocus' });
+    for (const action of [
+        { type: 'openPanel', panel: 'source' },
+        { type: 'closePanel', panel: 'program' },
+        { type: 'moveTab', panel: 'timeline', toGroupId: 'g-program' },
+        { type: 'setWorkspace', workspace: 'color' },
+        { type: 'resetWorkspace' },
+    ] as const) {
+        assert.equal(proLayoutReducer(focused, action).editFocus, false, action.type);
+    }
+});
+
+test('editing focus refuses missing or co-docked working panels and classic workspace', () => {
+    const initial = createDefaultProLayoutState();
+    const missing = proLayoutReducer(initial, { type: 'closePanel', panel: 'program' });
+    const combined = proLayoutReducer(initial, { type: 'moveTab', panel: 'timeline', toGroupId: 'g-program' });
+    const classic = proLayoutReducer(initial, { type: 'setWorkspace', workspace: 'classic' });
+    for (const state of [missing, combined, classic]) {
+        assert.equal(proLayoutReducer(state, { type: 'toggleEditFocus' }), state);
+    }
+});
+
+test('editing focus activates working tabs without closing or resizing other panels', () => {
+    let state = createDefaultProLayoutState();
+    state = proLayoutReducer(state, { type: 'moveTab', panel: 'source', toGroupId: 'g-program' });
+    const before = state.layouts.editing;
+    const after = proLayoutReducer(state, { type: 'toggleEditFocus' });
+    assert.equal(after.editFocus, true);
+    assert.equal(findGroupOfPanel(after.layouts.editing, 'program')?.active, 'program');
+    assert.deepEqual(listPanels(after.layouts.editing), listPanels(before));
+    assert.deepEqual((after.layouts.editing as DockSplit).sizes, (before as DockSplit).sizes);
 });
