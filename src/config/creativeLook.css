@@ -1,0 +1,89 @@
+/* Creative Studio Modern AI Dark — opt-in visual layer.
+   Does not affect light or classic dark, project data, or control positions. */
+body[data-theme="dark"][data-creative-look="modern"] {
+  --app-bg: #0b0f1a;
+  --app-panel: #111827;
+  --app-card: #172235;
+  --app-border: #202c3e;
+  --app-border-strong: #42536a;
+  --app-text: #f1f5f9;
+  --app-muted: #b6c4d6;
+  --app-accent: #34d399;
+  --app-accent-strong: #6ee7b7;
+  --app-warm: #e7ba75;
+  --app-success: #10b981;
+  --app-danger: #f49495;
+  --app-glow: rgb(16 185 129 / 0.18);
+  --app-bg-rgb: 11 15 26;
+  --app-panel-rgb: 17 24 39;
+  --app-card-rgb: 23 34 53;
+  --app-muted-rgb: 182 196 214;
+  --app-accent-rgb: 52 211 153;
+  --app-warm-rgb: 231 186 117;
+  --shell-hairline: rgb(var(--app-muted-rgb) / 0.16);
+  --shell-hover: rgb(var(--app-muted-rgb) / 0.1);
+  --shell-selected: rgb(var(--app-accent-rgb) / 0.14);
+  --shell-selected-strong: rgb(var(--app-accent-rgb) / 0.22);
+  background: var(--app-bg);
+  color: var(--app-text);
+}
+body[data-theme="dark"][data-creative-look="modern"] .app-toolbar {
+  background: var(--app-panel);
+  backdrop-filter: none;
+}
+body[data-theme="dark"][data-creative-look="modern"] .app-sidebar {
+  background: var(--app-panel);
+}
+body[data-theme="dark"][data-creative-look="modern"] .app-primary {
+  background: #10b981;
+  color: #05251c;
+  box-shadow: none;
+}
+body[data-theme="dark"][data-creative-look="modern"] .app-primary:hover {
+  background: #34d399;
+}
+/* Editing workspace has its own dark variable scope; override it explicitly. */
+body[data-theme="dark"][data-creative-look="modern"] .edit-workspace.ppx-dark {
+  --app-bg: #0b0f1a;
+  --app-panel: #111827;
+  --app-card: #172235;
+  --app-border: #202c3e;
+  --app-border-strong: #42536a;
+  --app-text: #f1f5f9;
+  --app-muted: #b6c4d6;
+  --app-bg-rgb: 11 15 26;
+  --app-panel-rgb: 17 24 39;
+  --app-card-rgb: 23 34 53;
+  --app-muted-rgb: 182 196 214;
+  --ppx-gap: #0b0f1a;
+  --ppx-panel: #111827;
+  --ppx-well: #0b1220;
+  --ppx-head: #172235;
+  --ppx-line: #202c3e;
+  --ppx-line-strong: #42536a;
+  --ppx-text: #f1f5f9;
+  --ppx-dim: #b6c4d6;
+  --ppx-tc: #22d3ee;
+  --edit-surface: #111827;
+  --edit-surface-soft: #172235;
+}
+body[data-theme="dark"][data-creative-look="modern"] .ppx-dark .ppx-wsbar {
+  background: var(--ppx-head);
+  border-bottom-color: var(--ppx-line);
+}
+/* Sound keeps role, warning, clip and meter colors distinguishable. */
+body[data-theme="dark"][data-creative-look="modern"] .snd {
+  --snd-bg: #0b0f1a;
+  --snd-panel: #111827;
+  --snd-panel-2: #172235;
+  --snd-line: #202c3e;
+  --snd-text: #f1f5f9;
+  --snd-dim: #b6c4d6;
+  --snd-accent: #34d399;
+}
+@media (prefers-reduced-motion: reduce) {
+  body[data-theme="dark"][data-creative-look="modern"] .app-sidebar,
+  body[data-theme="dark"][data-creative-look="modern"] .toolbar-button {
+    transition: none;
+  }
+}

@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppLogoIcon, UndoIcon, RedoIcon, InfoIcon, SettingsIcon, FolderIcon, ChevronRightIcon } from './icons';
 import { Theme, User, UserProfile } from '../types';
 import { UIMode, UI_MODE_META } from '../config/uiModes';
+import { readCreativeLook, persistCreativeLook, applyCreativeLook, type CreativeLook } from '../config/creativeLook.ts';
+import '../config/creativeLook.css';
 
 export type HeaderActivityTone = 'idle' | 'busy' | 'attention' | 'ready' | 'error';
 
@@ -126,6 +128,15 @@ const Header: React.FC<HeaderProps> = ({
     onProjectMenuOpenChange,
 }) => {
     const [showProfileMenu, setShowProfileMenu] = useState(false);
+    const [creativeLook, setCreativeLook] = useState<CreativeLook>(() => {
+        try { return readCreativeLook(typeof window === 'undefined' ? undefined : window.localStorage); }
+        catch { return 'classic'; }
+    });
+    useEffect(() => {
+        applyCreativeLook(document.body.dataset, creativeLook);
+        try { persistCreativeLook(window.localStorage, creativeLook); } catch { /* session-only */ }
+        return () => { delete document.body.dataset.creativeLook; };
+    }, [creativeLook]);
     const [internalProjectMenu, setInternalProjectMenu] = useState(false);
     const [newProfileName, setNewProfileName] = useState('');
     const [newProfileRole, setNewProfileRole] = useState<UserProfile['role']>('artist');
@@ -314,6 +325,9 @@ const Header: React.FC<HeaderProps> = ({
                         </button>
                     )}
 
+                    {!user && theme !== 'light' && (
+                        <button type="button" className="toolbar-button" aria-pressed={creativeLook === 'modern'} title="Chuyển phong cách giao diện tối" data-automation-id="creative-look-guest" onClick={() => setCreativeLook(creativeLook === 'modern' ? 'classic' : 'modern')}>AI</button>
+                    )}
                     {user && (
                         <div className="relative" ref={profileMenuRef}>
                             <button
@@ -441,6 +455,15 @@ const Header: React.FC<HeaderProps> = ({
                                                     </button>
                                                 ))}
                                             </div>
+                                        </div>
+                                        <div className="app-menu__field">
+                                            <label htmlFor="creative-look-select">Giao diện tối</label>
+                                            <select id="creative-look-select" className="app-select app-select--compact" value={creativeLook} disabled={theme === 'light'}
+                                                data-automation-id="creative-look-select"
+                                                onChange={event => setCreativeLook(event.target.value === 'modern' ? 'modern' : 'classic')}>
+                                                <option value="classic">Cổ điển</option>
+                                                <option value="modern">Modern AI Dark</option>
+                                            </select>
                                         </div>
                                         <div className="app-menu__field">
                                             <label htmlFor="header-mode-select">Mode</label>
