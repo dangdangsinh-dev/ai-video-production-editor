@@ -19,6 +19,7 @@ import { TimelineClip, MediaItem, TimelineTrack } from '../types';
 import { getRegisteredMediaFile } from '../services/mediaSourceService';
 import { parseScriptDocument } from '../services/documentParsingService';
 import { ScissorsIcon } from './icons';
+import { AiDraftEditor, useSessionAiDraft } from './AiDraftEditor';
 
 const AUTO_CUT_MODEL_PRO = 'gemini-3.1-pro-preview';
 const AUTO_CUT_MODEL_FLASH = 'gemini-3.1-flash-preview';
@@ -29,6 +30,7 @@ interface AutoCutPanelProps {
     mediaItems: MediaItem[];
     selectedClipId: string | null;
     scriptText?: string | null;
+    draftScope?: string | null;
     storyContext?: string | null;
     onUpdateClip: (updatedClip: TimelineClip) => void;
     onAddMediaItems: (items: MediaItem[]) => void;
@@ -86,6 +88,7 @@ const AutoCutPanel: React.FC<AutoCutPanelProps> = ({
     mediaItems,
     selectedClipId,
     scriptText,
+    draftScope,
     storyContext,
     onUpdateClip,
     onAddMediaItems,
@@ -115,11 +118,10 @@ const AutoCutPanel: React.FC<AutoCutPanelProps> = ({
     const [mediaPoolSelected, setMediaPoolSelected] = useState<Set<string>>(new Set());
     const [mediaPoolScore, setMediaPoolScore] = useState<number>(0);
     const [unusedOnlyInPool, setUnusedOnlyInPool] = useState<boolean>(true);
-    const [scriptSourceMode, setScriptSourceMode] = useState<ScriptSourceMode>(() => (
-        (scriptText || '').trim() ? 'project' : 'custom'
-    ));
-    const [customScriptText, setCustomScriptText] = useState<string>('');
-    const [customScriptName, setCustomScriptName] = useState<string>('');
+    const [scriptSourceMode, setScriptSourceMode] = useSessionAiDraft<ScriptSourceMode>(draftScope, 'autocut-mode',
+        (scriptText || '').trim() ? 'project' : 'custom');
+    const [customScriptText, setCustomScriptText] = useSessionAiDraft<string>(draftScope, 'autocut-script', '');
+    const [customScriptName, setCustomScriptName] = useSessionAiDraft<string>(draftScope, 'autocut-name', '');
     const [scriptImportError, setScriptImportError] = useState<string | null>(null);
     const [isParsingScript, setIsParsingScript] = useState<boolean>(false);
     const usedMediaIds = new Set(timelineClips.map((clip) => clip.mediaId));
@@ -1135,7 +1137,8 @@ const AutoCutPanel: React.FC<AutoCutPanelProps> = ({
                                             </label>
                                             <button type="button" className="edit-text-btn" onClick={() => { setCustomScriptText(''); setCustomScriptName(''); setScriptImportError(null); }} disabled={!customScriptText && !customScriptName}>Clear</button>
                                         </div>
-                                        <textarea value={customScriptText} onChange={(e) => { setCustomScriptText(e.target.value); setScriptImportError(null); }} placeholder="Paste a shooting script, transcript, beat sheet or outline for this rough cut." rows={5} />
+                                        <AiDraftEditor label="Kịch bản tùy chỉnh" value={customScriptText} onChange={(value) => { setCustomScriptText(value); setScriptImportError(null); }}
+                                            placeholder="Dán kịch bản, lời thoại hoặc dàn ý cho bản dựng thô." rows={5} automationId="autocut.custom-script" />
                                     </>
                                 )}
                                 {scriptImportError && <p className="pk-hint" style={{ color: 'var(--app-danger)' }}>{scriptImportError}</p>}

@@ -290,6 +290,8 @@ const renderLibraryContent = (activeTab: LibraryTabId, props: any): React.ReactN
         case 'autocut':
             return (
                 <AutoCutPanel
+                        key={props.currentProjectPath ?? undefined}
+                        draftScope={props.currentProjectPath}
                         timelineClips={props.timelineClips}
                         timelineTracks={props.timelineTracks}
                         mediaItems={props.mediaItems}
@@ -311,6 +313,8 @@ const renderLibraryContent = (activeTab: LibraryTabId, props: any): React.ReactN
         case 'agent':
             return (
                 <EditorAgentPanel
+                    key={props.currentProjectPath ?? undefined}
+                    draftScope={props.currentProjectPath}
                     mediaItems={props.mediaItems}
                     timelineClips={props.timelineClips}
                     timelineTracks={props.timelineTracks}

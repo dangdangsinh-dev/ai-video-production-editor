@@ -1,0 +1,8 @@
+/* Scoped to editable AI text; no changes to project, preview or timeline CSS. */
+.ai-draft-editor { display: flex; flex-direction: column; min-width: 0; gap: 5px; }
+.ai-draft-editor__head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
+.ai-draft-editor__head label { flex: 1 1 100px; min-width: 0; font-size: 12px; font-weight: 600; }
+.ai-draft-editor__count { color: var(--app-muted, #9a9aa0); font-size: 10px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ai-draft-editor .ai-draft-editor__text { display: block; box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; min-height: 62px; max-height: min(60vh, 560px); resize: vertical; padding: 8px; overflow: auto; font: inherit; line-height: 1.45; color: var(--app-text, #e1e4eb); background: var(--edit-surface, #171718); border: 1px solid var(--edit-hairline-strong, #45454b); border-radius: 5px; }
+.ai-draft-editor .ai-draft-editor__text--expanded { min-height: min(220px, 45vh); }
+.ai-draft-editor .ai-draft-editor__text:focus-visible { outline: 1px solid var(--app-accent, #7c8cff); outline-offset: 1px; }

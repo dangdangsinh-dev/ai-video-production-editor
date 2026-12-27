@@ -13,6 +13,7 @@ import {
     TimelineTrack,
 } from '../types';
 import { generateEditPlan } from '../services/editorAgentService';
+import { AiDraftEditor, useSessionAiDraft } from './AiDraftEditor';
 
 interface EditorAgentPanelProps {
     mediaItems: MediaItem[];
@@ -22,6 +23,7 @@ interface EditorAgentPanelProps {
     playheadPosition: number;
     apiKeyReady: boolean;
     projectName?: string | null;
+    draftScope?: string | null;
     storyContext?: string | null;
     analysisResult?: NeurocinematicsAnalysisResult | null;
     lastAppliedBatch?: AgentApplyBatchSummary | null;
@@ -89,6 +91,7 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
     playheadPosition,
     apiKeyReady,
     projectName,
+    draftScope,
     storyContext,
     analysisResult,
     lastAppliedBatch,
@@ -99,7 +102,7 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
     onUndoLastAppliedBatch,
     onRunReviewPass,
 }) => {
-    const [objective, setObjective] = useState('Tighten pacing, reduce dead air, and improve continuity without changing the story.');
+    const [objective, setObjective] = useSessionAiDraft<string>(draftScope, 'agent-objective', 'Tighten pacing, reduce dead air, and improve continuity without changing the story.');
     const [plan, setPlan] = useState<EditPlan | null>(null);
     const [selectedOperationIds, setSelectedOperationIds] = useState<string[]>([]);
     const [isGenerating, setIsGenerating] = useState(false);
@@ -249,15 +252,9 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
 
             <div className="fx-browser__scroll">
                 <div className="pk-stack">
-                    <label className="pk-field">
-                        <span>Goal</span>
-                        <textarea
-                            value={objective}
-                            onChange={(event) => setObjective(event.target.value)}
-                            rows={3}
-                            placeholder="What should the agent improve? e.g. tighten pacing, remove dead air…"
-                        />
-                    </label>
+                    <AiDraftEditor label="Mục tiêu chỉnh sửa" value={objective} onChange={setObjective} rows={3}
+                        placeholder="Bạn muốn AI chỉnh sửa điều gì? Ví dụ: bỏ khoảng lặng, cải thiện nhịp phim…"
+                        automationId="editor-agent.objective" />
 
                     <div className="pk-actions">
                         <button type="button" className="edit-text-btn edit-text-btn--primary grow" onClick={handleGenerate} disabled={busy || timelineClips.length === 0}>
