@@ -953,6 +953,63 @@ class SceneProgressTests(unittest.TestCase):
             with self.assertRaises(ValueError):scene_review_clip(folder,2,True)
             with self.assertRaises(ValueError):scene_review_clip(folder,2,3)
 
+    def test_approval_hash_checks_content_not_path_size_or_timestamp(self):
+        import hashlib,os,threading
+        from scene_progress import scene_review_digest,verify_approvals
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);first=base/"source";first.mkdir();second=base/"moved";second.mkdir()
+            clip=first/"shot-001.mp4";clip.write_bytes(b"fixture")
+            path,digest=scene_review_digest(first,2,1)
+            self.assertEqual(path,clip.resolve());self.assertEqual(digest,hashlib.sha256(b"fixture").hexdigest())
+            records={1:digest,2:digest}
+            self.assertEqual(verify_approvals(first,2,records),{1})
+            copied=second/"shot-001.mp4";copied.write_bytes(b"fixture")
+            self.assertEqual(verify_approvals(second,2,records),{1})
+            original=copied.stat();copied.write_bytes(b"changed")
+            os.utime(copied,ns=(original.st_atime_ns,original.st_mtime_ns))
+            self.assertEqual(verify_approvals(second,2,records),set())
+            copied.write_bytes(b"fixture")
+            (second/"shot-001.mov").write_bytes(b"duplicate")
+            self.assertEqual(verify_approvals(second,2,records),set())
+            event=threading.Event();event.set()
+            with self.assertRaises(RuntimeError):verify_approvals(first,2,records,event)
+            self.assertEqual(clip.read_bytes(),b"fixture")
+
+    def test_approval_progress_revision_and_schema_rejection(self):
+        from scene_progress import progress_value,approval_map,validate_progress,edit_scene,update_continuity,sync_progress
+        from character_memory import parse_editor
+        plan=self.plan();state=progress_value(plan,[5],{1:"a"*64,2:"b"*64})
+        self.assertEqual(approval_map(state),{1:"a"*64,2:"b"*64})
+        fields={k:v for k,v in plan["shots"][0].items() if k!="shot"}
+        revised,progress=edit_scene(plan,state,1,{**fields,"prompt":"Different"})
+        self.assertEqual(approval_map(progress),{2:"b"*64});self.assertEqual(progress["redo"],[1,5])
+        self.assertEqual(sync_progress(state,revised)["redo"],[])
+        self.assertNotIn("approved",sync_progress(state,revised))
+        different,new_state,changed=update_continuity(plan,state,parse_editor("Đinh | Tóc đen | Áo đen | ",""))
+        self.assertEqual(changed,[1,2,3,4,5]);self.assertEqual(approval_map(new_state),{})
+        self.assertEqual(new_state["redo"],changed)
+        for rows in ([{"shot":True,"sha256":"a"*64}],[{"shot":5,"sha256":"a"*64}],
+                     [{"shot":1,"sha256":"bad"}],[{"shot":1,"sha256":"a"*64,"path":"x"}],
+                     [{"shot":1,"sha256":"a"*64}]*2,[],{}):
+            with self.subTest(rows=rows),self.assertRaises(ValueError):validate_progress({**state,"approved":rows},plan)
+
+    def test_workspace_v3_approval_roundtrip_no_path(self):
+        from planning_workspace import save_workspace,load_workspace,validate_workspace
+        from scene_progress import progress_value,scene_review_digest,verify_approvals,approval_map
+        from quality_check import audit_planning
+        plan=self.plan();v1=PlanningReadinessTests().draft(count=5,plan=plan)
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);clip=base/"shot-001.mp4";clip.write_bytes(b"fixture")
+            _,digest=scene_review_digest(base,5,1)
+            v3={**v1,"schemaVersion":3,"sceneProgress":progress_value(plan,[3],{1:digest})}
+            p=base/"film.cplan.json";save_workspace(p,v3);loaded=load_workspace(p)
+            self.assertEqual(loaded,v3);self.assertNotIn(str(base).encode(),p.read_bytes())
+            self.assertNotIn(b"shot-001.mp4",p.read_bytes())
+            self.assertEqual(verify_approvals(base,5,approval_map(loaded["sceneProgress"])),{1})
+            self.assertIn("scene_approval_records",[code for _,code,_ in audit_planning(loaded).issues])
+            with self.assertRaises(ValueError):validate_workspace({**v3,"schemaVersion":2})
+            with self.assertRaises(ValueError):validate_workspace({**v3,"sceneProgress":progress_value(plan,[3],{})})
+
     def test_workspace_v2_roundtrip_and_v1_compatibility(self):
         from planning_workspace import save_workspace,load_workspace,validate_workspace
         from scene_progress import new_progress

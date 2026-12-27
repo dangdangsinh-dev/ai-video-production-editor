@@ -23,9 +23,9 @@ KEYS={"schemaVersion","kind","idea","skillId","count","ratio","source","memory",
 
 def validate_workspace(value,skills=None):
     if (not isinstance(value,dict) or type(value.get("schemaVersion")) is not int
-            or value["schemaVersion"] not in (1,2) or value.get("kind")!=KIND
+            or value["schemaVersion"] not in (1,2,3) or value.get("kind")!=KIND
             or set(value)!=(KEYS if value["schemaVersion"]==1 else KEYS|{"sceneProgress"})):
-        raise ValueError("Hồ sơ phim không đúng định dạng v1/v2.")
+        raise ValueError("Hồ sơ phim không đúng định dạng v1/v2/v3.")
     skills=load_skills() if skills is None else skills
     ids=tuple(s["id"] for s in skills)
     idea=value["idea"]
@@ -46,8 +46,12 @@ def validate_workspace(value,skills=None):
             "styleReferences":None if value["styleReferences"] is None else normalize_references(value["styleReferences"]),
             "experience":None if value["experience"] is None else checked_settings(value["experience"]),
             "plan":None if plan is None else validate_saved_plan(plan,skills)[0]}
-    if value["schemaVersion"]==2:
-        result["sceneProgress"]=validate_progress(value["sceneProgress"],result["plan"])
+    if value["schemaVersion"] in (2,3):
+        progress=validate_progress(value["sceneProgress"],result["plan"])
+        has_approvals=bool(progress and progress.get("approved"))
+        if has_approvals!=(value["schemaVersion"]==3):
+            raise ValueError("Phiên bản hồ sơ không khớp dữ liệu duyệt clip.")
+        result["sceneProgress"]=progress
     # Reject isolated Unicode surrogates before passing any restored text to Tk.
     try:json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8")
     except (UnicodeError,ValueError):raise ValueError("Hồ sơ chứa dữ liệu Unicode hoặc số không hợp lệ.") from None

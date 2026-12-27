@@ -2,7 +2,7 @@
 from pathlib import Path
 from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_clip
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
@@ -16,7 +16,37 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     previous=parent.grab_current();window.grab_set()
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     state=validate_progress(progress,plan);redo=set(state["redo"]);inventory=None
-    viewed={};approved=set()  # Never persisted or treated as automated quality checks.
+    viewed={};saved=approval_map(state);approved=set();checked=set()  # verified against bytes in this scan only
+    def digest_task(title,task):
+        # A cancellable worker keeps long clip hashes off the Tk thread.
+        import threading,queue
+        dialog=tk.Toplevel(window);dialog.title(title);dialog.transient(window)
+        dialog.geometry("440x140");dialog.minsize(360,120);dialog.grab_set()
+        frame=ttk.Frame(dialog,padding=12);frame.pack(fill="both",expand=True)
+        ttk.Label(frame,text="Đang đọc mã SHA-256 của video. Không thay đổi tệp nguồn.",wraplength=390).pack(anchor="w")
+        bar=ttk.Progressbar(frame,mode="indeterminate");bar.pack(fill="x",pady=8);bar.start(12)
+        cancel=threading.Event();events=queue.Queue();outcome=[];timer=None
+        def close():
+            cancel.set()
+            if timer is not None:dialog.after_cancel(timer)
+            bar.stop();dialog.grab_release();dialog.destroy();window.grab_set()
+        def worker():
+            try:events.put((True,task(cancel)))
+            except Exception as error:events.put((False,error))
+        def poll():
+            nonlocal timer
+            timer=None
+            try:outcome.append(events.get_nowait())
+            except queue.Empty:timer=dialog.after(50,poll);return
+            close()
+        ttk.Button(frame,text="Dừng",command=close).pack(anchor="e")
+        dialog.protocol("WM_DELETE_WINDOW",close)
+        threading.Thread(target=worker,daemon=True).start();timer=dialog.after(50,poll)
+        window.wait_window(dialog)
+        if not outcome:raise RuntimeError("Đã dừng xác minh clip.")
+        success,value=outcome[0]
+        if not success:raise value
+        return value
     summary=tk.StringVar();source_label=tk.StringVar();message=tk.StringVar()
     filter_name=tk.StringVar(value="Tất cả cảnh");selection_label=tk.StringVar()
     summary_widget=ttk.Label(body,textvariable=summary,style="Section.TLabel",wraplength=620)
@@ -51,7 +81,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     def selected():
         return sorted(int(i) for i in tree.selection() if i in tree.get_children())
     def publish():
-        on_change({"planSha256":state["planSha256"],"redo":sorted(redo)},folder)
+        on_change(progress_value(plan,redo,saved),folder)
     def redraw():
         statuses=[]
         visible=visible_scene_numbers(plan,inventory,redo,FILTERS[filter_name.get()])
@@ -61,7 +91,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         for shot in plan["shots"]:
             i=shot["shot"];row=inventory["rows"][i] if inventory else None
             status=scene_file_status(row) if row is not None else "unchecked";statuses.append(status)
-            label=("Làm lại · " if i in redo else "Đã duyệt · " if i in approved and status=="present" else "")+LABELS[status]
+            label=("Làm lại · " if i in redo else "Đã duyệt · " if i in approved and status=="present"
+                   else "Chưa khớp · " if i in saved and i in checked and status=="present" else "Chờ xác minh · " if i in saved else "")+LABELS[status]
             files=", ".join(p.name for p in row["files"]+row["invalid"]) if row else ""
             tree.item(str(i),values=(label,files," ".join(shot["description"].split())))
             if i in visible:tree.move(str(i),"","end")
@@ -70,7 +101,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         source_label.set("Thư mục: "+str(folder) if folder else "Chưa chọn thư mục clip.")
         if inventory is None:summary.set(f"{len(statuses)} cảnh · {plan['ratio']} · {len(redo)} làm lại · chưa kiểm tra tệp")
         else:summary.set(f"{plan['ratio']} · {statuses.count('present')}/{len(statuses)} có tệp · {statuses.count('missing')} thiếu · "
-                         f"{statuses.count('invalid')+statuses.count('duplicate')} lỗi/trùng · {len(redo)} làm lại")
+                         f"{statuses.count('invalid')+statuses.count('duplicate')} lỗi/trùng · {len(redo)} làm lại · {len(approved)} duyệt")
         pending_button.configure(state="normal" if pending_numbers(inventory,redo) else "disabled")
         rescan_button.configure(state="normal" if folder else "disabled")
         audit_button.configure(state="normal" if folder else "disabled")
@@ -89,13 +120,22 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         approve_button.configure(state="normal" if can_play and ids[0] in viewed and ids[0] not in approved else "disabled")
     def scan():
         nonlocal inventory
-        viewed.clear();approved.clear()
+        viewed.clear();approved.clear();checked.clear()
         try:inventory=scan_scene_clips(folder,len(plan["shots"]))
         except (ValueError,OSError) as error:
             inventory=None;redraw();message.set("Không quét được: "+str(error));return False
         redraw()
+        if saved:
+            try:
+                approved.update(digest_task("Xác minh clip đã duyệt",lambda cancel:verify_approvals(
+                folder,len(plan["shots"]),dict(saved),cancel)))
+                checked.update(saved)
+            except (OSError,ValueError,RuntimeError) as error:
+                message.set(str(error)+" Các dấu duyệt chưa xác minh.");redraw();return True
+            redraw()
         extra=inventory["extra"]
         message.set(("Có clip ngoài danh sách: "+", ".join(p.name for p in extra[:6])+("…" if len(extra)>6 else "")+". " if extra else "")+
+                    (f"Xác minh {len(approved)}/{len(saved)} dấu duyệt đã lưu. " if saved else "")+
                     "Có tệp không đồng nghĩa đã duyệt nội dung. Xử lý tệp lỗi/trùng trước khi nhập cả bộ.")
         return True
     def audit_clips(*,test=False):
@@ -114,7 +154,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if remove:redo.difference_update(selected())
         else:
             redo.update(selected());approved.difference_update(selected())
-            for i in selected():viewed.pop(i,None)
+            for i in selected():viewed.pop(i,None);saved.pop(i,None)
         redraw();publish();message.set("Đã cập nhật đánh dấu; lưu Hồ sơ phim mới để giữ lại khi mở lần sau.")
     def select_all():
         items=tree.get_children()
@@ -135,33 +175,30 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if len(ids)!=1 or on_play is None or not folder:return
         number=ids[0]
         try:
-            path,signature=scene_review_clip(folder,len(plan["shots"]),number)
+            path,signature=digest_task("Xác minh clip trước khi xem",lambda cancel:scene_review_digest(folder,len(plan["shots"]),number,cancel))
             on_play(path)
         except (ValueError,OSError,RuntimeError) as error:
             viewed.pop(number,None);approved.discard(number);redraw()
             message.set("Không mở được clip: "+str(error));return
-        if viewed.get(number)!=(path,signature):approved.discard(number)
+        if number in saved:
+            checked.add(number)
+            if saved[number]!=signature:approved.discard(number)
         viewed[number]=(path,signature);redraw()
         message.set("Đã gửi clip tới trình phát mặc định. Xem xong, bấm Duyệt clip hoặc Đánh dấu làm lại.")
     def approve_selected():
         ids=selected()
         if len(ids)!=1 or ids[0] not in viewed or not folder:return
         number=ids[0]
-        try:current=scene_review_clip(folder,len(plan["shots"]),number)
-        except (ValueError,OSError):
-            scan();message.set("Clip đã thay đổi hoặc không còn hợp lệ. Hãy quét và xem lại.");return
-        if current!=viewed[number]:
-            scan();message.set("Clip đã thay đổi. Hãy mở lại trước khi duyệt.");return
+        expected=viewed[number]
         if not messagebox.askyesno("Duyệt clip",f"Bạn đã xem và chấp nhận nội dung cảnh {number:03}? "
                                  "Bỏ đánh dấu làm lại nếu có.",parent=window):return
-        # Recheck after the confirmation; the file could have changed while waiting.
         try:
-            if scene_review_clip(folder,len(plan["shots"]),number)!=current:
-                raise ValueError("Clip đã thay đổi.")
-        except (ValueError,OSError):
-            scan();message.set("Clip đã thay đổi. Hãy mở lại trước khi duyệt.");return
-        approved.add(number);redo.discard(number);redraw();publish()
-        message.set("Đã duyệt thủ công trong phiên này. Quét lại sẽ yêu cầu duyệt lại; lưu hồ sơ để giữ cờ làm lại.")
+            current=digest_task("Xác minh clip sau khi xem",lambda cancel:scene_review_digest(folder,len(plan["shots"]),number,cancel))
+            if current!=expected:raise ValueError("Clip đã thay đổi. Hãy xem lại.")
+        except (ValueError,OSError,RuntimeError) as error:
+            viewed.pop(number,None);approved.discard(number);redraw();message.set(str(error));return
+        saved[number]=current[1];checked.add(number);approved.add(number);redo.discard(number);redraw();publish()
+        message.set("Đã duyệt thủ công. Lưu hồ sơ phim mới để giữ dấu duyệt; quét lại sẽ xác minh mã clip.")
     def revise_selected(*,test=False):
         nonlocal plan,state,redo
         ids=selected()
@@ -192,13 +229,13 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             nonlocal plan,state,redo
             values={key:widget.get("1.0","end-1c") for key,widget in fields.items()}
             values["characters"]=[name.strip() for name in values["characters"].splitlines() if name.strip()]
-            try:new_plan,new_state=edit_scene(plan,{"planSha256":state["planSha256"],"redo":sorted(redo)},number,values)
+            try:new_plan,new_state=edit_scene(plan,progress_value(plan,redo,saved),number,values)
             except ValueError as error:
                 messagebox.showwarning("Sửa cảnh",str(error),parent=editor);return
             if new_plan==plan:dismiss();return
             on_edit(new_plan,new_state,folder)
             plan,state,redo=new_plan,new_state,set(new_state["redo"])
-            approved.discard(number);viewed.pop(number,None)
+            approved.discard(number);viewed.pop(number,None);saved.pop(number,None)
             dismiss();redraw();publish()
             message.set(f"Đã sửa cảnh {number:03}. Sao chép prompt mới và lưu hồ sơ phim để giữ thay đổi.")
         ttk.Button(footer,text="Hủy",command=dismiss).pack(side="right",padx=5)
@@ -305,8 +342,14 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             with patch.object(messagebox,"askyesno",return_value=True):approve_button.invoke()
             if 1 in redo or "Đã duyệt" not in tree.item("1","values")[0]:
                 raise RuntimeError("Manual review did not remove redo")
+            if len(saved)!=1:raise RuntimeError("Approval digest was not retained")
             scan()
-            if "Đã duyệt" in tree.item("1","values")[0] or not approve_button.instate(["disabled"]):
-                raise RuntimeError("Rescan did not invalidate session review")
+            if "Đã duyệt" not in tree.item("1","values")[0] or not approve_button.instate(["disabled"]):
+                raise RuntimeError("Unchanged clip approval was not verified after rescan")
+            (Path(folder)/"shot-001.mp4").write_bytes(b"changed fixture")
+            scan()
+            if "Đã duyệt" in tree.item("1","values")[0] or "Chưa khớp" not in tree.item("1","values")[0]:
+                raise RuntimeError("Replaced clip incorrectly retained approval")
             tree.selection_set("1");flag()
+            if saved:raise RuntimeError("Redo must discard the persisted approval")
         close()

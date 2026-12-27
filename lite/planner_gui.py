@@ -278,7 +278,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         def updated(value,folder):
             nonlocal scene_progress,progress_folder
             scene_progress=value;progress_folder=folder
-            mark(f"Tiến độ: {len(value['redo'])} cảnh đánh dấu làm lại. Lưu hồ sơ phim để giữ trạng thái.")
+            mark(f"Tiến độ: {len(value['redo'])} làm lại · {len(value.get('approved',[]))} dấu duyệt lưu. Lưu hồ sơ phim để giữ trạng thái.")
         def revised(new_plan,new_progress,folder):
             nonlocal plan,scene_progress,progress_folder
             plan,scene_progress,progress_folder=new_plan,new_progress,folder
@@ -292,8 +292,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def capture_workspace():
         selected=next((x["id"] for x in skills if x["title"]==skill.get()),None)
         progress=sync_progress(scene_progress,plan)
-        extra={"sceneProgress":progress} if progress and progress["redo"] else {}
-        return validate_workspace({"schemaVersion":2 if extra else 1,"kind":KIND,"idea":idea.get("1.0","end-1c"),
+        extra={"sceneProgress":progress} if progress and (progress["redo"] or progress.get("approved")) else {}
+        version=3 if progress and progress.get("approved") else 2 if extra else 1
+        return validate_workspace({"schemaVersion":version,"kind":KIND,"idea":idea.get("1.0","end-1c"),
             "skillId":selected,"count":int(count.get()),"ratio":ratio.get(),"source":source_mode.get(),
             "memory":memory,"reference":reference_profile,"style":style_profile,"styleReferences":style_references,
             "styleSkill":style_skill,"experience":experience_profile,"plan":plan,**extra},skills)

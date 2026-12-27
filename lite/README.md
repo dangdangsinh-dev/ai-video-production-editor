@@ -29,9 +29,9 @@
 
 ## Xem và duyệt clip từng cảnh
 - Trong **Tiến độ từng cảnh**, chọn thư mục clip và một cảnh có đúng một tệp. Bấm **Xem clip** để mở trình phát mặc định của hệ điều hành. Không mở tệp thiếu, trùng hay liên kết.
-- Sau khi kiểm tra nội dung, bấm **Duyệt clip** và xác nhận; phần mềm bỏ cờ làm lại của cảnh nếu có. Trạng thái duyệt chỉ có trong phiên cửa sổ này; quét lại hoặc sửa cảnh yêu cầu duyệt lại. Không kiểm tra nội dung bằng AI và không tự bảo đảm chất lượng clip.
-- Nếu clip bị thay thế sau khi mở, phải xem lại trước khi duyệt. Bấm **Đánh dấu làm lại** nếu clip sai. Lưu Hồ sơ phim mới để giữ cờ làm lại, không lưu chứng nhận đã duyệt.
-- Quy trình xuất MP4 không bị thay đổi; vẫn cần kiểm tra nội dung trước khi dựng.
+- Sau khi kiểm tra nội dung, bấm **Duyệt clip** và xác nhận; phần mềm bỏ cờ làm lại của cảnh nếu có. Dấu duyệt được lưu cùng mã SHA-256 của nội dung clip; khi quét lại, chỉ khôi phục nếu clip khớp chính xác. Không kiểm tra nội dung bằng AI và không tự bảo đảm chất lượng clip.
+- Nếu clip bị thay thế sau khi mở hoặc khi quét lại, phải xem lại trước khi duyệt. Bấm **Đánh dấu làm lại** nếu clip sai; sửa cảnh hoặc đánh dấu làm lại sẽ bỏ dấu duyệt của cảnh đó. Lưu Hồ sơ phim mới để giữ dấu duyệt và cờ làm lại. Hồ sơ v3 không chứa đường dẫn hay dữ liệu video, chỉ lưu mã SHA-256 và số cảnh; cần chọn lại thư mục để xác minh khi mở hồ sơ.
+- Quy trình xuất MP4 không bị thay đổi; dấu duyệt là xác nhận thủ công tại thời điểm xem, không phải kiểm tra nội dung tự động. Nếu sửa tệp bên ngoài cần quét lại trước khi dựng.
 
 ## Xem thử phim trước khi xuất
 - Sau khi chọn clip và chỉnh âm thanh, bấm **Xem thử phim** ở thanh dưới. Phần mềm dựng một MP4 tạm bằng chính quy trình xuất phim (gồm tiếng nền gốc, lời thoại, nhạc nền, thứ tự clip, chuyển cảnh và phụ đề đã chọn).
@@ -342,13 +342,14 @@ lại. Tệp lỗi/trùng cần xử lý thủ công hoặc chủ động đánh
 không tự đổi tên, xóa hay tạo lại clip. Có thể lưu prompt riêng cho
 những cảnh đang chọn.
 
-Khi lưu Hồ sơ phim mới có đánh dấu làm lại, định dạng v2 lưu đánh dấu gắn
-với chính danh sách cảnh (cần bản mới để mở). Hồ sơ chưa có đánh dấu vẫn
-lưu theo v1 và bản mới vẫn mở được hồ sơ v1. Thay nội dung danh sách cảnh sẽ
-khởi tạo đánh dấu mới để tránh gán nhầm cảnh. Thư mục và kết quả quét chỉ
-giữ trong phiên làm việc, không lưu đường dẫn clip vào hồ sơ; mở lại hồ
-sơ cần chọn thư mục để quét. Nếu nhập/dựng clip có sẵn khi còn đánh dấu
-làm lại, chương trình hỏi xác nhận. Không gọi AI hay đọc nội dung video.
+Khi lưu Hồ sơ phim mới, v3 lưu dấu duyệt thủ công bằng SHA-256 của clip
+và số cảnh; v2 chỉ lưu đánh dấu làm lại, v1 không có tiến độ. Bản mới
+mở được cả ba định dạng; bản cũ không đọc được v3. Sửa cảnh chỉ bỏ dấu
+duyệt của cảnh bị sửa; tạo danh sách mới khởi tạo tiến độ mới. Thư mục
+và kết quả quét chỉ giữ trong phiên làm việc, không lưu đường dẫn clip
+vào hồ sơ. Mở lại hồ sơ cần chọn thư mục để xác minh nội dung tệp.
+Nếu nhập/dựng clip có sẵn khi còn đánh dấu làm lại, chương trình hỏi
+xác nhận. Không gọi AI hay tự đánh giá chất lượng video.
 
 **Lọc và sao chép nhanh:** chọn bộ lọc Tất cả cảnh, Thiếu / làm lại,
 Tệp lỗi / trùng, Đã đánh dấu làm lại hoặc Có tệp. Dòng trạng thái cho
