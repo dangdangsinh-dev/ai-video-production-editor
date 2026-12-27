@@ -172,3 +172,27 @@ test('type tool click maps to a text anchor', () => {
     assert.equal(textPositionForPoint(0.9, 0.5), 'center');
     assert.equal(textPositionForPoint(0.9, 0.95), 'bottom-right');
 });
+
+test('direct program and timeline focus can switch and restore without changing dock geometry', () => {
+    const initial = createDefaultProLayoutState();
+    const geometry = initial.layouts;
+    const program = proLayoutReducer(initial, { type: 'focusPanelFull', panel: 'program' });
+    assert.equal(program.maximizedGroupId, findGroupOfPanel(initial.layouts.editing, 'program')?.id);
+    const timeline = proLayoutReducer(program, { type: 'focusPanelFull', panel: 'timeline' });
+    assert.equal(timeline.maximizedGroupId, findGroupOfPanel(initial.layouts.editing, 'timeline')?.id);
+    assert.deepEqual(timeline.layouts, geometry);
+    const restored = proLayoutReducer(timeline, { type: 'restoreDock' });
+    assert.equal(restored.maximizedGroupId, null);
+    assert.deepEqual(restored.layouts, geometry);
+});
+
+test('focus can toggle off, does not recreate closed panels, and ignores classic layout', () => {
+    let st = createDefaultProLayoutState();
+    st = proLayoutReducer(st, { type: 'focusPanelFull', panel: 'program' });
+    st = proLayoutReducer(st, { type: 'focusPanelFull', panel: 'program' });
+    assert.equal(st.maximizedGroupId, null);
+    st = proLayoutReducer(st, { type: 'closePanel', panel: 'program' });
+    assert.equal(proLayoutReducer(st, { type: 'focusPanelFull', panel: 'program' }), st);
+    st = proLayoutReducer(st, { type: 'setWorkspace', workspace: 'classic' });
+    assert.equal(proLayoutReducer(st, { type: 'focusPanelFull', panel: 'timeline' }), st);
+});

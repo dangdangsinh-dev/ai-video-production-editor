@@ -211,3 +211,13 @@
 .snd-smart-duck__slider input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: #34d399; }
 .snd-smart-duck__slider strong { font-variant-numeric: tabular-nums; color: #a7f3d0; }
 .snd-smart-duck progress { width: 100%; accent-color: #34d399; }
+
+/* Studio layout visibility controls: panel contents remain mounted; hiding
+   changes only layout, never track mute/solo or soundMix state. */
+.snd-studio-layout { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.snd-studio-panelbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 6px; border-bottom: 1px solid var(--snd-line); }
+.snd-studio-panelbar .snd-btn { min-height: 24px; height: auto; }
+.snd-studio-body { min-width: 0; }
+.snd-studio-body .snd-studio-side { width: clamp(180px, 28vw, 300px); max-width: 40%; flex: none; min-height: 0; }
+.snd-studio-controls { border-left: 1px solid var(--snd-line); padding: 6px; gap: 6px; overflow: auto; }
+.snd-studio-body [hidden] { display: none !important; }

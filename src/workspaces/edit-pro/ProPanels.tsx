@@ -60,6 +60,7 @@ import {
     PRO_PANELS,
     PRO_WORKSPACES,
     listPanels,
+    findGroupOfPanel,
     type EditorToolId,
     type ProLayoutAction,
     type ProLayoutState,
@@ -1086,6 +1087,7 @@ export const WorkspaceBar: React.FC<{
         return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', esc); };
     }, [menuOpen]);
     const docked = state.workspace === 'classic' ? [] : listPanels(state.layouts[state.workspace]);
+    const activeLayout = state.workspace === 'classic' ? null : state.layouts[state.workspace];
     return (
         <div className="ppx-wsbar" data-automation-id="pp.workspace-bar">
             <nav className="ppx-wsbar__tabs" aria-label="Arbeitsbereiche">
@@ -1107,9 +1109,19 @@ export const WorkspaceBar: React.FC<{
             {trailing}
             {state.workspace !== 'classic' && (
                 <>
+                    {(['program', 'timeline'] as const).map(panel => {
+                        const group = activeLayout && findGroupOfPanel(activeLayout, panel);
+                        const active = Boolean(group && group.id === state.maximizedGroupId && group.active === panel);
+                        return <button key={panel} type="button" className={`ppx-btn ${active ? 'ppx-btn--on' : ''}`}
+                            disabled={!group} aria-pressed={active} data-automation-id={`pp.focus.${panel}`}
+                            title={active ? 'Khôi phục bố cục' : panel === 'program' ? 'Phóng to khung xem video' : 'Phóng to timeline'}
+                            onClick={() => dispatch({ type: 'focusPanelFull', panel })}>{panel === 'program' ? 'Xem phim' : 'Timeline'}</button>;
+                    })}
+                    {state.maximizedGroupId && <button type="button" className="ppx-btn" data-automation-id="pp.focus.restore"
+                        onClick={() => dispatch({ type: 'restoreDock' })}>Khôi phục</button>}
                     <div className="ppx-menu" ref={menuRef}>
                         <button type="button" className="ppx-btn" onClick={() => setMenuOpen((prev) => !prev)} aria-expanded={menuOpen} data-automation-id="pp.window-menu">
-                            Fenster <ChevronDown size={11} />
+                            Mở/ẩn panel <ChevronDown size={11} />
                         </button>
                         {menuOpen && (
                             <div className="ppx-menu__list" role="menu">

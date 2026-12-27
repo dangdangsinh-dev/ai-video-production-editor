@@ -289,6 +289,8 @@ export type ProLayoutAction =
     | { type: 'closePanel'; panel: ProPanelId }
     | { type: 'openPanel'; panel: ProPanelId; groupId?: string }
     | { type: 'toggleMaximize'; groupId?: string }
+    | { type: 'focusPanelFull'; panel: ProPanelId }
+    | { type: 'restoreDock' }
     | { type: 'setTool'; tool: EditorToolId }
     | { type: 'focusPanel'; panel: ProPanelId | null }
     | { type: 'toggleTrackHidden'; trackId: string }
@@ -386,6 +388,19 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
                 return mapGroups(layout, (entry) => (entry.id === home.id ? { ...entry, tabs: [...entry.tabs, action.panel], active: action.panel } : entry)) ?? layout;
             });
             return next === state ? state : { ...next, focusedPanel: action.panel };
+        }
+        case 'restoreDock':
+            return state.maximizedGroupId ? { ...state, maximizedGroupId: null } : state;
+        case 'focusPanelFull': {
+            if (state.workspace === 'classic') return state;
+            const layout = state.layouts[state.workspace];
+            const group = findGroupOfPanel(layout, action.panel);
+            if (!group || group.compact) return state;
+            if (state.maximizedGroupId === group.id && group.active === action.panel) {
+                return { ...state, maximizedGroupId: null };
+            }
+            const next = group.active === action.panel ? state : proLayoutReducer(state, { type: 'activateTab', groupId: group.id, panel: action.panel });
+            return { ...next, focusedPanel: action.panel, maximizedGroupId: group.id };
         }
         case 'toggleMaximize': {
             if (state.workspace === 'classic') return state;

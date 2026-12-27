@@ -4,7 +4,7 @@
  *  - ProToolsView:  Edit window (tools, edit modes, automation) ⇄ Mix window (inserts/sends)
  *  - StudioView:    our own condensed layout: AI browser, four stems, timeline, mix check, delivery
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useReducer, useState } from 'react';
 import type { MediaItem, TimelineClip, TimelineTrack, WaveformCache } from '../../../types';
 import { formatLufs } from '../engine/loudness.ts';
 import { DIALOGUE_PRESET_IDS, DIALOGUE_PRESETS, formatDb, LOUDNESS_TARGETS, MIN_DB, STEM_BUS_IDS, STEM_LABELS, STEM_ROLES, trackMixOf, type AutomationMode, type DialoguePresetId, type EditMode, type EditTool, type SoundMix, type StemRole } from '../model.ts';
@@ -15,6 +15,7 @@ import { AdrPanel, LoudnessPanel, MiniViewer } from './Panels.tsx';
 import { SoundTimeline } from './SoundTimeline.tsx';
 import { formatTime } from './widgets.tsx';
 import { SmartDuckingPanel } from './SmartDuckingPanel.tsx';
+import { isStudioPanelVisible, loadStudioPanels, saveStudioPanels, studioPanelReducer, type StudioPanel } from '../studioPanels.ts';
 
 export type ViewProps = {
   mix: SoundMix;
@@ -256,6 +257,11 @@ export const DialoguePanel: React.FC<{ mix: SoundMix; run: RunCommand }> = ({ mi
 type CheckItem = { level: 'ok' | 'warn' | 'bad'; text: string };
 
 export const StudioView: React.FC<ViewProps> = (p) => {
+  const [panels, dispatchPanels] = useReducer(studioPanelReducer, undefined, () => {
+    try { return loadStudioPanels(typeof window === 'undefined' ? undefined : window.localStorage); } catch { return loadStudioPanels(); }
+  });
+  useEffect(() => { try { saveStudioPanels(window.localStorage, panels); } catch { /* session-only */ } }, [panels]);
+  const panelButtons: Array<[StudioPanel, string, string]> = [['library', 'Thư viện', 'sound-studio-browser-panel'], ['stems', 'Bộ trộn', 'sound-studio-stems-panel'], ['controls', 'Điều chỉnh', 'sound-studio-controls-panel']];
   const [busy, setBusy] = useState<string | null>(null);
   const [measure, setMeasure] = useState<Record<string, unknown> | null>(null);
   const [delivery, setDelivery] = useState<Record<string, unknown> | null>(null);
@@ -302,10 +308,24 @@ export const StudioView: React.FC<ViewProps> = (p) => {
   };
 
   return (
-    <div className="snd-body">
-      <div className="snd-browser" data-automation-id="sound-studio-browser">{p.browser}</div>
+    <div className="snd-studio-layout">
+      <div className="snd-studio-panelbar" role="group" aria-label="Hiển thị panel âm thanh">
+        {panelButtons.map(([id, label, target]) => {
+          const visible = isStudioPanelVisible(panels, id);
+          return <button key={id} type="button" className={`snd-btn ${visible ? 'snd-btn--on' : ''}`}
+            aria-expanded={visible} aria-controls={target} disabled={panels.focus}
+            data-automation-id={`sound-panel-toggle-${id}`}
+            title={visible ? `Thu gọn ${label}` : `Mở lại ${label}`}
+            onClick={() => dispatchPanels({ type: 'toggle', panel: id })}>{visible ? '−' : '+'} {label}</button>;
+        })}
+        <button type="button" className={`snd-btn ${panels.focus ? 'snd-btn--on' : ''}`} aria-pressed={panels.focus}
+          data-automation-id="sound-panel-focus" onClick={() => dispatchPanels({ type: 'focus' })}>{panels.focus ? 'Thoát tập trung' : 'Tập trung timeline'}</button>
+        <button type="button" className="snd-btn" data-automation-id="sound-panel-show-all" onClick={() => dispatchPanels({ type: 'showAll' })}>Mở tất cả</button>
+      </div>
+      <div className="snd-body snd-studio-body">
+      <div className="snd-browser snd-studio-side" id="sound-studio-browser-panel" hidden={!isStudioPanelVisible(panels, 'library')} data-automation-id="sound-studio-browser">{p.browser}</div>
       <div className="snd-col" style={{ flex: 1 }}>
-        <div className="snd-stems" data-automation-id="sound-stems">
+        <div className="snd-stems" id="sound-studio-stems-panel" hidden={!isStudioPanelVisible(panels, 'stems')} data-automation-id="sound-stems">
           {STEM_ROLES.map((role: StemRole) => {
             const bus = p.mix.buses.find((b) => b.id === STEM_BUS_IDS[role]);
             const members = tracks.filter((t) => trackMixOf(p.mix, t.id).role === role);
@@ -343,7 +363,7 @@ export const StudioView: React.FC<ViewProps> = (p) => {
             </div>
           )} />
       </div>
-      <div className="snd-col" style={{ width: 300, flex: 'none', borderLeft: '1px solid var(--snd-line)', padding: 6, gap: 6, overflow: 'auto' }}>
+      <div className="snd-col snd-studio-side snd-studio-controls" id="sound-studio-controls-panel" hidden={!isStudioPanelVisible(panels, 'controls')}>
         <LoudnessPanel meters={p.meters} mix={p.mix} run={p.run} compact />
         <DialoguePanel mix={p.mix} run={p.run} />
         <SmartDuckingPanel mix={p.mix} tracks={p.tracks} clips={p.clips} media={p.media} run={p.run} isPlaying={p.isPlaying} />
@@ -377,6 +397,7 @@ export const StudioView: React.FC<ViewProps> = (p) => {
             {note && <div className="snd-error" style={{ whiteSpace: 'normal' }}>{note}</div>}
           </div>
         </div>
+      </div>
       </div>
     </div>
   );
