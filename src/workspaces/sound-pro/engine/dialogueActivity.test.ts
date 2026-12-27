@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyzeDialogueActivity } from './dialogueActivity.ts';
+import { analyzeDialogueActivity, selectDialogueAnalysisInputs } from './dialogueActivity.ts';
 import { createSoundMix, defaultTrackMix, normalizeSoundMix } from '../model.ts';
 import { bounceMix } from './bounce.ts';
 import type { EngineDocument, EngineSource } from './mixEngine.ts';
@@ -101,4 +101,21 @@ test('partial decode must cover the requested source range', async () => {
   const r = await analyzeDialogueActivity(doc, get, { ...opts, start: 1, end: 2 });
   assert.equal(r.status, 'complete');
   assert.deepEqual(r.intervals, [{ start: 1, end: 2 }]);
+});
+
+test('decoder selection excludes muted, solo-excluded, disabled, visual-only and out-of-range sources', () => {
+  const { doc } = fixture();
+  doc.media.push({ id: 'still', type: 'image' }, { id: 'late', type: 'audio' }, { id: 'disabled', type: 'audio' });
+  doc.clips.push(
+    { id: 'still', trackId: 'voice', mediaId: 'still', start: 0, end: 4 },
+    { id: 'late', trackId: 'voice', mediaId: 'late', start: 5, end: 6 },
+    { id: 'disabled', trackId: 'voice', mediaId: 'disabled', start: 0, end: 4, ...{ disabled: true } },
+    { id: 'duplicate', trackId: 'voice', mediaId: 'v', start: 0, end: 1 },
+  );
+  assert.deepEqual(selectDialogueAnalysisInputs(doc, 0, 4).mediaIds, ['v']);
+  doc.tracks[0].isMuted = true;
+  assert.deepEqual(selectDialogueAnalysisInputs(doc, 0, 4).mediaIds, []);
+  doc.tracks[0].isMuted = false;
+  doc.tracks[1].isSolo = true;
+  assert.deepEqual(selectDialogueAnalysisInputs(doc, 0, 4).mediaIds, []);
 });

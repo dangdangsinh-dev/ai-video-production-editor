@@ -83,22 +83,36 @@ class SourceCache {
     return this.entries.get(mediaId)?.source ?? null;
   }
 
-  async ensure(media: RuntimeMedia[]): Promise<{ missing: string[] }> {
+  /** For a captured analysis snapshot, never return PCM from a replacement URL. */
+  getForMedia(media: Pick<RuntimeMedia, 'id' | 'url'>): EngineSource | null {
+    const entry = this.entries.get(media.id);
+    return entry?.url === media.url ? entry.source : null;
+  }
+
+  async ensure(media: RuntimeMedia[], options: { retryFailed?: boolean } = {}): Promise<{ missing: string[] }> {
     const missing: string[] = [];
     await Promise.all(
       media.map(async (item) => {
         if (item.type !== 'audio' && item.type !== 'video') return;
         let entry = this.entries.get(item.id);
-        if (!entry || entry.url !== item.url) {
-          entry = { url: item.url, source: null };
-          entry.pending = runtime.decode(item).catch(() => null);
-          this.entries.set(item.id, entry);
+        // Regular playback retains negative cache entries (e.g. silent videos).
+        // An explicit user scan can retry a failed decode, but joins an existing
+        // in-flight decode rather than starting duplicate work.
+        if (!entry || entry.url !== item.url || (options.retryFailed && !entry.source && !entry.pending)) {
+          const next: { url: string; source: EngineSource | null; pending?: Promise<EngineSource | null> } = { url: item.url, source: null };
+          const decoder = runtime;
+          next.pending = Promise.resolve().then(() => decoder.decode(item)).catch(() => null).then(source => {
+            next.source = source;
+            next.pending = undefined;
+            return source;
+          });
+          this.entries.set(item.id, next);
+          entry = next;
         }
-        if (entry.pending) {
-          entry.source = await entry.pending;
-          entry.pending = undefined;
-        }
-        if (!entry.source && item.type === 'audio') missing.push(item.name || item.id);
+        if (entry.pending) await entry.pending;
+        // A replaced/cleared entry can finish later; do not report its old PCM
+        // as a successful load for the current cache.
+        if ((this.entries.get(item.id) !== entry || !entry.source) && item.type === 'audio') missing.push(item.name || item.id);
       }),
     );
     return { missing };

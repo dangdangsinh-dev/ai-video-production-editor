@@ -6,7 +6,7 @@
  * but bypasses effects, sends and bus dynamics to analyze direct dialogue.
  * The caller must provide decoded sources at the requested sample rate.
  */
-import { createSoundMix, defaultTrackMix, normalizeSoundMix, MAIN_BUS_ID } from '../model.ts';
+import { createSoundMix, defaultTrackMix, normalizeSoundMix, MAIN_BUS_ID, type SoundMix } from '../model.ts';
 import { MixEngine, type EngineDocument, type EngineSource } from './mixEngine.ts';
 import type { SpeechInterval } from './duckingEnvelope.ts';
 
@@ -31,6 +31,22 @@ export type DialogueActivityResult = {
 const bounded = (x: number | undefined, fallback: number, lo: number, hi: number) =>
   typeof x === 'number' && Number.isFinite(x) ? Math.min(hi, Math.max(lo, x)) : fallback;
 
+/** Shared selection for decoding and analysis; no PCM is needed for this step. */
+export function selectDialogueAnalysisInputs(doc: EngineDocument, start: number, end: number, mix: SoundMix = normalizeSoundMix(doc.mix)) {
+  const tracks = doc.tracks.filter(t => t && typeof t.id === 'string');
+  const hasAudioSolo = tracks.some(t => t.type === 'audio' && t.isSolo);
+  const hasVideoSolo = tracks.some(t => t.type === 'video' && t.isSolo);
+  const selected = tracks.filter(t => !t.isMuted && mix.tracks[t.id]?.role === 'dialog' &&
+    (t.type === 'audio' ? !hasAudioSolo || t.isSolo : !hasVideoSolo || t.isSolo));
+  const selectedIds = new Set(selected.map(t => t.id));
+  const audioIds = new Set(doc.media.filter(m => m.type === 'audio' || m.type === 'video').map(m => m.id));
+  const clips = doc.clips.filter(c => c && (c as { disabled?: boolean }).disabled !== true &&
+    selectedIds.has(c.trackId) && audioIds.has(c.mediaId) &&
+    Number.isFinite(c.start) && Number.isFinite(c.end) &&
+    c.end > c.start && c.end > start && c.start < end);
+  return { selected, clips, mediaIds: [...new Set(clips.map(c => c.mediaId))] };
+}
+
 export async function analyzeDialogueActivity(
   doc: EngineDocument,
   getSource: (id: string) => EngineSource | null,
@@ -43,23 +59,13 @@ export async function analyzeDialogueActivity(
     throw new RangeError('Invalid dialogue analysis range or sample rate');
   }
   const mix = normalizeSoundMix(doc.mix);
-  const tracks = doc.tracks.filter(t => t && typeof t.id === 'string');
-  const hasAudioSolo = tracks.some(t => t.type === 'audio' && t.isSolo);
-  const hasVideoSolo = tracks.some(t => t.type === 'video' && t.isSolo);
-  const selected = tracks.filter(t => !t.isMuted && mix.tracks[t.id]?.role === 'dialog' &&
-    (t.type === 'audio' ? !hasAudioSolo || t.isSolo : !hasVideoSolo || t.isSolo));
+  const { selected, clips, mediaIds } = selectDialogueAnalysisInputs(doc, start, end, mix);
   const result = (status: DialogueActivityResult['status'], intervals: SpeechInterval[] = [], missingMediaIds: string[] = []): DialogueActivityResult =>
     ({ status, intervals, missingMediaIds, analyzedTrackIds: selected.map(t => t.id) });
   if (signal?.aborted) return result('aborted');
-  const selectedIds = new Set(selected.map(t => t.id));
-  const audioIds = new Set(doc.media.filter(m => m.type === 'audio' || m.type === 'video').map(m => m.id));
-  const clips = doc.clips.filter(c => c && (c as { disabled?: boolean }).disabled !== true &&
-    selectedIds.has(c.trackId) && audioIds.has(c.mediaId) &&
-    Number.isFinite(c.start) && Number.isFinite(c.end) &&
-    c.end > c.start && c.end > start && c.start < end);
   const sourceMap = new Map<string, EngineSource>();
   const missing = new Set<string>();
-  for (const id of new Set(clips.map(c => c.mediaId))) {
+  for (const id of mediaIds) {
     const source = getSource(id);
     if (!source || source.sampleRate !== sr || !source.channels[0]?.length ||
         (source.channels.length > 1 && source.channels[1].length !== source.channels[0].length)) missing.add(id);

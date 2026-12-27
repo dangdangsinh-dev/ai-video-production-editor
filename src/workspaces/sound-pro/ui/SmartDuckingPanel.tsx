@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { MediaItem, TimelineClip, TimelineTrack } from '../../../types';
 import type { RunCommand } from './ChannelStrip.tsx';
 import { DEFAULT_DUCKING } from '../engine/duckingEnvelope.ts';
-import { analyzeDialogueActivity } from '../engine/dialogueActivity.ts';
+import { analyzeDialogueActivity, selectDialogueAnalysisInputs } from '../engine/dialogueActivity.ts';
 import { ENGINE_SAMPLE_RATE, sourceCache } from '../engine/runtime.ts';
 import type { SoundMix } from '../model.ts';
 
@@ -35,12 +35,17 @@ export const SmartDuckingPanel: React.FC<Props> = (props) => {
     try {
       const end = current.clips.reduce((max, c) => Number.isFinite(c.end) ? Math.max(max, c.end) : max, 0);
       if (end <= 0) { setMessage('Timeline chưa có clip.'); return; }
-      const dialogueIds = new Set(current.tracks.filter(t => current.mix.tracks[t.id]?.role === 'dialog').map(t => t.id));
-      const ids = new Set(current.clips.filter(c => dialogueIds.has(c.trackId)).map(c => c.mediaId));
-      await sourceCache.ensure(current.media.filter(m => ids.has(m.id)));
+      const { mediaIds } = selectDialogueAnalysisInputs(current, 0, end);
+      const ids = new Set(mediaIds);
+      const selectedMedia = current.media.filter(m => ids.has(m.id));
+      const capturedMedia = new Map(selectedMedia.map(m => [m.id, m]));
+      await sourceCache.ensure(selectedMedia, { retryFailed: true });
       if (job.signal.aborted) return;
       setMessage('Đang phân tích lời thoại…');
-      const result = await analyzeDialogueActivity(current, id => sourceCache.get(id), {
+      const result = await analyzeDialogueActivity(current, id => {
+        const item = capturedMedia.get(id);
+        return item ? sourceCache.getForMedia(item) : null;
+      }, {
         start: 0, end, sampleRate: ENGINE_SAMPLE_RATE, signal: job.signal, onProgress: setProgress,
       });
       if (job.signal.aborted || result.status === 'aborted') return;
