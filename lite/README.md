@@ -9,6 +9,13 @@
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
 - Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py` (cần FFmpeg/FFprobe trong PATH).
 
+## Ràng buộc tính liên tục trong prompt
+- Trong **Bộ nhớ nhân vật**, nhập tên, ngoại hình, trang phục và tính cách. Ghi các đạo cụ và bối cảnh dài hạn vào Ghi chú dự án (ví dụ xe Hyundai nhỏ màu đỏ, ánh sáng chiều, không sân khấu). Dùng đúng tên ở trường nhân vật từng cảnh.
+- Khi lập cảnh mới qua AI và đồng ý dùng bộ nhớ, phần mềm chèn khối ràng buộc văn bản vào prompt của từng cảnh. Chỉ hồ sơ có tên khớp chính xác (không phân biệt hoa/thường) được chèn; ghi chú dự án đi kèm nếu có. Trợ lý thủ công cũng hỗ trợ khi chọn bao gồm bộ nhớ.
+- Với danh sách đã có, mở Bộ nhớ nhân vật → **Gắn vào cảnh hiện có**. Khối cũ được thay thế, không nhân bản. Chỉ cảnh thay đổi prompt bị đánh dấu làm lại. Bộ nhớ trống và gắn lại sẽ bỏ khối cũ. Hủy không thay đổi gì.
+- Prompt đã chèn đi cùng JSON, hồ sơ phim, sao chép và tạo clip ComfyUI. Chỉ chia sẻ văn bản khi đồng ý gửi cho công cụ tạo video. Cần rà soát xung đột giữa mô tả cảnh và bộ nhớ; thay đổi trang phục có chủ ý theo cảnh được ưu tiên.
+- Kiểm tra phim cảnh báo khi bộ nhớ và prompt chưa khớp hoặc tên nhân vật chưa có hồ sơ tương ứng. Đây là ràng buộc bằng văn bản, không nhận dạng hoặc khóa khuôn mặt thật, không đảm bảo mô hình video tuân thủ.
+
 ## Sửa cảnh trước khi tạo clip
 - Mở **Tiến độ từng cảnh**, chọn đúng một dòng, bấm **Sửa cảnh**. Sửa mô tả, prompt, chuyển động, danh sách nhân vật hoặc bối cảnh rồi bấm **Áp dụng**.
 - Mọi thay đổi hợp lệ giữ nguyên số cảnh, thư mục đang quét và các đánh dấu làm lại khác; cảnh vừa sửa được đánh dấu làm lại. Sao chép prompt mới sang Flow/Muse, tạo clip thay thế và bỏ đánh dấu sau khi xem duyệt. Hủy hoặc áp dụng nội dung không đổi không đánh dấu thêm cảnh.

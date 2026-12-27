@@ -16,7 +16,7 @@ from reference_gui import open_reference
 from style_gui import open_style_editor
 from quality_check import audit_planning
 from quality_gui import open_quality
-from scene_progress import sync_progress
+from scene_progress import sync_progress,update_continuity
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
@@ -91,8 +91,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         nonlocal memory
         memory=value
         memory_button.configure(text=f"Bộ nhớ nhân vật ({len(memory['characters'])})" if memory["characters"] or memory["notes"] else "Bộ nhớ nhân vật")
+    def attach_memory(value):
+        nonlocal plan,scene_progress
+        if plan is None or busy:raise ValueError("Chưa có danh sách cảnh để cập nhật.")
+        new_plan,new_progress,changed=update_continuity(plan,sync_progress(scene_progress,plan),value)
+        apply_memory(value)
+        plan,scene_progress=new_plan,new_progress
+        show_plan()
+        mark(f"Đã cập nhật bộ nhớ: {len(changed)} cảnh thay đổi; lưu hồ sơ phim để giữ prompt và cờ làm lại.","success")
     def edit_memory():
-        open_memory_editor(window,memory,apply_memory,palette)
+        open_memory_editor(window,memory,apply_memory,palette,on_attach=attach_memory if plan is not None else None)
     memory_button=ttk.Button(provider_row,text="Bộ nhớ nhân vật",command=edit_memory)
     memory_button.pack(side="right")
     credentials=ttk.Frame(frame)
@@ -222,7 +230,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         args=(content,int(count.get()),ratio.get(),chosen,model.get(),True,provider)
         reference=memory
         if (reference["characters"] or reference["notes"]) and not messagebox.askyesno(
-                "Dùng bộ nhớ nhân vật","Gửi bộ nhớ văn bản đang áp dụng cùng ý tưởng tới bộ não AI đã chọn?",parent=window):return
+                "Dùng bộ nhớ nhân vật","Gửi bộ nhớ văn bản đang áp dụng cùng ý tưởng tới bộ não AI đã chọn và gắn ràng buộc vào prompt từng cảnh?",parent=window):return
         pacing=reference_profile
         if pacing is not None and not messagebox.askyesno("Dùng hồ sơ video tham chiếu",
                 "Gửi thống kê nhịp dựng và hình ảnh tổng hợp cùng ý tưởng? Không gửi video, âm thanh hoặc mốc cắt.",parent=window):return
@@ -332,7 +340,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             messagebox.showerror("Không mở được danh sách cảnh",str(error),parent=window);return
         if plan is not None and not messagebox.askyesno("Mở danh sách khác","Thay danh sách cảnh đang mở?",parent=window):return
         plan,used_skill=new_plan,new_skill
-        apply_memory(empty_memory())  # A saved plan does not contain its separate memory file.
+        apply_memory(empty_memory())  # A saved plan can contain prompt blocks, not the separate editable memory.
         apply_reference(None)
         apply_style(None)
         set_experience(None)
@@ -611,6 +619,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             with patch.object(messagebox,"askyesno",return_value=False) as confirm, patch.object(filedialog,"askdirectory",side_effect=AssertionError("Redo rejection must not open source selection")):
                 start_movie()
                 if confirm.call_count!=1:raise RuntimeError("Redo warning not shown")
+            from character_memory import parse_editor
+            example_memory=parse_editor("Đinh | Tóc đen | Áo đen | ","Chiếc xe đỏ")
+            open_memory_editor(window,example_memory,apply_memory,palette,on_attach=attach_memory,smoke=True)
+            after=capture_workspace()
+            if "Chiếc xe đỏ" not in after["plan"]["shots"][0]["prompt"] or after["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp):
+                raise RuntimeError("Continuity attachment did not preserve progress, folder or prompt")
+
         restore_workspace(draft)
         if not workspace_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")

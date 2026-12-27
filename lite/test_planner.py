@@ -221,6 +221,78 @@ class CharacterMemoryTests(unittest.TestCase):
         create_plan_with_provider("Một cảnh khác",1,"9:16",skill,"qwen:7b",True,provider)
         self.assertNotIn("Tóc đen ngắn",provider.complete.call_args.args[1][1]["content"])
 
+    def test_continuity_only_explicit_cast_and_notes(self):
+        from production_planner import apply_continuity
+        from character_memory import CONTINUITY_BEGIN,empty_memory
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        plan=validate_plan({"shots":[{**SHOT,"characters":["đinh"]},{**SHOT,"characters":["Người khác"]}]},2,"9:16","romance")
+        revised=apply_continuity(plan,self.memory)
+        first,second=[row["prompt"] for row in revised["shots"]]
+        self.assertIn("Tóc đen ngắn",first)
+        self.assertNotIn("Váy xanh",first)
+        self.assertNotIn("Tóc đen ngắn",second)
+        self.assertIn("Giữ cảnh chiều",second)
+        self.assertEqual(first.count(CONTINUITY_BEGIN),1)
+        self.assertEqual(apply_continuity(revised,self.memory),revised)
+        self.assertEqual(apply_continuity(revised,empty_memory()),plan)
+        self.assertEqual(apply_continuity(revised,None),revised)
+        self.assertNotIn("Váy xanh",prompt_pack(revised,skill))
+        self.assertEqual(plan["shots"][0]["prompt"],SHOT["prompt"])
+
+    def test_continuity_revision_preserves_flags_and_validates_whole_plan(self):
+        from scene_progress import update_continuity,new_progress,validate_progress
+        from character_memory import CONTINUITY_BEGIN,empty_memory
+        plan=validate_plan({"shots":[{**SHOT,"characters":["Đinh"]},{**SHOT,"characters":[]},{**SHOT,"characters":["Ninh"]}]},3,"9:16","romance")
+        memory={**self.memory,"notes":"","characters":self.memory["characters"][:1]}
+        state={**new_progress(plan),"redo":[3]}
+        revised,progress,changed=update_continuity(plan,state,memory)
+        self.assertEqual(changed,[1]);self.assertEqual(progress["redo"],[1,3])
+        self.assertEqual(validate_progress(progress,revised),progress)
+        self.assertEqual(revised["shots"][1:],plan["shots"][1:])
+        self.assertEqual(update_continuity(revised,progress,memory),(revised,progress,[]))
+        corrected={**memory,"characters":[{**memory["characters"][0],"wardrobe":"Polo đen"}]}
+        next_plan,new_state,changed=update_continuity(revised,progress,corrected)
+        self.assertEqual(changed,[1]);self.assertIn("Polo đen",next_plan["shots"][0]["prompt"])
+        self.assertNotIn("Quần âu",next_plan["shots"][0]["prompt"])
+        self.assertEqual(new_state["redo"],[1,3])
+        broken=copy.deepcopy(plan);broken["shots"][0]["prompt"]+="\n"+CONTINUITY_BEGIN
+        with self.assertRaises(ValueError):update_continuity(broken,new_progress(broken),memory)
+        long_plan=copy.deepcopy(plan);long_plan["shots"][0]["prompt"]="x"*11999
+        with self.assertRaises(ValueError):update_continuity(long_plan,new_progress(long_plan),memory)
+        self.assertEqual(state["redo"],[3]);self.assertEqual(plan["shots"][0]["prompt"],SHOT["prompt"])
+
+    def test_manual_and_local_results_carry_memory_without_extra_schema(self):
+        from production_assistant import prepare_brief,import_manual_reply
+        from production_planner import create_plan_with_provider,validate_saved_plan
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        provider=MagicMock();provider.models.return_value=["qwen:7b"]
+        provider.complete.return_value=json.dumps({"shots":[SHOT]})
+        local=create_plan_with_provider("x",1,"9:16",skill,"qwen:7b",True,provider,memory=self.memory)
+        brief=prepare_brief("x",1,"9:16",skill,"Clip có sẵn (Flow/Muse)",memory=self.memory)
+        manual=import_manual_reply(json.dumps({"shots":[SHOT]}),brief)
+        self.assertEqual(local,manual)
+        self.assertIn("Váy xanh",manual["shots"][0]["prompt"])
+        self.assertEqual(validate_saved_plan(manual)[0],manual)
+        blank=prepare_brief("x",1,"9:16",skill,"Clip có sẵn (Flow/Muse)")
+        self.assertEqual(import_manual_reply(json.dumps({"shots":[SHOT]}),blank)["shots"][0]["prompt"],SHOT["prompt"])
+
+    def test_continuity_preflight_detects_stale_and_duplicate_prompts(self):
+        from production_planner import apply_continuity
+        from quality_check import audit_planning
+        plan=validate_plan({"shots":[{**SHOT,"characters":["Đinh"]},{**SHOT,"characters":["Ninh","Khách"]}]},2,"9:16","romance")
+        state=PlanningReadinessTests().draft(plan=plan,memory=self.memory)
+        codes={code for _,code,_ in audit_planning(state).issues}
+        self.assertIn("continuity_stale",codes);self.assertIn("continuity_unmatched",codes)
+        state["plan"]=apply_continuity(plan,self.memory)
+        codes={code for _,code,_ in audit_planning(state).issues}
+        self.assertIn("continuity_current",codes);self.assertNotIn("continuity_stale",codes);self.assertIn("duplicate",codes)
+        from character_memory import empty_memory
+        self.assertIn("continuity_embedded",{c for _,c,_ in audit_planning({**state,"memory":empty_memory()}).issues})
+        unmatched=validate_plan({"shots":[{**SHOT,"characters":[]},{**SHOT,"characters":["Khách"]}]},2,"9:16","romance")
+        no_match={**state,"plan":unmatched,"memory":{**self.memory,"notes":""}}
+        codes={c for _,c,_ in audit_planning(no_match).issues}
+        self.assertIn("continuity_no_match",codes);self.assertNotIn("continuity_current",codes)
+
 class ProductionAssistantTests(unittest.TestCase):
     def test_all_skills_work_offline_with_existing_schema(self):
         from production_assistant import prepare_brief,import_manual_reply

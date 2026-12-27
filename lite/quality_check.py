@@ -25,6 +25,7 @@ class Report:
 
 
 def audit_storyboard(plan, selected_count, selected_ratio):
+    from character_memory import continuity_base
     shots=plan["shots"]
     report=Report(f"Danh sách {len(shots)} cảnh · {plan['ratio']}")
     if selected_count!=len(shots) or selected_ratio!=plan["ratio"]:
@@ -35,7 +36,10 @@ def audit_storyboard(plan, selected_count, selected_ratio):
         n=shot["shot"]
         for key,label in (("description","Mô tả"),("prompt","Prompt")):
             value=shot[key]
-            if key=="prompt":value=value.split("\nApproved visual direction (where appropriate): ",1)[0]
+            if key=="prompt":
+                try:value=continuity_base(value)
+                except ValueError as error:report.add("warning","continuity_format",f"Cảnh {n}: {error}")
+                value=value.split("\nApproved visual direction (where appropriate): ",1)[0]
             keyvalue=norm(value)
             if keyvalue and keyvalue in seen[key]:
                 report.add("warning","duplicate",f"Cảnh {n}: {label} trùng nguyên văn cảnh {seen[key][keyvalue]} (sau chuẩn hóa khoảng trắng/chữ hoa). Có thể là chủ ý.")
@@ -94,7 +98,31 @@ def audit_planning(workspace,*,model_selected=False,local_confirmed=False,source
         add("warning","scene_redo","Cảnh đánh dấu làm lại: "+", ".join(map(str,state["sceneProgress"]["redo"]))+". Xem Tiến độ từng cảnh.")
     if state["memory"]["characters"] or state["memory"]["notes"]:
         add("info","memory_ready",f"Đã lưu bộ nhớ nhân vật ({len(state['memory']['characters'])} nhân vật).")
-    else:add("info","memory_optional","Bộ nhớ nhân vật chưa chọn; chỉ cần khi muốn giữ nhất quán nhân vật/bối cảnh.")
+        if plan:
+            from character_memory import character_key,CONTINUITY_BEGIN
+            from production_planner import apply_continuity
+            try:
+                revised=apply_continuity(plan,state["memory"])
+                changes=[str(a["shot"]) for a,b in zip(plan["shots"],revised["shots"]) if a!=b]
+                if changes:
+                    add("warning","continuity_stale","Ràng buộc bộ nhớ chưa khớp prompt cảnh "+", ".join(changes)+
+                        ". Mở Bộ nhớ nhân vật → Gắn vào cảnh hiện có nếu muốn cập nhật.")
+                elif any(CONTINUITY_BEGIN in shot["prompt"] for shot in plan["shots"]):
+                    add("info","continuity_current","Khối ràng buộc văn bản phù hợp bộ nhớ; không xác nhận hình ảnh hoặc khuôn mặt thực tế.")
+            except ValueError as error:add("warning","continuity_invalid",str(error))
+            names={character_key(p["name"]) for p in state["memory"]["characters"]}
+            if names:
+                cast={character_key(c) for shot in plan["shots"] for c in shot["characters"]}
+                if not cast & names:
+                    add("warning","continuity_no_match","Không có tên nhân vật nào khớp hồ sơ; kiểm tra trường Nhân vật trong Sửa cảnh.")
+                unmatched=sorted({c for shot in plan["shots"] for c in shot["characters"] if character_key(c) not in names},key=str.casefold)
+                if unmatched:add("info","continuity_unmatched","Tên chưa có hồ sơ khớp chính xác (có thể là nhân vật phụ): "+", ".join(unmatched)[:300])
+
+    else:
+        add("info","memory_optional","Bộ nhớ nhân vật chưa chọn; chỉ cần khi muốn giữ nhất quán nhân vật/bối cảnh.")
+        from character_memory import CONTINUITY_BEGIN
+        if plan and any(CONTINUITY_BEGIN in shot["prompt"] for shot in plan["shots"]):
+            add("info","continuity_embedded","Prompt đã chứa ràng buộc cũ. Không tự xóa khi mở JSON; kiểm tra trước khi chia sẻ.")
     if state["reference"] is not None:
         add("info","reference_ready","Đã có hồ sơ thống kê video mẫu; không cần video gốc để dùng hồ sơ.")
     if state["style"] is not None:

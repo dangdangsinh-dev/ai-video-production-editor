@@ -4,7 +4,7 @@ from __future__ import annotations
 from character_memory import editor_lines,parse_editor,load_memory,save_memory,validate_memory
 
 
-def open_memory_editor(parent,memory,on_apply,palette,*,smoke=False):
+def open_memory_editor(parent,memory,on_apply,palette,*,on_attach=None,smoke=False):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     window=tk.Toplevel(parent)
@@ -44,6 +44,17 @@ def open_memory_editor(parent,memory,on_apply,palette,*,smoke=False):
         except ValueError as error:
             messagebox.showwarning("Kiểm tra bộ nhớ",str(error),parent=window);return
         on_apply(value);close()
+    def attach():
+        try:value=current()
+        except ValueError as error:
+            messagebox.showwarning("Kiểm tra bộ nhớ",str(error),parent=window);return
+        if not messagebox.askyesno("Gắn bộ nhớ vào cảnh",
+            "Cập nhật khối ràng buộc trong prompt của danh sách đang mở? Chỉ cảnh có prompt thay đổi được đánh dấu làm lại. "
+            "Không sửa video nguồn.",parent=window):return
+        try:on_attach(value)
+        except ValueError as error:
+            messagebox.showwarning("Gắn bộ nhớ vào cảnh",str(error),parent=window);return
+        close()
     def load():
         path=filedialog.askopenfilename(parent=window,filetypes=[("Bộ nhớ JSON","*.json")])
         if not path:return
@@ -68,8 +79,11 @@ def open_memory_editor(parent,memory,on_apply,palette,*,smoke=False):
     ttk.Button(row,text="Lưu JSON mới",command=save).pack(side="left",padx=5)
     use=ttk.Button(row,text="Áp dụng",style="Primary.TButton",command=apply);use.pack(side="right")
     ttk.Button(row,text="Hủy",command=close).pack(side="right",padx=5)
+    if on_attach is not None:
+        attach_button=ttk.Button(footer,text="Gắn vào cảnh hiện có",command=attach)
+        attach_button.pack(anchor="e",pady=(0,4))
     ttk.Label(footer,textvariable=status,wraplength=510).pack(anchor="w")
-    ttk.Label(footer,text="Bộ nhớ áp dụng sẽ được gửi cùng ý tưởng khi bạn bấm AI tạo cảnh. Không gửi ảnh hoặc tệp khác.",wraplength=510,style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(footer,text="Áp dụng: dùng cho lần lập cảnh mới; Gắn vào cảnh: chèn văn bản vào prompt hiện có. Không gửi ảnh; khi sao chép prompt, dữ liệu bộ nhớ đi cùng.",wraplength=510,style="Muted.TLabel").pack(anchor="w")
     populate(memory)
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
@@ -78,4 +92,8 @@ def open_memory_editor(parent,memory,on_apply,palette,*,smoke=False):
             raise RuntimeError("Character memory editor did not preserve data")
         if not use.winfo_ismapped() or use.winfo_height()<2:
             raise RuntimeError("Character memory editor Apply button is not visible")
-        close()
+        if on_attach is not None:
+            if not attach_button.winfo_ismapped():raise RuntimeError("Attach continuity control not visible")
+            from unittest.mock import patch
+            with patch.object(messagebox,"askyesno",return_value=True):attach_button.invoke()
+        else:close()

@@ -1,5 +1,6 @@
 """Compact checklist of a storyboard and numbered files; no video decoding or renaming."""
 from pathlib import Path
+from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
 from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_clip
 
@@ -118,7 +119,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             window.clipboard_clear();window.clipboard_append(content);window.update_idletasks()
         except (ValueError,tk.TclError) as error:
             message.set("Không sao chép được: "+str(error));return
-        message.set(f"Đã sao chép prompt {len(ids)} cảnh. Dán vào công cụ tạo video; giữ số cảnh gốc.")
+        message.set(f"Đã sao chép prompt {len(ids)} cảnh. Giữ số cảnh gốc."
+                    +(" Có dữ liệu bộ nhớ; chỉ chia sẻ khi đồng ý." if CONTINUITY_BEGIN in content else " Dán vào công cụ tạo video."))
     def play_selected():
         ids=selected()
         if len(ids)!=1 or on_play is None or not folder:return

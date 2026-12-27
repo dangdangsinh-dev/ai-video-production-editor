@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from production_planner import scene_file_status,validate_saved_plan,scan_scene_clips
+from production_planner import scene_file_status,validate_saved_plan,scan_scene_clips,apply_continuity
 
 
 def plan_digest(plan):
@@ -85,3 +85,11 @@ def scene_review_clip(folder,count,number):
     if not stat.st_size:raise ValueError("Tệp clip trống.")
     # Session-local evidence only: do not claim cryptographic content identity.
     return path,(stat.st_size,stat.st_mtime_ns,stat.st_ino,stat.st_dev)
+
+def update_continuity(plan,progress,memory):
+    """Explicit revision of existing prompts; only changed scenes need new clips."""
+    state=validate_progress(progress,plan)
+    revised=apply_continuity(plan,memory)
+    changed=[old["shot"] for old,new in zip(plan["shots"],revised["shots"]) if old!=new]
+    if not changed:return plan,state,[]
+    return revised,{"planSha256":plan_digest(revised),"redo":sorted(set(state["redo"])|set(changed))},changed

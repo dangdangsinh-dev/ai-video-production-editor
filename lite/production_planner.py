@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import unicodedata
 from ai_providers import StoryboardProvider
-from character_memory import prompt_context
+from character_memory import prompt_context,scene_continuity
 from reference_video import pacing_context
 from style_profiles import style_context,apply_style_to_plan
 from production_memory import experience_context
@@ -136,12 +136,23 @@ def create_plan_with_provider(idea,count,ratio,skill,model,confirmed,provider:St
         data=json.loads(content)
     except json.JSONDecodeError as error:
         raise ValueError("JSON AI không hợp lệ.") from error
-    return apply_style_to_plan(validate_plan(data,count,ratio,skill["id"]),style)
+    return apply_continuity(apply_style_to_plan(validate_plan(data,count,ratio,skill["id"]),style),memory)
 
 
 def create_plan(idea,count,ratio,skill,model,cloud_disabled,request=local_request):
     """Backward-compatible public function used by existing tests and callers."""
     return create_plan_with_provider(idea,count,ratio,skill,model,cloud_disabled,OllamaProvider(request))
+
+def apply_continuity(plan,memory):
+    """Apply or replace the managed block in each scene, preserving v1 schema."""
+    if memory is None:return plan
+    rows=[]
+    for shot in plan["shots"]:
+        row={k:v for k,v in shot.items() if k!="shot"}
+        row["prompt"]=scene_continuity(row["prompt"],row["characters"],memory)
+        rows.append(row)
+    return validate_plan({"shots":rows},len(rows),plan["ratio"],plan["skillId"])
+
 
 def load_saved_plan(path, skills=None):
     """Read our versioned storyboard without contacting an AI service."""

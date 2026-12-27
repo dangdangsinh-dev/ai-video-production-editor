@@ -2,7 +2,8 @@
 from dataclasses import dataclass
 import json
 import re
-from production_planner import build_request,validate_plan
+from production_planner import build_request,validate_plan,apply_continuity
+from character_memory import validate_memory
 from style_profiles import validate_style,apply_style_to_plan
 from production_memory import settings_text
 from quality_lessons import lesson_guidance,lesson_context
@@ -20,6 +21,7 @@ class ProductionBrief:
     prompt: str
     steps: tuple[str,...]
     style: dict | None = None
+    memory: dict | None = None
 
 
 def workflow_steps(skill_id,count,ratio,source):
@@ -55,6 +57,7 @@ def workflow_steps(skill_id,count,ratio,source):
 
 def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None,style=None,experience=None,lessons=(),include_lessons=False):
     style=validate_style(style) if style is not None else None
+    memory=validate_memory(memory) if memory is not None else None
     prompt=build_request(idea,count,ratio,skill,memory,reference,style,experience=experience)
     steps=workflow_steps(skill["id"],count,ratio,source)
     guidance=lesson_guidance(lessons)
@@ -69,7 +72,7 @@ def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None,sty
     prompt+=("\n\nĐịnh dạng ví dụ (chỉ minh họa cấu trúc một cảnh, không sao chép nội dung):\n"
              +json.dumps(example,ensure_ascii=False)
              +f"\nTrả đúng {count} cảnh trong mảng shots. Không thêm trường, tiêu đề hay giải thích ngoài JSON.")
-    return ProductionBrief(skill["id"],skill["title"],count,ratio,prompt,steps,style)
+    return ProductionBrief(skill["id"],skill["title"],count,ratio,prompt,steps,style,memory)
 
 
 def import_manual_reply(text,brief):
@@ -90,4 +93,4 @@ def import_manual_reply(text,brief):
         data=json.loads(clean,object_pairs_hook=unique_pairs)
     except (json.JSONDecodeError,RecursionError) as error:
         raise ValueError("Kết quả phải là một đối tượng JSON, không kèm lời giải thích.") from error
-    return apply_style_to_plan(validate_plan(data,brief.count,brief.ratio,brief.skill_id),brief.style)
+    return apply_continuity(apply_style_to_plan(validate_plan(data,brief.count,brief.ratio,brief.skill_id),brief.style),brief.memory)
