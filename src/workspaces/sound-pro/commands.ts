@@ -39,6 +39,7 @@ import {
   MIN_DB,
   normalizeInsert,
   normalizeSoundMix,
+  normalizeTimelineDucking,
   STEM_BUS_IDS,
   STEM_LABELS,
   STEM_ROLES,
@@ -1059,10 +1060,40 @@ export const SOUND_COMMANDS: SoundCommand[] = [
     },
   },
   {
+    id: 'studio.setSmartDucking', label: 'Intelligente Musikabsenkung einstellen', group: 'Studio',
+    description: 'Nicht-destruktive Musikabsenkung anhand analysierter Dialog-Zeitbereiche. Bestehende Fader-Automation bleibt erhalten.',
+    params: schema({
+      enabled: s('boolean', 'Aktivieren oder deaktivieren'),
+      speechGain: s('number', 'Musik-Gain bei Dialog, 0..1'),
+      attackSec: s('number', 'Sekunden'), holdSec: s('number', 'Sekunden'), releaseSec: s('number', 'Sekunden'),
+      intervals: s('array', 'Analysierte Timeline-Zeitbereiche', { items: { type: 'object', properties: { start: { type: 'number' }, end: { type: 'number' } }, required: ['start', 'end'] } }),
+    }),
+    run: (st, p) => {
+      const current = st.mix.ducking ?? normalizeTimelineDucking({})!;
+      const raw = { ...current };
+      if (p.enabled !== undefined) raw.enabled = bool(p, 'enabled');
+      if (p.speechGain !== undefined) raw.speechGain = num(p, 'speechGain', 0, 1);
+      if (p.attackSec !== undefined) raw.attackSec = num(p, 'attackSec', 0.01, 5);
+      if (p.holdSec !== undefined) raw.holdSec = num(p, 'holdSec', 0, 5);
+      if (p.releaseSec !== undefined) raw.releaseSec = num(p, 'releaseSec', 0.01, 10);
+      let ducking = normalizeTimelineDucking(raw)!;
+      if (p.intervals !== undefined) {
+        if (!Array.isArray(p.intervals) || p.intervals.length > 20000) fail('Ungültige Dialog-Zeitbereiche.');
+        ducking = normalizeTimelineDucking({ ...raw, intervals: p.intervals })!;
+        if (ducking.intervals.length !== (p.intervals as unknown[]).length) fail('Ungültige Dialog-Zeitbereiche.');
+      }
+      if (ducking.enabled && (!ducking.intervals.length || !st.tracks.some(t => st.mix.tracks[t.id]?.role === 'music'))) {
+        fail('Smart Ducking benötigt Dialog-Zeitbereiche und eine Musikspur.');
+      }
+      return { mix: { ...st.mix, ducking }, result: { enabled: ducking.enabled, intervals: ducking.intervals.length } };
+    },
+  },
+  {
     id: 'studio.duckMusic', label: 'Musik unter Dialog absenken', group: 'Studio',
     description: 'Schreibt Volume-Automation auf alle Musik-Spuren: während Dialog-Clips laufen um amountDb leiser (editierbar).',
     params: schema({ amountDb: s('number', 'Absenkung, Standard −10'), attack: s('number', 'Sekunden, Standard 0.3'), release: s('number', 'Sekunden, Standard 0.6') }),
     run: (st, p) => {
+      if (st.mix.ducking?.enabled) fail('Smart Ducking zuerst deaktivieren, um doppelte Absenkung zu vermeiden.');
       const amount = -Math.abs(num(p, 'amountDb', -40, 40, -10));
       const attack = num(p, 'attack', 0, 5, 0.3);
       const release = num(p, 'release', 0, 10, 0.6);

@@ -14,6 +14,7 @@ import { InsertEditor } from './InsertEditor.tsx';
 import { AdrPanel, LoudnessPanel, MiniViewer } from './Panels.tsx';
 import { SoundTimeline } from './SoundTimeline.tsx';
 import { formatTime } from './widgets.tsx';
+import { SmartDuckingPanel } from './SmartDuckingPanel.tsx';
 
 export type ViewProps = {
   mix: SoundMix;
@@ -282,7 +283,7 @@ export const StudioView: React.FC<ViewProps> = (p) => {
     } else list.push({ level: 'warn', text: 'Noch nicht gemessen: „Mischung messen“.' });
     const music = tracks.filter((t) => trackMixOf(p.mix, t.id).role === 'music');
     if (music.length && tracks.some((t) => trackMixOf(p.mix, t.id).role === 'dialog')) {
-      const ducked = music.some((t) => (trackMixOf(p.mix, t.id).automation.volume?.length ?? 0) > 0);
+      const ducked = Boolean(p.mix.ducking?.enabled && p.mix.ducking.intervals.length) || music.some((t) => (trackMixOf(p.mix, t.id).automation.volume?.length ?? 0) > 0);
       list.push({ level: ducked ? 'ok' : 'warn', text: ducked ? 'Musik wird unter Dialog abgesenkt.' : 'Musik läuft unter Dialog in voller Lautstärke.' });
     }
     return list;
@@ -345,12 +346,13 @@ export const StudioView: React.FC<ViewProps> = (p) => {
       <div className="snd-col" style={{ width: 300, flex: 'none', borderLeft: '1px solid var(--snd-line)', padding: 6, gap: 6, overflow: 'auto' }}>
         <LoudnessPanel meters={p.meters} mix={p.mix} run={p.run} compact />
         <DialoguePanel mix={p.mix} run={p.run} />
+        <SmartDuckingPanel mix={p.mix} tracks={p.tracks} clips={p.clips} media={p.media} run={p.run} isPlaying={p.isPlaying} />
         <div className="snd-panel" data-automation-id="sound-studio-check">
           <div className="snd-panel__head">Mischung prüfen</div>
           <div className="snd-check">
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
               <button type="button" className="snd-btn" data-automation-id="sound-studio-autoroute" onClick={() => p.run('studio.autoRoute')}>Stems zuordnen</button>
-              <button type="button" className="snd-btn" data-automation-id="sound-studio-duck" onClick={() => p.run('studio.duckMusic', { amountDb: -10 })}>Musik unter Dialog −10 dB</button>
+              <button type="button" className="snd-btn" data-automation-id="sound-studio-duck" disabled={p.mix.ducking?.enabled === true} onClick={() => p.run('studio.duckMusic', { amountDb: -10 })}>Musik unter Dialog −10 dB</button>
               <button type="button" className="snd-btn snd-btn--primary" disabled={Boolean(busy)} data-automation-id="sound-studio-measure" onClick={() => call('measure', 'sound_measure_loudness', {}, setMeasure)}>{busy === 'measure' ? 'Messe…' : 'Mischung messen'}</button>
             </div>
             {checks.map((c, i) => (

@@ -201,3 +201,28 @@ test('normalizeSoundMix keeps a valid document stable (idempotent JSON round tri
   const twice = normalizeSoundMix(JSON.parse(JSON.stringify(once)));
   assert.deepEqual(twice, once);
 });
+
+test('Smart Ducking is opt-in and does not overwrite existing music automation', () => {
+  let st = baseState([clip('c1', 'a1', 0, 2), clip('c2', 'a2', 0, 4)]);
+  const routed = runSoundCommand(st, 'studio.autoRoute');
+  assert.ok(routed.ok); st = routed.state;
+  const legacy = runSoundCommand(st, 'studio.duckMusic');
+  assert.ok(legacy.ok); st = legacy.state;
+  const old = st.mix.tracks.a2.automation;
+  const smart = runSoundCommand(st, 'studio.setSmartDucking', { enabled: true, intervals: [{ start: 0.5, end: 1 }] });
+  assert.ok(smart.ok); st = smart.state;
+  assert.equal(st.mix.ducking?.enabled, true);
+  assert.deepEqual(st.mix.tracks.a2.automation, old);
+  assert.equal(runSoundCommand(st, 'studio.duckMusic').ok, false);
+  const off = runSoundCommand(st, 'studio.setSmartDucking', { enabled: false });
+  assert.ok(off.ok);
+  assert.deepEqual(off.state.mix.tracks.a2.automation, old);
+  assert.equal(off.state.mix.ducking?.enabled, false);
+});
+
+test('Smart Ducking refuses invalid or empty active intervals without changing the mix', () => {
+  const st = baseState([clip('c1', 'a1', 0, 2)]);
+  assert.equal(runSoundCommand(st, 'studio.setSmartDucking', { enabled: true, intervals: [] }).ok, false);
+  assert.equal(runSoundCommand(st, 'studio.setSmartDucking', { intervals: [{ start: 5, end: 2 }] }).ok, false);
+  assert.equal(st.mix.ducking, undefined);
+});

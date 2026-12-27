@@ -199,3 +199,15 @@
 /* the generation browser keeps its app styles; make active tabs readable on the dark sound surface */
 .snd-browser .fl-gen__tool--active, .snd-browser .edit-seg__item--active { background: var(--snd-accent); color: #0d1012; }
 .snd-browser .fl-gen__tool, .snd-browser .edit-seg__item { color: var(--snd-text); }
+
+/* Isolated Smart Audio panel; no changes to the existing workspace layout. */
+.snd-smart-duck { border-color: #24413e; background: #111827; }
+.snd-smart-duck .snd-panel__head { color: #a7f3d0; flex-wrap: wrap; }
+.snd-smart-duck__state { margin-left: auto; color: #34d399; font-size: 10px; white-space: normal; }
+.snd-smart-duck .snd-hint { color: #b6c4d6; white-space: normal; overflow-wrap: anywhere; }
+.snd-smart-duck .snd-btn { white-space: normal; height: auto; min-height: 28px; justify-content: center; }
+.snd-smart-duck .snd-btn--primary { background: #34d399; color: #05251c; }
+.snd-smart-duck__slider { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; align-items: center; }
+.snd-smart-duck__slider input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: #34d399; }
+.snd-smart-duck__slider strong { font-variant-numeric: tabular-nums; color: #a7f3d0; }
+.snd-smart-duck progress { width: 100%; accent-color: #34d399; }
