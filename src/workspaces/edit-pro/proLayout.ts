@@ -327,6 +327,50 @@ export function splitFlexibility(node: DockSplit): boolean[] {
     return node.children.map(isFlexible);
 }
 
+/** Snapshot of the geometry at drag start. Fixed utility strips are excluded. */
+export type DockResizePlan = {
+    sizes: number[];
+    flexible: boolean[];
+    index: number;
+    flexPx: number;
+    flexSum: number;
+    minSize: number;
+};
+
+export function createDockResizePlan(node: DockSplit, axisPx: number, dividerPx: number, index: number): DockResizePlan | null {
+    const flexible = splitFlexibility(node);
+    if (!Number.isInteger(index) || index < 0 || !canResizeAt(flexible, index)) return null;
+    if (!Number.isFinite(axisPx) || !Number.isFinite(dividerPx) || dividerPx < 0 ||
+        node.sizes.length !== node.children.length || node.sizes.some((size) => !Number.isFinite(size) || size < 0)) return null;
+    const fixedPx = node.children.reduce((sum, child, i) => sum + (flexible[i] ? 0 : (child.kind === 'group' ? child.fixedPx ?? 0 : 0)), 0);
+    const flexPx = axisPx - fixedPx - dividerPx * (node.children.length - 1);
+    const flexSum = node.sizes.reduce((sum, size, i) => sum + (flexible[i] ? size : 0), 0);
+    if (!Number.isFinite(flexPx) || flexPx < 2 || !Number.isFinite(flexSum) || flexSum <= 0) return null;
+    return { sizes: [...node.sizes], flexible, index, flexPx, flexSum, minSize: flexSum * Math.min(0.45, 90 / flexPx) };
+}
+
+export function dockResizeFromPixels(plan: DockResizePlan, deltaPx: number): number[] {
+    if (!Number.isFinite(deltaPx) || deltaPx === 0) return plan.sizes;
+    return resizeSizes(plan.sizes, plan.flexible, plan.index, deltaPx / plan.flexPx * plan.flexSum, plan.minSize);
+}
+
+export function dockResizeKeyDelta(dir: DockSplit['dir'], key: string, shift = false): number | undefined {
+    const step = shift ? 48 : 12;
+    if (dir === 'row') return key === 'ArrowLeft' ? -step : key === 'ArrowRight' ? step : undefined;
+    return key === 'ArrowUp' ? -step : key === 'ArrowDown' ? step : undefined;
+}
+
+export function dockDividerPercent(node: DockSplit, index: number): number {
+    const flexible = splitFlexibility(node);
+    let left = index;
+    while (left >= 0 && !flexible[left]) left--;
+    let right = index + 1;
+    while (right < flexible.length && !flexible[right]) right++;
+    if (left < 0 || right >= flexible.length) return 50;
+    const total = node.sizes[left] + node.sizes[right];
+    return Number.isFinite(total) && total > 0 ? Math.max(0, Math.min(100, Math.round(node.sizes[left] / total * 100))) : 50;
+}
+
 /* ─── Reducer ─── */
 
 export type ProLayoutAction =
@@ -334,7 +378,7 @@ export type ProLayoutAction =
     | { type: 'resetWorkspace'; workspace?: DockWorkspaceId }
     | { type: 'saveWorkspaceSnapshot' }
     | { type: 'restoreWorkspaceSnapshot' }
-    | { type: 'resize'; splitId: string; sizes: number[] }
+    | { type: 'resize'; splitId: string; sizes: number[]; workspace?: DockWorkspaceId }
     | { type: 'activateTab'; groupId: string; panel: ProPanelId }
     | { type: 'moveTab'; panel: ProPanelId; toGroupId: string; index?: number }
     | { type: 'closePanel'; panel: ProPanelId }
@@ -387,8 +431,11 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             return { ...state, layouts: { ...state.layouts, [state.workspace]: snapshot }, maximizedGroupId: null, focusedPanel };
         }
         case 'resize':
+            if (action.workspace && action.workspace !== state.workspace) return state;
             return withLayout(state, (layout) => mapSplit(layout, action.splitId, (entry) => {
                 if (action.sizes.length !== entry.children.length || action.sizes.some((value) => !Number.isFinite(value) || value < 0)) return entry;
+                const flexSum = action.sizes.reduce((sum, value, i) => sum + (isFlexible(entry.children[i]) ? value : 0), 0);
+                if (!Number.isFinite(flexSum) || flexSum <= 0 || action.sizes.every((value, i) => value === entry.sizes[i])) return entry;
                 return { ...entry, sizes: [...action.sizes] };
             }));
         case 'activateTab':

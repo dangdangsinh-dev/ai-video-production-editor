@@ -175,9 +175,11 @@ body[data-theme="light"] .ppx-dark .edit-seg__item--active { background: rgb(255
 .ppx-split__cell { display: flex; min-width: 0; min-height: 0; overflow: hidden; }
 .ppx-split__cell > * { flex: 1; }
 .ppx-divider { background: transparent; position: relative; }
+.ppx-divider:not(.ppx-divider--static) { touch-action: none; user-select: none; outline: none; }
 .ppx-divider--row { cursor: col-resize; }
 .ppx-divider--col { cursor: row-resize; }
 .ppx-divider:not(.ppx-divider--static):hover::after,
+.ppx-divider:not(.ppx-divider--static):focus-visible::after,
 .ppx-divider:not(.ppx-divider--static):active::after { content: ''; position: absolute; inset: 0; background: rgb(var(--ppx-accent-rgb) / 0.7); border-radius: 2px; }
 .ppx-divider--static { cursor: default; }
 

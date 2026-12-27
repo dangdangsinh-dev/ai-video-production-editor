@@ -6,6 +6,10 @@ import {
     canResizeAt,
     canClosePanel,
     createDefaultLayout,
+    createDockResizePlan,
+    dockResizeFromPixels,
+    dockResizeKeyDelta,
+    dockDividerPercent,
     createDefaultProLayoutState,
     deserializeProLayoutState,
     findGroup,
@@ -337,4 +341,43 @@ test('repeated close open move and focus operations keep every workspace recover
             if (state.maximizedGroupId) assert.ok(findGroup(layout, state.maximizedGroupId));
         }
     }
+});
+
+test('dock resizing maps pixel deltas using flexible space, preserving fixed strips', () => {
+    const bottom = (createDefaultLayout('editing') as DockSplit).children[1] as DockSplit;
+    const plan = createDockResizePlan(bottom, 1000, 4, 1)!;
+    assert.equal(plan.flexPx, 886);
+    assert.deepEqual(dockResizeFromPixels(plan, 88.6).map((value) => Math.round(value * 100)), [40, 0, 60, 0]);
+    assert.deepEqual(dockResizeFromPixels(plan, 0), bottom.sizes);
+    assert.deepEqual(dockResizeFromPixels(plan, NaN), bottom.sizes);
+    assert.equal(dockDividerPercent(bottom, 1), 30);
+    assert.ok(dockResizeFromPixels(plan, -10000)[0] > 0);
+});
+
+test('dock resizing ignores invalid dimensions and unavailable dividers', () => {
+    const bottom = (createDefaultLayout('editing') as DockSplit).children[1] as DockSplit;
+    assert.equal(createDockResizePlan(bottom, 100, 4, 1), null);
+    assert.equal(createDockResizePlan(bottom, NaN, 4, 1), null);
+    assert.equal(createDockResizePlan(bottom, 1000, 4, 2), null);
+    assert.equal(createDockResizePlan({ ...bottom, sizes: [0, 0, 0, 0] }, 1000, 4, 1), null);
+});
+
+test('keyboard resize uses only the relevant axis and larger Shift increments', () => {
+    assert.equal(dockResizeKeyDelta('row', 'ArrowLeft'), -12);
+    assert.equal(dockResizeKeyDelta('row', 'ArrowRight', true), 48);
+    assert.equal(dockResizeKeyDelta('col', 'ArrowUp'), -12);
+    assert.equal(dockResizeKeyDelta('col', 'ArrowDown', true), 48);
+    assert.equal(dockResizeKeyDelta('row', 'ArrowUp'), undefined);
+    assert.equal(dockResizeKeyDelta('col', 'ArrowRight'), undefined);
+    assert.equal(dockResizeKeyDelta('col', 'Escape'), undefined);
+});
+
+test('stale resize events cannot modify a different workspace, and zero geometry is rejected', () => {
+    const state = proLayoutReducer(createDefaultProLayoutState(), { type: 'setWorkspace', workspace: 'color' });
+    assert.equal(proLayoutReducer(state, { type: 'resize', workspace: 'editing', splitId: 'top', sizes: [0.2, 0.8] }), state);
+    assert.equal(proLayoutReducer(state, { type: 'resize', workspace: 'color', splitId: 'top', sizes: [0, 0] }), state);
+    const sizes = ((state.layouts.color as DockSplit).children[0] as DockSplit).sizes;
+    assert.equal(proLayoutReducer(state, { type: 'resize', splitId: 'top', sizes }), state);
+    const next = proLayoutReducer(state, { type: 'resize', workspace: 'color', splitId: 'top', sizes: [0.2, 0.8] });
+    assert.notEqual(next, state);
 });

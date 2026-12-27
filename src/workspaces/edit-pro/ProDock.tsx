@@ -3,7 +3,7 @@
  * groups. Tabs can be dragged onto another group's tab strip to re-dock them,
  * double-clicked (or `) to maximise, and closed / reopened via the window menu.
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Menu, Minimize2, X } from 'lucide-react';
 import {
     canResizeAt,
@@ -11,8 +11,13 @@ import {
     findGroup,
     listGroups,
     PRO_PANELS,
-    resizeSizes,
+    createDockResizePlan,
+    dockResizeFromPixels,
+    dockResizeKeyDelta,
+    dockDividerPercent,
     splitFlexibility,
+    type DockResizePlan,
+    type DockWorkspaceId,
     type DockGroup,
     type DockNode,
     type DockSplit,
@@ -32,46 +37,103 @@ type DockContext = {
     renderHeaderExtras?: (panel: ProPanelId) => React.ReactNode;
 };
 
-const Divider: React.FC<{ dir: 'row' | 'col'; enabled: boolean; onDragStart: (event: React.MouseEvent) => void; automationId: string }> = ({ dir, enabled, onDragStart, automationId }) => (
+type DividerProps = {
+    dir: 'row' | 'col';
+    enabled: boolean;
+    value: number;
+    onDragStart: (event: React.PointerEvent<HTMLDivElement>) => void;
+    onDragMove: (event: React.PointerEvent<HTMLDivElement>) => void;
+    onDragEnd: (event: React.PointerEvent<HTMLDivElement>) => void;
+    onKey: (event: React.KeyboardEvent<HTMLDivElement>) => void;
+    automationId: string;
+};
+
+const Divider: React.FC<DividerProps> = ({ dir, enabled, value, onDragStart, onDragMove, onDragEnd, onKey, automationId }) => (
     <div
         className={`ppx-divider ppx-divider--${dir} ${enabled ? '' : 'ppx-divider--static'}`}
-        onMouseDown={enabled ? onDragStart : undefined}
+        onPointerDown={enabled ? onDragStart : undefined}
+        onPointerMove={enabled ? onDragMove : undefined}
+        onPointerUp={onDragEnd}
+        onPointerCancel={onDragEnd}
+        onLostPointerCapture={onDragEnd}
+        onKeyDown={enabled ? onKey : undefined}
         data-automation-id={automationId}
         role={enabled ? 'separator' : undefined}
-        aria-orientation={dir === 'row' ? 'vertical' : 'horizontal'}
+        tabIndex={enabled ? 0 : undefined}
+        aria-label={enabled ? 'Thay đổi kích thước panel' : undefined}
+        aria-orientation={enabled ? (dir === 'row' ? 'vertical' : 'horizontal') : undefined}
+        aria-valuemin={enabled ? 0 : undefined}
+        aria-valuemax={enabled ? 100 : undefined}
+        aria-valuenow={enabled ? value : undefined}
+        title={enabled ? 'Kéo hoặc dùng phím mũi tên · Shift để điều chỉnh nhanh' : undefined}
         style={{ flex: `0 0 ${DIVIDER_PX}px` }}
     />
 );
 
+type DockDrag = { pointerId: number; element: HTMLDivElement; start: number; workspace: DockWorkspaceId; topology: string; plan: DockResizePlan };
+
 const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx }) => {
     const ref = useRef<HTMLDivElement>(null);
+    const drag = useRef<DockDrag | null>(null);
     const flexible = splitFlexibility(node);
+    const topology = JSON.stringify([node.id, node.dir, node.children.map((child) => [child.id, child.kind === 'group' ? child.fixedPx : null])]);
+    const horizontal = node.dir === 'row';
+    const endResize = useCallback(() => {
+        const current = drag.current;
+        drag.current = null;
+        if (!current) return;
+        try {
+            if (current.element.hasPointerCapture(current.pointerId)) current.element.releasePointerCapture(current.pointerId);
+        } catch { /* detached element / already released */ }
+    }, []);
 
-    const startResize = (index: number) => (event: React.MouseEvent) => {
-        event.preventDefault();
+    useEffect(() => {
+        window.addEventListener('blur', endResize);
+        return () => { window.removeEventListener('blur', endResize); endResize(); };
+    }, [endResize]);
+    useEffect(() => endResize, [ctx.state.workspace, topology, endResize]);
+
+    const planFor = (index: number) => {
         const element = ref.current;
-        if (!element) return;
-        const horizontal = node.dir === 'row';
-        const total = horizontal ? element.clientWidth : element.clientHeight;
-        const fixedPx = node.children.reduce((sum, child, i) => sum + (flexible[i] ? 0 : (child.kind === 'group' ? child.fixedPx ?? 0 : 0)), 0);
-        const flexPx = Math.max(1, total - fixedPx - DIVIDER_PX * (node.children.length - 1));
-        const startSizes = [...node.sizes];
-        const flexSum = startSizes.reduce((sum, size, i) => sum + (flexible[i] ? size : 0), 0) || 1;
-        const start = horizontal ? event.clientX : event.clientY;
-        document.body.style.cursor = horizontal ? 'col-resize' : 'row-resize';
-        document.body.style.userSelect = 'none';
-        const move = (ev: MouseEvent) => {
-            const delta = ((horizontal ? ev.clientX : ev.clientY) - start) / flexPx * flexSum;
-            ctx.dispatch({ type: 'resize', splitId: node.id, sizes: resizeSizes(startSizes, flexible, index, delta, flexSum * Math.min(0.45, 90 / flexPx)) });
-        };
-        const up = () => {
-            document.body.style.cursor = '';
-            document.body.style.userSelect = '';
-            window.removeEventListener('mousemove', move);
-            window.removeEventListener('mouseup', up);
-        };
-        window.addEventListener('mousemove', move);
-        window.addEventListener('mouseup', up);
+        return element && createDockResizePlan(node, horizontal ? element.clientWidth : element.clientHeight, DIVIDER_PX, index);
+    };
+
+    const startResize = (index: number) => (event: React.PointerEvent<HTMLDivElement>) => {
+        if (!event.isPrimary || event.button !== 0 || ctx.state.workspace === 'classic') return;
+        const plan = planFor(index);
+        if (!plan) return;
+        event.preventDefault();
+        endResize();
+        event.currentTarget.focus();
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { return; }
+        drag.current = { pointerId: event.pointerId, element: event.currentTarget, start: horizontal ? event.clientX : event.clientY,
+            workspace: ctx.state.workspace, topology, plan };
+    };
+
+    const moveResize = (event: React.PointerEvent<HTMLDivElement>) => {
+        const current = drag.current;
+        if (!current || current.pointerId !== event.pointerId) return;
+        if (current.workspace !== ctx.state.workspace || current.topology !== topology || (event.pointerType === 'mouse' && event.buttons === 0)) {
+            endResize();
+            return;
+        }
+        const delta = (horizontal ? event.clientX : event.clientY) - current.start;
+        ctx.dispatch({ type: 'resize', workspace: current.workspace, splitId: node.id, sizes: dockResizeFromPixels(current.plan, delta) });
+    };
+
+    const stopResize = (event: React.PointerEvent<HTMLDivElement>) => {
+        if (drag.current?.pointerId === event.pointerId) endResize();
+    };
+
+    const keyResize = (index: number) => (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if (event.ctrlKey || event.metaKey || event.altKey || ctx.state.workspace === 'classic') return;
+        const delta = dockResizeKeyDelta(node.dir, event.key, event.shiftKey);
+        if (delta === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        endResize();
+        const plan = planFor(index);
+        if (plan) ctx.dispatch({ type: 'resize', workspace: ctx.state.workspace, splitId: node.id, sizes: dockResizeFromPixels(plan, delta) });
     };
 
     return (
@@ -84,7 +146,11 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
                             <Divider
                                 dir={node.dir}
                                 enabled={canResizeAt(flexible, index - 1)}
+                                value={dockDividerPercent(node, index - 1)}
                                 onDragStart={startResize(index - 1)}
+                                onDragMove={moveResize}
+                                onDragEnd={stopResize}
+                                onKey={keyResize(index - 1)}
                                 automationId={`pp.divider.${node.id}.${index - 1}`}
                             />
                         )}
