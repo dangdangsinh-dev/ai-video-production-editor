@@ -143,6 +143,20 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     else:message.set("Chọn thư mục để quét. Chọn dòng cảnh (Ctrl để chọn nhiều) để đánh dấu hoặc xuất prompt.")
     if smoke:
         window.update_idletasks();window.update()
+        # Check the effective theme (including selected/unselected state maps),
+        # not just the palette constants. The Windows table used to be white.
+        style=ttk.Style(window)
+        for option,states,expected in (
+                ("background",("!selected",),palette["field"]),
+                ("fieldbackground",(),palette["field"]),
+                ("foreground",("!selected",),palette["text"]),
+                ("background",("selected",),palette["selection"]),
+                ("foreground",("selected",),palette["text"])):
+            if str(style.lookup("Treeview",option,states)).lower()!=expected.lower():
+                raise RuntimeError("Scene progress table contrast regression: "+option)
+        for states,color in ((("!active",),palette["panel"]),(("active",),palette["secondary_hover"])):
+            if str(style.lookup("Treeview.Heading","background",states)).lower()!=color.lower():
+                raise RuntimeError("Scene progress table heading contrast regression")
         if not pending_button.winfo_ismapped() or tree.get_children()!=tuple(str(s["shot"]) for s in plan["shots"]):
             raise RuntimeError("Scene progress controls not ready")
         if folder and (inventory is None or LABELS["present"] not in tree.item("1","values")[0]):

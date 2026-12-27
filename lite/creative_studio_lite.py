@@ -800,6 +800,17 @@ def configure_dark_theme(root, ttk):
     root.option_add("*TCombobox*Listbox.foreground",c["text"])
     root.option_add("*TCombobox*Listbox.selectBackground",c["selection"])
     root.option_add("*TCombobox*Listbox.selectForeground",c["text"])
+    # ttk's default Treeview field is white under clam on Windows. Set both
+    # row and empty-field backgrounds so light text is readable in dark mode.
+    style.configure("Treeview", background=c["field"], fieldbackground=c["field"],
+                    foreground=c["text"], bordercolor=c["border"], lightcolor=c["field"],
+                    darkcolor=c["field"], rowheight=26)
+    style.map("Treeview", background=[("selected",c["selection"]),("!selected",c["field"])],
+              foreground=[("selected",c["text"]),("!selected",c["text"])])
+    style.configure("Treeview.Heading", background=c["panel"], foreground=c["text"],
+                    bordercolor=c["border"], lightcolor=c["panel"], darkcolor=c["panel"])
+    style.map("Treeview.Heading", background=[("active",c["secondary_hover"]),("!active",c["panel"])],
+              foreground=[("active",c["text"]),("!active",c["text"])])
     style.configure("TScrollbar", background=c["secondary"], troughcolor=c["field"], bordercolor=c["border"],
                     arrowcolor=c["text"], lightcolor=c["secondary"], darkcolor=c["secondary"])
     style.configure("Status.TLabel", background=c["panel"], foreground=c["text"], padding=7, anchor="w")
