@@ -506,4 +506,81 @@ class ProductionMemoryTests(unittest.TestCase):
         for bad in ({"source":"private.mp4"},{"transitionMs":True},{"ambientVolume":10},{"hasMusic":1},{"ratio":"unknown"}):
             with self.subTest(bad=bad),self.assertRaises(ValueError):checked_settings({**p,**bad})
 
+class PostflightTests(unittest.TestCase):
+    def test_bounded_samples(self):
+        from postflight import sample_windows,video_sample,audio_sample,FRAME
+        import struct
+        for seconds in (.1,1,3,6,8,90,3600):
+            windows=sample_windows(seconds)
+            self.assertLessEqual(len(windows),3)
+            self.assertLessEqual(sum(length for _,length in windows),6.00001)
+            self.assertTrue(all(start>=0 and start+length<=seconds+1e-8 for start,length in windows))
+        self.assertEqual(sample_windows(float("nan")),[])
+        self.assertTrue(video_sample(bytes(FRAME*4))["dark"])
+        self.assertTrue(video_sample(bytes([120])*(FRAME*4))["still"])
+        self.assertFalse(video_sample(bytes([120])*FRAME+bytes([180])*(FRAME*3))["still"])
+        self.assertIsNone(video_sample(b"bad"))
+        sample=audio_sample(struct.pack("<4f",0,.5,-1,0))
+        self.assertEqual(sample["peak"],1)
+        self.assertAlmostEqual(sample["rms"],(1.25/4)**.5)
+        self.assertIsNone(audio_sample(struct.pack("<f",float("nan"))))
+
+    def test_expected_vs_actual_and_cancel(self):
+        from postflight import audit_export,signature
+        from production_memory import snapshot
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"film.mp4";path.write_bytes(b"fixture")
+            s=snapshot("9:16",0,True,"sound.wav",{},None,25,100,25)
+            data={"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":1280,"height":720,
+                "avg_frame_rate":"24/1","duration":"8"}],"format":{"duration":"8"}}
+            def decode(p,start,length,kind):return {"frames":5,"dark":False,"still":False}
+            report=audit_export(path,settings=s,joined_duration=10,expected_signature=signature(path),inspect=lambda _:data,decode=decode)
+            codes=[x[1] for x in report.issues]
+            for code in ("resolution","fps","missing_audio","duration_change","sample_scope"):self.assertIn(code,codes)
+            changed=audit_export(path,settings=s,expected_signature=(0,0),inspect=lambda _:data,decode=decode)
+            self.assertIn("changed",[x[1] for x in changed.issues])
+            self.assertNotIn("resolution",[x[1] for x in changed.issues])
+            self.assertEqual(path.read_bytes(),b"fixture")
+            event=threading.Event();event.set()
+            with self.assertRaises(RuntimeError):audit_export(path,cancelled=event,inspect=lambda _:self.fail("Unexpected probe"))
+
+    def test_audio_flags_and_duration_mismatch(self):
+        from postflight import audit_export
+        from production_memory import snapshot
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"film.mp4";path.touch()
+            data={"streams":[{"codec_type":"video","codec_name":"h264","pix_fmt":"yuv420p","width":720,"height":1280,
+                "avg_frame_rate":"30/1","duration":"8"},
+                {"codec_type":"audio","codec_name":"aac","duration":"6"}],"format":{}}
+            s=snapshot("9:16",0,True,"sound.wav",{},None,25,100,25)
+            def decode(p,start,length,kind):
+                return {"frames":5,"dark":True,"still":True} if kind=="video" else {"peak":1.01,"rms":.0005,"samples":12}
+            report=audit_export(path,settings=s,inspect=lambda _:data,decode=decode)
+            codes=[x[1] for x in report.issues]
+            for code in ("av_duration","dark_sample","near_peak","quiet_sample"):self.assertIn(code,codes)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_real_postflight_from_export(self):
+        from postflight import audit_export,signature
+        from production_memory import snapshot
+        from creative_studio_lite import assemble
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d);source=folder/"shot-001.mp4";voice=folder/"silent.wav";output=folder/"film.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=90x160:r=30:d=1.5",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(source)],check=True,timeout=30)
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","1.5",str(voice)],check=True,timeout=30)
+            baseline={}
+            assemble([source],output,ratio="9:16",mute=True,audio=voice,review_info=baseline,progress=lambda _:None)
+            self.assertAlmostEqual(baseline["joinedDuration"],1.5,delta=.1)
+            before=output.read_bytes()
+            r=audit_export(output,settings=snapshot("9:16",0,True,voice,{},None,0,100,25),
+                joined_duration=baseline["joinedDuration"],expected_signature=signature(output))
+            self.assertFalse(any(x[0]=="error" for x in r.issues),r.text())
+            codes=[x[1] for x in r.issues]
+            self.assertIn("dark_sample",codes,r.text());self.assertIn("quiet_sample",codes,r.text())
+            self.assertNotIn("sample_video",codes,r.text());self.assertNotIn("sample_audio",codes,r.text())
+            self.assertNotIn("duration_change",codes,r.text())
+            self.assertEqual(output.read_bytes(),before)
+
 if __name__=="__main__":unittest.main()

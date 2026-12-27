@@ -589,7 +589,7 @@ def mix_original_ambience(video, original, volume, work, ffmpeg, ffprobe, cancel
 
 
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
@@ -672,6 +672,16 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             join_crossfade(work,len(clips),transition_ms,keep_original,ffmpeg,ffprobe,cancelled)
         else:
             run_ffmpeg(ffmpeg, ["-f", "concat", "-safe", "1", "-i", manifest, "-c", "copy", "-movflags", "+faststart", joined], cancelled)
+        joined_duration=None
+        if review_info is not None:
+            # Optional postflight baseline. Failure to read it must not block export.
+            try:
+                from quality_check import duration as media_duration
+                joined_info=probe(joined,ffprobe)
+                joined_stream=next(x for x in joined_info["streams"] if x.get("codec_type")=="video")
+                joined_duration=media_duration(joined_stream,joined_info)
+            except Exception:
+                joined_duration=None
         final = joined
         if sound:
             progress("Đang ghép âm thanh mới…")
@@ -715,6 +725,7 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         if not any(s.get("codec_name") == "h264" and s.get("width") == width and s.get("height") == height for s in info["streams"]):
             raise RuntimeError("Video xuất không đúng định dạng hoặc kích thước.")
         publish_exclusive(final, dest)
+        if review_info is not None:review_info["joinedDuration"]=joined_duration
     progress("Hoàn thành: " + str(dest))
     return dest
 
@@ -1018,7 +1029,7 @@ def gui(smoke=False):
     preview_image.pack(fill="both",expand=True)
     ttk.Label(preview_panel,textvariable=preview_info,wraplength=300,style="Muted.TLabel").pack(anchor="w",pady=8)
     preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None
-    last_movie=None
+    last_movie=None;last_review=None
     preview_dirs=[]
     def layout_preview(width):
         if not tools_open.get():
@@ -1299,8 +1310,28 @@ def gui(smoke=False):
         set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4.","success")
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
     save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
-    ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=1).pack(side="left",fill="x",expand=True,padx=6)
-    controls.extend([open_project_button,save_project_button])
+    project_label=ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=1)
+    project_label.pack(side="left",fill="x",expand=True,padx=6)
+    def postflight_dialog(smoke=False):
+        from postflight import audit_export
+        from quality_gui import open_quality
+        if smoke:
+            open_quality(root,UI_COLORS,lambda cancel:None,smoke=True,title="Kiểm tra phim sau xuất");return
+        options={"parent":root,"title":"Chọn MP4 để kiểm tra sau xuất","filetypes":[("MP4","*.mp4")]}
+        if last_movie is not None and last_movie.is_file():
+            options.update(initialdir=str(last_movie.parent),initialfile=last_movie.name)
+        selected=filedialog.askopenfilename(**options)
+        if not selected:return
+        baseline={}
+        try:
+            if last_movie is not None and last_review is not None and Path(selected).resolve()==last_movie.resolve():
+                baseline=dict(last_review)
+        except OSError:pass
+        open_quality(root,UI_COLORS,lambda cancel:audit_export(selected,engine=sys.modules[__name__],cancelled=cancel,**baseline),
+                     title="Kiểm tra phim sau xuất")
+    postflight_button=ttk.Button(project_row,text="Kiểm tra MP4",command=postflight_dialog)
+    postflight_button.pack(side="left",before=project_label,padx=(0,4))
+    controls.extend([open_project_button,save_project_button,postflight_button])
     list_heading = tk.StringVar(value="0 clip · Xem danh sách")
     list_open=tk.BooleanVar(value=False)
     def update_list_label():
@@ -1657,6 +1688,7 @@ def gui(smoke=False):
         from production_memory import snapshot,export_snapshot
         used_settings=None if preview else export_snapshot(snapshot(values[2],fade_ms,values[3],values[4],
             selected_dialogue,selected_music,selected_ambient,selected_voice,selected_volume))
+        review_info=None if preview else {}
         cancel.clear()
         set_status("Đang dựng bản xem thử…" if preview else "Đang dựng phim…")
         for item in controls:
@@ -1665,8 +1697,14 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice)
-                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings)))
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info)
+                baseline=None
+                if not preview:
+                    try:
+                        from postflight import signature
+                        baseline={"settings":used_settings["settings"],"joined_duration":review_info.get("joinedDuration"),"expected_signature":signature(assembled)}
+                    except Exception:pass  # Review metadata is optional; the movie is already saved.
+                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline)))
             except Exception as e:
                 events.put(("error", str(e)))
         worker = threading.Thread(target=task, daemon=True)
@@ -1713,12 +1751,12 @@ def gui(smoke=False):
         status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-52)))
     def poll():
-        nonlocal last_movie,last_experience
+        nonlocal last_movie,last_experience,last_review
         poll_preview()
         try:
             while True:
                 kind, value = events.get_nowait()
-                if kind=="done":value,last_experience=value
+                if kind=="done":value,last_experience,last_review=value
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "preview_done", "error"}:
                     for item in controls:
@@ -1774,6 +1812,8 @@ def gui(smoke=False):
             if canvas.winfo_height()<100:
                 raise RuntimeError("Settings viewport too small")
         verify_layout()
+        if not postflight_button.winfo_ismapped() or postflight_button.winfo_rootx()+postflight_button.winfo_width()>panel.winfo_rootx()+panel.winfo_width():
+            raise RuntimeError("Postflight action clipped")
         ambient_slider.set(37);music_slider.set(63);voice_slider.set(82);root.update_idletasks()
         if ambient_level.get()!=37 or music_volume.get()!=63 or ambient_readout.get()!="37%" or music_readout.get()!="63%" or voice_level.get()!=82 or voice_readout.get()!="82%":
             raise RuntimeError("Volume sliders do not preserve arbitrary percentages")
@@ -1822,6 +1862,7 @@ def gui(smoke=False):
         modal.destroy()
         open_voice_library(smoke=True)
         quality_dialog(smoke=True)
+        postflight_dialog(smoke=True)
         experience_dialog(smoke=True)
         from planner_gui import open_planner
         open_planner(root,UI_COLORS,ratio.get(),smoke=True)

@@ -230,3 +230,8 @@ nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính th�
 - AI lập cảnh → Trợ lý sản xuất → **Kinh nghiệm**. Chọn kiểu âm thanh dự kiến và có/không nhạc nền. Trợ lý chỉ xét các đánh giá cùng tỷ lệ và kiểu âm thanh; loại mờ chồng nếu chỉ có một cảnh. Cần ít nhất hai đánh giá đồng thuận và chiếm đa số. Không đủ dữ liệu thì không đưa cấu hình chắc chắn.
 - **Duyệt cho AI lập cảnh** cho phép bổ sung gợi ý hậu kỳ vào yêu cầu Ollama/Open WebUI, sau khi xác nhận lần nữa trước khi gửi. Không gửi tên đánh giá, tệp hoặc nội dung lời thoại. Bỏ duyệt để trở về prompt thường. Khi số cảnh/tỷ lệ không còn phù hợp, phải chọn lại hoặc bỏ duyệt.
 - Tab Prompt cho AI có ô **Bao gồm gợi ý hậu kỳ** mặc định tắt, chỉ bật khi muốn sao chép lời khuyên tới AI ngoài. Schema JSON cảnh không đổi. **Nạp vào trình dựng chính** chỉ thay các nút tỷ lệ, chuyển cảnh, âm lượng được duyệt sau xác nhận, không đổi clip/nguồn tiếng, không áp dụng ngầm vào pipeline tự động.
+
+### Kiểm tra phim sau xuất
+- Nút **Kiểm tra MP4** cạnh mở/lưu dự án: chọn phim vừa xuất hoặc MP4 khác. Đọc codec, kích thước, fps, thời lượng, sự hiện diện tiếng, chênh thời lượng luồng hình/tiếng. Với phim chính thức vừa xuất trong phiên và chưa bị sửa, đối chiếu tỷ lệ/tiếng đã chọn và thời lượng hình sau nối (trước ghép tiếng/phụ đề).
+- Lấy tối đa ba đoạn ngắn (đầu, giữa, cuối), tổng vùng mẫu không quá 6 giây; cảnh báo hình gần đen, mẫu hình tĩnh, tiếng gần im lặng và đỉnh mẫu sát 0 dBFS. Có thể là chủ ý, không kết luận méo tiếng, độ khớp khẩu hình hay chất lượng nội dung. Không kiểm tra toàn phim.
+- Kiểm tra chạy CPU, có thể dừng, không sửa nguồn, không lưu audio/khung hình mẫu. Có thể sao chép báo cáo; không tự ghi vào bộ nhớ kinh nghiệm hoặc gửi AI.

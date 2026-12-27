@@ -5,8 +5,8 @@ import tkinter as tk
 from tkinter import ttk
 
 
-def open_quality(parent,palette,task,*,smoke=False):
-    window=tk.Toplevel(parent);window.title("Kiểm tra trước khi dựng")
+def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng"):
+    window=tk.Toplevel(parent);window.title(title)
     window.geometry("620x420");window.minsize(360,250);window.configure(bg=palette["bg"])
     window.transient(parent)
     previous=parent.grab_current()
@@ -24,7 +24,11 @@ def open_quality(parent,palette,task,*,smoke=False):
         if not smoke:window.grab_release()
         window.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
-    button=ttk.Button(body,text="Dừng / Đóng",command=close);button.pack(anchor="e",pady=(8,0))
+    actions=ttk.Frame(body);actions.pack(fill="x",pady=(8,0))
+    button=ttk.Button(actions,text="Dừng / Đóng",command=close);button.pack(side="right")
+    def copy_report():
+        window.clipboard_clear();window.clipboard_append(text.get("1.0","end-1c"))
+    copy_button=ttk.Button(actions,text="Sao chép báo cáo",command=copy_report,state="disabled");copy_button.pack(side="left")
     def worker():
         try:events.put(task(cancel).text())
         except Exception as err:events.put("Không hoàn tất kiểm tra: "+str(err))
@@ -35,7 +39,7 @@ def open_quality(parent,palette,task,*,smoke=False):
         except queue.Empty:
             timer=window.after(100,poll);return
         text.configure(state="normal");text.delete("1.0","end");text.insert("1.0",value);text.configure(state="disabled")
-        button.configure(text="Đóng")
+        button.configure(text="Đóng");copy_button.configure(state="normal")
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         window.update_idletasks();close();return
