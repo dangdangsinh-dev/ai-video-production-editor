@@ -8,7 +8,7 @@ import tempfile
 import uuid
 from pathlib import Path
 from reference_video import validate_profile
-from style_profiles import DEFAULTS, suggest_style, validate_style
+from style_profiles import DEFAULTS, OPTIONS, suggest_style, validate_style
 
 MAX_REFERENCES=12
 MAX_ENTRIES=100
@@ -58,6 +58,41 @@ def validate_entry(value):
         raise ValueError("Mẫu thư viện không đúng định dạng.")
     return {"schemaVersion":1,"skillId":value["skillId"],"style":validate_style(value["style"]),
             "references":normalize_references(value["references"])}
+
+
+def rank_styles(entries,target_skill,reference=None):
+    """Rank existing approved recipes, not source videos; no mutation or AI calls.
+
+    Exact Skill takes priority, then general, then other Skills for manual browsing.
+    Only sampled pacing/color categories may be credited as reference matches.
+    """
+    if not isinstance(target_skill,str) or target_skill not in DEFAULTS:
+        raise ValueError("Skill đích không hợp lệ.")
+    if not isinstance(entries,dict) or len(entries)>MAX_ENTRIES:
+        raise ValueError("Thư viện không hợp lệ.")
+    baseline=suggest_style(target_skill)
+    measured=[]
+    if reference is not None:
+        p=validate_profile(reference)
+        if p["analyzedSeconds"]>=2:
+            if p["changeCount"]>0:measured.append("pace")
+            if p["schemaVersion"]==2:measured.extend(("light","contrast","palette","color"))
+    desired=suggest_style(target_skill,reference)
+    ranked=[]
+    for entry_id,raw in entries.items():
+        entry=validate_entry(raw);style=entry["style"];origin=entry["skillId"]
+        tier=0 if origin==target_skill else 1 if origin=="general" else 2
+        matched=sum(style[k]==desired[k] for k in measured)
+        defaults=sum(style[k]==baseline[k] for k in OPTIONS)
+        reason=("Cùng Skill" if tier==0 else "Mẫu tổng quát" if tier==1 else "Skill khác")
+        if measured:
+            reason+=f" · {matched}/{len(measured)} đặc điểm nhịp/màu hợp mẫu hiện tại"
+        else:
+            reason+=f" · {defaults}/{len(OPTIONS)} lựa chọn hợp gợi ý Skill"
+        reason+=f" · {len(entry['references'])} hồ sơ đã lưu"
+        ranked.append(((tier,-matched,-defaults,style["name"].casefold(),entry_id),
+                       {"id":entry_id,"recommended":tier<2,"reason":reason}))
+    return [item for _,item in sorted(ranked,key=lambda pair:pair[0])]
 
 
 def load_entry(path):

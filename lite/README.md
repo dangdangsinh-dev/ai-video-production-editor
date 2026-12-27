@@ -257,3 +257,16 @@ tệp phương tiện. Kết nối AI cần xác nhận lại khi mở hồ sơ.
 Tệp có thể chứa nội dung kịch bản và tên nhân vật do bạn nhập; chỉ chia sẻ
 khi phù hợp. Lưu JSON danh sách cảnh và dự án dựng MP4 `.cstudio.json` vẫn độc lập.
 Thư viện Skill, giọng nói, phong cách và kinh nghiệm chung không bị thay đổi.
+
+### Thư viện phong cách — tự gợi ý mẫu cho phim mới
+
+Trong **AI lập cảnh → Phong cách → Thư viện**, các mẫu bạn đã lưu được xếp
+theo Skill của phim hiện tại: cùng Skill trước, mẫu tổng quát tiếp theo,
+các Skill khác vẫn mở được thủ công. Nếu đã phân tích video tham chiếu mới,
+Creative Studio ưu tiên trong mỗi nhóm các mẫu có lựa chọn nhịp và màu gần
+với thống kê đủ dữ liệu; nếu chưa có thống kê đủ, so với gợi ý mặc định của
+Skill. Dòng trạng thái nói rõ lý do gợi ý và số hồ sơ đã lưu.
+Đây là so sánh các lựa chọn đã duyệt, không phải điểm chất lượng phim hay
+nhận dạng nội dung, bố cục, chuyển động máy từ video. Không tự áp dụng mẫu:
+bấm **Mở**, rồi **Nạp vào bản chỉnh** và **Áp dụng phong cách** khi hài lòng.
+Không cần mô hình AI, không gọi mạng, không thay đổi thư viện gốc.

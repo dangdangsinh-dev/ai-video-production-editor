@@ -1,14 +1,14 @@
 """Manage saved styles and combine reference summaries without media or AI access."""
 from style_profiles import OPTIONS,validate_style
 from style_library import (MAX_REFERENCES,library_folder,normalize_references,suggest_from_references,
-                           list_entries,save_entry,delete_entry)
+                           list_entries,save_entry,delete_entry,rank_styles)
 from reference_video import load_profile
 
 LABELS={"pace":"Nhịp dựng","light":"Ánh sáng","contrast":"Tương phản","palette":"Tông màu",
         "color":"Độ rực màu","motion":"Chuyển động","framing":"Bố cục"}
 
 
-def open_style_library(parent,skill_id,style,references,current_reference,on_use,*,smoke=False):
+def open_style_library(parent,skill_id,style,references,current_reference,on_use,*,smoke=False,target_skill=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     window=tk.Toplevel(parent);window.title("Thư viện phong cách · học từ video")
@@ -18,21 +18,39 @@ def open_style_library(parent,skill_id,style,references,current_reference,on_use
     footer=ttk.Frame(body);footer.pack(side="bottom",fill="x")
     folder=library_folder() if not smoke else None
     draft=validate_style(style);refs=normalize_references(references);draft_skill=skill_id
-    entries={};choices={}
+    target_skill=target_skill or skill_id
+    entries={};choices={};ranking={};library_summary=""
     name=tk.StringVar(value=draft["name"]);status=tk.StringVar()
     preview=tk.StringVar()
     row=ttk.Frame(body);row.pack(fill="x",pady=(0,6))
     library=ttk.Combobox(row,state="readonly");library.pack(side="left",fill="x",expand=True)
+    def describe_selection(*_):
+        k=choices.get(library.get())
+        if k is None:
+            status.set(library_summary+" · Chưa có gợi ý cùng Skill/tổng quát; có thể chọn mẫu khác." if entries else library_summary)
+            return
+        status.set(library_summary+" · "+ranking[k]["reason"]+". Bấm Mở để nạp.")
+    library.bind("<<ComboboxSelected>>",describe_selection)
     def refresh(selected=None):
-        nonlocal entries,choices
-        try:entries,invalid=list_entries(folder) if folder is not None else ({},0)
+        nonlocal entries,choices,ranking,library_summary
+        try:
+            if smoke:
+                from style_profiles import suggest_style
+                entries={"a"*32:{"schemaVersion":1,"skillId":target_skill,"style":suggest_style(target_skill),"references":[]},
+                         "b"*32:{"schemaVersion":1,"skillId":"general","style":suggest_style("general"),"references":[]} }
+                invalid=0
+            else:entries,invalid=list_entries(folder)
+            ordered=rank_styles(entries,target_skill,current_reference)
         except (ValueError,OSError) as error:
-            status.set(str(error));entries={};invalid=0
-            choices={};library.configure(values=[]);library.set("");return
-        choices={f"{v['style']['name']} · {v['skillId']} · {k[:8]}":k for k,v in sorted(entries.items(),key=lambda x:x[1]["style"]["name"].casefold())}
+            status.set(str(error));entries={};choices={};ranking={};library.configure(values=[]);library.set("");return
+        ranking={item["id"]:item for item in ordered}
+        choices={f"{entries[k]['style']['name']} · {entries[k]['skillId']} · {k[:8]}":k for k in ranking}
         library.configure(values=list(choices))
-        library.set(next((label for label,k in choices.items() if k==selected),""))
-        status.set(f"{len(entries)} mẫu đã lưu"+(f" · {invalid} tệp lỗi được giữ nguyên" if invalid else ""))
+        recommended=next((x["id"] for x in ordered if x["recommended"]),None)
+        choice=selected if selected in entries else recommended
+        library.set(next((label for label,k in choices.items() if k==choice),""))
+        library_summary=f"{len(entries)} mẫu đã lưu"+(f" · {invalid} tệp lỗi được giữ nguyên" if invalid else "")
+        describe_selection()
     def redraw():
         listbox.delete(0,"end")
         for i,p in enumerate(refs,1):
@@ -47,6 +65,9 @@ def open_style_library(parent,skill_id,style,references,current_reference,on_use
         k=choices.get(library.get())
         if k is None:return
         if not messagebox.askyesno("Mở mẫu","Thay bản chỉnh đang mở bằng mẫu thư viện?",parent=window):return
+        load_draft(k)
+    def load_draft(k):
+        nonlocal draft,refs,draft_skill
         item=entries[k];draft=validate_style(item["style"]);refs=normalize_references(item["references"]);draft_skill=item["skillId"]
         name.set(draft["name"]);redraw();status.set("Đã mở mẫu, chưa áp dụng vào dự án.")
     def remove_saved():
@@ -124,4 +145,9 @@ def open_style_library(parent,skill_id,style,references,current_reference,on_use
     if smoke:
         window.update_idletasks();window.update()
         if not use_button.winfo_ismapped():raise RuntimeError("Style library action not mapped")
+        if choices.get(library.get())!="a"*32 or "Cùng Skill" not in status.get():
+            raise RuntimeError("Style library recommendation not visible")
+        load_draft("a"*32)
+        if current()!=entries["a"*32]["style"] or draft_skill!=target_skill:
+            raise RuntimeError("Recommended style did not load correctly")
         close()

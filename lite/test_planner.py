@@ -471,6 +471,55 @@ class StyleLibraryTests(unittest.TestCase):
             with self.assertRaises(ValueError):save_entry(folder,"unknown",entry["style"],[a])
             self.assertEqual(list_entries(folder),({},0))
 
+class StyleRecommendationTests(unittest.TestCase):
+    def entry(self,skill,style=None,references=()):
+        from style_profiles import suggest_style
+        return {"schemaVersion":1,"skillId":skill,"style":style or suggest_style(skill),
+                "references":list(references)}
+
+    def profile(self,version=2,seconds=8,changes=1):
+        p={"schemaVersion":version,"analyzedSeconds":seconds,"changeCount":changes,"medianSegmentSeconds":1}
+        if version==2:p["visual"]={"brightness":.15,"contrast":.3,"chroma":.6,"redBlueBalance":-.3,"withinFrameChange":.18}
+        return p
+
+    def test_skill_priority_and_reference_matching_offline(self):
+        from style_library import rank_styles
+        from style_profiles import suggest_style
+        ref=self.profile()
+        entries={"other":self.entry("music-video",suggest_style("music-video",ref)),
+                 "general":self.entry("general",suggest_style("general",ref)),
+                 "plain":self.entry("romance"),
+                 "matching":self.entry("romance",suggest_style("romance",ref),[ref])}
+        before=copy.deepcopy(entries)
+        with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+            result=rank_styles(entries,"romance",ref)
+        self.assertEqual([x["id"] for x in result],["matching","plain","general","other"])
+        self.assertIn("5/5",result[0]["reason"])
+        self.assertIn("1 hồ sơ",result[0]["reason"])
+        self.assertEqual([x["recommended"] for x in result],[True,True,True,False])
+        self.assertEqual(entries,before)
+
+    def test_sparse_and_legacy_evidence_not_overclaimed(self):
+        from style_library import rank_styles
+        from style_profiles import suggest_style
+        for ref,expected in ((None,"gợi ý Skill"),(self.profile(seconds=1),"gợi ý Skill"),
+                             (self.profile(version=1),"1/1 đặc điểm"),
+                             (self.profile(changes=0),"4/4 đặc điểm")):
+            with self.subTest(ref=ref):
+                item=self.entry("romance",suggest_style("romance",ref))
+                self.assertIn(expected,rank_styles({"a":item},"romance",ref)[0]["reason"])
+
+    def test_general_fallback_other_skill_and_deterministic_tie(self):
+        from style_library import rank_styles
+        self.assertEqual(rank_styles({},"romance"),[])
+        entries={"z":self.entry("general"),"a":self.entry("general"),"other":self.entry("education")}
+        result=rank_styles(entries,"romance")
+        self.assertEqual([x["id"] for x in result],["a","z","other"])
+        self.assertIn("Mẫu tổng quát",result[0]["reason"])
+        self.assertFalse(rank_styles({"other":entries["other"]},"romance")[0]["recommended"])
+        with self.assertRaises(ValueError):rank_styles(entries,"unknown")
+        with self.assertRaises(ValueError):rank_styles({"bad":{}},"romance")
+
 class ExperienceAdvisorTests(unittest.TestCase):
     def make_settings(self,ratio="9:16",fade=300,voice=80):
         from production_memory import snapshot

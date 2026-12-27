@@ -47,7 +47,6 @@ def open_style_editor(parent,skill_id,reference,initial,on_apply,*,smoke=False,i
         close()
     def clear():
         on_apply(None)
-        if on_evidence is not None:on_evidence([],skill_id)
         close()
     def suggest():
         nonlocal references,reference_skill
@@ -77,7 +76,7 @@ def open_style_editor(parent,skill_id,reference,initial,on_apply,*,smoke=False,i
             nonlocal references,reference_skill
             populate(profile);references=selected;reference_skill=origin_skill
             status.set(f"Đã nạp mẫu thư viện · {len(references)} hồ sơ; chỉnh lại hoặc áp dụng.")
-        open_style_library(window,reference_skill,value,references,reference,use_library,smoke=smoke)
+        open_style_library(window,reference_skill,value,references,reference,use_library,smoke=smoke,target_skill=skill_id)
     row=ttk.Frame(footer);row.pack(fill="x",pady=(6,4))
     ttk.Button(row,text="Gợi ý lại",command=suggest).pack(side="left")
     ttk.Button(row,text="Mở JSON",command=load).pack(side="left",padx=4)
@@ -95,4 +94,4 @@ def open_style_editor(parent,skill_id,reference,initial,on_apply,*,smoke=False,i
         if current()!=validate_style(value) or not use.winfo_ismapped():
             raise RuntimeError("Style editor not ready")
         library(smoke=True)
-        close()
+        clear()

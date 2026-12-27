@@ -50,6 +50,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         style_button.configure(text="Phong cách ✓" if value is not None else "Phong cách")
     def remember_style_evidence(references,origin):
         nonlocal style_references,style_skill
+        if style_profile is None:
+            style_references=None;style_skill=None;return
         style_references=list(references);style_skill=origin
     def style_dialog():
         content=idea.get("1.0","end-1c")
@@ -500,7 +502,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if experience_profile is not None or len(smoke_applied)!=1 or smoke_applied[0]["ratio"]!="9:16":
             raise RuntimeError("Experience assistant dispatch failed")
         open_reference(window,palette,None,apply_reference,smoke=True)
-        open_style_editor(window,skills[0]["id"],None,None,apply_style,smoke=True)
+        from style_profiles import suggest_style
+        apply_style(suggest_style(skills[0]["id"]))
+        remember_style_evidence([],skills[0]["id"])
+        open_style_editor(window,skills[0]["id"],None,style_profile,apply_style,smoke=True,
+                          initial_references=style_references,initial_skill=style_skill,on_evidence=remember_style_evidence)
+        if style_profile is not None or style_references is not None or style_skill is not None:
+            raise RuntimeError("Cleared style must not retain its workspace evidence")
         idea.insert("1.0","Đinh và Ninh — cảnh thử")
         count.set("3");source_mode.set(SOURCES[1])
         draft=capture_workspace()
