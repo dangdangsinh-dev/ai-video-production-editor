@@ -57,10 +57,13 @@ import { getClipEffectLayers } from '../../utils/effects';
 import {
     ALL_PANEL_IDS,
     canClosePanel,
+    canToggleHiddenGroup,
     EDITOR_TOOLS,
     PRO_PANELS,
     PRO_WORKSPACES,
     listPanels,
+    listGroups,
+    visibleDockGroupIds,
     findGroupOfPanel,
     editFocusGroupIds,
     type EditorToolId,
@@ -1095,6 +1098,7 @@ export const WorkspaceBar: React.FC<{
     }, [menuOpen]);
     const docked = state.workspace === 'classic' ? [] : listPanels(state.layouts[state.workspace]);
     const activeLayout = state.workspace === 'classic' ? null : state.layouts[state.workspace];
+    const visibleGroups = activeLayout ? visibleDockGroupIds(activeLayout, state) : null;
     const hasSnapshot = state.workspace !== 'classic' && Boolean(state.savedLayouts?.[state.workspace]);
     return (
         <div className={`ppx-wsbar ${state.workspace !== 'classic' ? 'ppx-wsbar--pro' : ''}`} data-automation-id="pp.workspace-bar">
@@ -1130,7 +1134,7 @@ export const WorkspaceBar: React.FC<{
                         aria-pressed={Boolean(state.editFocus)} data-automation-id="pp.focus.edit"
                         title={state.editFocus ? 'Khôi phục mọi panel' : activeLayout && editFocusGroupIds(activeLayout) ? 'Chỉ giữ khung xem video, timeline và công cụ dựng' : 'Cần mở khung xem và timeline ở hai nhóm panel riêng'}
                         onClick={() => dispatch({ type: 'toggleEditFocus' })}>Dựng tập trung</button>
-                    {(state.maximizedGroupId || state.editFocus) && <button type="button" className="ppx-btn" data-automation-id="pp.focus.restore"
+                    {(state.maximizedGroupId || state.editFocus || Boolean(state.hiddenGroupIds?.length)) && <button type="button" className="ppx-btn" data-automation-id="pp.focus.restore"
                         onClick={() => dispatch({ type: 'restoreDock' })}>Khôi phục</button>}
                     <div className="ppx-menu" ref={menuRef} onBlur={(event) => {
                         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false);
@@ -1161,27 +1165,44 @@ export const WorkspaceBar: React.FC<{
                                     Khôi phục bố cục đã lưu
                                 </button>
                                 <div className="ppx-menu__sep" role="separator" />
+                                {activeLayout && listGroups(activeLayout).map(group => {
+                                    const hidden = state.editFocus || state.maximizedGroupId
+                                        ? Boolean(state.hiddenGroupIds?.includes(group.id))
+                                        : Boolean(visibleGroups && !visibleGroups.includes(group.id));
+                                    const allowed = canToggleHiddenGroup(state, group.id);
+                                    return <button key={group.id} type="button" role="menuitemcheckbox" tabIndex={-1}
+                                        className="ppx-menu__item" aria-checked={!hidden} disabled={!allowed}
+                                        title={allowed ? undefined : 'Khôi phục chế độ tập trung hoặc giữ ít nhất một nhóm làm việc'}
+                                        data-automation-id={`pp.window-menu.group.${group.id}`}
+                                        onClick={() => dispatch({ type: 'toggleGroupHidden', groupId: group.id })}>
+                                        <span className="ppx-menu__check">{hidden ? '' : '✓'}</span>
+                                        {hidden ? 'Mở nhóm' : 'Thu gọn nhóm'}: {PRO_PANELS[group.active].label}
+                                    </button>;
+                                })}
+                                <div className="ppx-menu__sep" role="separator" />
                                 {ALL_PANEL_IDS.map((panel) => {
                                     const isDocked = docked.includes(panel);
-                                    const protectedPanel = Boolean(isDocked && activeLayout && !canClosePanel(activeLayout, panel));
+                                    const owner = activeLayout && findGroupOfPanel(activeLayout, panel);
+                                    const shown = isDocked && (!visibleGroups || Boolean(owner && visibleGroups.includes(owner.id)));
+                                    const protectedPanel = Boolean(shown && activeLayout && !canClosePanel(activeLayout, panel));
                                     return (
                                         <button
                                             key={panel}
                                             type="button"
                                             role="menuitemcheckbox"
                                             tabIndex={-1}
-                                            aria-checked={isDocked}
+                                            aria-checked={shown}
                                             disabled={protectedPanel}
                                             title={protectedPanel ? 'Hãy mở một panel làm việc khác trước khi đóng panel cuối cùng' : undefined}
                                             className="ppx-menu__item"
                                             onClick={() => {
-                                                dispatch(isDocked ? { type: 'closePanel', panel } : { type: 'openPanel', panel });
+                                                dispatch(shown ? { type: 'closePanel', panel } : { type: 'openPanel', panel });
                                                 setMenuOpen(false);
                                                 menuButtonRef.current?.focus();
                                             }}
                                             data-automation-id={`pp.window-menu.${panel}`}
                                         >
-                                            <span className="ppx-menu__check">{isDocked ? '✓' : ''}</span>
+                                            <span className="ppx-menu__check">{shown ? '✓' : ''}</span>
                                             {PRO_PANELS[panel].label}
                                         </button>
                                     );

@@ -13,6 +13,9 @@ import {
     dockFocusChildIndex,
     dockVisibleChildIndexes,
     editFocusGroupIds,
+    canToggleHiddenGroup,
+    normalizeHiddenGroups,
+    visibleDockGroupIds,
     createDefaultProLayoutState,
     deserializeProLayoutState,
     findGroup,
@@ -465,4 +468,85 @@ test('editing focus activates working tabs without closing or resizing other pan
     assert.equal(findGroupOfPanel(after.layouts.editing, 'program')?.active, 'program');
     assert.deepEqual(listPanels(after.layouts.editing), listPanels(before));
     assert.deepEqual((after.layouts.editing as DockSplit).sizes, (before as DockSplit).sizes);
+});
+
+
+test('groups can be independently hidden and reopened without changing the dock tree', () => {
+    const initial = createDefaultProLayoutState();
+    let state = proLayoutReducer(initial, { type: 'toggleGroupHidden', groupId: 'g-controls' });
+    state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-project' });
+    assert.deepEqual(state.hiddenGroupIds, ['g-controls', 'g-project']);
+    assert.equal(state.layouts, initial.layouts);
+    assert.deepEqual(visibleDockGroupIds(state.layouts.editing, state), ['g-program', 'g-tools', 'g-timeline', 'g-meters']);
+    state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-controls' });
+    assert.deepEqual(state.hiddenGroupIds, ['g-project']);
+    assert.equal(state.layouts, initial.layouts);
+    assert.deepEqual(proLayoutReducer(state, { type: 'restoreDock' }).hiddenGroupIds, []);
+});
+
+test('hidden groups are temporary, isolated by workspace, and never permit a blank dock', () => {
+    let state = createDefaultProLayoutState();
+    for (const id of ['g-controls', 'g-project', 'g-program', 'g-tools', 'g-meters']) {
+        state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: id });
+    }
+    assert.equal(canToggleHiddenGroup(state, 'g-timeline'), false);
+    assert.equal(proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-timeline' }), state);
+    assert.equal(proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'missing' }), state);
+    assert.deepEqual(visibleDockGroupIds(state.layouts.editing, state), ['g-timeline']);
+    assert.deepEqual(deserializeProLayoutState(serializeProLayoutState(state)).hiddenGroupIds, []);
+    assert.deepEqual(proLayoutReducer(state, { type: 'setWorkspace', workspace: 'color' }).hiddenGroupIds, []);
+    assert.deepEqual(proLayoutReducer(state, { type: 'resetWorkspace' }).hiddenGroupIds, []);
+});
+
+test('opening a panel reveals its hidden group without closing any of its tabs', () => {
+    const initial = createDefaultProLayoutState();
+    const hidden = proLayoutReducer(initial, { type: 'toggleGroupHidden', groupId: 'g-project' });
+    const reopened = proLayoutReducer(hidden, { type: 'openPanel', panel: 'agent' });
+    assert.deepEqual(reopened.hiddenGroupIds, []);
+    assert.equal(findGroupOfPanel(reopened.layouts.editing, 'agent')?.active, 'agent');
+    assert.deepEqual(listPanels(reopened.layouts.editing), listPanels(initial.layouts.editing));
+    const moved = proLayoutReducer(hidden, { type: 'moveTab', panel: 'source', toGroupId: 'g-project' });
+    assert.deepEqual(moved.hiddenGroupIds, []);
+    assert.equal(findGroupOfPanel(moved.layouts.editing, 'source')?.id, 'g-project');
+});
+
+test('removing the final visible normal group recovers hidden groups instead of leaving an empty dock', () => {
+    let state = createDefaultProLayoutState();
+    for (const id of ['g-controls', 'g-project', 'g-program']) {
+        state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: id });
+    }
+    const closed = proLayoutReducer(state, { type: 'closePanel', panel: 'timeline' });
+    assert.deepEqual(closed.hiddenGroupIds, []);
+    assert.equal(visibleDockGroupIds(closed.layouts.editing, closed), null);
+    assert.deepEqual(normalizeHiddenGroups(closed.layouts.editing, ['missing', 'g-controls', 'g-controls']), ['g-controls']);
+});
+
+test('editing focus temporarily overrides independently hidden groups and restores them on exit', () => {
+    let state = createDefaultProLayoutState();
+    state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-timeline' });
+    assert.notEqual(state.focusedPanel, 'timeline');
+    const focused = proLayoutReducer(state, { type: 'toggleEditFocus' });
+    assert.deepEqual(visibleDockGroupIds(focused.layouts.editing, focused), ['g-program', 'g-timeline', 'g-tools']);
+    assert.equal(canToggleHiddenGroup(focused, 'g-program'), false);
+    const restored = proLayoutReducer(focused, { type: 'toggleEditFocus' });
+    assert.deepEqual(restored.hiddenGroupIds, ['g-timeline']);
+    assert.notEqual(restored.focusedPanel, 'timeline');
+    assert.equal(proLayoutReducer(restored, { type: 'resize', splitId: 'top', sizes: [0.2, 0.8] }), restored);
+    const fullscreen = proLayoutReducer(restored, { type: 'focusPanelFull', panel: 'timeline' });
+    assert.deepEqual(fullscreen.hiddenGroupIds, []);
+    assert.deepEqual(visibleDockGroupIds(fullscreen.layouts.editing, fullscreen), ['g-timeline']);
+});
+
+
+test('compact-only rows do not waste workspace and reopening a utility strip restores its working neighbor', () => {
+    let state = createDefaultProLayoutState();
+    for (const id of ['g-project', 'g-timeline']) state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: id });
+    assert.deepEqual(visibleDockGroupIds(state.layouts.editing, state), ['g-controls', 'g-program']);
+    assert.deepEqual(dockVisibleChildIndexes(state.layouts.editing as DockSplit, visibleDockGroupIds(state.layouts.editing, state)), [0]);
+    const opened = proLayoutReducer(state, { type: 'openPanel', panel: 'meters' });
+    assert.ok(visibleDockGroupIds(opened.layouts.editing, opened)?.includes('g-meters'));
+    assert.ok(!opened.hiddenGroupIds?.includes('g-timeline'));
+    const toggled = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-tools' });
+    assert.ok(visibleDockGroupIds(toggled.layouts.editing, toggled)?.includes('g-tools'));
+    assert.ok(!toggled.hiddenGroupIds?.includes('g-timeline'));
 });

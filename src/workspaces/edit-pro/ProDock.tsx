@@ -5,10 +5,11 @@
  */
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Maximize2, Menu, Minimize2, X } from 'lucide-react';
+import { Maximize2, Menu, Minimize2, Minus, X } from 'lucide-react';
 import {
     canResizeAt,
     canClosePanel,
+    canToggleHiddenGroup,
     listGroups,
     PRO_PANELS,
     createDockResizePlan,
@@ -16,7 +17,7 @@ import {
     dockResizeKeyDelta,
     dockDividerPercent,
     dockVisibleChildIndexes,
-    editFocusGroupIds,
+    visibleDockGroupIds,
     splitFlexibility,
     type DockResizePlan,
     type DockWorkspaceId,
@@ -81,7 +82,7 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
     const ref = useRef<HTMLDivElement>(null);
     const drag = useRef<DockDrag | null>(null);
     const flexible = splitFlexibility(node);
-    const focusIds = ctx.state.maximizedGroupId ? [ctx.state.maximizedGroupId] : ctx.focusGroupIds ?? null;
+    const focusIds = ctx.focusGroupIds ?? null;
     const visibleIndexes = dockVisibleChildIndexes(node, focusIds);
     const focusActive = Boolean(focusIds?.length);
     const topology = JSON.stringify([node.id, node.dir, node.children.map((child) => [child.id, child.kind === 'group' ? child.fixedPx : null])]);
@@ -99,7 +100,7 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
         window.addEventListener('blur', endResize);
         return () => { window.removeEventListener('blur', endResize); endResize(); };
     }, [endResize]);
-    useEffect(() => endResize, [ctx.state.workspace, ctx.state.maximizedGroupId, ctx.state.editFocus, topology, endResize]);
+    useEffect(() => endResize, [ctx.state.workspace, ctx.state.maximizedGroupId, ctx.state.editFocus, JSON.stringify(ctx.state.hiddenGroupIds ?? []), topology, endResize]);
 
     const planFor = (index: number) => {
         const element = ref.current;
@@ -190,7 +191,8 @@ const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
         if (returnFocus) trigger.current?.focus({ preventScroll: true });
     }, []);
 
-    useEffect(() => { dismiss(); }, [ctx.state.workspace, ctx.state.editFocus, node.active, dismiss]);
+    const groupVisible = !ctx.focusGroupIds || ctx.focusGroupIds.includes(node.id);
+    useEffect(() => { dismiss(); }, [ctx.state.workspace, ctx.state.editFocus, node.active, groupVisible, dismiss]);
     useEffect(() => {
         if (ctx.state.maximizedGroupId && ctx.state.maximizedGroupId !== node.id) dismiss();
     }, [ctx.state.maximizedGroupId, node.id, dismiss]);
@@ -291,6 +293,7 @@ const GroupView: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
     const [dropActive, setDropActive] = useState(false);
     const focused = state.focusedPanel !== null && node.tabs.includes(state.focusedPanel);
     const maximized = state.maximizedGroupId === node.id;
+    const canHideGroup = canToggleHiddenGroup(state, node.id);
     const canClose = state.workspace !== 'classic' && canClosePanel(state.layouts[state.workspace], node.active);
 
     const acceptsDrop = (event: React.DragEvent) => !node.compact && Array.from(event.dataTransfer.types).includes(PANEL_DRAG_TYPE);
@@ -349,6 +352,16 @@ const GroupView: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
                     </div>
                     <div className="ppx-group__tools">
                         {ctx.renderHeaderExtras?.(node.active)}
+                        <button type="button" className="ppx-icon" disabled={!canHideGroup}
+                            aria-label="Thu gọn nhóm panel" title={canHideGroup ? 'Thu gọn cả nhóm (mở lại từ Mở/ẩn panel)' : 'Không thể thu gọn nhóm này trong bố cục hiện tại'}
+                            data-automation-id={`pp.group.${node.id}.hide`}
+                            onClick={(event) => {
+                                dispatch({ type: 'toggleGroupHidden', groupId: node.id });
+                                if (event.detail === 0) requestAnimationFrame(() =>
+                                    document.querySelector<HTMLButtonElement>('[data-automation-id="pp.focus.restore"]')?.focus());
+                            }}>
+                            <Minus size={12} />
+                        </button>
                         <button
                             type="button"
                             className="ppx-icon"
@@ -385,7 +398,7 @@ const NodeView: React.FC<{ node: DockNode; ctx: DockContext }> = ({ node, ctx })
 const ProDock: React.FC<DockContext & { layout: DockNode }> = ({ layout, ...ctx }) => {
     return (
         <div className="ppx-dock" data-automation-id="pp.dock">
-            <NodeView node={layout} ctx={{ ...ctx, focusGroupIds: ctx.state.editFocus ? editFocusGroupIds(layout) : null }} />
+            <NodeView node={layout} ctx={{ ...ctx, focusGroupIds: visibleDockGroupIds(layout, ctx.state) }} />
         </div>
     );
 };
