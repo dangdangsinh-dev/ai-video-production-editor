@@ -824,6 +824,43 @@ class SceneProgressTests(unittest.TestCase):
             with self.assertRaises(ValueError):validate_progress({**state,"redo":bad},plan)
         self.assertIsNone(sync_progress(state,None))
 
+    def test_single_scene_edit_preserves_other_scenes_and_flags(self):
+        from scene_progress import edit_scene,new_progress,validate_progress
+        plan=self.plan();before=copy.deepcopy(plan);state={**new_progress(plan),"redo":[4]}
+        fields={k:v for k,v in plan["shots"][1].items() if k!="shot"}
+        revised,progress=edit_scene(plan,state,2,{**fields,"prompt":"Outdoor street, no stage","environment":"Street"})
+        self.assertEqual(plan,before)
+        self.assertEqual(revised["shots"][1]["shot"],2)
+        self.assertEqual(revised["shots"][1]["environment"],"Street")
+        self.assertEqual([s for i,s in enumerate(revised["shots"]) if i!=1],[s for i,s in enumerate(plan["shots"]) if i!=1])
+        self.assertEqual(progress["redo"],[2,4])
+        self.assertEqual(validate_progress(progress,revised),progress)
+        self.assertEqual(state["redo"],[4])
+        skill=next(s for s in load_skills() if s["id"]=="romance")
+        self.assertIn("Outdoor street, no stage",prompt_pack(revised,skill,scene_numbers=[2]))
+        self.assertNotIn("Outdoor street, no stage",prompt_pack(revised,skill,scene_numbers=[1]))
+        self.assertEqual(edit_scene(plan,state,2,fields),(plan,state))
+
+    def test_invalid_scene_edit_is_atomic(self):
+        from scene_progress import edit_scene,new_progress
+        plan=self.plan();original=copy.deepcopy(plan);state=new_progress(plan)
+        fields={k:v for k,v in plan["shots"][0].items() if k!="shot"}
+        for n,value in ((0,fields),(True,fields),(6,fields),(1,{**fields,"shot":9}),
+                        (1,{**fields,"prompt":"  "}),(1,{**fields,"characters":"Dinh"}),
+                        (1,{**fields,"environment":"x"*301})):
+            with self.subTest(n=n),self.assertRaises(ValueError):edit_scene(plan,state,n,value)
+        self.assertEqual(plan,original);self.assertEqual(state,new_progress(plan))
+
+    def test_double_dot_extension_found_without_renaming(self):
+        from production_planner import scan_scene_clips,scene_file_status
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d);clip=folder/"shot-001.mp4..mp4";clip.write_bytes(b"fixture")
+            self.assertEqual(find_scene_clips(folder,1),[clip])
+            (folder/"shot-001.mp4").write_bytes(b"other")
+            self.assertEqual(scene_file_status(scan_scene_clips(folder,1)["rows"][1]),"duplicate")
+            with self.assertRaises(ValueError):find_scene_clips(folder,1)
+            self.assertEqual(clip.read_bytes(),b"fixture")
+
     def test_workspace_v2_roundtrip_and_v1_compatibility(self):
         from planning_workspace import save_workspace,load_workspace,validate_workspace
         from scene_progress import new_progress

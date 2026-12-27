@@ -173,7 +173,7 @@ def validate_saved_plan(data,skills=None):
 
 
 # A repeated extension is common on Windows when Explorer hides known extensions.
-_NUMBERED_VIDEO=re.compile(r"shot-(\d{1,3})(\.mp4|\.mov|\.webm|\.mkv)(?:\2)?",re.I)
+_NUMBERED_VIDEO=re.compile(r"shot-(\d{1,3})(\.mp4|\.mov|\.webm|\.mkv)(?:\.?\2)?",re.I)
 
 def scan_scene_clips(directory,count):
     """Read only numbered filenames. Keep incomplete/conflicting rows for progress."""

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from production_planner import scene_file_status
+from production_planner import scene_file_status,validate_saved_plan
 
 
 def plan_digest(plan):
@@ -56,3 +56,15 @@ def visible_scene_numbers(plan,inventory,redo,mode="all"):
                 or (mode=="redo" and i in marked) or (mode=="present" and status=="present")):
             result.append(i)
     return result
+
+def edit_scene(plan,progress,number,fields):
+    """Explicit, single-scene revision; retain other flags and scene identities."""
+    current=validate_progress(progress,plan)
+    if type(number) is not int or not 1<=number<=len(plan["shots"]):
+        raise ValueError("Số cảnh không hợp lệ.")
+    if not isinstance(fields,dict) or set(fields)!={"description","prompt","motionPrompt","characters","environment"}:
+        raise ValueError("Trường sửa cảnh không hợp lệ.")
+    candidate={**plan,"shots":[{**shot,**fields} if shot["shot"]==number else shot for shot in plan["shots"]]}
+    revised,_=validate_saved_plan(candidate)
+    if revised==plan:return plan,current
+    return revised,{"planSha256":plan_digest(revised),"redo":sorted(set(current["redo"])|{number})}

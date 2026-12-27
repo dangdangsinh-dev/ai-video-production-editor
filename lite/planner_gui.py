@@ -271,7 +271,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             nonlocal scene_progress,progress_folder
             scene_progress=value;progress_folder=folder
             mark(f"Tiến độ: {len(value['redo'])} cảnh đánh dấu làm lại. Lưu hồ sơ phim để giữ trạng thái.")
-        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=progress_folder,smoke=smoke)
+        def revised(new_plan,new_progress,folder):
+            nonlocal plan,scene_progress,progress_folder
+            plan,scene_progress,progress_folder=new_plan,new_progress,folder
+            show_plan()
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=progress_folder,on_edit=revised,smoke=smoke)
     def show_plan():
         sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")
@@ -602,6 +606,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             progress_folder=Path(temp);(progress_folder/"shot-001.mp4").write_bytes(b"fixture")
             progress_dialog(smoke=True)
             if capture_workspace()["sceneProgress"]["redo"]!=[1]:raise RuntimeError("Progress flag did not persist")
+            if capture_workspace()["plan"]["shots"][0]["prompt"]!="Revised outdoor scene" or "Revised outdoor scene" not in result.get("1.0","end"):
+                raise RuntimeError("Edited prompt did not reach planner and workspace")
             with patch.object(messagebox,"askyesno",return_value=False) as confirm, patch.object(filedialog,"askdirectory",side_effect=AssertionError("Redo rejection must not open source selection")):
                 start_movie()
                 if confirm.call_count!=1:raise RuntimeError("Redo warning not shown")

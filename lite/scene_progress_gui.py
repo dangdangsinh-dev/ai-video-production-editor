@@ -1,13 +1,13 @@
 """Compact checklist of a storyboard and numbered files; no video decoding or renaming."""
 from pathlib import Path
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers,visible_scene_numbers
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
 
 
-def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,smoke=False):
+def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,smoke=False):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     window=tk.Toplevel(parent);window.title("Tiến độ từng cảnh")
@@ -77,6 +77,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         selection_label.set(f"{shown}/{len(plan['shots'])} hiện · {len(ids)} chọn")
         select_all_button.configure(state="normal" if shown else "disabled")
         copy_button.configure(state="normal" if ids else "disabled")
+        edit_button.configure(state="normal" if len(ids)==1 and on_edit else "disabled")
         flag_button.configure(state="normal" if ids else "disabled")
         unflag_button.configure(state="normal" if any(i in redo for i in ids) else "disabled")
         selected_button.configure(state="normal" if ids else "disabled")
@@ -111,6 +112,53 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         except (ValueError,tk.TclError) as error:
             message.set("Không sao chép được: "+str(error));return
         message.set(f"Đã sao chép prompt {len(ids)} cảnh. Dán vào công cụ tạo video; giữ số cảnh gốc.")
+    def revise_selected(*,test=False):
+        nonlocal plan,state,redo
+        ids=selected()
+        if len(ids)!=1 or on_edit is None:return
+        number=ids[0];shot=plan["shots"][number-1]
+        editor=tk.Toplevel(window);editor.title(f"Sửa cảnh {number:03}")
+        editor.geometry("690x620");editor.minsize(520,510);editor.transient(window)
+        editor.grab_set()
+        form=ttk.Frame(editor,padding=10);form.pack(fill="both",expand=True)
+        footer=ttk.Frame(form);footer.pack(side="bottom",fill="x",pady=(6,0))
+        ttk.Label(footer,text="Sửa nội dung sẽ đánh dấu cảnh cần làm lại; không đổi hoặc xóa clip gốc.",
+                  wraplength=480,style="Muted.TLabel").pack(anchor="w",pady=(0,4))
+        fields={}
+        for key,label,height in (("description","Mô tả (tiếng Việt)",2),("prompt","Prompt hình ảnh",4),
+                                ("motionPrompt","Chuyển động",2),("characters","Nhân vật (mỗi dòng một tên)",2),
+                                ("environment","Bối cảnh",2)):
+            ttk.Label(form,text=label).pack(anchor="w",pady=(3,0))
+            row=ttk.Frame(form);row.pack(fill="both",expand=True)
+            widget=tk.Text(row,height=height,width=1,wrap="word",bg=palette["field"],fg=palette["text"],
+                           insertbackground=palette["text"],padx=5,pady=3,font=("Segoe UI",10))
+            scroll=ttk.Scrollbar(row,orient="vertical",command=widget.yview)
+            widget.configure(yscrollcommand=scroll.set)
+            scroll.pack(side="right",fill="y");widget.pack(side="left",fill="both",expand=True)
+            widget.insert("1.0","\n".join(shot[key]) if key=="characters" else shot[key]);fields[key]=widget
+        def dismiss():
+            editor.grab_release();editor.destroy();window.grab_set()
+        def apply():
+            nonlocal plan,state,redo
+            values={key:widget.get("1.0","end-1c") for key,widget in fields.items()}
+            values["characters"]=[name.strip() for name in values["characters"].splitlines() if name.strip()]
+            try:new_plan,new_state=edit_scene(plan,{"planSha256":state["planSha256"],"redo":sorted(redo)},number,values)
+            except ValueError as error:
+                messagebox.showwarning("Sửa cảnh",str(error),parent=editor);return
+            if new_plan==plan:dismiss();return
+            on_edit(new_plan,new_state,folder)
+            plan,state,redo=new_plan,new_state,set(new_state["redo"])
+            dismiss();redraw();publish()
+            message.set(f"Đã sửa cảnh {number:03}. Sao chép prompt mới và lưu hồ sơ phim để giữ thay đổi.")
+        ttk.Button(footer,text="Hủy",command=dismiss).pack(side="right",padx=5)
+        apply_button=ttk.Button(footer,text="Áp dụng",style="Primary.TButton",command=apply)
+        apply_button.pack(side="right")
+        editor.protocol("WM_DELETE_WINDOW",dismiss)
+        if test:
+            editor.update_idletasks();editor.update()
+            if not apply_button.winfo_ismapped():raise RuntimeError("Scene edit Apply button not visible")
+            fields["prompt"].delete("1.0","end");fields["prompt"].insert("1.0","Revised outdoor scene")
+            apply_button.invoke()
     def export(pending=False):
         if pending and folder and not scan():return
         numbers=pending_numbers(inventory,redo) if pending else selected()
@@ -132,6 +180,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     flag_button=ttk.Button(flags,text="Đánh dấu làm lại",command=flag);flag_button.pack(side="left")
     unflag_button=ttk.Button(flags,text="Bỏ đánh dấu",command=lambda:flag(True));unflag_button.pack(side="left",padx=5)
     copy_button=ttk.Button(flags,text="Sao chép prompt",command=copy_selected);copy_button.pack(side="left")
+    edit_button=ttk.Button(flags,text="Sửa cảnh",command=revise_selected);edit_button.pack(side="left",padx=5)
     selected_button=ttk.Button(exports,text="Lưu prompt cảnh chọn",command=export);selected_button.pack(side="left")
     pending_button=ttk.Button(exports,text="Lưu prompt thiếu/làm lại",style="Primary.TButton",command=lambda:export(True));pending_button.pack(side="left",padx=5)
     ttk.Button(exports,text="Đóng",command=close).pack(side="right")
@@ -179,5 +228,15 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         flag(True)
         if 1 in redo or tree.get_children() or selected():
             raise RuntimeError("Redo clear did not refresh filter")
-        filter_name.set("Tất cả cảnh");redraw();tree.selection_set("1");flag()
+        filter_name.set("Tất cả cảnh");redraw();tree.selection_set("1");update_selection()
+        if on_edit:
+            if edit_button.instate(["disabled"]):raise RuntimeError("Scene edit unavailable")
+            revise_selected(test=True)
+            if plan["shots"][0]["prompt"]!="Revised outdoor scene" or 1 not in redo:
+                raise RuntimeError("Edited scene or redo flag not updated")
+            with patch.object(window,"clipboard_clear"),patch.object(window,"clipboard_append") as append:
+                copy_button.invoke()
+                if "Revised outdoor scene" not in append.call_args.args[0]:
+                    raise RuntimeError("Edited prompt not copied")
+        else:flag()
         close()
