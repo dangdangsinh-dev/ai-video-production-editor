@@ -153,3 +153,29 @@ def settings_text(settings):
     for key,legend in (("ambientVolume","Nền gốc"),("voiceVolume","Lời thoại"),("musicVolume","Nhạc nền")):
         if s[key] is not None:lines.append(f"{legend}: {s[key]}%")
     return " · ".join(lines)
+
+
+def recommend_for_plan(records,ratio,count,context):
+    """Match the requested film rather than silently choosing a different aspect ratio."""
+    if ratio not in RATIOS or type(count) is not int or not 1<=count<=30:
+        raise ValueError("Số cảnh hoặc tỷ lệ không hợp lệ.")
+    eligible=[]
+    for raw in records:
+        record=checked_record(raw);s=record["settings"]
+        if s["ratio"]==ratio and (count>1 or s["transitionMs"]==0):eligible.append(record)
+    return recommendation(eligible,context)
+
+
+def experience_context(settings,count,ratio):
+    """Post-production guidance only: never alter the storyboard schema or select media."""
+    if settings is None:return ""
+    s=checked_settings(settings)
+    if type(count) is not int or not 1<=count<=30 or s["ratio"]!=ratio or (count==1 and s["transitionMs"]):
+        raise ValueError("Kinh nghiệm không phù hợp số cảnh/tỷ lệ hiện tại. Hãy chọn lại.")
+    text=("Kinh nghiệm hậu kỳ người dùng đã duyệt (chỉ tham khảo; không đổi số cảnh, tỷ lệ, "
+          "không chọn tệp âm thanh hoặc thay đổi cấu trúc JSON): "+settings_text(s)+".")
+    if s["transitionMs"]:
+        text+=f" Dành khoảng hình chuyển tiếp phù hợp ở đầu/cuối cảnh để mờ chồng {s['transitionMs']}ms; không tự chèn hiệu ứng hoặc cắt chính xác theo video cũ."
+    if s["audioMode"] in ("replacement","scene-dialogue"):
+        text+=" Dự kiến lồng tiếng hậu kỳ, chừa khoảng diễn xuất tự nhiên; không tự viết lời thoại, không tạo tiếng nói trong clip."
+    return "\n"+text

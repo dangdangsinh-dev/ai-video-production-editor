@@ -1056,7 +1056,10 @@ def gui(smoke=False):
                 ratio.set(new_ratio);reverse.set(False);refresh()
                 set_status(f"Đã nhập {len(files)} clip theo thứ tự cảnh. Kiểm tra âm thanh/phụ đề rồi xuất MP4.","success")
                 return True
-            open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips)
+            from production_memory import audio_context
+            open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
+                         audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
+                         on_editor_settings=apply_experience)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -1242,22 +1245,23 @@ def gui(smoke=False):
     quality_button=ttk.Button(ai_row,text="Kiểm tra",command=quality_dialog)
     quality_button.pack(side="left");controls.append(quality_button)
     last_experience=None
+    def apply_experience(settings,parent):
+        from production_memory import applicable_settings,settings_text
+        updates,skipped=applicable_settings(settings,len(files))
+        note="\nÁp dụng vào trình dựng chính đang mở. Chỉ thay tỷ lệ, chuyển cảnh và mức âm lượng đã lưu; không chọn/tắt nguồn âm thanh hoặc thay clip."
+        if skipped:note+="\nGiữ nguyên chuyển cảnh hiện tại vì chỉ có một clip."
+        if not messagebox.askyesno("Dùng kinh nghiệm",settings_text(settings)+note,parent=parent):return False
+        ratio.set(updates["ratio"])
+        if "transitionMs" in updates:
+            transition.set(next(k for k,v in TRANSITIONS.items() if v==updates["transitionMs"]))
+        for key,variable in (("ambientVolume",ambient_level),("voiceVolume",voice_level),("musicVolume",music_volume)):
+            if key in updates:variable.set(updates[key])
+        set_status("Đã nạp thiết lập kinh nghiệm. Không thay đổi tệp nguồn.","success")
+        return True
     def experience_dialog(smoke=False):
-        from production_memory import audio_context,applicable_settings,settings_text
+        from production_memory import audio_context
         from production_memory_gui import open_production_memory
         context=audio_context(mute.get(),audio.get(),dialogue,music_path.get())
-        def apply_experience(settings,parent):
-            updates,skipped=applicable_settings(settings,len(files))
-            note="\nChỉ thay tỷ lệ, chuyển cảnh và mức âm lượng đã lưu; không chọn/tắt nguồn âm thanh hoặc thay clip."
-            if skipped:note+="\nGiữ nguyên chuyển cảnh hiện tại vì chỉ có một clip."
-            if not messagebox.askyesno("Dùng kinh nghiệm",settings_text(settings)+note,parent=parent):return False
-            ratio.set(updates["ratio"])
-            if "transitionMs" in updates:
-                transition.set(next(k for k,v in TRANSITIONS.items() if v==updates["transitionMs"]))
-            for key,variable in (("ambientVolume",ambient_level),("voiceVolume",voice_level),("musicVolume",music_volume)):
-                if key in updates:variable.set(updates[key])
-            set_status("Đã nạp thiết lập kinh nghiệm. Không thay đổi tệp nguồn.","success")
-            return True
         open_production_memory(root,UI_COLORS,last_experience,context,apply_experience,smoke=smoke)
     experience_button=ttk.Button(ai_row,text="Kinh nghiệm",command=experience_dialog)
     experience_button.pack(side="left",padx=(6,0));controls.append(experience_button)

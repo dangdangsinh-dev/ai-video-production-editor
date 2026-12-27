@@ -16,8 +16,9 @@ from reference_gui import open_reference
 from style_gui import open_style_editor
 from quality_check import audit_storyboard
 from quality_gui import open_quality
+from production_memory import experience_context,settings_text
 
-def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None):
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -39,6 +40,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         open_reference(window,palette,reference_profile,apply_reference)
     reference_button=ttk.Button(title_row,text="Phân tích video mẫu",command=reference_dialog)
     reference_button.pack(side="right")
+    experience_profile=None
     style_profile=None;style_references=None;style_skill=None
     def apply_style(value):
         nonlocal style_profile,style_references,style_skill
@@ -201,7 +203,18 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         if pacing is not None and not messagebox.askyesno("Dùng hồ sơ video tham chiếu",
                 "Gửi thống kê nhịp dựng và hình ảnh tổng hợp cùng ý tưởng? Không gửi video, âm thanh hoặc mốc cắt.",parent=window):return
         direction=style_profile
-        launch("plan",lambda:create_plan_with_provider(*args,memory=reference,reference=pacing,style=direction))
+        selected_experience=experience_profile
+        if selected_experience is not None:
+            try:experience_context(selected_experience,int(count.get()),ratio.get())
+            except ValueError as error:
+                messagebox.showwarning("Kinh nghiệm",str(error)+" Mở Trợ lý sản xuất để duyệt lại hoặc bỏ duyệt.",parent=window);return
+            if not messagebox.askyesno("Dùng kinh nghiệm","Gửi gợi ý hậu kỳ đã duyệt (không gửi tên phim, đường dẫn hoặc lời thoại) tới bộ não AI đã chọn?\n"+settings_text(selected_experience),parent=window):return
+        launch("plan",lambda:create_plan_with_provider(*args,memory=reference,reference=pacing,style=direction,experience=selected_experience))
+    def set_experience(value):
+        nonlocal experience_profile
+        experience_profile=dict(value) if value is not None else None
+        assistant_button.configure(text="Trợ lý sản xuất ✓" if experience_profile is not None else "Trợ lý sản xuất")
+        mark("Đã duyệt kinh nghiệm cho AI lập cảnh." if experience_profile is not None else "Đã bỏ kinh nghiệm khỏi yêu cầu AI.")
     def manual_assistant():
         if busy:return
         content=idea.get("1.0","end-1c")
@@ -216,7 +229,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             return True
         try:
             open_production_assistant(window,palette,content,int(count.get()),ratio.get(),chosen,
-                                      source_mode.get(),memory,use_manual_plan,reference=reference_profile,style=style_profile)
+                                      source_mode.get(),memory,use_manual_plan,reference=reference_profile,style=style_profile,
+                                      experience=experience_profile,audio_hint=audio_hint,on_experience=set_experience,on_editor_settings=on_editor_settings)
         except ValueError as error:
             messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
     def show_plan():
@@ -235,6 +249,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         apply_memory(empty_memory())  # A saved plan does not contain its separate memory file.
         apply_reference(None)
         apply_style(None)
+        set_experience(None)
         count.set(str(len(plan["shots"])));ratio.set(plan["ratio"]);skill.set(used_skill["title"])
         idea.delete("1.0","end")
         show_plan();set_busy(False)
@@ -433,8 +448,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         if credentials.winfo_ismapped() or token.get():
             raise RuntimeError("Switching away must hide credentials and clear key")
         open_memory_editor(window,memory,apply_memory,palette,smoke=True)
+        smoke_applied=[]
         open_production_assistant(window,palette,"Một cảnh thử",1,"9:16",skills[0],
-                                  "Clip có sẵn (Flow/Muse)",memory,lambda _:True,smoke=True)
+                                  "Clip có sẵn (Flow/Muse)",memory,lambda _:True,smoke=True,
+                                  on_experience=set_experience,on_editor_settings=lambda value,parent:smoke_applied.append(value) or True)
+        if experience_profile is not None or len(smoke_applied)!=1 or smoke_applied[0]["ratio"]!="9:16":
+            raise RuntimeError("Experience assistant dispatch failed")
         open_reference(window,palette,None,apply_reference,smoke=True)
         open_style_editor(window,skills[0]["id"],None,None,apply_style,smoke=True)
         window.destroy();return

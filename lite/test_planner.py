@@ -471,5 +471,56 @@ class StyleLibraryTests(unittest.TestCase):
             with self.assertRaises(ValueError):save_entry(folder,"unknown",entry["style"],[a])
             self.assertEqual(list_entries(folder),({},0))
 
+class ExperienceAdvisorTests(unittest.TestCase):
+    def make_settings(self,ratio="9:16",fade=300,voice=80):
+        from production_memory import snapshot
+        return snapshot(ratio,fade,True,"private-audio.wav",{},None,27,voice,25)
+
+    def test_planned_ratio_scene_count_and_context(self):
+        from production_memory import recommend_for_plan,export_snapshot,audio_context
+        p=self.make_settings();q=self.make_settings("16:9")
+        def record(s):return {"schemaVersion":1,"name":"Tên phim riêng",**export_snapshot(s)}
+        records=[record(p),record(p),record(q),record(q),record(q)]
+        context=audio_context(True,"audio.wav",{},None)
+        self.assertEqual(recommend_for_plan(records,"9:16",2,context),(p,2,2))
+        self.assertIsNone(recommend_for_plan(records,"9:16",1,context))
+        self.assertIsNone(recommend_for_plan(records,"1:1",2,context))
+        self.assertIsNone(recommend_for_plan(records,"9:16",2,audio_context(True,"a.wav",{},"music.wav")))
+        nofade=self.make_settings(fade=0)
+        records.extend([record(nofade),record(nofade)])
+        self.assertEqual(recommend_for_plan(records,"9:16",1,context),(nofade,2,2))
+        self.assertIsNone(recommend_for_plan(records,"9:16",2,context))
+
+    def test_manual_prompt_opt_in_and_schema_preserved(self):
+        from production_assistant import prepare_brief,import_manual_reply
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        source="Clip có sẵn (Flow/Muse)"
+        plain=prepare_brief("Ý tưởng gốc",2,"9:16",skill,source)
+        self.assertNotIn("Kinh nghiệm hậu kỳ",plain.prompt)
+        chosen=prepare_brief("Ý tưởng gốc",2,"9:16",skill,source,experience=self.make_settings())
+        self.assertIn("Kinh nghiệm hậu kỳ",chosen.prompt)
+        self.assertIn("300ms",chosen.prompt)
+        self.assertIn("Lời thoại: 80%",chosen.prompt)
+        self.assertNotIn("private-audio.wav",chosen.prompt)
+        self.assertTrue(any("Gợi ý hậu kỳ" in step for step in chosen.steps))
+        raw=json.dumps({"shots":[SHOT,SHOT]})
+        self.assertEqual(import_manual_reply(raw,chosen),import_manual_reply(raw,plain))
+
+    def test_local_provider_explicit_and_invalid_before_call(self):
+        from production_planner import create_plan_with_provider
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        provider=MagicMock()
+        provider.models.return_value=["qwen:7b"]
+        provider.complete.return_value=json.dumps({"shots":[SHOT,SHOT]})
+        for ratio,count in (("16:9",2),("9:16",1)):
+            with self.assertRaises(ValueError):
+                create_plan_with_provider("Ý tưởng",count,ratio,skill,"qwen:7b",True,provider,experience=self.make_settings())
+        provider.models.assert_not_called();provider.complete.assert_not_called()
+        plan=create_plan_with_provider("Ý tưởng",2,"9:16",skill,"qwen:7b",True,provider,experience=self.make_settings())
+        self.assertIn("Kinh nghiệm hậu kỳ",provider.complete.call_args.args[1][1]["content"])
+        self.assertEqual(len(plan["shots"]),2)
+        create_plan_with_provider("Ý tưởng",2,"9:16",skill,"qwen:7b",True,provider)
+        self.assertNotIn("Kinh nghiệm hậu kỳ",provider.complete.call_args.args[1][1]["content"])
+
 if __name__=="__main__":unittest.main()
 
