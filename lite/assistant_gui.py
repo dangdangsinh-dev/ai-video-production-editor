@@ -2,6 +2,8 @@
 from production_assistant import prepare_brief,import_manual_reply
 from production_memory import (memory_folder,list_records,recommend_for_plan,settings_text,
                                snapshot,export_snapshot)
+from quality_lessons import lesson_path,load_lessons,applicable_lessons
+from quality_lessons_gui import open_quality_lessons
 
 
 def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,style=None,experience=None,audio_hint=None,on_experience=None,on_editor_settings=None,smoke=False):
@@ -24,6 +26,23 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         scroll=ttk.Scrollbar(area,orient="vertical",command=text.yview)
         text.configure(yscrollcommand=scroll.set);scroll.pack(side="right",fill="y");text.pack(side="left",fill="both",expand=True)
         return text
+    stored_lessons=()
+    planned_context=experience or audio_hint or {"audioMode":"silent","hasMusic":False}
+    try:stored_lessons=("dark_frames","audio_mix") if smoke else load_lessons(lesson_path())
+    except (ValueError,OSError) as error:lesson_load_error=str(error)
+    else:lesson_load_error=""
+    active_lessons=applicable_lessons(stored_lessons,planned_context.get("audioMode")!="silent" or bool(planned_context.get("hasMusic")))
+    def manage_lessons():
+        def updated(value):
+            nonlocal stored_lessons,active_lessons,lesson_load_error
+            stored_lessons=value;lesson_load_error=""
+            active_lessons=applicable_lessons(stored_lessons,selected_mode.get()!="Tắt âm thanh gốc" or has_music.get())
+            include_lessons.set(False);update_lesson_controls();refresh_prompt()
+        open_quality_lessons(window,palette,on_saved=updated)
+    lesson_row=ttk.Frame(guide);lesson_row.pack(fill="x",pady=(0,5))
+    lesson_status=tk.StringVar()
+    ttk.Label(lesson_row,textvariable=lesson_status,wraplength=390,style="Muted.TLabel").pack(side="left",fill="x",expand=True)
+    manage_button=ttk.Button(lesson_row,text="Quản lý nhắc việc",command=manage_lessons);manage_button.pack(side="right")
     guidance=editor(guide)
     guidance.insert("1.0","\n\n".join(f"{i}. {step}" for i,step in enumerate(brief.steps,1)))
     guidance.configure(state="disabled")
@@ -31,12 +50,14 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     include_reference=tk.BooleanVar(value=False)
     include_style=tk.BooleanVar(value=False)
     include_experience=tk.BooleanVar(value=False)
+    include_lessons=tk.BooleanVar(value=False)
     proposal=None
     ttk.Label(prompt_tab,text="Sao chép để dán vào AI bạn chọn. Creative Studio không tự gửi dữ liệu.",wraplength=520).pack(anchor="w",pady=(0,6))
     def refresh_prompt():
         nonlocal brief
         brief=prepare_brief(idea,count,ratio,skill,source,memory=memory if include.get() else None,reference=reference if include_reference.get() else None,style=style if include_style.get() else None,
-            experience=proposal[0] if proposal and include_experience.get() else None)
+            experience=proposal[0] if proposal and include_experience.get() else None,
+            lessons=active_lessons,include_lessons=include_lessons.get())
         prompt.configure(state="normal");prompt.delete("1.0","end");prompt.insert("1.0",brief.prompt)
         prompt.configure(state="disabled")
         guidance.configure(state="normal");guidance.delete("1.0","end")
@@ -49,6 +70,13 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         ttk.Checkbutton(prompt_tab,text="Bao gồm phong cách đã duyệt",variable=include_style,command=refresh_prompt).pack(anchor="w")
     experience_check=ttk.Checkbutton(prompt_tab,text="Bao gồm gợi ý hậu kỳ từ kinh nghiệm đã duyệt",variable=include_experience,command=refresh_prompt,state="disabled")
     experience_check.pack(anchor="w")
+    lessons_check=ttk.Checkbutton(prompt_tab,text="Bao gồm nhắc việc chất lượng đã lưu",variable=include_lessons,command=refresh_prompt,state="disabled")
+    lessons_check.pack(anchor="w")
+    def update_lesson_controls():
+        lesson_status.set(("Không đọc được nhắc việc: "+lesson_load_error) if lesson_load_error else
+                          f"{len(active_lessons)} nhắc việc chất lượng phù hợp kế hoạch.")
+        lessons_check.configure(state="normal" if active_lessons else "disabled")
+    update_lesson_controls()
     prompt_footer=ttk.Frame(prompt_tab);prompt_footer.pack(side="bottom",fill="x")
     prompt=editor(prompt_tab);refresh_prompt()
     status=tk.StringVar(value="Không liên hệ dịch vụ AI. Bạn tự chọn nơi dán prompt.")
@@ -115,9 +143,12 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     editor_button=ttk.Button(experience_tab,text="Nạp vào trình dựng chính",command=apply_to_editor);editor_button.pack(anchor="w",pady=4)
     ttk.Label(experience_tab,textvariable=approval_text,wraplength=520).pack(anchor="w",pady=5)
     def refresh_experience(*_):
-        nonlocal proposal
+        nonlocal proposal,active_lessons
         proposal=recommend_for_plan(records,ratio,count,{"audioMode":modes[selected_mode.get()],"hasMusic":has_music.get()})
         include_experience.set(False)
+        include_lessons.set(False)
+        active_lessons=applicable_lessons(stored_lessons,modes[selected_mode.get()]!="silent" or has_music.get())
+        update_lesson_controls()
         if proposal:
             s,votes,total=proposal
             proposal_text.set(f"Gợi ý từ {votes}/{total} phim phù hợp:\n"+settings_text(s))
@@ -134,9 +165,12 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         window.update_idletasks();window.update();tabs.select(prompt_tab);window.update_idletasks();window.update()
-        if not prompt.get("1.0","end-1c") or include.get() or include_reference.get() or include_style.get() or include_experience.get():
+        if not prompt.get("1.0","end-1c") or include.get() or include_reference.get() or include_style.get() or include_experience.get() or include_lessons.get():
             raise RuntimeError("Manual AI assistant must prepare prompt without including memory by default")
         if not proposal or experience_check.instate(["disabled"]):raise RuntimeError("Experience suggestion not available in smoke fixture")
+        if not active_lessons or "Nhắc việc chất lượng người dùng" in brief.prompt:raise RuntimeError("Quality lessons must stay local by default")
+        include_lessons.set(True);refresh_prompt()
+        if "Nhắc việc chất lượng người dùng" not in brief.prompt:raise RuntimeError("Quality lessons opt-in failed")
         include_experience.set(True);refresh_prompt()
         if "Kinh nghiệm hậu kỳ" not in brief.prompt:raise RuntimeError("Approved experience did not reach prompt")
         tabs.select(experience_tab);window.update_idletasks();window.update()
@@ -149,7 +183,7 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
             if current_experience is not None:raise RuntimeError("Experience was not cleared")
         if on_editor_settings:editor_button.invoke()
         selected_mode.set("Giữ âm thanh gốc");refresh_experience()
-        if proposal is not None or include_experience.get() or "Kinh nghiệm hậu kỳ" in brief.prompt:
+        if proposal is not None or include_experience.get() or include_lessons.get() or "Kinh nghiệm hậu kỳ" in brief.prompt or "Nhắc việc chất lượng người dùng" in brief.prompt:
             raise RuntimeError("Changing context did not reset experience")
         tabs.select(import_tab);window.update_idletasks();window.update()
         if not apply_button.winfo_ismapped():raise RuntimeError("Manual result import missing")

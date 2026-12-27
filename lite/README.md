@@ -235,3 +235,8 @@ nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính th�
 - Nút **Kiểm tra MP4** cạnh mở/lưu dự án: chọn phim vừa xuất hoặc MP4 khác. Đọc codec, kích thước, fps, thời lượng, sự hiện diện tiếng, chênh thời lượng luồng hình/tiếng. Với phim chính thức vừa xuất trong phiên và chưa bị sửa, đối chiếu tỷ lệ/tiếng đã chọn và thời lượng hình sau nối (trước ghép tiếng/phụ đề).
 - Lấy tối đa ba đoạn ngắn (đầu, giữa, cuối), tổng vùng mẫu không quá 6 giây; cảnh báo hình gần đen, mẫu hình tĩnh, tiếng gần im lặng và đỉnh mẫu sát 0 dBFS. Có thể là chủ ý, không kết luận méo tiếng, độ khớp khẩu hình hay chất lượng nội dung. Không kiểm tra toàn phim.
 - Kiểm tra chạy CPU, có thể dừng, không sửa nguồn, không lưu audio/khung hình mẫu. Có thể sao chép báo cáo; không tự ghi vào bộ nhớ kinh nghiệm hoặc gửi AI.
+
+### Nhắc việc chất lượng đã duyệt
+- Sau khi kiểm tra trước dựng, rà soát cảnh hoặc kiểm tra MP4, chọn **Nhắc chất lượng**. Các mục liên quan đến báo cáo được đánh dấu gợi ý, nhưng không được tự chọn. Chọn những mục bạn muốn nhớ, bỏ mục không còn cần rồi bấm Lưu nhắc việc. Chỉ lưu mã nhắc việc cố định trong tệp riêng cạnh thư viện giọng, không lưu báo cáo, tên video, đường dẫn, mốc thời gian, mẫu hình/tiếng. Tệp lỗi được giữ nguyên.
+- Kiểm tra trước dựng hiển thị nhắc việc đã lưu dưới dạng thông tin, không phải lỗi mới. Trợ lý sản xuất → Quy trình có nhắc việc phù hợp kiểu âm thanh đã chọn và nút Quản lý nhắc việc. Các nhắc về hòa tiếng/lời thoại được lọc khi dự kiến phim im lặng.
+- Prompt cho AI có lựa chọn Bao gồm nhắc việc chất lượng đã lưu mặc định tắt; khi bật chỉ chèn lời nhắc kỹ thuật chung. Không tự chuyển nhắc việc sang nhà cung cấp AI cục bộ/ngoài, tự đổi thiết lập hoặc cập nhật Skill.

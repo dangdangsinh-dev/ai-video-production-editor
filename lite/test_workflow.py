@@ -583,4 +583,71 @@ class PostflightTests(unittest.TestCase):
             self.assertNotIn("duration_change",codes,r.text())
             self.assertEqual(output.read_bytes(),before)
 
+class QualityLessonTests(unittest.TestCase):
+    def test_only_known_issue_codes_can_be_candidates(self):
+        from quality_check import Report
+        from quality_lessons import report_candidates,append_reminders
+        report=Report("Private film.mp4")
+        report.add("warning","near_peak","private audio at 13.2s")
+        report.add("warning","quiet_sample","other private detail")
+        report.add("warning","dark_sample","private scene")
+        report.add("info","sample_scope","sample context")
+        report.add("error","media","private path")
+        report.add("info","quality_reminder","previous learned text")
+        selected=report_candidates(report)
+        self.assertEqual(selected,("audio_mix","dark_frames"))
+        append_reminders(report,selected,False)
+        reminders=[x for x in report.issues if x[1]=="quality_reminder"]
+        self.assertEqual(len(reminders),2)
+        self.assertEqual(reminders[-1][0],"info")
+        self.assertNotIn("private",reminders[-1][2])
+        self.assertEqual(report_candidates(report),selected)
+        report.add("warning","changed_during","changed")
+        self.assertEqual(report_candidates(report),())
+
+    def test_local_store_explicit_and_preserves_invalid_file(self):
+        from quality_lessons import load_lessons,save_lessons
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)/"Dữ liệu";path=folder/"quality-lessons.json"
+            self.assertEqual(load_lessons(path),())
+            self.assertFalse(folder.exists())
+            self.assertEqual(save_lessons(path,[],[]),())
+            self.assertFalse(folder.exists())
+            self.assertEqual(save_lessons(path,["dark_frames","audio_mix","audio_mix"],[]),("audio_mix","dark_frames"))
+            data=json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(set(data),{"schemaVersion","lessons"})
+            self.assertEqual(data["lessons"],["audio_mix","dark_frames"])
+            before=path.read_bytes()
+            with self.assertRaises(ValueError):save_lessons(path,["framing"],[])
+            self.assertEqual(path.read_bytes(),before)
+            with self.assertRaises(ValueError):save_lessons(path,["private.mp4"],data["lessons"])
+            self.assertEqual(path.read_bytes(),before)
+            self.assertEqual(save_lessons(path,["dark_frames"],data["lessons"]),("dark_frames",))
+            self.assertEqual(load_lessons(path),("dark_frames",))
+            path.write_text("invalid",encoding="utf-8")
+            with self.assertRaises(ValueError):save_lessons(path,["framing"],[])
+            self.assertEqual(path.read_text(encoding="utf-8"),"invalid")
+
+    def test_filter_and_prompt_consent(self):
+        from quality_lessons import applicable_lessons
+        from production_assistant import prepare_brief,import_manual_reply
+        from production_planner import load_skills
+        import json
+        values=["dark_frames","audio_mix","audio_timing","audio_presence"]
+        self.assertEqual(applicable_lessons(values,False),("audio_presence","dark_frames"))
+        chosen=applicable_lessons(values,True)
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        args=("Ý tưởng",1,"9:16",skill,"Clip có sẵn (Flow/Muse)")
+        base=prepare_brief(*args)
+        local=prepare_brief(*args,lessons=chosen)
+        self.assertEqual(local.prompt,base.prompt)
+        self.assertEqual(sum("Nhắc việc đã lưu" in x for x in local.steps),4)
+        shared=prepare_brief(*args,lessons=chosen,include_lessons=True)
+        self.assertIn("Nhắc việc chất lượng người dùng đã chọn",shared.prompt)
+        self.assertIn("không khẳng định phim mới có lỗi",shared.prompt)
+        raw=json.dumps({"shots":[{"description":"Mưa","prompt":"Rain","motionPrompt":"","characters":[],"environment":""}]})
+        self.assertEqual(import_manual_reply(raw,shared),import_manual_reply(raw,base))
+        with self.assertRaises(ValueError):prepare_brief(*args,lessons=["secret.txt"],include_lessons=True)
+
 if __name__=="__main__":unittest.main()

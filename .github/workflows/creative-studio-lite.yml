@@ -128,6 +128,8 @@ jobs:
             lite/style_library_gui.py
             lite/quality_check.py
             lite/quality_gui.py
+            lite/quality_lessons.py
+            lite/quality_lessons_gui.py
             lite/postflight.py
             lite/production_memory.py
             lite/production_memory_gui.py

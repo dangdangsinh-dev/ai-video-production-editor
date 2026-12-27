@@ -1252,7 +1252,14 @@ def gui(smoke=False):
         snapshot=EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
             audio.get() or None,subtitle_path.get() or None,music_path.get() or None,music_volume.get(),
             asr_model.get() or None,dict(dialogue),ambient_level.get(),voice_level.get())
-        open_quality(root,UI_COLORS,lambda cancel:audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel),smoke=smoke)
+        def review(cancel):
+            from quality_lessons import append_reminders,lesson_path,load_lessons
+            report=audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel)
+            try:
+                append_reminders(report,load_lessons(lesson_path()),bool(snapshot.audio or snapshot.dialogue or snapshot.music or not snapshot.mute))
+            except (ValueError,OSError) as error:report.add("info","memory_unavailable","Không đọc được nhắc việc chất lượng: "+str(error))
+            return report
+        open_quality(root,UI_COLORS,review,smoke=smoke)
     quality_button=ttk.Button(ai_row,text="Kiểm tra",command=quality_dialog)
     quality_button.pack(side="left");controls.append(quality_button)
     last_experience=None

@@ -5,6 +5,7 @@ import re
 from production_planner import build_request,validate_plan
 from style_profiles import validate_style,apply_style_to_plan
 from production_memory import settings_text
+from quality_lessons import lesson_guidance,lesson_context
 
 MAX_REPLY=300_000
 _FENCE=re.compile(r"\A```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*\Z",re.IGNORECASE)
@@ -52,10 +53,14 @@ def workflow_steps(skill_id,count,ratio,source):
     )
 
 
-def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None,style=None,experience=None):
+def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None,style=None,experience=None,lessons=(),include_lessons=False):
     style=validate_style(style) if style is not None else None
     prompt=build_request(idea,count,ratio,skill,memory,reference,style,experience=experience)
     steps=workflow_steps(skill["id"],count,ratio,source)
+    guidance=lesson_guidance(lessons)
+    if type(include_lessons) is not bool:raise ValueError("Chọn chia sẻ nhắc việc không hợp lệ.")
+    if guidance:steps=steps[:-1]+tuple("Nhắc việc đã lưu: "+line for line in guidance)+(steps[-1],)
+    if include_lessons:prompt+=lesson_context(lessons)
     if experience is not None:
         steps=steps[:-1]+("Gợi ý hậu kỳ từ bộ nhớ đã duyệt: "+settings_text(experience)+". Kiểm tra theo clip mới trước khi áp dụng.",steps[-1])
     example={"shots":[{"description":"Mô tả cảnh bằng tiếng Việt","prompt":"English visual prompt",
