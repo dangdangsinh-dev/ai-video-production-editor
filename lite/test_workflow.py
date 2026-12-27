@@ -450,4 +450,60 @@ class QualityTests(unittest.TestCase):
             self.assertIn("1.00",r.summary)
             self.assertEqual(path.read_bytes(),before)
 
+class ProductionMemoryTests(unittest.TestCase):
+    def test_snapshot_and_safe_application(self):
+        from production_memory import snapshot,applicable_settings,export_snapshot
+        p=snapshot("9:16",300,True,"private.wav",{},None,37,82,63)
+        self.assertEqual(p,{"ratio":"9:16","transitionMs":300,"audioMode":"replacement","hasMusic":False,
+            "ambientVolume":37,"voiceVolume":82,"musicVolume":None})
+        updates,skipped=applicable_settings(p,1)
+        self.assertTrue(skipped)
+        self.assertEqual(updates,{"ratio":"9:16","ambientVolume":37,"voiceVolume":82})
+        updates,skipped=applicable_settings(p,2)
+        self.assertFalse(skipped);self.assertEqual(updates["transitionMs"],300)
+        original=snapshot("16:9",0,False,None,{}, "song.mp3",25,100,45)
+        self.assertEqual(original["audioMode"],"original")
+        self.assertIsNone(original["ambientVolume"]);self.assertEqual(original["musicVolume"],45)
+        self.assertNotEqual(export_snapshot(p)["id"],export_snapshot(p)["id"])
+
+    def test_explicit_approval_and_single_vote(self):
+        from production_memory import snapshot,export_snapshot,approve_export,list_records,revoke_record
+        p=snapshot("9:16",200,True,None,{},None,25,100,25)
+        export=export_snapshot(p)
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)/"Kinh nghiệm"
+            self.assertEqual(list_records(folder),({},0))
+            self.assertFalse(folder.exists())
+            with self.assertRaises(ValueError):approve_export(folder,None,"Chưa xuất")
+            rec=approve_export(folder,export,"Phim Tết")
+            path=folder/(rec["id"]+".json");before=path.read_bytes()
+            with self.assertRaises(FileExistsError):approve_export(folder,export,"Trùng")
+            self.assertEqual(path.read_bytes(),before)
+            self.assertEqual(list_records(folder)[0][rec["id"]],rec)
+            bad=folder/("0"*32+".json");bad.write_text("invalid",encoding="utf-8")
+            self.assertEqual(list_records(folder)[1],1)
+            with self.assertRaises(ValueError):revoke_record(folder,{**rec,"name":"Khác"})
+            revoke_record(folder,rec)
+            self.assertFalse(path.exists());self.assertTrue(bad.exists())
+
+    def test_recommend_only_majority_and_same_context(self):
+        from production_memory import snapshot,export_snapshot,recommendation,audio_context
+        p=snapshot("9:16",0,True,"local.wav",{},None,37,82,25)
+        q={**p,"voiceVolume":65}
+        def approval(s):return {"schemaVersion":1,"name":"Mẫu",**export_snapshot(s)}
+        a,b,c=approval(p),approval(p),approval(q)
+        ctx=audio_context(True,"audio.wav",{},None)
+        self.assertIsNone(recommendation([a,a],ctx))
+        self.assertIsNone(recommendation([a,c],ctx))
+        self.assertEqual(recommendation([a,b,c],ctx),(p,2,3))
+        self.assertIsNone(recommendation([a,b,c,approval(q)],ctx))
+        self.assertIsNone(recommendation([a,b],audio_context(False,None,{},None)))
+        self.assertIsNone(recommendation([a,b],audio_context(True,"audio.wav",{},"music.wav")))
+
+    def test_reject_invalid_settings_and_private_fields(self):
+        from production_memory import snapshot,checked_settings
+        p=snapshot("9:16",0,True,None,{},None,0,100,25)
+        for bad in ({"source":"private.mp4"},{"transitionMs":True},{"ambientVolume":10},{"hasMusic":1},{"ratio":"unknown"}):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):checked_settings({**p,**bad})
+
 if __name__=="__main__":unittest.main()

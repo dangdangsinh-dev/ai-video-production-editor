@@ -220,3 +220,8 @@ nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính th�
 - AI lập cảnh → Phong cách → **Thư viện**. Mở mẫu đã lưu hoặc thêm hồ sơ tham chiếu hiện tại/nhập các hồ sơ JSON do Phân tích video mẫu tạo. Tối đa 12 hồ sơ cho mỗi mẫu, 100 mẫu đã lưu.
 - Tổng hợp gợi ý dùng trung vị thống kê theo từng hồ sơ đủ 2 giây (nhịp chỉ dùng khi có điểm đổi hình mạnh, màu chỉ dùng hồ sơ v2); hồ sơ giống hệt nhau chỉ tính một lần. Bố cục và chuyển động là gợi ý theo Skill, không phải nhận dạng.
 - Lưu mẫu mới không ghi đè; nạp mẫu vào bản chỉnh, tùy chỉnh rồi áp dụng. Xóa cần xác nhận. Mẫu lưu trong thư mục dữ liệu riêng cạnh thư viện giọng, không ghi vào Skill có sẵn. Không lưu tên/đường dẫn video, khung hình, âm thanh hoặc mốc cắt; không gọi AI hoặc huấn luyện mô hình.
+
+### Bộ nhớ kinh nghiệm sản xuất
+- Sau khi kiểm tra phim đã xuất chính thức từ trình dựng, mở **Kinh nghiệm → Hài lòng · Ghi nhớ** và đặt tên. Chỉ lưu thiết lập thực tế của lần xuất thành công gần nhất trong phiên; không lưu tự động, không ghi nhận bản xem thử hoặc lần dựng lỗi.
+- Mỗi lần xuất chỉ có một đánh giá. Có thể dùng lại hoặc bỏ đánh giá; tối đa 200 mục. Bộ nhớ lưu tỷ lệ, chuyển cảnh, kiểu nguồn âm thanh và mức âm lượng có sử dụng, không lưu đường dẫn, lời thoại, tên tệp phim hoặc nội dung video.
+- Gợi ý chỉ xuất hiện nếu ít nhất hai phim cùng kiểu nguồn âm thanh/nhạc có thiết lập giống nhau và chiếm đa số. Khi xác nhận áp dụng chỉ thay tỷ lệ, chuyển cảnh và mức âm lượng; không đổi nguồn, thứ tự clip, Skill hoặc thư viện giọng. Nếu chỉ chọn một clip thì giữ nguyên chuyển cảnh. Không gọi AI, không tự huấn luyện.

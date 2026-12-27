@@ -1,0 +1,155 @@
+"""Approved-export preferences; never store media paths, dialogue, or unapproved runs."""
+from __future__ import annotations
+
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import tempfile
+import uuid
+
+MAX_RECORDS=200
+MAX_BYTES=4096
+ID=re.compile(r"[0-9a-f]{32}")
+MODES=("silent","original","replacement","scene-dialogue")
+RATIOS=("9:16","16:9","1:1")
+FADES=(0,200,300,500)
+
+
+def memory_folder():
+    from creative_studio_lite import voice_library_path
+    return voice_library_path().parent/"production-memory"
+
+
+def audio_context(mute, audio, dialogue, music):
+    return {"audioMode":"scene-dialogue" if dialogue else "replacement" if audio else "silent" if mute else "original",
+            "hasMusic":bool(music)}
+
+
+def checked_settings(value):
+    keys={"ratio","transitionMs","audioMode","hasMusic","ambientVolume","voiceVolume","musicVolume"}
+    if (not isinstance(value,dict) or set(value)!=keys or value["ratio"] not in RATIOS
+            or type(value["transitionMs"]) is not int or value["transitionMs"] not in FADES
+            or value["audioMode"] not in MODES or type(value["hasMusic"]) is not bool):
+        raise ValueError("Thiết lập ghi nhớ không hợp lệ.")
+    uses_voice=value["audioMode"] in ("replacement","scene-dialogue")
+    for key,active in (("ambientVolume",uses_voice),("voiceVolume",uses_voice),("musicVolume",value["hasMusic"])):
+        x=value[key]
+        if active:
+            if type(x) is not int or not 0<=x<=100:raise ValueError("Âm lượng ghi nhớ không hợp lệ.")
+        elif x is not None:raise ValueError("Không ghi mức âm lượng của nguồn chưa dùng.")
+    return dict(value)
+
+
+def snapshot(ratio,transition_ms,mute,audio,dialogue,music,ambient,voice,music_volume):
+    context=audio_context(mute,audio,dialogue,music)
+    uses_voice=context["audioMode"] in ("replacement","scene-dialogue")
+    return checked_settings({"ratio":ratio,"transitionMs":transition_ms,**context,
+        "ambientVolume":ambient if uses_voice else None,"voiceVolume":voice if uses_voice else None,
+        "musicVolume":music_volume if context["hasMusic"] else None})
+
+
+def export_snapshot(settings):
+    return {"id":uuid.uuid4().hex,"settings":checked_settings(settings)}
+
+
+def checked_record(value):
+    if (not isinstance(value,dict) or set(value)!={"schemaVersion","id","name","settings"}
+        or type(value["schemaVersion"]) is not int or value["schemaVersion"]!=1
+        or not isinstance(value["id"],str) or not ID.fullmatch(value["id"])):
+        raise ValueError("Mẫu kinh nghiệm không hợp lệ.")
+    name=value["name"]
+    if not isinstance(name,str) or not name.strip() or len(name.strip())>60 or any(ord(c)<32 for c in name):
+        raise ValueError("Tên kinh nghiệm cần 1–60 ký tự, không xuống dòng.")
+    return {"schemaVersion":1,"id":value["id"],"name":name.strip(),"settings":checked_settings(value["settings"])}
+
+
+def record_paths(folder):
+    folder=Path(folder)
+    if not folder.exists():return []
+    if not folder.is_dir():raise ValueError("Thư mục kinh nghiệm không hợp lệ.")
+    paths=[]
+    for p in folder.iterdir():
+        if p.suffix==".json" and ID.fullmatch(p.stem):
+            paths.append(p)
+            if len(paths)>MAX_RECORDS:raise ValueError("Bộ nhớ vượt giới hạn 200 đánh giá; giữ nguyên dữ liệu.")
+    return sorted(paths)
+
+
+def load_record(path):
+    path=Path(path)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX_BYTES:raise ValueError("Tệp kinh nghiệm không hợp lệ.")
+    with path.open("rb") as file:raw=file.read(MAX_BYTES+1)
+    if len(raw)>MAX_BYTES:raise ValueError("Tệp kinh nghiệm quá lớn.")
+    try:value=checked_record(json.loads(raw.decode("utf-8-sig")))
+    except (UnicodeError,json.JSONDecodeError):raise ValueError("Tệp kinh nghiệm bị lỗi.") from None
+    if value["id"]!=path.stem:raise ValueError("Mã đánh giá không khớp tên tệp.")
+    return value
+
+
+def list_records(folder):
+    result={};invalid=0
+    for p in record_paths(folder):
+        try:result[p.stem]=load_record(p)
+        except (ValueError,OSError):invalid+=1
+    return result,invalid
+
+
+def approve_export(folder,last_export,name):
+    """One explicit positive vote per successful export ID; never overwrite."""
+    from creative_studio_lite import publish_exclusive
+    if not isinstance(last_export,dict) or set(last_export)!={"id","settings"}:
+        raise ValueError("Chưa có phim xuất thành công để ghi nhớ.")
+    value=checked_record({"schemaVersion":1,"id":last_export["id"],"name":name,"settings":last_export["settings"]})
+    folder=Path(folder);dest=folder/(value["id"]+".json")
+    if dest.exists() or dest.is_symlink():raise FileExistsError("Phim này đã được ghi nhớ.")
+    if len(record_paths(folder))>=MAX_RECORDS:raise ValueError("Đã đủ 200 đánh giá. Bỏ bớt đánh giá cũ trước.")
+    folder.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".memory-",dir=folder) as temp:
+        draft=Path(temp)/"record.json";draft.write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        publish_exclusive(draft,dest)
+    return value
+
+
+def revoke_record(folder,record):
+    record=checked_record(record);path=Path(folder)/(record["id"]+".json")
+    if load_record(path)!=record:raise ValueError("Đánh giá đã thay đổi. Hãy mở lại bộ nhớ.")
+    path.unlink()
+
+
+def recommendation(records,context):
+    """Require at least two matching approvals and a strict majority in the same audio context."""
+    if (not isinstance(context,dict) or set(context)!={"audioMode","hasMusic"}
+        or context["audioMode"] not in MODES or type(context["hasMusic"]) is not bool):
+        raise ValueError("Ngữ cảnh âm thanh không hợp lệ.")
+    groups=Counter();seen=set()
+    for raw in records:
+        record=checked_record(raw)
+        if record["id"] in seen:continue
+        seen.add(record["id"]);s=record["settings"]
+        if any(s[k]!=v for k,v in context.items()):continue
+        groups[tuple(s[k] for k in ("ratio","transitionMs","ambientVolume","voiceVolume","musicVolume"))]+=1
+    total=sum(groups.values())
+    if not total:return None
+    winner,count=groups.most_common(1)[0]
+    if count<2 or 2*count<=total:return None
+    return checked_settings(dict(zip(("ratio","transitionMs","ambientVolume","voiceVolume","musicVolume"),winner),**context)),count,total
+
+
+def applicable_settings(settings,clip_count):
+    """Only update safe scalar controls. Never switch sources or overwrite a project."""
+    s=checked_settings(settings)
+    result={k:s[k] for k in ("ratio","transitionMs","ambientVolume","voiceVolume","musicVolume") if s[k] is not None}
+    skipped=clip_count==1 and bool(s["transitionMs"])
+    if skipped:result.pop("transitionMs")
+    return result,skipped
+
+
+def settings_text(settings):
+    s=checked_settings(settings)
+    mode={"silent":"Tắt gốc","original":"Giữ gốc","replacement":"Âm thanh mới","scene-dialogue":"Lồng tiếng theo cảnh"}[s["audioMode"]]
+    lines=[f"{s['ratio']} · "+("Không mờ chồng" if not s["transitionMs"] else f"Mờ chồng {s['transitionMs']}ms"),
+        mode+(" · Có nhạc nền" if s["hasMusic"] else " · Không chọn nhạc nền")]
+    for key,legend in (("ambientVolume","Nền gốc"),("voiceVolume","Lời thoại"),("musicVolume","Nhạc nền")):
+        if s[key] is not None:lines.append(f"{legend}: {s[key]}%")
+    return " · ".join(lines)

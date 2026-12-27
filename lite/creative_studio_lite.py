@@ -1241,6 +1241,26 @@ def gui(smoke=False):
         open_quality(root,UI_COLORS,lambda cancel:audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel),smoke=smoke)
     quality_button=ttk.Button(ai_row,text="Kiểm tra",command=quality_dialog)
     quality_button.pack(side="left");controls.append(quality_button)
+    last_experience=None
+    def experience_dialog(smoke=False):
+        from production_memory import audio_context,applicable_settings,settings_text
+        from production_memory_gui import open_production_memory
+        context=audio_context(mute.get(),audio.get(),dialogue,music_path.get())
+        def apply_experience(settings,parent):
+            updates,skipped=applicable_settings(settings,len(files))
+            note="\nChỉ thay tỷ lệ, chuyển cảnh và mức âm lượng đã lưu; không chọn/tắt nguồn âm thanh hoặc thay clip."
+            if skipped:note+="\nGiữ nguyên chuyển cảnh hiện tại vì chỉ có một clip."
+            if not messagebox.askyesno("Dùng kinh nghiệm",settings_text(settings)+note,parent=parent):return False
+            ratio.set(updates["ratio"])
+            if "transitionMs" in updates:
+                transition.set(next(k for k,v in TRANSITIONS.items() if v==updates["transitionMs"]))
+            for key,variable in (("ambientVolume",ambient_level),("voiceVolume",voice_level),("musicVolume",music_volume)):
+                if key in updates:variable.set(updates[key])
+            set_status("Đã nạp thiết lập kinh nghiệm. Không thay đổi tệp nguồn.","success")
+            return True
+        open_production_memory(root,UI_COLORS,last_experience,context,apply_experience,smoke=smoke)
+    experience_button=ttk.Button(ai_row,text="Kinh nghiệm",command=experience_dialog)
+    experience_button.pack(side="left",padx=(6,0));controls.append(experience_button)
     project_name=tk.StringVar(value="Chưa lưu dự án")
     project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
     def save_project_ui():
@@ -1630,6 +1650,9 @@ def gui(smoke=False):
                 messagebox.showerror("Không tạo được bản xem thử",str(error),parent=root);return
             preview_dirs.append(folder)
             values=(values[0],folder/"Xem-thu.mp4",*values[2:])
+        from production_memory import snapshot,export_snapshot
+        used_settings=None if preview else export_snapshot(snapshot(values[2],fade_ms,values[3],values[4],
+            selected_dialogue,selected_music,selected_ambient,selected_voice,selected_volume))
         cancel.clear()
         set_status("Đang dựng bản xem thử…" if preview else "Đang dựng phim…")
         for item in controls:
@@ -1639,7 +1662,7 @@ def gui(smoke=False):
         def task():
             try:
                 assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice)
-                events.put(("preview_done" if preview else "done", str(assembled)))
+                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings)))
             except Exception as e:
                 events.put(("error", str(e)))
         worker = threading.Thread(target=task, daemon=True)
@@ -1686,11 +1709,12 @@ def gui(smoke=False):
         status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
     footer.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-52)))
     def poll():
-        nonlocal last_movie
+        nonlocal last_movie,last_experience
         poll_preview()
         try:
             while True:
                 kind, value = events.get_nowait()
+                if kind=="done":value,last_experience=value
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "preview_done", "error"}:
                     for item in controls:
@@ -1794,6 +1818,7 @@ def gui(smoke=False):
         modal.destroy()
         open_voice_library(smoke=True)
         quality_dialog(smoke=True)
+        experience_dialog(smoke=True)
         from planner_gui import open_planner
         open_planner(root,UI_COLORS,ratio.get(),smoke=True)
         root.update_idletasks()
