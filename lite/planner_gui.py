@@ -14,6 +14,8 @@ from memory_gui import open_memory_editor
 from assistant_gui import open_production_assistant
 from reference_gui import open_reference
 from style_gui import open_style_editor
+from quality_check import audit_storyboard
+from quality_gui import open_quality
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     skills=load_skills()
@@ -96,20 +98,29 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     video_actions=ttk.Frame(frame);video_actions.pack(fill="x",pady=(0,6))
     result=text_area(6);result.configure(state="disabled");result.pack(fill="both",expand=True)
     status=tk.StringVar(value="Chọn bộ não AI và tìm mô hình đã cài.")
-    status_label=ttk.Label(frame,textvariable=status,style="Status.TLabel",wraplength=620)
-    status_label.pack(fill="x",pady=(8,0))
+    status_row=ttk.Frame(frame);status_row.pack(fill="x",pady=(8,0))
+    def review():
+        if plan is None:return
+        report=audit_storyboard(plan,int(count.get()),ratio.get())
+        open_quality(window,palette,lambda _:report)
+    review_button=ttk.Button(status_row,text="Rà soát cảnh",command=review,state="disabled")
+    review_button.pack(side="right")
+    status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
+    status_label.pack(side="left",fill="x",expand=True)
+    status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-12)))
     events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button,review_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
         if not value and plan is None:
+            review_button.configure(state="disabled")
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
         update_movie_button()
     def update_movie_button(*_):

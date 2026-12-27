@@ -1232,6 +1232,15 @@ def gui(smoke=False):
     cancel = threading.Event()
     worker = None
     controls = [planner_button,library_button,bridge_button,lip_button]
+    def quality_dialog(smoke=False):
+        from quality_check import audit_project
+        from quality_gui import open_quality
+        snapshot=EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
+            audio.get() or None,subtitle_path.get() or None,music_path.get() or None,music_volume.get(),
+            asr_model.get() or None,dict(dialogue),ambient_level.get(),voice_level.get())
+        open_quality(root,UI_COLORS,lambda cancel:audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel),smoke=smoke)
+    quality_button=ttk.Button(ai_row,text="Kiểm tra",command=quality_dialog)
+    quality_button.pack(side="left");controls.append(quality_button)
     project_name=tk.StringVar(value="Chưa lưu dự án")
     project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
     def save_project_ui():
@@ -1784,6 +1793,7 @@ def gui(smoke=False):
         if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")
         modal.destroy()
         open_voice_library(smoke=True)
+        quality_dialog(smoke=True)
         from planner_gui import open_planner
         open_planner(root,UI_COLORS,ratio.get(),smoke=True)
         root.update_idletasks()

@@ -101,6 +101,8 @@ jobs:
             lite/reference_gui.py
             lite/style_profiles.py
             lite/style_gui.py
+            lite/quality_check.py
+            lite/quality_gui.py
             lite/planner_gui.py
             lite/video_skills.json
             lite/assembly_workflow.py
