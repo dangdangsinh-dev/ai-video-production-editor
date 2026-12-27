@@ -490,7 +490,7 @@ class QualityTests(unittest.TestCase):
     def test_import_real_video_validates_before_replacing(self):
         from scene_progress import prepare_clip_import,import_scene_clip
         with tempfile.TemporaryDirectory() as d:
-            base=Path(d);folder=base/"clips";folder.mkdir()
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir()
             source=base/"flow download.mp4";bad=base/"broken.mp4";bad.write_bytes(b"not video")
             subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=90x160:r=24:d=1",
                 "-c:v","libx264","-pix_fmt","yuv420p",str(source)],check=True)

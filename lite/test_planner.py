@@ -854,11 +854,52 @@ class SceneProgressTests(unittest.TestCase):
             with self.assertRaises(ValueError):set_redo(plan,original,invalid)
         self.assertEqual(set_redo(plan,original,[2,3])["redo"],[2,3,5])
 
+    def test_clip_history_restore_is_per_scene_and_keeps_all_versions(self):
+        from scene_progress import prepare_clip_import,import_scene_clip,list_scene_backups,prepare_backup_restore
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir()
+            first=folder/"shot-002.mp4";first.write_bytes(b"first")
+            source=base/"Flow new.mov";source.write_bytes(b"second")
+            target,archive=import_scene_clip(prepare_clip_import(folder,3,2,source),verify=lambda _:None)
+            versions=list_scene_backups(folder,3,2)
+            self.assertEqual(len(versions),1);self.assertEqual(versions[0].path,archive)
+            self.assertEqual(list_scene_backups(folder,3,1),[])
+            with self.assertRaises(ValueError):prepare_backup_restore(folder,3,1,versions[0])
+            restored,second_archive=import_scene_clip(prepare_backup_restore(folder,3,2,versions[0]),verify=lambda _:None)
+            self.assertEqual(restored.read_bytes(),b"first");self.assertFalse(target.exists())
+            self.assertEqual(archive.read_bytes(),b"first");self.assertEqual(second_archive.read_bytes(),b"second")
+            self.assertEqual({x.path for x in list_scene_backups(folder,3,2)},{archive,second_archive})
+            self.assertEqual(source.read_bytes(),b"second")
+
+    def test_clip_history_ignores_invalid_conflicting_or_wrong_scene_archives(self):
+        from scene_progress import list_scene_backups,validate_scene_backup,prepare_backup_restore
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d).resolve()
+            def make(name,files):
+                p=folder/name;p.mkdir()
+                for filename,content in files.items():(p/filename).write_bytes(content)
+                return p
+            good=make("creative-studio-backup-001-good",{"shot-001.mp4":b"good"})
+            make("creative-studio-backup-001-wrong",{"shot-002.mp4":b"wrong"})
+            make("creative-studio-backup-001-conflict",{"shot-001.mp4":b"one","shot-001.mov":b"two"})
+            make("creative-studio-backup-001-empty",{"shot-001.mp4":b""})
+            make("creative-studio-backup-002-valid",{"shot-002.mp4":b"other"})
+            make("not-a-backup",{"shot-001.mp4":b"fake"})
+            try:(folder/"creative-studio-backup-001-link").symlink_to(good,target_is_directory=True)
+            except OSError:pass # Windows may not grant symlink creation.
+            backups=list_scene_backups(folder,2,1)
+            self.assertEqual(len(backups),1)
+            self.assertEqual(validate_scene_backup(folder,2,1,backups[0]),good/"shot-001.mp4")
+            (good/"shot-001.mp4").write_bytes(b"changed")
+            with self.assertRaises(ValueError):prepare_backup_restore(folder,2,1,backups[0])
+            current=list_scene_backups(folder,2,1)[0]
+            self.assertEqual(prepare_backup_restore(folder,2,1,current).source,good/"shot-001.mp4")
+
     def test_import_missing_and_replace_clip_keeps_backup_and_download(self):
         from scene_progress import prepare_clip_import,import_scene_clip
         from production_planner import scan_scene_clips,scene_file_status
         with tempfile.TemporaryDirectory() as d:
-            base=Path(d);folder=base/"Dự án";folder.mkdir()
+            base=Path(d).resolve();folder=base/"Dự án";folder.mkdir()
             source=base/"Flow coffee.mp4";source.write_bytes(b"first")
             target,backup=import_scene_clip(prepare_clip_import(folder,3,2,source),verify=lambda p:self.assertEqual(p.read_bytes(),b"first"))
             self.assertEqual(target,folder/"shot-002.mp4");self.assertIsNone(backup)
@@ -875,7 +916,7 @@ class SceneProgressTests(unittest.TestCase):
         import threading
         from scene_progress import prepare_clip_import,import_scene_clip
         with tempfile.TemporaryDirectory() as d:
-            base=Path(d);folder=base/"clips";folder.mkdir()
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir()
             old=folder/"shot-001.mp4";old.write_bytes(b"old")
             source=base/"flow.mp4";source.write_bytes(b"new")
             prepared=prepare_clip_import(folder,2,1,source)
@@ -896,7 +937,7 @@ class SceneProgressTests(unittest.TestCase):
         from scene_progress import prepare_clip_import,import_scene_clip
         from creative_studio_lite import publish_exclusive
         with tempfile.TemporaryDirectory() as d:
-            base=Path(d);folder=base/"clips";folder.mkdir()
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir()
             old=folder/"shot-001.mp4";old.write_bytes(b"old")
             source=base/"flow.mov";source.write_bytes(b"new")
             prepared=prepare_clip_import(folder,2,1,source)

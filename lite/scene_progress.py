@@ -285,3 +285,50 @@ def import_scene_clip(prepared,*,cancelled=None,verify=None):
                 raise RuntimeError(f"Không nhập clip mới; đã khôi phục clip cũ. Bản dự phòng: {backup}. {error}") from error
             raise
     return prepared.target,backup
+
+ 
+@dataclass(frozen=True)
+class ClipBackup:
+    path: Path
+    signature: tuple
+    directory_mtime_ns: int
+
+
+def list_scene_backups(folder,count,number):
+    """Discover only unambiguous per-scene archives made by clip replacement."""
+    if type(number) is not int or type(count) is not int or not 1<=number<=count<=30:
+        raise ValueError("Số cảnh không hợp lệ.")
+    folder=Path(folder).expanduser().resolve(strict=True)
+    if not folder.is_dir():raise ValueError("Chọn thư mục clip.")
+    from production_planner import _NUMBERED_VIDEO
+    pattern=re.compile(rf"creative-studio-backup-{number:03}-[a-zA-Z0-9_-]{{1,64}}")
+    backups=[]
+    for archive in folder.iterdir():
+        if not pattern.fullmatch(archive.name):continue
+        try:
+            if archive.is_symlink() or not archive.is_dir() or archive.resolve()!=archive:continue
+            members=[path for path in archive.iterdir() if _NUMBERED_VIDEO.fullmatch(path.name)]
+            if len(members)!=1:continue
+            path=members[0]
+            match=_NUMBERED_VIDEO.fullmatch(path.name)
+            if int(match[1])!=number or path.resolve()!=path:continue
+            backups.append(ClipBackup(path,_clip_signature(path),archive.stat().st_mtime_ns))
+        except (ValueError,OSError,RuntimeError):
+            # Missing/invalid/ambiguous archives are never interpreted as clips.
+            continue
+    return sorted(backups,key=lambda item:(-item.directory_mtime_ns,item.path.parent.name))
+
+
+def validate_scene_backup(folder,count,number,backup):
+    if not isinstance(backup,ClipBackup) or backup not in list_scene_backups(folder,count,number):
+        raise ValueError("Bản dự phòng đã thay đổi hoặc không thuộc cảnh này. Hãy tải lại danh sách.")
+    return backup.path
+
+
+def prepare_backup_restore(folder,count,number,backup):
+    """Restoration is another safe import: the archive is copied, never moved."""
+    path=validate_scene_backup(folder,count,number,backup)
+    prepared=prepare_clip_import(folder,count,number,path)
+    if prepared.source_signature!=backup.signature:
+        raise ValueError("Bản dự phòng đã thay đổi. Hãy tải lại danh sách.")
+    return prepared

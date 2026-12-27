@@ -45,6 +45,11 @@
 - Nếu xuất bản clip mới thất bại sau khi lưu dự phòng, phần mềm cố gắng khôi phục clip cũ mà không ghi đè tệp mới phát sinh. Nếu không thể phục hồi hoặc chương trình bị ngắt giữa lúc thay, tìm clip cũ trong thư mục dự phòng; không xóa thư mục đó khi chưa kiểm tra. Nút Dừng chờ thao tác dừng an toàn; giai đoạn chuyển tệp có thể hoàn tất trước khi dừng.
 - Cảnh vừa nhập được đánh dấu làm lại/chưa duyệt, không giữ dấu duyệt cũ. Bấm **Xem clip**, sau đó **Duyệt clip** nếu đạt. Lưu Hồ sơ phim mới. Việc đọc khung đầu không chứng minh video đúng nội dung, tỷ lệ hay chất lượng toàn bộ.
 
+## Lịch sử và khôi phục bản clip cũ
+- Trong **Tiến độ từng cảnh**, chọn một cảnh rồi bấm **Bản clip cũ**. Danh sách chỉ hiện bản dự phòng hợp lệ của đúng số cảnh trong thư mục clip hiện tại, kèm tên, dung lượng và thời điểm sửa thư mục. Không quét video bên ngoài; bỏ qua thư mục liên kết, bản rỗng hoặc nhiều tệp đánh số.
+- Chọn **Xem bản cũ** để mở bằng trình phát mặc định; việc xem bản cũ không duyệt clip hiện tại. Chọn **Khôi phục bản chọn**, xác nhận lại: sao chép bản dự phòng sang clip đang dùng theo cùng quy trình kiểm tra và sao lưu, giữ cả bản dự phòng đã chọn và clip đang dùng trước khi khôi phục. Không tự xóa/ghi đè kho dự phòng.
+- Khôi phục nội dung video không khôi phục prompt, bộ nhớ hoặc dấu duyệt cũ. Cần xem và duyệt lại theo danh sách cảnh hiện hành; lưu Hồ sơ phim mới để giữ trạng thái. Nếu tệp dự phòng bị sửa hoặc xóa sau khi mở danh sách, tải lại trước khi sử dụng.
+
 ## Xem thử phim trước khi xuất
 - Sau khi chọn clip và chỉnh âm thanh, bấm **Xem thử phim** ở thanh dưới. Phần mềm dựng một MP4 tạm bằng chính quy trình xuất phim (gồm tiếng nền gốc, lời thoại, nhạc nền, thứ tự clip, chuyển cảnh và phụ đề đã chọn).
 - Bản xem thử có chiều rộng và chiều cao bằng một nửa bản xuất chính thức; được mở tự động bằng trình phát mặc định của máy, không phải trình phát nhúng. Nếu có Piper hoặc Whisper, bản xem thử cũng cần chạy các bước này. Có thể bấm Dừng trong khi dựng.

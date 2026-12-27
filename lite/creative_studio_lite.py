@@ -1885,8 +1885,9 @@ def gui(smoke=False):
         from planner_gui import open_planner
         opened=[]
         open_planner(root,UI_COLORS,ratio.get(),smoke=True,on_play=opened.append)
-        if len(opened)!=1 or opened[0].name!="shot-001.mp4":
-            raise RuntimeError("Scene review did not open selected clip")
+        if (len(opened)!=2 or opened[0].name!="shot-001.mp4" or opened[1].name!="shot-001.mp4"
+                or not opened[1].parent.name.startswith("creative-studio-backup-001-")):
+            raise RuntimeError("Scene review or archive preview did not open selected clip")
         root.update_idletasks()
         root.update()
         root.destroy()

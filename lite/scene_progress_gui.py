@@ -2,7 +2,7 @@
 from pathlib import Path
 from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip,list_scene_backups,validate_scene_backup,prepare_backup_restore
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
@@ -127,6 +127,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         approve_button.configure(state="normal" if can_play and ids[0] in viewed and ids[0] not in approved else "disabled")
         can_import=bool(folder and inventory and len(ids)==1 and scene_file_status(inventory["rows"][ids[0]]) in ("present","missing"))
         replace_button.configure(state="normal" if can_import else "disabled")
+        history_button.configure(state="normal" if folder and len(ids)==1 else "disabled")
     def scan():
         nonlocal inventory
         viewed.clear();approved.clear();checked.clear()
@@ -178,21 +179,34 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         try:prepared=prepare_clip_import(folder,len(plan["shots"]),number,source)
         except (ValueError,OSError) as error:
             messagebox.showwarning("Nhập/thay clip",str(error),parent=window);return
-        old_text=(f"Clip cũ {prepared.old.name} sẽ chuyển vào thư mục dự phòng riêng. "
+        commit_import(prepared)
+    def commit_import(prepared,*,owner=None,dismiss_owner=None,restoring=False):
+        owner=owner or window
+        number=prepared.number
+        old_text=(f"Clip hiện tại {prepared.old.name} sẽ chuyển vào thư mục dự phòng riêng. "
                   if prepared.old else "Cảnh này chưa có clip. ")
-        if not messagebox.askyesno("Xác nhận nhập clip",f"Cảnh {number:03}: {prepared.source.name} → {prepared.target.name}.\n\n"+
-           old_text+"Tệp mới gốc không bị xóa. Kiểm tra một khung đầu trước khi nhập. Cần xem và duyệt lại cảnh. Tiếp tục?",parent=window):return
+        title="Khôi phục bản clip cũ" if restoring else "Nhập/thay clip"
+        if not messagebox.askyesno(title,f"Cảnh {number:03}: {prepared.source.name} → {prepared.target.name}.\n\n"+
+           old_text+"Tệp nguồn không bị xóa. Kiểm tra một khung đầu trước khi nhập. Cần xem và duyệt lại cảnh. Tiếp tục?",parent=owner):return
         try:
-            target,backup=digest_task("Nhập/thay clip",lambda cancel:import_scene_clip(prepared,cancelled=cancel),
-                detail="Sao chép và kiểm tra video mới trước khi nhập. Giữ nguyên tệp nguồn.",wait_cancel=True)
+            target,backup=digest_task(title,lambda cancel:import_scene_clip(prepared,cancelled=cancel),
+                owner=owner,detail="Sao chép và kiểm tra video trước khi nhập. Giữ nguyên tệp nguồn.",wait_cancel=True)
         except Exception as error:
+            if dismiss_owner:dismiss_owner()
             scan()
             messagebox.showwarning("Không nhập được clip",str(error),parent=window);return
-        # Always invalidate this scene's approval; new bytes need manual review.
+        if dismiss_owner:dismiss_owner()
+        # The restored bytes are not proof that the current prompt was reviewed.
         flag_numbers([number])
         scan()
-        message.set(f"Đã nhập {target.name}. Xem clip và Duyệt clip nếu đạt."
-                    +(f" Bản cũ: {backup.parent.name}." if backup else "")+" Lưu Hồ sơ phim mới.")
+        message.set(("Đã khôi phục " if restoring else "Đã nhập ")+f"{target.name}. Xem clip và Duyệt clip nếu đạt."
+                    +(f" Bản trước: {backup.parent.name}." if backup else "")+" Lưu Hồ sơ phim mới.")
+    def history_selected(*,test=False):
+        ids=selected()
+        if len(ids)!=1 or not folder:return
+        number=ids[0]
+        open_clip_history(window,palette,folder,len(plan["shots"]),number,on_play=on_play,
+                          on_restore=lambda prepared,owner,dismiss:commit_import(prepared,owner=owner,dismiss_owner=dismiss,restoring=True),smoke=test)
     def flag_numbers(ids,remove=False):
         nonlocal redo
         if not ids:return ""
@@ -331,6 +345,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     replace_button=ttk.Button(flags,text="Nhập/thay clip",command=replace_selected);replace_button.pack(side="left")
     selected_button=ttk.Button(exports,text="Lưu prompt cảnh chọn",command=export);selected_button.pack(side="left")
     pending_button=ttk.Button(exports,text="Lưu prompt thiếu/làm lại",style="Primary.TButton",command=lambda:export(True));pending_button.pack(side="left",padx=5)
+    history_button=ttk.Button(exports,text="Bản clip cũ",command=history_selected);history_button.pack(side="left")
     ttk.Button(exports,text="Đóng",command=close).pack(side="right")
     tree.bind("<<TreeviewSelect>>",update_selection)
     filter_box.bind("<<ComboboxSelected>>",lambda _event:redraw())
@@ -388,7 +403,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                     raise RuntimeError("Edited prompt not copied")
         else:flag()
         if folder:
-            if replace_button.instate(["disabled"]) or not replace_button.winfo_ismapped():
+            if replace_button.instate(["disabled"]) or not replace_button.winfo_ismapped() or history_button.instate(["disabled"]) or not history_button.winfo_ismapped():
                 raise RuntimeError("Scene import button unavailable")
             if audit_button.instate(["disabled"]) or not audit_button.winfo_ismapped():
                 raise RuntimeError("Technical clip audit unavailable")
@@ -423,6 +438,14 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             backups=list(Path(folder).glob("creative-studio-backup-001-*/shot-001.mp4"))
             if len(backups)!=1 or backups[0].read_bytes()!=b"changed fixture" or 1 not in redo or 1 in saved:
                 raise RuntimeError("Scene import backup or review status incorrect")
+            with patch.object(messagebox,"askyesno",return_value=True), \
+                 patch(__name__+".import_scene_clip",side_effect=lambda prepared,**kw:real_import(prepared,verify=lambda _:None,**kw)):
+                history_selected(test=True)
+            restored=Path(folder)/"shot-001.mp4"
+            if restored.read_bytes()!=b"changed fixture" or imported.exists() or backups[0].read_bytes()!=b"changed fixture":
+                raise RuntimeError("History restore did not preserve the archive or restore the chosen bytes")
+            if len(list_scene_backups(folder,len(plan["shots"]),1))!=2 or 1 not in redo or 1 in saved:
+                raise RuntimeError("History restore lost the previous version or incorrectly approved it")
         close()
 
 
@@ -538,3 +561,79 @@ def open_boundary_review(parent,palette,plan,folder,left,run_task,*,get_plan=Non
         prev.invoke()
         if left!=1 or not prev.instate(["disabled"]):raise RuntimeError("Boundary back navigation failed")
         close()
+
+ 
+def open_clip_history(parent,palette,folder,count,number,*,on_play=None,on_restore=None,smoke=False):
+    """Read-only archive browser; restoring is explicitly delegated to safe import."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    from datetime import datetime
+    dialog=tk.Toplevel(parent);dialog.title(f"Bản clip cũ – Cảnh {number:03}");dialog.transient(parent)
+    dialog.geometry("720x430");dialog.minsize(580,330);dialog.grab_set()
+    body=ttk.Frame(dialog,padding=10);body.pack(fill="both",expand=True)
+    status=tk.StringVar()
+    ttk.Label(body,text=f"Lịch sử clip cảnh {number:03}",style="Section.TLabel").pack(anchor="w")
+    footer=ttk.Frame(body);footer.pack(side="bottom",fill="x",pady=5)
+    ttk.Label(footer,textvariable=status,wraplength=650,style="Muted.TLabel").pack(anchor="w",fill="x",pady=4)
+    buttons=ttk.Frame(footer);buttons.pack(fill="x")
+    table=ttk.Frame(body);table.pack(fill="both",expand=True,pady=5)
+    table.columnconfigure(0,weight=1);table.rowconfigure(0,weight=1)
+    tree=ttk.Treeview(table,columns=("archive","file","size","time"),show="headings",selectmode="browse",height=7)
+    for name,label,width in (("archive","Thư mục dự phòng",245),("file","Tệp",116),("size","Dung lượng",90),("time","Sửa thư mục",145)):
+        tree.heading(name,text=label);tree.column(name,width=width,minwidth=75)
+    vs=ttk.Scrollbar(table,orient="vertical",command=tree.yview)
+    hs=ttk.Scrollbar(table,orient="horizontal",command=tree.xview)
+    tree.configure(yscrollcommand=vs.set,xscrollcommand=hs.set)
+    tree.grid(row=0,column=0,sticky="nsew");vs.grid(row=0,column=1,sticky="ns");hs.grid(row=1,column=0,sticky="ew")
+    versions=[]
+    def close():
+        dialog.grab_release();dialog.destroy();parent.grab_set()
+    def selected():
+        ids=tree.selection()
+        return versions[int(ids[0])] if len(ids)==1 and ids[0] in tree.get_children() else None
+    def update_selection(*_):
+        chosen=selected()
+        play.configure(state="normal" if chosen and on_play else "disabled")
+        restore.configure(state="normal" if chosen and on_restore else "disabled")
+    def reload():
+        nonlocal versions
+        children=tree.get_children()
+        if children:tree.delete(*children)
+        try:versions=list_scene_backups(folder,count,number)
+        except (ValueError,OSError,RuntimeError) as error:
+            versions=[];status.set(str(error));update_selection();return
+        for i,item in enumerate(versions):
+            try:when=datetime.fromtimestamp(item.directory_mtime_ns/1_000_000_000).strftime("%d.%m.%Y %H:%M")
+            except (OSError,ValueError,OverflowError):when="Không rõ"
+            tree.insert("","end",iid=str(i),values=(item.path.parent.name,item.path.name,
+                f"{item.signature[0]/1024/1024:.2f} MB",when))
+        status.set(f"{len(versions)} bản hợp lệ. Xem trước hoặc chọn khôi phục; không tự xóa bản cũ."
+                   if versions else "Chưa tìm thấy bản dự phòng hợp lệ cho cảnh này.")
+        update_selection()
+    def play_selected():
+        backup=selected()
+        if not backup or not on_play:return
+        try:on_play(validate_scene_backup(folder,count,number,backup))
+        except (ValueError,OSError,RuntimeError) as error:status.set(str(error));return
+        status.set("Đã mở bản dự phòng; không thay clip đang dùng hoặc duyệt cảnh.")
+    def restore_selected():
+        backup=selected()
+        if not backup or not on_restore:return
+        try:prepared=prepare_backup_restore(folder,count,number,backup)
+        except (ValueError,OSError,RuntimeError) as error:
+            messagebox.showwarning("Khôi phục clip",str(error),parent=dialog);return
+        on_restore(prepared,dialog,close)
+    ttk.Button(buttons,text="Tải lại",command=reload).pack(side="left")
+    play=ttk.Button(buttons,text="Xem bản cũ",command=play_selected);play.pack(side="left",padx=5)
+    restore=ttk.Button(buttons,text="Khôi phục bản chọn",style="Primary.TButton",command=restore_selected);restore.pack(side="left")
+    ttk.Button(buttons,text="Đóng",command=close).pack(side="right")
+    tree.bind("<<TreeviewSelect>>",update_selection);dialog.protocol("WM_DELETE_WINDOW",close)
+    reload()
+    if smoke:
+        dialog.update_idletasks();dialog.update()
+        if not restore.winfo_ismapped() or not tree.get_children() or not restore.instate(["disabled"]):
+            raise RuntimeError("Clip history controls unavailable")
+        tree.selection_set("0");update_selection()
+        if restore.instate(["disabled"]) or play.instate(["disabled"]):raise RuntimeError("Clip history selection failed")
+        play.invoke();restore.invoke()
+        if dialog.winfo_exists():close()
