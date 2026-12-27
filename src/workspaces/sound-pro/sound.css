@@ -218,6 +218,13 @@
 .snd-studio-panelbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 6px; border-bottom: 1px solid var(--snd-line); }
 .snd-studio-panelbar .snd-btn { min-height: 24px; height: auto; }
 .snd-studio-body { min-width: 0; }
-.snd-studio-body .snd-studio-side { width: clamp(180px, 28vw, 300px); max-width: 40%; flex: none; min-height: 0; }
+/* Preferred widths shrink with the container instead of squeezing the timeline away. */
+.snd-studio-body .snd-studio-side { box-sizing: border-box; max-width: 45%; flex: 0 1 auto; min-width: 0; min-height: 0; overflow: auto; }
+.snd-studio-center { flex: 1 0 min(260px, 42%); min-width: 0; }
+.snd-studio-center .snd-stems { grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); max-height: 45%; overflow: auto; }
+.snd-studio-splitter { position: relative; flex: 0 0 7px; cursor: col-resize; touch-action: none; background: var(--snd-panel); outline: none; }
+.snd-studio-splitter::after { content: ''; position: absolute; inset: 0 3px; background: var(--snd-line); }
+.snd-studio-splitter:hover::after, .snd-studio-splitter:focus-visible::after, .snd-studio-splitter:active::after { inset-inline: 1px; background: var(--snd-accent); }
+.snd-studio-splitter:focus-visible { box-shadow: inset 0 0 0 1px var(--snd-accent); }
 .snd-studio-controls { border-left: 1px solid var(--snd-line); padding: 6px; gap: 6px; overflow: auto; }
 .snd-studio-body [hidden] { display: none !important; }

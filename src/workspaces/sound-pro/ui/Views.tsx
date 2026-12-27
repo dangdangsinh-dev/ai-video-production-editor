@@ -4,7 +4,7 @@
  *  - ProToolsView:  Edit window (tools, edit modes, automation) ⇄ Mix window (inserts/sends)
  *  - StudioView:    our own condensed layout: AI browser, four stems, timeline, mix check, delivery
  */
-import React, { useEffect, useMemo, useReducer, useState } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { MediaItem, TimelineClip, TimelineTrack, WaveformCache } from '../../../types';
 import { formatLufs } from '../engine/loudness.ts';
 import { DIALOGUE_PRESET_IDS, DIALOGUE_PRESETS, formatDb, LOUDNESS_TARGETS, MIN_DB, STEM_BUS_IDS, STEM_LABELS, STEM_ROLES, trackMixOf, type AutomationMode, type DialoguePresetId, type EditMode, type EditTool, type SoundMix, type StemRole } from '../model.ts';
@@ -15,7 +15,7 @@ import { AdrPanel, LoudnessPanel, MiniViewer } from './Panels.tsx';
 import { SoundTimeline } from './SoundTimeline.tsx';
 import { formatTime } from './widgets.tsx';
 import { SmartDuckingPanel } from './SmartDuckingPanel.tsx';
-import { isStudioPanelVisible, loadStudioPanels, saveStudioPanels, studioPanelReducer, type StudioPanel } from '../studioPanels.ts';
+import { isStudioPanelVisible, loadStudioPanels, saveStudioPanels, studioPanelReducer, studioWidthFromDrag, studioWidthFromKey, defaultStudioWidths, STUDIO_WIDTH_MIN, STUDIO_WIDTH_MAX, type StudioPanel, type StudioSide } from '../studioPanels.ts';
 
 export type ViewProps = {
   mix: SoundMix;
@@ -256,6 +256,38 @@ export const DialoguePanel: React.FC<{ mix: SoundMix; run: RunCommand }> = ({ mi
 
 type CheckItem = { level: 'ok' | 'warn' | 'bad'; text: string };
 
+const StudioSplitter: React.FC<{ side: StudioSide; width: number; onResize: (width: number) => void; target: string; hidden: boolean }> = ({ side, width, onResize, target, hidden }) => {
+  const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
+  const label = side === 'library' ? 'Thư viện' : 'Điều chỉnh';
+  return <div className="snd-studio-splitter" role="separator" aria-orientation="vertical"
+    aria-label={`Độ rộng ${label}`} aria-controls={target}
+    aria-valuemin={STUDIO_WIDTH_MIN} aria-valuemax={STUDIO_WIDTH_MAX} aria-valuenow={width}
+    aria-valuetext={`${width} px (kích thước ưu tiên)`}
+    tabIndex={hidden ? -1 : 0} hidden={hidden} data-automation-id={`sound-panel-resize-${side}`}
+    title="Kéo để đổi độ rộng · nhấp đôi để đặt lại"
+    onPointerDown={(e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.focus();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const panel = side === 'library' ? e.currentTarget.previousElementSibling : e.currentTarget.nextElementSibling;
+      drag.current = { pointerId: e.pointerId, x: e.clientX, width: panel?.getBoundingClientRect().width || width };
+    }}
+    onPointerMove={(e) => {
+      const start = drag.current;
+      if (start?.pointerId === e.pointerId) onResize(studioWidthFromDrag(side, start.width, e.clientX - start.x));
+    }}
+    onPointerUp={(e) => { if (drag.current?.pointerId === e.pointerId) drag.current = null; }}
+    onPointerCancel={(e) => { if (drag.current?.pointerId === e.pointerId) drag.current = null; }}
+    onLostPointerCapture={(e) => { if (drag.current?.pointerId === e.pointerId) drag.current = null; }}
+    onDoubleClick={() => onResize(defaultStudioWidths()[side])}
+    onKeyDown={(e) => {
+      const next = studioWidthFromKey(side, width, e.key, e.shiftKey ? 48 : 16);
+      if (next !== undefined) { e.preventDefault(); e.stopPropagation(); onResize(next); }
+    }}
+  />;
+};
+
 export const StudioView: React.FC<ViewProps> = (p) => {
   const [panels, dispatchPanels] = useReducer(studioPanelReducer, undefined, () => {
     try { return loadStudioPanels(typeof window === 'undefined' ? undefined : window.localStorage); } catch { return loadStudioPanels(); }
@@ -321,10 +353,13 @@ export const StudioView: React.FC<ViewProps> = (p) => {
         <button type="button" className={`snd-btn ${panels.focus ? 'snd-btn--on' : ''}`} aria-pressed={panels.focus}
           data-automation-id="sound-panel-focus" onClick={() => dispatchPanels({ type: 'focus' })}>{panels.focus ? 'Thoát tập trung' : 'Tập trung timeline'}</button>
         <button type="button" className="snd-btn" data-automation-id="sound-panel-show-all" onClick={() => dispatchPanels({ type: 'showAll' })}>Mở tất cả</button>
+        <button type="button" className="snd-btn" data-automation-id="sound-panel-reset-widths" onClick={() => dispatchPanels({ type: 'resetWidths' })} title="Trả lại độ rộng mặc định của hai panel">Đặt lại độ rộng</button>
       </div>
       <div className="snd-body snd-studio-body">
-      <div className="snd-browser snd-studio-side" id="sound-studio-browser-panel" hidden={!isStudioPanelVisible(panels, 'library')} data-automation-id="sound-studio-browser">{p.browser}</div>
-      <div className="snd-col" style={{ flex: 1 }}>
+      <div className="snd-browser snd-studio-side" id="sound-studio-browser-panel" style={{ width: panels.widths.library }} hidden={!isStudioPanelVisible(panels, 'library')} data-automation-id="sound-studio-browser">{p.browser}</div>
+      <StudioSplitter side="library" width={panels.widths.library} target="sound-studio-browser-panel"
+        hidden={!isStudioPanelVisible(panels, 'library')} onResize={(width) => dispatchPanels({ type: 'resize', panel: 'library', width })} />
+      <div className="snd-col snd-studio-center">
         <div className="snd-stems" id="sound-studio-stems-panel" hidden={!isStudioPanelVisible(panels, 'stems')} data-automation-id="sound-stems">
           {STEM_ROLES.map((role: StemRole) => {
             const bus = p.mix.buses.find((b) => b.id === STEM_BUS_IDS[role]);
@@ -363,7 +398,9 @@ export const StudioView: React.FC<ViewProps> = (p) => {
             </div>
           )} />
       </div>
-      <div className="snd-col snd-studio-side snd-studio-controls" id="sound-studio-controls-panel" hidden={!isStudioPanelVisible(panels, 'controls')}>
+      <StudioSplitter side="controls" width={panels.widths.controls} target="sound-studio-controls-panel"
+        hidden={!isStudioPanelVisible(panels, 'controls')} onResize={(width) => dispatchPanels({ type: 'resize', panel: 'controls', width })} />
+      <div className="snd-col snd-studio-side snd-studio-controls" id="sound-studio-controls-panel" style={{ width: panels.widths.controls }} hidden={!isStudioPanelVisible(panels, 'controls')}>
         <LoudnessPanel meters={p.meters} mix={p.mix} run={p.run} compact />
         <DialoguePanel mix={p.mix} run={p.run} />
         <SmartDuckingPanel mix={p.mix} tracks={p.tracks} clips={p.clips} media={p.media} run={p.run} isPlaying={p.isPlaying} />
