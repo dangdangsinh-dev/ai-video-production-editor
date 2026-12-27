@@ -780,6 +780,29 @@ class SceneProgressTests(unittest.TestCase):
             with self.assertRaises(ValueError):find_scene_clips(folder,5)
             self.assertEqual({p.name:p.read_bytes() for p in folder.iterdir()},names)
 
+    def test_scene_filters_keep_scene_numbers_and_redo_independent(self):
+        from production_planner import scan_scene_clips
+        from scene_progress import visible_scene_numbers
+        plan=self.plan();redo=[5]
+        self.assertEqual(visible_scene_numbers(plan,None,redo,"all"),[1,2,3,4,5])
+        self.assertEqual(visible_scene_numbers(plan,None,redo,"pending"),[5])
+        self.assertEqual(visible_scene_numbers(plan,None,redo,"conflicts"),[])
+        self.assertEqual(visible_scene_numbers(plan,None,redo,"present"),[])
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for name,data in {"shot-001.mp4":b"a","shot-003.mp4":b"a","shot-003.mov":b"b",
+                              "shot-004.mp4":b"","shot-005.mp4":b"a"}.items():
+                (folder/name).write_bytes(data)
+            inv=scan_scene_clips(folder,5)
+            for mode,want in (("all",[1,2,3,4,5]),("pending",[2,5]),("conflicts",[3,4]),
+                              ("redo",[5]),("present",[1,5])):
+                with self.subTest(mode=mode):
+                    self.assertEqual(visible_scene_numbers(plan,inv,redo,mode),want)
+            (folder/"shot-002.mp4").write_bytes(b"new")
+            self.assertEqual(visible_scene_numbers(plan,scan_scene_clips(folder,5),redo,"pending"),[5])
+            self.assertEqual(redo,[5])
+        with self.assertRaises(ValueError):visible_scene_numbers(plan,None,redo,"wrong")
+
     def test_subset_prompt_preserves_scene_names_and_order(self):
         plan=self.plan();skill=next(s for s in load_skills() if s["id"]=="romance")
         text=prompt_pack(plan,skill,scene_numbers=[5,2,2])

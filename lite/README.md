@@ -325,3 +325,11 @@ khởi tạo đánh dấu mới để tránh gán nhầm cảnh. Thư mục và 
 giữ trong phiên làm việc, không lưu đường dẫn clip vào hồ sơ; mở lại hồ
 sơ cần chọn thư mục để quét. Nếu nhập/dựng clip có sẵn khi còn đánh dấu
 làm lại, chương trình hỏi xác nhận. Không gọi AI hay đọc nội dung video.
+
+**Lọc và sao chép nhanh:** chọn bộ lọc Tất cả cảnh, Thiếu / làm lại,
+Tệp lỗi / trùng, Đã đánh dấu làm lại hoặc Có tệp. Dòng trạng thái cho
+biết số cảnh đang hiện và đang chọn. **Chọn tất cả** chỉ chọn những
+cảnh đang hiện; chuyển bộ lọc sẽ bỏ chọn các cảnh bị ẩn. Nút **Sao chép
+prompt** đưa prompt các cảnh đang chọn vào clipboard để dán vào Flow/Muse,
+không tự gửi qua mạng. Nút lưu prompt thiếu/làm lại vẫn xử lý toàn bộ
+danh sách, kể cả khi có bộ lọc đang bật.

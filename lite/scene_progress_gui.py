@@ -1,9 +1,10 @@
 """Compact checklist of a storyboard and numbered files; no video decoding or renaming."""
 from pathlib import Path
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
+FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
 
 
 def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,smoke=False):
@@ -15,13 +16,25 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     state=validate_progress(progress,plan);redo=set(state["redo"]);inventory=None
     summary=tk.StringVar();source_label=tk.StringVar();message=tk.StringVar()
-    ttk.Label(body,textvariable=summary,style="Section.TLabel",wraplength=620).pack(anchor="w",pady=(0,4))
+    filter_name=tk.StringVar(value="Tất cả cảnh");selection_label=tk.StringVar()
+    summary_widget=ttk.Label(body,textvariable=summary,style="Section.TLabel",wraplength=620)
+    summary_widget.pack(anchor="w",pady=(0,4))
     toolbar=ttk.Frame(body);toolbar.pack(fill="x")
-    ttk.Label(body,textvariable=source_label,wraplength=620,style="Muted.TLabel").pack(anchor="w",pady=4)
+    source_widget=ttk.Label(body,textvariable=source_label,wraplength=620,style="Muted.TLabel")
+    source_widget.pack(anchor="w",pady=4)
+    filter_row=ttk.Frame(body);filter_row.pack(fill="x",pady=(0,4))
+    ttk.Label(filter_row,text="Hiện:").pack(side="left")
+    filter_box=ttk.Combobox(filter_row,textvariable=filter_name,values=tuple(FILTERS),state="readonly",width=21)
+    filter_box.pack(side="left",padx=(4,6))
     footer=ttk.Frame(body);footer.pack(side="bottom",fill="x")
     flags=ttk.Frame(footer);flags.pack(fill="x",pady=(6,4))
     exports=ttk.Frame(footer);exports.pack(fill="x",pady=4)
-    ttk.Label(footer,textvariable=message,wraplength=620,style="Muted.TLabel").pack(anchor="w",pady=4)
+    message_widget=ttk.Label(footer,textvariable=message,wraplength=620,style="Muted.TLabel")
+    message_widget.pack(anchor="w",pady=4)
+    def fit_labels(event):
+        for widget in (summary_widget,source_widget,message_widget):
+            widget.configure(wraplength=max(200,event.width-24))
+    body.bind("<Configure>",fit_labels)
     table=ttk.Frame(body);table.pack(fill="both",expand=True)
     tree=ttk.Treeview(table,columns=("status","files","description"),show="tree headings",selectmode="extended",height=7)
     tree.heading("#0",text="Cảnh");tree.column("#0",width=58,minwidth=48,stretch=False)
@@ -34,17 +47,24 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     tree.grid(row=0,column=0,sticky="nsew");scrollbar.grid(row=0,column=1,sticky="ns");horizontal.grid(row=1,column=0,sticky="ew")
     for shot in plan["shots"]:tree.insert("","end",iid=str(shot["shot"]),text=f"{shot['shot']:03}")
     def selected():
-        return sorted(int(i) for i in tree.selection())
+        return sorted(int(i) for i in tree.selection() if i in tree.get_children())
     def publish():
         on_change({"planSha256":state["planSha256"],"redo":sorted(redo)},folder)
     def redraw():
         statuses=[]
+        visible=visible_scene_numbers(plan,inventory,redo,FILTERS[filter_name.get()])
+        # A filtered-out scene must never be affected by a selection action.
+        keep=set(tree.selection()) & {str(i) for i in visible}
+        if tree.selection():tree.selection_remove(*tree.selection())
         for shot in plan["shots"]:
             i=shot["shot"];row=inventory["rows"][i] if inventory else None
             status=scene_file_status(row) if row is not None else "unchecked";statuses.append(status)
             label=("Làm lại · " if i in redo else "")+LABELS[status]
             files=", ".join(p.name for p in row["files"]+row["invalid"]) if row else ""
             tree.item(str(i),values=(label,files," ".join(shot["description"].split())))
+            if i in visible:tree.move(str(i),"","end")
+            else:tree.detach(str(i))
+        if keep:tree.selection_set(*sorted(keep,key=int))
         source_label.set("Thư mục: "+str(folder) if folder else "Chưa chọn thư mục clip.")
         if inventory is None:summary.set(f"{len(statuses)} cảnh · {plan['ratio']} · {len(redo)} làm lại · chưa kiểm tra tệp")
         else:summary.set(f"{plan['ratio']} · {statuses.count('present')}/{len(statuses)} có tệp · {statuses.count('missing')} thiếu · "
@@ -53,7 +73,10 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         rescan_button.configure(state="normal" if folder else "disabled")
         update_selection()
     def update_selection(*_):
-        ids=selected()
+        ids=selected();shown=len(tree.get_children())
+        selection_label.set(f"{shown}/{len(plan['shots'])} hiện · {len(ids)} chọn")
+        select_all_button.configure(state="normal" if shown else "disabled")
+        copy_button.configure(state="normal" if ids else "disabled")
         flag_button.configure(state="normal" if ids else "disabled")
         unflag_button.configure(state="normal" if any(i in redo for i in ids) else "disabled")
         selected_button.configure(state="normal" if ids else "disabled")
@@ -75,6 +98,19 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if remove:redo.difference_update(selected())
         else:redo.update(selected())
         redraw();publish();message.set("Đã cập nhật đánh dấu; lưu Hồ sơ phim mới để giữ lại khi mở lần sau.")
+    def select_all():
+        items=tree.get_children()
+        if items:tree.selection_set(*items)
+        update_selection()
+    def copy_selected():
+        ids=selected()
+        if not ids:return
+        try:
+            content=prompt_pack(plan,skill,scene_numbers=ids)
+            window.clipboard_clear();window.clipboard_append(content);window.update_idletasks()
+        except (ValueError,tk.TclError) as error:
+            message.set("Không sao chép được: "+str(error));return
+        message.set(f"Đã sao chép prompt {len(ids)} cảnh. Dán vào công cụ tạo video; giữ số cảnh gốc.")
     def export(pending=False):
         if pending and folder and not scan():return
         numbers=pending_numbers(inventory,redo) if pending else selected()
@@ -91,12 +127,16 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if previous is not None and previous.winfo_exists():previous.grab_set()
     ttk.Button(toolbar,text="Chọn thư mục clip",command=choose).pack(side="left")
     rescan_button=ttk.Button(toolbar,text="Quét lại",command=scan);rescan_button.pack(side="left",padx=5)
+    select_all_button=ttk.Button(filter_row,text="Chọn tất cả",command=select_all);select_all_button.pack(side="left")
+    ttk.Label(filter_row,textvariable=selection_label,style="Muted.TLabel").pack(side="right")
     flag_button=ttk.Button(flags,text="Đánh dấu làm lại",command=flag);flag_button.pack(side="left")
     unflag_button=ttk.Button(flags,text="Bỏ đánh dấu",command=lambda:flag(True));unflag_button.pack(side="left",padx=5)
+    copy_button=ttk.Button(flags,text="Sao chép prompt",command=copy_selected);copy_button.pack(side="left")
     selected_button=ttk.Button(exports,text="Lưu prompt cảnh chọn",command=export);selected_button.pack(side="left")
     pending_button=ttk.Button(exports,text="Lưu prompt thiếu/làm lại",style="Primary.TButton",command=lambda:export(True));pending_button.pack(side="left",padx=5)
     ttk.Button(exports,text="Đóng",command=close).pack(side="right")
     tree.bind("<<TreeviewSelect>>",update_selection)
+    filter_box.bind("<<ComboboxSelected>>",lambda _event:redraw())
     window.protocol("WM_DELETE_WINDOW",close)
     redraw()
     if folder:scan()
@@ -110,7 +150,20 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         tree.selection_set("1");flag()
         if pending_button.instate(["disabled"]) or "Làm lại" not in tree.item("1","values")[0]:
             raise RuntimeError("Redo selection failed")
+        filter_name.set("Tệp lỗi / trùng");redraw()
+        if tree.get_children() or selected() or not copy_button.instate(["disabled"]):
+            raise RuntimeError("Filtered-out scene remained selected")
+        filter_name.set("Đã đánh dấu làm lại");redraw();select_all()
+        if selected()!=[1] or copy_button.instate(["disabled"]):
+            raise RuntimeError("Visible redo selection failed")
+        # Verify the exact selected payload without replacing the real clipboard in CI.
+        from unittest.mock import patch
+        with patch.object(window,"clipboard_clear") as clear, patch.object(window,"clipboard_append") as append:
+            copy_button.invoke()
+            clear.assert_called_once_with()
+            append.assert_called_once_with(prompt_pack(plan,skill,scene_numbers=[1]))
         flag(True)
-        if 1 in redo:raise RuntimeError("Redo clear failed")
-        flag()
+        if 1 in redo or tree.get_children() or selected():
+            raise RuntimeError("Redo clear did not refresh filter")
+        filter_name.set("Tất cả cảnh");redraw();tree.selection_set("1");flag()
         close()

@@ -39,3 +39,20 @@ def pending_numbers(inventory,redo):
     if inventory is not None:
         pending.update(i for i,row in inventory["rows"].items() if scene_file_status(row)=="missing")
     return sorted(pending)
+
+
+def visible_scene_numbers(plan,inventory,redo,mode="all"):
+    """Filter the checklist, without changing scene identities or redo flags."""
+    if mode not in ("all","pending","conflicts","redo","present"):
+        raise ValueError("Bộ lọc cảnh không hợp lệ.")
+    marked=set(redo)
+    pending=set(pending_numbers(inventory,marked))
+    result=[]
+    for shot in plan["shots"]:
+        i=shot["shot"]
+        status=scene_file_status(inventory["rows"][i]) if inventory is not None else "unchecked"
+        if (mode=="all" or (mode=="pending" and i in pending)
+                or (mode=="conflicts" and status in ("invalid","duplicate"))
+                or (mode=="redo" and i in marked) or (mode=="present" and status=="present")):
+            result.append(i)
+    return result
