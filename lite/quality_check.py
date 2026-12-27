@@ -199,6 +199,61 @@ def local_scene_sample(path,ffmpeg):
         raise ValueError("Không giải mã được khung hình đầu tiên.")
 
 
+def local_boundary_sample(path,ffmpeg,position):
+    """Read one bounded-size PNG at a requested position; no files are written."""
+    p=subprocess.run([ffmpeg,"-nostdin","-v","error","-xerror","-threads","1",
+        "-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm",
+        "-ss",f"{position:.6f}","-i",str(path),"-map","0:V:0","-frames:v","1","-vf",
+        "scale=280:240:force_original_aspect_ratio=decrease,setsar=1","-an","-sn","-dn",
+        "-c:v","png","-threads","1","-f","image2pipe","-"],
+        capture_output=True,timeout=15,check=False)
+    if p.returncode or not p.stdout.startswith(b"\x89PNG\r\n\x1a\n") or len(p.stdout)>1_000_000:
+        raise ValueError("Không đọc được ảnh tại vị trí yêu cầu.")
+    return p.stdout
+
+
+def boundary_frames(folder,count,left,*,inspect=None,sample=None,cancelled=None):
+    """Return two independent, read-only samples: near end of left and start of right."""
+    from scene_progress import scene_review_clip
+    if type(count) is not int or type(left) is not int or not 1<=left<count:
+        raise ValueError("Chọn hai cảnh liền nhau trong danh sách.")
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng so sánh cảnh.")
+    stop()
+    if inspect is None or sample is None:
+        from creative_studio_lite import executable
+        if inspect is None:
+            ffprobe=executable("ffprobe")
+            inspect=lambda path:local_probe(path,ffprobe)
+        if sample is None:
+            ffmpeg=executable("ffmpeg")
+            sample=lambda path,pos:local_boundary_sample(path,ffmpeg,pos)
+    result=[]
+    for number,is_end in ((left,True),(left+1,False)):
+        stop()
+        try:
+            path,signature=scene_review_clip(folder,count,number)
+            data=inspect(path)
+            stream=next((v for v in data["streams"] if v.get("codec_type")=="video" and not v.get("disposition",{}).get("attached_pic")),None)
+            if stream is None:raise ValueError("Không có luồng hình ảnh video.")
+            length=duration(stream,data)
+            if is_end and length is None:raise ValueError("Chưa xác định thời lượng để lấy khung gần cuối.")
+            # Leave a small margin to avoid seeking after the last frame. This is
+            # a requested timestamp, not a claim about the exact decoded PTS.
+            position=max(0.0,length-min(0.5,length*0.25)) if is_end else 0.0
+            stop()
+            png=sample(path,position)
+            stop()
+            if scene_review_clip(folder,count,number)!=(path,signature):
+                raise ValueError("Clip đã thay đổi trong lúc đọc. Hãy thử lại.")
+            result.append({"shot":number,"png":png,"position":position,"error":None})
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.TimeoutExpired) as error:
+            result.append({"shot":number,"png":None,"position":None,"error":str(error)})
+    stop()
+    return result
+
+
 def audit_scene_inventory(plan,folder,*,inspect=None,sample=None,cancelled=None):
     """Optional preflight for an incomplete numbered set, independent of export.
 

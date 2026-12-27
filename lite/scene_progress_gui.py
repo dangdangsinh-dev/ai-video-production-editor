@@ -17,19 +17,20 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     state=validate_progress(progress,plan);redo=set(state["redo"]);inventory=None
     viewed={};saved=approval_map(state);approved=set();checked=set()  # verified against bytes in this scan only
-    def digest_task(title,task):
+    def digest_task(title,task,*,owner=None,detail="Đang đọc mã SHA-256 của video. Không thay đổi tệp nguồn."):
+        owner=owner or window
         # A cancellable worker keeps long clip hashes off the Tk thread.
         import threading,queue
-        dialog=tk.Toplevel(window);dialog.title(title);dialog.transient(window)
+        dialog=tk.Toplevel(owner);dialog.title(title);dialog.transient(owner)
         dialog.geometry("440x140");dialog.minsize(360,120);dialog.grab_set()
         frame=ttk.Frame(dialog,padding=12);frame.pack(fill="both",expand=True)
-        ttk.Label(frame,text="Đang đọc mã SHA-256 của video. Không thay đổi tệp nguồn.",wraplength=390).pack(anchor="w")
+        ttk.Label(frame,text=detail,wraplength=390).pack(anchor="w")
         bar=ttk.Progressbar(frame,mode="indeterminate");bar.pack(fill="x",pady=8);bar.start(12)
         cancel=threading.Event();events=queue.Queue();outcome=[];timer=None
         def close():
             cancel.set()
             if timer is not None:dialog.after_cancel(timer)
-            bar.stop();dialog.grab_release();dialog.destroy();window.grab_set()
+            bar.stop();dialog.grab_release();dialog.destroy();owner.grab_set()
         def worker():
             try:events.put((True,task(cancel)))
             except Exception as error:events.put((False,error))
@@ -42,7 +43,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         ttk.Button(frame,text="Dừng",command=close).pack(anchor="e")
         dialog.protocol("WM_DELETE_WINDOW",close)
         threading.Thread(target=worker,daemon=True).start();timer=dialog.after(50,poll)
-        window.wait_window(dialog)
+        owner.wait_window(dialog)
         if not outcome:raise RuntimeError("Đã dừng xác minh clip.")
         success,value=outcome[0]
         if not success:raise value
@@ -105,6 +106,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         pending_button.configure(state="normal" if pending_numbers(inventory,redo) else "disabled")
         rescan_button.configure(state="normal" if folder else "disabled")
         audit_button.configure(state="normal" if folder else "disabled")
+        boundary_button.configure(state="normal" if folder and len(plan["shots"])>1 else "disabled")
         update_selection()
     def update_selection(*_):
         ids=selected();shown=len(tree.get_children())
@@ -146,6 +148,11 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         snapshot=plan;source=folder
         open_quality(window,palette,lambda cancel:audit_scene_inventory(snapshot,source,cancelled=cancel),
                      title="Kỹ thuật từng clip",smoke=test)
+    def compare_boundaries():
+        if not folder or len(plan["shots"])<2:return
+        ids=selected()
+        left=min(ids[0],len(plan["shots"])-1) if ids else 1
+        open_boundary_review(window,palette,plan,folder,left,digest_task)
     def choose():
         nonlocal folder
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục clip shot-001…",initialdir=str(folder) if folder else None)
@@ -267,6 +274,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     approve_button=ttk.Button(toolbar,text="Duyệt clip",command=approve_selected);approve_button.pack(side="left",padx=5)
     audit_button=ttk.Button(toolbar,text="Kiểm tra clip",command=audit_clips);audit_button.pack(side="left")
     select_all_button=ttk.Button(filter_row,text="Chọn tất cả",command=select_all);select_all_button.pack(side="left")
+    boundary_button=ttk.Button(filter_row,text="So sánh nối cảnh",command=compare_boundaries);boundary_button.pack(side="left",padx=5)
     ttk.Label(filter_row,textvariable=selection_label,style="Muted.TLabel").pack(side="right")
     flag_button=ttk.Button(flags,text="Đánh dấu làm lại",command=flag);flag_button.pack(side="left")
     unflag_button=ttk.Button(flags,text="Bỏ đánh dấu",command=lambda:flag(True));unflag_button.pack(side="left",padx=5)
@@ -352,4 +360,80 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 raise RuntimeError("Replaced clip incorrectly retained approval")
             tree.selection_set("1");flag()
             if saved:raise RuntimeError("Redo must discard the persisted approval")
+        close()
+
+
+def open_boundary_review(parent,palette,plan,folder,left,run_task,*,smoke=False):
+    """Side-by-side visual review; does not alter scene state or approve media."""
+    import tkinter as tk
+    from tkinter import ttk
+    from quality_check import boundary_frames
+    import base64
+    count=len(plan["shots"])
+    if not 1<=left<count:raise ValueError("Chọn hai cảnh liền nhau.")
+    dialog=tk.Toplevel(parent);dialog.title("So sánh nối cảnh");dialog.transient(parent)
+    dialog.geometry("720x500");dialog.minsize(630,420);dialog.grab_set()
+    body=ttk.Frame(dialog,padding=10);body.pack(fill="both",expand=True)
+    head=ttk.Frame(body);head.pack(fill="x")
+    pair=tk.StringVar();status=tk.StringVar()
+    ttk.Label(head,textvariable=pair,style="Section.TLabel").pack(side="left")
+    def close():
+        dialog.grab_release();dialog.destroy();parent.grab_set()
+    ttk.Button(head,text="Đóng",command=close).pack(side="right")
+    controls=ttk.Frame(body);controls.pack(fill="x",pady=6)
+    panels=ttk.Frame(body);panels.pack(fill="both",expand=True)
+    panels.columnconfigure(0,weight=1,uniform="pair");panels.columnconfigure(1,weight=1,uniform="pair")
+    panels.rowconfigure(0,weight=1)
+    items=[]
+    for i in range(2):
+        pane=ttk.Frame(panels,padding=5);pane.grid(row=0,column=i,sticky="nsew")
+        title=ttk.Label(pane,style="Section.TLabel");title.pack(anchor="w")
+        # A fixed-size container keeps an absent image from changing the layout.
+        holder=tk.Frame(pane,width=280,height=240,bg=palette["field"]);holder.pack(fill="x",pady=4)
+        holder.pack_propagate(False)
+        picture=tk.Label(holder,bg=palette["field"],fg=palette["text"],wraplength=255)
+        picture.pack(fill="both",expand=True)
+        detail=ttk.Label(pane,wraplength=290,style="Muted.TLabel");detail.pack(anchor="w",fill="x")
+        items.append((title,picture,detail))
+    def refresh():
+        pair.set(f"Cảnh {left:03} → {left+1:03}  ·  {left}/{count-1} cặp")
+        prev.configure(state="normal" if left>1 else "disabled")
+        next_.configure(state="normal" if left<count-1 else "disabled")
+        for i,(title,picture,detail) in enumerate(items):
+            shot=plan["shots"][left-1+i]
+            title.configure(text="Gần cuối cảnh "+f"{left:03}" if i==0 else "Đầu cảnh "+f"{left+1:03}")
+            picture.configure(image="",text="Đang đọc…");picture.image=None
+            detail.configure(text=" ".join(shot["description"].split())[:160])
+        status.set("Đang đọc khung hình cục bộ…")
+        try:
+            frames=run_task("So sánh nối cảnh",lambda cancel:boundary_frames(folder,count,left,cancelled=cancel),
+                            owner=dialog,detail="Đang đọc hai khung hình. Không sửa clip nguồn.")
+        except (ValueError,OSError,RuntimeError) as error:
+            frames=[{"png":None,"error":str(error),"position":None}]*2
+        for frame,(title,picture,detail) in zip(frames,items):
+            if frame["png"] is None:picture.configure(text=frame["error"][:220]);continue
+            try:
+                photo=tk.PhotoImage(master=dialog,data=base64.b64encode(frame["png"]).decode("ascii"))
+            except tk.TclError:
+                picture.configure(text="Không hiển thị được ảnh.");continue
+            picture.configure(image=photo,text="");picture.image=photo
+            title.configure(text=title.cget("text")+f" · ~{frame['position']:.2f}s")
+        status.set("So sánh bằng mắt: khuôn mặt, trang phục, đạo cụ và bối cảnh. Khung mẫu không xác nhận toàn bộ clip hay tự duyệt cảnh.")
+    def move(step):
+        nonlocal left
+        if 1<=left+step<count:left+=step;refresh()
+    prev=ttk.Button(controls,text="Cặp trước",command=lambda:move(-1));prev.pack(side="left")
+    next_=ttk.Button(controls,text="Cặp sau",command=lambda:move(1));next_.pack(side="left",padx=5)
+    ttk.Button(controls,text="Đọc lại",command=refresh).pack(side="left")
+    ttk.Label(body,textvariable=status,wraplength=660,style="Muted.TLabel").pack(side="bottom",anchor="w")
+    dialog.protocol("WM_DELETE_WINDOW",close)
+    refresh()
+    if smoke:
+        dialog.update_idletasks();dialog.update()
+        if not pair.get().startswith(f"Cảnh {left:03}") or not next_.winfo_ismapped() or not all(item[1].image for item in items):
+            raise RuntimeError("Boundary review controls or PNG images not visible")
+        next_.invoke()
+        if left!=count-1 or not next_.instate(["disabled"]):raise RuntimeError("Boundary navigation failed")
+        prev.invoke()
+        if left!=1 or not prev.instate(["disabled"]):raise RuntimeError("Boundary back navigation failed")
         close()

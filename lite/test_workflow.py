@@ -445,6 +445,47 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(good.read_bytes(),original);self.assertEqual(bad.read_bytes(),b"not video")
             self.assertEqual(sorted(p.name for p in folder.iterdir()),["shot-001.mp4","shot-002.mp4"])
 
+    def test_boundary_missing_duplicate_changed_and_cancellation(self):
+        import threading
+        from quality_check import boundary_frames
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);one=base/"shot-001.mp4";two=base/"shot-002.mp4"
+            one.write_bytes(b"fixture")
+            def inspect(path):return {"streams":[{"codec_type":"video","duration":"8"}]}
+            calls=[]
+            def sample(path,pos):calls.append((path.name,pos));return b"png"
+            result=boundary_frames(base,3,1,inspect=inspect,sample=sample)
+            self.assertEqual(calls,[(one.name,7.5)])
+            self.assertEqual(result[0]["png"],b"png");self.assertIsNotNone(result[1]["error"])
+            two.write_bytes(b"fixture");(base/"shot-002.mov").write_bytes(b"duplicate")
+            result=boundary_frames(base,3,1,inspect=inspect,sample=sample)
+            self.assertIsNone(result[1]["png"])
+            (base/"shot-002.mov").unlink()
+            def replace(path,pos):path.write_bytes(b"changed content");return b"png"
+            self.assertTrue(all(r["error"] for r in boundary_frames(base,3,1,inspect=inspect,sample=replace)))
+            cancel=threading.Event();cancel.set()
+            with self.assertRaises(RuntimeError):boundary_frames(base,3,1,inspect=inspect,sample=self.fail,cancelled=cancel)
+            with self.assertRaises(ValueError):boundary_frames(base,3,3,inspect=inspect,sample=self.fail)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_boundary_real_samples_near_end_and_start(self):
+        from quality_check import boundary_frames,local_boundary_sample
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d);a=folder/"shot-001.mp4";b=folder/"shot-002.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=red:s=90x160:r=24:d=1",
+                "-f","lavfi","-i","color=blue:s=90x160:r=24:d=1","-filter_complex","[0:v][1:v]concat=n=2:v=1:a=0",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(a)],check=True)
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=red:s=90x160:r=24:d=1",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(b)],check=True)
+            before={p.name:p.read_bytes() for p in (a,b)}
+            frames=boundary_frames(folder,2,1)
+            self.assertTrue(all(f["error"] is None for f in frames),frames)
+            self.assertAlmostEqual(frames[0]["position"],1.5,places=2)
+            self.assertEqual(frames[1]["position"],0)
+            self.assertNotEqual(frames[0]["png"],local_boundary_sample(a,"ffmpeg",0))
+            self.assertEqual(frames[1]["png"],local_boundary_sample(b,"ffmpeg",0))
+            self.assertEqual({p.name:p.read_bytes() for p in folder.iterdir()},before)
+
     def test_storyboard_review(self):
         from quality_check import audit_storyboard
         from copy import deepcopy

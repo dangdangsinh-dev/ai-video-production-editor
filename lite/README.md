@@ -33,6 +33,11 @@
 - Nếu clip bị thay thế sau khi mở hoặc khi quét lại, phải xem lại trước khi duyệt. Bấm **Đánh dấu làm lại** nếu clip sai; sửa cảnh hoặc đánh dấu làm lại sẽ bỏ dấu duyệt của cảnh đó. Lưu Hồ sơ phim mới để giữ dấu duyệt và cờ làm lại. Hồ sơ v3 không chứa đường dẫn hay dữ liệu video, chỉ lưu mã SHA-256 và số cảnh; cần chọn lại thư mục để xác minh khi mở hồ sơ.
 - Quy trình xuất MP4 không bị thay đổi; dấu duyệt là xác nhận thủ công tại thời điểm xem, không phải kiểm tra nội dung tự động. Nếu sửa tệp bên ngoài cần quét lại trước khi dựng.
 
+## So sánh nối cảnh
+- Trong **Tiến độ từng cảnh**, chọn thư mục clip (ít nhất hai cảnh trong danh sách), chọn cảnh cần so với cảnh kế tiếp rồi bấm **So sánh nối cảnh**. Nếu chọn cảnh cuối, mở cặp cuối. Nếu không chọn cảnh, mở cặp đầu.
+- Hai ảnh đặt cạnh nhau: khung gần cuối cảnh trước (vị trí yêu cầu gần cuối) và khung đầu cảnh sau. Bấm **Cặp trước**, **Cặp sau**, **Đọc lại** để kiểm tra các điểm nối. Nếu thiếu clip/trùng/lỗi, bên tương ứng hiện lý do; vẫn có thể xem bên còn lại.
+- Chỉ giải mã ảnh mẫu nhỏ vào bộ nhớ, không có tệp phụ, không gọi AI, không thay đổi video hay dấu duyệt. Mốc thời gian hiển thị là vị trí yêu cầu, không phải PTS chính xác. So sánh bằng mắt khuôn mặt, trang phục, đạo cụ và bối cảnh; quay về Tiến độ từng cảnh để xem clip đầy đủ hoặc đánh dấu làm lại. Không nhận dạng khuôn mặt tự động và không đánh giá chất lượng cả clip từ hai ảnh.
+
 ## Xem thử phim trước khi xuất
 - Sau khi chọn clip và chỉnh âm thanh, bấm **Xem thử phim** ở thanh dưới. Phần mềm dựng một MP4 tạm bằng chính quy trình xuất phim (gồm tiếng nền gốc, lời thoại, nhạc nền, thứ tự clip, chuyển cảnh và phụ đề đã chọn).
 - Bản xem thử có chiều rộng và chiều cao bằng một nửa bản xuất chính thức; được mở tự động bằng trình phát mặc định của máy, không phải trình phát nhúng. Nếu có Piper hoặc Whisper, bản xem thử cũng cần chạy các bước này. Có thể bấm Dừng trong khi dựng.

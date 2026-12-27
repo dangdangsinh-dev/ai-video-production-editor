@@ -627,6 +627,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if "Chiếc xe đỏ" not in after["plan"]["shots"][0]["prompt"] or after["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp):
                 raise RuntimeError("Continuity attachment did not preserve progress, folder or prompt")
 
+        from scene_progress_gui import open_boundary_review
+        import struct,zlib
+        def chunk(tag,data):
+            return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data))
+        png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(b"\x00\xff\x00\x00"))+chunk(b"IEND",b"")
+        mock_plan={"shots":[{"description":"Cảnh thử"}]*3}
+        def mock_boundary_task(*args,**kwargs):
+            return [{"png":png,"position":1.5,"error":None},{"png":png,"position":0.0,"error":None}]
+        open_boundary_review(window,palette,mock_plan,Path(temp),1,mock_boundary_task,smoke=True)
         restore_workspace(draft)
         if not workspace_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")
