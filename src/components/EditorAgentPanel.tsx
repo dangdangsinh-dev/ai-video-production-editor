@@ -273,8 +273,8 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
         <div className="fx-browser">
             <div className="fx-browser__header">
                 <h3 className="fx-browser__title">Edit Agent</h3>
-                <span className={`pk-chip ${apiKeyReady ? 'pk-chip--ok' : 'pk-chip--warn'}`} title={apiKeyReady ? 'Plans are written by the AI model' : 'No API key — plans use built-in heuristics'}>
-                    {apiKeyReady ? 'AI plan' : 'Heuristic plan'}
+                <span className={`pk-chip ${(plan ? plan.source === 'ai' : apiKeyReady) ? 'pk-chip--ok' : 'pk-chip--warn'}`} title={plan?.source === 'heuristic' ? 'Kế hoạch cục bộ — hãy xem cảnh báo trước khi áp dụng' : apiKeyReady ? 'Plans are written by the AI model' : 'No API key — plans use built-in heuristics'}>
+                    {plan?.source === 'heuristic' ? 'Kế hoạch cục bộ' : plan?.source === 'ai' || apiKeyReady ? 'AI plan' : 'Heuristic plan'}
                 </span>
             </div>
 

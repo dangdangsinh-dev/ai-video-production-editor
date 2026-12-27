@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from '@google/genai';
+import { parseAgentPlanResponse, recoverAgentPlan, InvalidAgentResponseError } from './agentPlanRecovery';
 import { withModelFallback } from './geminiModelFallback';
 import { isLocalLlmReady, withLocalLlm } from './localLlmService';
 import {
@@ -33,8 +34,13 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 const buildId = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
 
 const getAiClient = () => {
-    const envKey = process.env.API_KEY;
-    const storageKey = localStorage.getItem('gemini_api_key');
+    const envKey = typeof process !== 'undefined' ? process.env.API_KEY : undefined;
+    let storageKey: string | null = null;
+    try {
+        storageKey = typeof localStorage !== 'undefined' ? localStorage.getItem('gemini_api_key') : null;
+    } catch {
+        // Storage may be disabled; an environment key can still work.
+    }
     const apiKey = envKey || storageKey;
 
     if (!apiKey && !isLocalLlmReady()) {
@@ -42,21 +48,6 @@ const getAiClient = () => {
     }
     return withLocalLlm(withModelFallback(new GoogleGenAI({ apiKey: apiKey || 'local-llm' })), Boolean(apiKey));
 };
-
-const extractJsonFromText = (text: string) => {
-    const trimmed = (text || '').trim();
-    if (trimmed.startsWith('```')) {
-        return trimmed.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
-    }
-    const firstBrace = trimmed.indexOf('{');
-    const lastBrace = trimmed.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-        return trimmed.slice(firstBrace, lastBrace + 1);
-    }
-    return trimmed;
-};
-
-const parseJson = <T>(text: string): T => JSON.parse(extractJsonFromText(text)) as T;
 
 const maybeNumber = (value: unknown) => {
     if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -502,96 +493,99 @@ export const generateEditPlan = async (payload: {
     const clipIds = new Set(payload.timelineClips.map((clip) => clip.id));
     const trackIds = new Set(payload.timelineTracks.map((track) => track.id));
     const objective = summarizeText(payload.objective, 'Tighten pacing, reduce dead air, and improve continuity.', 220);
-    const ai = getAiClient();
+    return recoverAgentPlan(async () => {
+        const ai = getAiClient();
+        if (!ai) return null;
 
-    if (!ai) {
-        return buildHeuristicEditPlan(payload);
-    }
+        const timelineOverview = buildTimelineOverview(payload);
+        const selectedClip = payload.selectedClipId
+            ? timelineOverview.find((entry) => entry.clipId === payload.selectedClipId) || null
+            : null;
+        const analysisSummary = buildAnalysisSummary(payload.analysisResult);
+        const gapSummary = buildGapSummary(payload.timelineClips, payload.timelineTracks);
 
-    const timelineOverview = buildTimelineOverview(payload);
-    const selectedClip = payload.selectedClipId
-        ? timelineOverview.find((entry) => entry.clipId === payload.selectedClipId) || null
-        : null;
-    const analysisSummary = buildAnalysisSummary(payload.analysisResult);
-    const gapSummary = buildGapSummary(payload.timelineClips, payload.timelineTracks);
+        const prompt = [
+            'You are a senior film editor creating a SAFE edit plan for a non-destructive AI video editor.',
+            `Objective: ${objective}`,
+            payload.projectName ? `Project: ${summarizeText(payload.projectName, '', 80)}` : '',
+            payload.storyContext ? `Story context: ${summarizeText(payload.storyContext, '', 500)}` : '',
+            analysisSummary ? `Existing analysis: ${analysisSummary}` : '',
+            typeof payload.playheadPosition === 'number' ? `Current playhead: ${formatTime(payload.playheadPosition)}` : '',
+            selectedClip ? `Selected clip: ${JSON.stringify(selectedClip)}` : 'Selected clip: none',
+            gapSummary.length > 0 ? `Notable timeline gaps: ${gapSummary.join(', ')}` : '',
+            `Timeline snapshot (${timelineOverview.length} clips max): ${JSON.stringify(timelineOverview)}`,
+            'Allowed operation types ONLY: trim_clip, move_clip, delete_clip, set_transition, set_text_overlay.',
+            'Rules:',
+            '- Use ONLY clipId and trackId values that exist in the snapshot.',
+            '- Prefer 2-6 small changes over one destructive rewrite.',
+            '- Phase 1 trim operations must only shorten clips, never extend them.',
+            '- Do not propose overlapping clips on the same track.',
+            '- Do not move clips onto locked tracks.',
+            `- Allowed transitionType values: ${Object.values(TransitionType).join(', ')}.`,
+            `- Allowed textPosition values: ${TEXT_POSITIONS.join(', ')}.`,
+            '- Confidence must be a number from 0 to 1.',
+            '- Keep risks honest and concise.',
+            'Return JSON only.',
+        ]
+            .filter(Boolean)
+            .join('\n');
 
-    const prompt = [
-        'You are a senior film editor creating a SAFE edit plan for a non-destructive AI video editor.',
-        `Objective: ${objective}`,
-        payload.projectName ? `Project: ${summarizeText(payload.projectName, '', 80)}` : '',
-        payload.storyContext ? `Story context: ${summarizeText(payload.storyContext, '', 500)}` : '',
-        analysisSummary ? `Existing analysis: ${analysisSummary}` : '',
-        typeof payload.playheadPosition === 'number' ? `Current playhead: ${formatTime(payload.playheadPosition)}` : '',
-        selectedClip ? `Selected clip: ${JSON.stringify(selectedClip)}` : 'Selected clip: none',
-        gapSummary.length > 0 ? `Notable timeline gaps: ${gapSummary.join(', ')}` : '',
-        `Timeline snapshot (${timelineOverview.length} clips max): ${JSON.stringify(timelineOverview)}`,
-        'Allowed operation types ONLY: trim_clip, move_clip, delete_clip, set_transition, set_text_overlay.',
-        'Rules:',
-        '- Use ONLY clipId and trackId values that exist in the snapshot.',
-        '- Prefer 2-6 small changes over one destructive rewrite.',
-        '- Phase 1 trim operations must only shorten clips, never extend them.',
-        '- Do not propose overlapping clips on the same track.',
-        '- Do not move clips onto locked tracks.',
-        `- Allowed transitionType values: ${Object.values(TransitionType).join(', ')}.`,
-        `- Allowed textPosition values: ${TEXT_POSITIONS.join(', ')}.`,
-        '- Confidence must be a number from 0 to 1.',
-        '- Keep risks honest and concise.',
-        'Return JSON only.',
-    ]
-        .filter(Boolean)
-        .join('\n');
-
-    const response = await ai.models.generateContent({
-        model: EDIT_AGENT_MODEL,
-        contents: prompt,
-        config: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                    summary: { type: Type.STRING },
-                    findings: {
-                        type: Type.ARRAY,
-                        items: {
-                            type: Type.OBJECT,
-                            properties: {
-                                id: { type: Type.STRING },
-                                severity: { type: Type.STRING },
-                                title: { type: Type.STRING },
-                                detail: { type: Type.STRING },
-                                clipIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+        const response = await ai.models.generateContent({
+            model: EDIT_AGENT_MODEL,
+            contents: prompt,
+            config: {
+                responseMimeType: 'application/json',
+                responseSchema: {
+                    type: Type.OBJECT,
+                    properties: {
+                        summary: { type: Type.STRING },
+                        findings: {
+                            type: Type.ARRAY,
+                            items: {
+                                type: Type.OBJECT,
+                                properties: {
+                                    id: { type: Type.STRING },
+                                    severity: { type: Type.STRING },
+                                    title: { type: Type.STRING },
+                                    detail: { type: Type.STRING },
+                                    clipIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+                                },
                             },
                         },
-                    },
-                    operations: {
-                        type: Type.ARRAY,
-                        items: {
-                            type: Type.OBJECT,
-                            properties: {
-                                id: { type: Type.STRING },
-                                type: { type: Type.STRING },
-                                clipId: { type: Type.STRING },
-                                reason: { type: Type.STRING },
-                                confidence: { type: Type.NUMBER },
-                                start: { type: Type.NUMBER },
-                                end: { type: Type.NUMBER },
-                                trackId: { type: Type.STRING },
-                                ripple: { type: Type.BOOLEAN },
-                                transitionType: { type: Type.STRING },
-                                transitionDuration: { type: Type.NUMBER },
-                                textContent: { type: Type.STRING },
-                                textColor: { type: Type.STRING },
-                                textSize: { type: Type.NUMBER },
-                                textPosition: { type: Type.STRING },
+                        operations: {
+                            type: Type.ARRAY,
+                            items: {
+                                type: Type.OBJECT,
+                                properties: {
+                                    id: { type: Type.STRING },
+                                    type: { type: Type.STRING },
+                                    clipId: { type: Type.STRING },
+                                    reason: { type: Type.STRING },
+                                    confidence: { type: Type.NUMBER },
+                                    start: { type: Type.NUMBER },
+                                    end: { type: Type.NUMBER },
+                                    trackId: { type: Type.STRING },
+                                    ripple: { type: Type.BOOLEAN },
+                                    transitionType: { type: Type.STRING },
+                                    transitionDuration: { type: Type.NUMBER },
+                                    textContent: { type: Type.STRING },
+                                    textColor: { type: Type.STRING },
+                                    textSize: { type: Type.NUMBER },
+                                    textPosition: { type: Type.STRING },
+                                },
                             },
                         },
+                        risks: { type: Type.ARRAY, items: { type: Type.STRING } },
                     },
-                    risks: { type: Type.ARRAY, items: { type: Type.STRING } },
                 },
             },
-        },
-    });
+        });
 
-    const parsed = parseJson<any>(response.text);
-    return sanitizePlan(parsed, { objective, clipIds, trackIds }, 'ai');
+        const parsed = parseAgentPlanResponse(response.text);
+        const plan = sanitizePlan(parsed, { objective, clipIds, trackIds }, 'ai');
+        if ((parsed.operations as unknown[]).length > 0 && plan.operations.length === 0) {
+            throw new InvalidAgentResponseError();
+        }
+        return plan;
+    }, () => buildHeuristicEditPlan(payload));
 };
