@@ -485,7 +485,10 @@ body[data-theme] .ppx-root select.edit-select { background: var(--ppx-well, #1b1
 .ppx-panelmenu { display: flex; align-items: center; flex: none; margin: 0 4px 0 -6px; }
 .ppx-panelmenu__btn { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 0; border-radius: 3px; background: none; color: #9d9da3; cursor: pointer; }
 .ppx-panelmenu__btn:hover, .ppx-panelmenu__btn[aria-expanded="true"] { background: var(--ppx-hover); color: #fff; }
-.ppx-panelmenu__list { z-index: 9600; min-width: 220px; }
+.ppx-panelmenu__list { z-index: 9600; min-width: 0; box-sizing: border-box; overflow-y: auto; overscroll-behavior: contain; font-size: 12px; --ppx-accent-rgb: var(--app-accent-rgb, 124 140 255); }
+.ppx-panelmenu__list .ppx-menu__item { overflow-wrap: anywhere; }
+.ppx-panelmenu__list .ppx-menu__item:focus-visible { outline: 1px solid rgb(var(--ppx-accent-rgb)); outline-offset: -2px; }
+.ppx-split__cell[hidden] { display: none !important; }
 .ppx-menu__sep { height: 1px; margin: 4px 0; background: rgb(255 255 255 / 0.08); }
 .ppx-group__head { height: 28px; }
 .ppx-tab { font-size: 12px; padding: 0 9px; }

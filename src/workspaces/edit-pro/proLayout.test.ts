@@ -10,6 +10,7 @@ import {
     dockResizeFromPixels,
     dockResizeKeyDelta,
     dockDividerPercent,
+    dockFocusChildIndex,
     createDefaultProLayoutState,
     deserializeProLayoutState,
     findGroup,
@@ -380,4 +381,17 @@ test('stale resize events cannot modify a different workspace, and zero geometry
     assert.equal(proLayoutReducer(state, { type: 'resize', splitId: 'top', sizes }), state);
     const next = proLayoutReducer(state, { type: 'resize', workspace: 'color', splitId: 'top', sizes: [0.2, 0.8] });
     assert.notEqual(next, state);
+});
+
+test('focus travels through dock branches without changing geometry or hiding on unknown targets', () => {
+    const root = createDefaultLayout('editing') as DockSplit;
+    const [top, bottom] = root.children as DockSplit[];
+    assert.equal(dockFocusChildIndex(root, 'g-program'), 0);
+    assert.equal(dockFocusChildIndex(top, 'g-program'), 1);
+    assert.equal(dockFocusChildIndex(bottom, 'g-program'), -1);
+    assert.equal(dockFocusChildIndex(root, 'g-timeline'), 1);
+    assert.equal(dockFocusChildIndex(bottom, 'g-timeline'), 2);
+    assert.equal(dockFocusChildIndex(root, null), -1);
+    assert.equal(dockFocusChildIndex(root, 'missing'), -1);
+    assert.deepEqual(root, createDefaultLayout('editing'));
 });

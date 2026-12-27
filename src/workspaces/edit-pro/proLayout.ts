@@ -224,6 +224,11 @@ export function findGroup(node: DockNode, groupId: string): DockGroup | null {
     return listGroups(node).find((entry) => entry.id === groupId) ?? null;
 }
 
+/** Locate the branch to expand, leaving every sibling mounted but hidden. */
+export function dockFocusChildIndex(node: DockSplit, maximizedGroupId: string | null): number {
+    return maximizedGroupId ? node.children.findIndex((child) => Boolean(findGroup(child, maximizedGroupId))) : -1;
+}
+
 export function findGroupOfPanel(node: DockNode, panel: ProPanelId): DockGroup | null {
     return listGroups(node).find((entry) => entry.tabs.includes(panel)) ?? null;
 }

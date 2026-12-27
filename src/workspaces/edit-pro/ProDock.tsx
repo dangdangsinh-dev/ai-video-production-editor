@@ -3,18 +3,19 @@
  * groups. Tabs can be dragged onto another group's tab strip to re-dock them,
  * double-clicked (or `) to maximise, and closed / reopened via the window menu.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Maximize2, Menu, Minimize2, X } from 'lucide-react';
 import {
     canResizeAt,
     canClosePanel,
-    findGroup,
     listGroups,
     PRO_PANELS,
     createDockResizePlan,
     dockResizeFromPixels,
     dockResizeKeyDelta,
     dockDividerPercent,
+    dockFocusChildIndex,
     splitFlexibility,
     type DockResizePlan,
     type DockWorkspaceId,
@@ -25,6 +26,8 @@ import {
     type ProLayoutState,
     type ProPanelId,
 } from './proLayout';
+
+import { nextWorkspaceMenuIndex, placePanelMenu, type PanelMenuPlacement } from './workspaceBarControls';
 
 const PANEL_DRAG_TYPE = 'application/x-pp-panel';
 const DIVIDER_PX = 4;
@@ -76,6 +79,7 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
     const ref = useRef<HTMLDivElement>(null);
     const drag = useRef<DockDrag | null>(null);
     const flexible = splitFlexibility(node);
+    const focusedChild = dockFocusChildIndex(node, ctx.state.maximizedGroupId);
     const topology = JSON.stringify([node.id, node.dir, node.children.map((child) => [child.id, child.kind === 'group' ? child.fixedPx : null])]);
     const horizontal = node.dir === 'row';
     const endResize = useCallback(() => {
@@ -91,7 +95,7 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
         window.addEventListener('blur', endResize);
         return () => { window.removeEventListener('blur', endResize); endResize(); };
     }, [endResize]);
-    useEffect(() => endResize, [ctx.state.workspace, topology, endResize]);
+    useEffect(() => endResize, [ctx.state.workspace, ctx.state.maximizedGroupId, topology, endResize]);
 
     const planFor = (index: number) => {
         const element = ref.current;
@@ -142,7 +146,7 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
                 const fixed = child.kind === 'group' && child.fixedPx ? child.fixedPx : null;
                 return (
                     <React.Fragment key={child.id}>
-                        {index > 0 && (
+                        {index > 0 && focusedChild === -1 && (
                             <Divider
                                 dir={node.dir}
                                 enabled={canResizeAt(flexible, index - 1)}
@@ -156,7 +160,8 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
                         )}
                         <div
                             className="ppx-split__cell"
-                            style={fixed ? { flex: `0 0 ${fixed}px` } : { flex: `${Math.max(0.0001, node.sizes[index] ?? 1)} 1 0px` }}
+                            hidden={focusedChild >= 0 && focusedChild !== index}
+                            style={focusedChild === index ? { flex: '1 1 0px' } : fixed ? { flex: `0 0 ${fixed}px` } : { flex: `${Math.max(0.0001, node.sizes[index] ?? 1)} 1 0px` }}
                         >
                             <NodeView node={child} ctx={ctx} />
                         </div>
@@ -170,29 +175,68 @@ const SplitView: React.FC<{ node: DockSplit; ctx: DockContext }> = ({ node, ctx 
 /** Panel menu (≡ next to the active tab): maximise, close, move to another group. */
 const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx }) => {
     const [open, setOpen] = useState(false);
-    const [pos, setPos] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
-    const ref = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-        if (!open) return;
-        const close = (event: MouseEvent) => { if (!ref.current?.contains(event.target as Node)) setOpen(false); };
-        const key = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
-        window.addEventListener('mousedown', close);
-        window.addEventListener('keydown', key);
-        return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', key); };
-    }, [open]);
+    const [pos, setPos] = useState<PanelMenuPlacement | null>(null);
+    const trigger = useRef<HTMLButtonElement>(null);
+    const menu = useRef<HTMLDivElement>(null);
     const layout = ctx.state.workspace === 'classic' ? null : ctx.state.layouts[ctx.state.workspace];
     const targets = layout ? listGroups(layout).filter((group) => group.id !== node.id && !group.compact) : [];
     const canClose = Boolean(layout && canClosePanel(layout, node.active));
-    const run = (fn: () => void) => () => { setOpen(false); fn(); };
+    const dismiss = useCallback((returnFocus = false) => {
+        setOpen(false);
+        if (returnFocus) trigger.current?.focus({ preventScroll: true });
+    }, []);
+
+    useEffect(() => { dismiss(); }, [ctx.state.workspace, node.active, dismiss]);
+    useEffect(() => {
+        if (ctx.state.maximizedGroupId && ctx.state.maximizedGroupId !== node.id) dismiss();
+    }, [ctx.state.maximizedGroupId, node.id, dismiss]);
+
+    useLayoutEffect(() => {
+        if (!open) return;
+        const update = () => {
+            if (!trigger.current || !menu.current) return;
+            const rect = trigger.current.getBoundingClientRect();
+            const placed = placePanelMenu(rect, menu.current.scrollHeight + 2, window.innerWidth, window.innerHeight);
+            setPos(placed);
+        };
+        update();
+        const onScroll = (event: Event) => {
+            if (event.target instanceof Node && menu.current?.contains(event.target)) return;
+            update();
+        };
+        window.addEventListener('resize', update);
+        window.addEventListener('scroll', onScroll, true);
+        return () => { window.removeEventListener('resize', update); window.removeEventListener('scroll', onScroll, true); };
+    }, [open, targets.length]);
+
+    useEffect(() => {
+        if (!open) return;
+        menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+        const outside = (event: PointerEvent) => {
+            const target = event.target as Node;
+            if (!trigger.current?.contains(target) && !menu.current?.contains(target)) dismiss();
+        };
+        const key = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss(true); };
+        const blur = () => dismiss();
+        window.addEventListener('pointerdown', outside);
+        window.addEventListener('keydown', key);
+        window.addEventListener('blur', blur);
+        return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', key); window.removeEventListener('blur', blur); };
+    }, [open, dismiss]);
+
+    const run = (fn: () => void) => () => { dismiss(true); fn(); };
     return (
-        <div className="ppx-panelmenu" ref={ref}>
+        <div className="ppx-panelmenu" onBlur={(event) => {
+            const next = event.relatedTarget as Node | null;
+            if (!trigger.current?.contains(next) && !menu.current?.contains(next)) dismiss();
+        }}>
             <button
+                ref={trigger}
                 type="button"
                 className="ppx-panelmenu__btn"
-                onClick={(event) => {
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    setPos({ left: Math.min(rect.left, window.innerWidth - 230), top: rect.bottom + 4 });
-                    setOpen((value) => !value);
+                onClick={() => {
+                    if (open) dismiss(true);
+                    else { setPos(null); setOpen(true); }
                 }}
                 aria-haspopup="menu"
                 aria-expanded={open}
@@ -201,12 +245,21 @@ const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
             >
                 <Menu size={12} />
             </button>
-            {open && (
-                <div className="ppx-menu__list ppx-panelmenu__list" role="menu" style={{ position: 'fixed', left: pos.left, top: pos.top, right: 'auto' }}>
-                    <button type="button" role="menuitem" className="ppx-menu__item" onClick={run(() => ctx.dispatch({ type: 'toggleMaximize', groupId: node.id }))} data-automation-id={`pp.panel.${node.active}.menu.maximize`}>
+            {open && createPortal(
+                <div ref={menu} className="ppx-menu__list ppx-panelmenu__list" role="menu" aria-label="Thao tác panel"
+                    style={{ position: 'fixed', left: pos?.left ?? 8, top: pos?.top ?? 8, width: pos?.width ?? 'min(252px, calc(100vw - 16px))',
+                        maxHeight: pos?.maxHeight ?? 'none', right: 'auto', visibility: pos ? 'visible' : 'hidden' }}
+                    onKeyDown={(event) => {
+                        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(true); return; }
+                        if (event.key === 'Tab') { dismiss(true); return; }
+                        const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+                        const next = nextWorkspaceMenuIndex(items.indexOf(document.activeElement as HTMLButtonElement), items.length, event.key);
+                        if (next !== undefined) { event.preventDefault(); event.stopPropagation(); items[next]?.focus(); }
+                    }}>
+                    <button type="button" role="menuitem" tabIndex={-1} className="ppx-menu__item" onClick={run(() => ctx.dispatch({ type: 'toggleMaximize', groupId: node.id }))} data-automation-id={`pp.panel.${node.active}.menu.maximize`}>
                         <span className="ppx-menu__check" />{ctx.state.maximizedGroupId === node.id ? 'Wiederherstellen' : 'Bedienfeld maximieren'}
                     </button>
-                    <button type="button" role="menuitem" className="ppx-menu__item" disabled={!canClose} title={!canClose ? 'Hãy mở một panel khác trước khi đóng panel cuối cùng' : undefined} onClick={run(() => ctx.dispatch({ type: 'closePanel', panel: node.active }))} data-automation-id={`pp.panel.${node.active}.menu.close`}>
+                    <button type="button" role="menuitem" tabIndex={-1} className="ppx-menu__item" disabled={!canClose} title={!canClose ? 'Hãy mở một panel khác trước khi đóng panel cuối cùng' : undefined} onClick={run(() => ctx.dispatch({ type: 'closePanel', panel: node.active }))} data-automation-id={`pp.panel.${node.active}.menu.close`}>
                         <span className="ppx-menu__check" />Bedienfeld schließen
                     </button>
                     {targets.length > 0 && <div className="ppx-menu__sep" />}
@@ -215,6 +268,7 @@ const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
                             key={group.id}
                             type="button"
                             role="menuitem"
+                            tabIndex={-1}
                             className="ppx-menu__item"
                             onClick={run(() => ctx.dispatch({ type: 'moveTab', panel: node.active, toGroupId: group.id }))}
                             data-automation-id={`pp.panel.${node.active}.menu.move.${group.id}`}
@@ -222,7 +276,7 @@ const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
                             <span className="ppx-menu__check" />Verschieben zu „{PRO_PANELS[group.active].label}“
                         </button>
                     ))}
-                </div>
+                </div>, document.body
             )}
         </div>
     );
@@ -325,10 +379,9 @@ const NodeView: React.FC<{ node: DockNode; ctx: DockContext }> = ({ node, ctx })
 );
 
 const ProDock: React.FC<DockContext & { layout: DockNode }> = ({ layout, ...ctx }) => {
-    const maximized = ctx.state.maximizedGroupId ? findGroup(layout, ctx.state.maximizedGroupId) : null;
     return (
         <div className="ppx-dock" data-automation-id="pp.dock">
-            {maximized ? <GroupView node={maximized} ctx={ctx} /> : <NodeView node={layout} ctx={ctx} />}
+            <NodeView node={layout} ctx={ctx} />
         </div>
     );
 };
