@@ -152,7 +152,10 @@ def load_saved_plan(path, skills=None):
         raw=f.read(4_000_001)
     if len(raw)>4_000_000:
         raise ValueError("Danh sách cảnh quá lớn.")
-    data=json.loads(raw.decode("utf-8-sig"))
+    return validate_saved_plan(json.loads(raw.decode("utf-8-sig")),skills)
+
+def validate_saved_plan(data,skills=None):
+    """Validate an already decoded storyboard (also used in planning workspaces)."""
     if (not isinstance(data,dict) or set(data)!={"schemaVersion","skillId","ratio","shots"}
         or type(data["schemaVersion"]) is not int or data["schemaVersion"]!=1
         or data["ratio"] not in RATIOS or not isinstance(data["shots"],list)

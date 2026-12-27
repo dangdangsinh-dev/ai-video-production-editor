@@ -17,6 +17,7 @@ from style_gui import open_style_editor
 from quality_check import audit_storyboard
 from quality_gui import open_quality
 from production_memory import experience_context,settings_text
+from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None):
     skills=load_skills()
@@ -106,7 +107,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     video_actions=ttk.Frame(frame);video_actions.pack(fill="x",pady=(0,6))
     result=text_area(6);result.configure(state="disabled");result.pack(fill="both",expand=True)
     status=tk.StringVar(value="Chọn bộ não AI và tìm mô hình đã cài.")
-    status_row=ttk.Frame(frame);status_row.pack(fill="x",pady=(8,0))
+    status_row=ttk.Frame(frame);status_row.pack(side="bottom",fill="x",pady=(8,0),before=result)
     def review():
         if plan is None:return
         report=audit_storyboard(plan,int(count.get()),ratio.get())
@@ -122,7 +123,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button,review_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button,review_button,workspace_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
@@ -237,6 +238,45 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         result.configure(state="normal");result.delete("1.0","end")
         result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
         mark(f"Đã có {len(plan['shots'])} cảnh · {plan['ratio']} · {used_skill['title']}. Kiểm tra trước khi tạo/nhập clip.","success")
+    def capture_workspace():
+        selected=next((x["id"] for x in skills if x["title"]==skill.get()),None)
+        return validate_workspace({"schemaVersion":1,"kind":KIND,"idea":idea.get("1.0","end-1c"),
+            "skillId":selected,"count":int(count.get()),"ratio":ratio.get(),"source":source_mode.get(),
+            "memory":memory,"reference":reference_profile,"style":style_profile,"styleReferences":style_references,
+            "styleSkill":style_skill,"experience":experience_profile,"plan":plan},skills)
+    def restore_workspace(value):
+        nonlocal plan,used_skill,style_references,style_skill
+        value=validate_workspace(value,skills)
+        idea.delete("1.0","end");idea.insert("1.0",value["idea"])
+        skill.set(next((x["title"] for x in skills if x["id"]==value["skillId"]),values[0]))
+        count.set(str(value["count"]));ratio.set(value["ratio"]);source_mode.set(value["source"])
+        apply_memory(value["memory"]);apply_reference(value["reference"]);apply_style(value["style"])
+        style_references=value["styleReferences"];style_skill=value["styleSkill"]
+        set_experience(value["experience"])
+        provider_name.set("Ollama trực tiếp");token.set("");port.set("8080");reset_provider()
+        plan=value["plan"];used_skill=next((x for x in skills if plan is not None and x["id"]==plan["skillId"]),None)
+        if plan is not None:show_plan()
+        else:
+            result.configure(state="normal");result.delete("1.0","end");result.configure(state="disabled")
+        set_busy(False)
+        warnings=workspace_warnings(value)
+        mark(("Đã mở hồ sơ phim. "+" ".join(warnings)) if warnings else
+             ("Đã mở hồ sơ và danh sách cảnh cuối đã lưu." if plan is not None else "Đã mở hồ sơ phim.")+" Kết nối AI lại khi cần.",
+             "warning" if warnings else "success")
+    def save_planning():
+        path=filedialog.asksaveasfilename(parent=window,title="Lưu hồ sơ phim mới",defaultextension=".cplan.json",
+            initialfile="creative-studio.cplan.json",filetypes=[("Hồ sơ phim","*.cplan.json")])
+        if not path:return
+        try:save_workspace(path,capture_workspace(),skills)
+        except Exception as error:messagebox.showerror("Không lưu được hồ sơ phim",str(error),parent=window);return
+        mark("Đã lưu hồ sơ phim: "+Path(path).name,"success")
+    def open_planning():
+        path=filedialog.askopenfilename(parent=window,title="Mở hồ sơ phim",filetypes=[("Hồ sơ phim","*.cplan.json")])
+        if not path:return
+        try:value=load_workspace(path,skills)
+        except Exception as error:messagebox.showerror("Không mở được hồ sơ phim",str(error),parent=window);return
+        if not messagebox.askyesno("Mở hồ sơ phim","Thay phần lập phim đang mở? Thư viện chung và clip gốc không thay đổi.",parent=window):return
+        restore_workspace(value)
     def open_saved():
         nonlocal plan,used_skill
         path=filedialog.askopenfilename(parent=window,title="Mở danh sách cảnh đã lưu",filetypes=[("JSON","*.json")])
@@ -281,8 +321,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     assistant_button=ttk.Button(row,text="Trợ lý sản xuất",command=manual_assistant);assistant_button.pack(side="right")
     generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
     save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
-    save_prompts=ttk.Button(actions,text="Lưu prompt từng cảnh",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
-    open_json=ttk.Button(actions,text="Mở JSON",command=open_saved);open_json.pack(side="left",padx=8)
+    save_prompts=ttk.Button(actions,text="Lưu prompt",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
+    open_json=ttk.Button(actions,text="Mở JSON",command=open_saved);open_json.pack(side="left",padx=5)
+    workspace_button=ttk.Menubutton(actions,text="Hồ sơ phim")
+    workspace_menu=tk.Menu(workspace_button,tearoff=False)
+    workspace_menu.add_command(label="Lưu hồ sơ mới…",command=save_planning)
+    workspace_menu.add_command(label="Mở hồ sơ…",command=open_planning)
+    workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
     def start_comfy(movie=False):
         if not plan:return
         from comfy_bridge import load_workflow,generate_batch,generate_movie
@@ -390,7 +435,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     movie_row=ttk.Frame(frame);movie_row.pack(fill="x",before=result,pady=(0,6))
     ttk.Label(movie_row,text="Nguồn video:").pack(side="left")
     source_mode=tk.StringVar(value="Clip có sẵn (Flow/Muse)")
-    source_combo=ttk.Combobox(movie_row,textvariable=source_mode,values=["Clip có sẵn (Flow/Muse)","ComfyUI cục bộ"],state="readonly",width=24)
+    source_combo=ttk.Combobox(movie_row,textvariable=source_mode,values=SOURCES,state="readonly",width=24)
     source_combo.pack(side="left",padx=6);source_combo.bind("<<ComboboxSelected>>",update_movie_button)
     movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=start_movie);movie_button.pack(side="left")
     update_movie_button()
@@ -456,6 +501,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             raise RuntimeError("Experience assistant dispatch failed")
         open_reference(window,palette,None,apply_reference,smoke=True)
         open_style_editor(window,skills[0]["id"],None,None,apply_style,smoke=True)
+        idea.insert("1.0","Đinh và Ninh — cảnh thử")
+        count.set("3");source_mode.set(SOURCES[1])
+        draft=capture_workspace()
+        provider_name.set("Open WebUI cục bộ");token.set("test-key");port.set("8081");consent.set(True)
+        idea.delete("1.0","end");count.set("5")
+        restore_workspace(draft)
+        if capture_workspace()!=draft or token.get() or port.get()!="8080" or consent.get() or model.get():
+            raise RuntimeError("Planning workspace restore failed")
+        if not workspace_button.winfo_ismapped():
+            raise RuntimeError("Planning workspace control is not visible")
         window.destroy();return
     poll_id=window.after(100,poll)
 

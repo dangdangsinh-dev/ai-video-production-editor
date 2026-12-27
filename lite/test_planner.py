@@ -522,5 +522,66 @@ class ExperienceAdvisorTests(unittest.TestCase):
         create_plan_with_provider("Ý tưởng",2,"9:16",skill,"qwen:7b",True,provider)
         self.assertNotIn("Kinh nghiệm hậu kỳ",provider.complete.call_args.args[1][1]["content"])
 
+class PlanningWorkspaceTests(unittest.TestCase):
+    def draft(self):
+        from planning_workspace import KIND,SOURCES
+        from character_memory import parse_editor
+        from style_profiles import suggest_style
+        from production_memory import snapshot
+        ref={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":4}
+        return {"schemaVersion":1,"kind":KIND,"idea":"Đinh gặp Ninh.\nCảnh mưa.",
+                "skillId":"romance","count":2,"ratio":"9:16","source":SOURCES[1],
+                "memory":parse_editor("Đinh | Tóc đen | Quần âu | Điềm tĩnh","Giữ tông chiều"),
+                "reference":ref,"style":suggest_style("romance",ref),"styleReferences":[ref],
+                "styleSkill":"romance","experience":snapshot("9:16",300,True,"private.wav",{},None,25,100,25),
+                "plan":validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")}
+
+    def test_roundtrip_offline_exclusive(self):
+        from planning_workspace import save_workspace,load_workspace
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"Phim.cplan.json";draft=self.draft()
+            with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+                self.assertEqual(save_workspace(p,draft),p)
+                self.assertEqual(load_workspace(p),draft)
+                before=p.read_bytes()
+                self.assertNotIn(b"private.wav",before)
+                with self.assertRaises(FileExistsError):save_workspace(p,{**draft,"idea":"Khác"})
+                self.assertEqual(p.read_bytes(),before)
+                self.assertEqual(list(Path(d).iterdir()),[p])
+
+    def test_draft_only_auto_skill_and_mismatch(self):
+        from planning_workspace import validate_workspace,workspace_warnings
+        draft=self.draft()
+        self.assertEqual(workspace_warnings(draft),[])
+        blank={**draft,"idea":"","skillId":None,"plan":None,"reference":None,"style":None,
+               "styleReferences":None,"styleSkill":None,"experience":None}
+        self.assertEqual(validate_workspace(blank),blank)
+        changed={**draft,"count":1,"ratio":"16:9","skillId":"general"}
+        self.assertEqual(validate_workspace(changed),changed)
+        self.assertEqual(len(workspace_warnings(changed)),2)
+
+    def test_reject_invalid_nested_and_extra_fields(self):
+        from planning_workspace import validate_workspace
+        draft=self.draft()
+        for bad in ({"schemaVersion":True},{"kind":"other"},{"apiKey":"secret"},{"skillId":"unknown"},
+                    {"count":False},{"ratio":"4:3"},{"source":"online"},{"idea":"a"*50001},
+                    {"memory":{}},{"style":None},{"styleReferences":[{}]},{"styleSkill":"unknown"},
+                    {"reference":{}},{"experience":{}},{"plan":{}}):
+            with self.subTest(bad=list(bad)),self.assertRaises(ValueError):
+                validate_workspace({**draft,**bad})
+
+    def test_file_limits_duplicate_keys_and_old_storyboard(self):
+        from planning_workspace import load_workspace,save_workspace,MAX_BYTES
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"bad.cplan.json"
+            p.write_text('{"kind":"a","kind":"b"}',encoding="utf-8")
+            with self.assertRaises(ValueError):load_workspace(p)
+            p.write_bytes(b" "* (MAX_BYTES+1))
+            with self.assertRaises(ValueError):load_workspace(p)
+            old=Path(d)/"old.json";old.write_text(json.dumps(self.draft()["plan"]),encoding="utf-8")
+            self.assertEqual(load_saved_plan(old)[0],self.draft()["plan"])
+            with self.assertRaises(ValueError):load_workspace(old)
+            with self.assertRaises(ValueError):save_workspace(old,self.draft())
+
 if __name__=="__main__":unittest.main()
 

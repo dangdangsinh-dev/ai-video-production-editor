@@ -115,6 +115,7 @@ jobs:
             lite/creative_studio_lite.py
             lite/README.md
             lite/production_planner.py
+            lite/planning_workspace.py
             lite/ai_providers.py
             lite/character_memory.py
             lite/memory_gui.py

@@ -240,3 +240,20 @@ nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính th�
 - Sau khi kiểm tra trước dựng, rà soát cảnh hoặc kiểm tra MP4, chọn **Nhắc chất lượng**. Các mục liên quan đến báo cáo được đánh dấu gợi ý, nhưng không được tự chọn. Chọn những mục bạn muốn nhớ, bỏ mục không còn cần rồi bấm Lưu nhắc việc. Chỉ lưu mã nhắc việc cố định trong tệp riêng cạnh thư viện giọng, không lưu báo cáo, tên video, đường dẫn, mốc thời gian, mẫu hình/tiếng. Tệp lỗi được giữ nguyên.
 - Kiểm tra trước dựng hiển thị nhắc việc đã lưu dưới dạng thông tin, không phải lỗi mới. Trợ lý sản xuất → Quy trình có nhắc việc phù hợp kiểu âm thanh đã chọn và nút Quản lý nhắc việc. Các nhắc về hòa tiếng/lời thoại được lọc khi dự kiến phim im lặng.
 - Prompt cho AI có lựa chọn Bao gồm nhắc việc chất lượng đã lưu mặc định tắt; khi bật chỉ chèn lời nhắc kỹ thuật chung. Không tự chuyển nhắc việc sang nhà cung cấp AI cục bộ/ngoài, tự đổi thiết lập hoặc cập nhật Skill.
+
+### Hồ sơ phim — lưu và tiếp tục phần lập cảnh
+
+Trong **AI lập cảnh → Hồ sơ phim**, chọn **Lưu hồ sơ mới…** để lưu tệp
+`.cplan.json` ngay cả khi chưa có danh sách cảnh. Chọn **Mở hồ sơ…** để tiếp tục:
+ý tưởng, Skill (kể cả Tự gợi ý), số cảnh, tỷ lệ, nguồn clip, bộ nhớ nhân vật,
+hồ sơ phân tích video mẫu, phong cách và các mẫu thống kê đã duyệt, kinh nghiệm
+hậu kỳ và danh sách cảnh cuối cùng đã kiểm tra đều được khôi phục.
+Nếu thiết lập hiện tại khác danh sách cảnh cũ hoặc kinh nghiệm không còn phù hợp,
+phần mềm hiện cảnh báo; không tự tạo cảnh mới.
+
+Hồ sơ lưu tại nơi bạn chọn, không ghi đè tệp cũ, không tự tải/gửi dữ liệu.
+Không chứa khóa API, cấu hình kết nối AI, tệp video/âm thanh hay liên kết tới
+tệp phương tiện. Kết nối AI cần xác nhận lại khi mở hồ sơ.
+Tệp có thể chứa nội dung kịch bản và tên nhân vật do bạn nhập; chỉ chia sẻ
+khi phù hợp. Lưu JSON danh sách cảnh và dự án dựng MP4 `.cstudio.json` vẫn độc lập.
+Thư viện Skill, giọng nói, phong cách và kinh nghiệm chung không bị thay đổi.

@@ -12,6 +12,8 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
     previous=parent.grab_current()
     if not smoke:window.grab_set()
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    # Reserve the action bar before giving the remaining space to the report.
+    actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
     area=ttk.Frame(body);area.pack(fill="both",expand=True)
     text=tk.Text(area,wrap="word",bg=palette["field"],fg=palette["text"],font=("Segoe UI",11),borderwidth=0,padx=8,pady=8)
     scrollbar=ttk.Scrollbar(area,command=text.yview);scrollbar.pack(side="right",fill="y")
@@ -24,7 +26,6 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         if not smoke:window.grab_release()
         window.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
-    actions=ttk.Frame(body);actions.pack(fill="x",pady=(8,0))
     button=ttk.Button(actions,text="Dừng / Đóng",command=close);button.pack(side="right")
     def copy_report():
         window.clipboard_clear();window.clipboard_append(text.get("1.0","end-1c"))
@@ -53,8 +54,8 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         from quality_lessons_gui import open_quality_lessons
-        window.update_idletasks()
-        if not lessons_button.winfo_ismapped():raise RuntimeError("Quality lesson action missing")
+        window.update_idletasks();window.update()
+        if not lessons_button.winfo_ismapped() or lessons_button.winfo_height()<2:raise RuntimeError("Quality lesson action missing")
         open_quality_lessons(window,palette,("dark_frames",),smoke=True)
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()

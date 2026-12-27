@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-RUNTIME_FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
+RUNTIME_FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py","planning_workspace.py",
                "planner_gui.py","style_library.py","style_library_gui.py","quality_check.py","quality_gui.py","quality_lessons.py","quality_lessons_gui.py","postflight.py","production_memory.py","production_memory_gui.py","comfy_bridge.py","video_skills.json")
 
 
