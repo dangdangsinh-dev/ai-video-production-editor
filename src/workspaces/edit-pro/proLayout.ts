@@ -68,8 +68,11 @@ export type ProLayoutState = {
     maximizedGroupId: string | null;
     /** Temporary monitor + timeline focus; never persisted. */
     editFocus?: boolean;
-    /** Independently hidden groups, session-only and scoped to the current workspace. */
+    /** Independently hidden groups in the current workspace. */
     hiddenGroupIds?: string[];
+    /** Opt-in only: remember collapsed groups separately for each dock workspace. */
+    rememberHiddenGroups?: boolean;
+    hiddenGroupsByWorkspace?: Partial<Record<DockWorkspaceId, string[]>>;
     focusedPanel: ProPanelId | null;
     /** Track ids hidden in the program monitor (eye toggle). UI-only, not exported. */
     hiddenTrackIds: string[];
@@ -79,6 +82,7 @@ export type ProLayoutState = {
 };
 
 export const PRO_LAYOUT_STORAGE_KEY = 'edit_workspace_pro_layout_v1';
+export const PRO_LAYOUT_BACKUP_KEY = PRO_LAYOUT_STORAGE_KEY + '_backup';
 
 export const PRO_PANELS: Record<ProPanelId, { label: string; hint: string }> = {
     source: { label: 'Quelle', hint: 'Quellmonitor: Medium sichten, In/Out setzen, einfügen' },
@@ -196,6 +200,8 @@ export function createDefaultProLayoutState(): ProLayoutState {
         maximizedGroupId: null,
         editFocus: false,
         hiddenGroupIds: [],
+        rememberHiddenGroups: false,
+        hiddenGroupsByWorkspace: {},
         focusedPanel: 'timeline',
         hiddenTrackIds: [],
         safeMargins: false,
@@ -488,6 +494,7 @@ export type ProLayoutAction =
     | { type: 'focusPanelFull'; panel: ProPanelId }
     | { type: 'toggleEditFocus' }
     | { type: 'toggleGroupHidden'; groupId: string }
+    | { type: 'toggleRememberHiddenGroups' }
     | { type: 'restoreDock' }
     | { type: 'setTool'; tool: EditorToolId }
     | { type: 'focusPanel'; panel: ProPanelId | null }
@@ -511,14 +518,33 @@ const withLayout = (state: ProLayoutState, fn: (layout: DockNode) => DockNode): 
 };
 
 export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction): ProLayoutState {
+    const next = reduceProLayout(state, action);
+    if (next === state || !next.rememberHiddenGroups || next.workspace === 'classic') return next;
+    const ids = normalizeHiddenGroups(next.layouts[next.workspace], next.hiddenGroupIds);
+    const previous = next.hiddenGroupsByWorkspace?.[next.workspace] ?? [];
+    if (ids.length === previous.length && ids.every((id, i) => id === previous[i])) return next;
+    const byWorkspace = { ...next.hiddenGroupsByWorkspace };
+    if (ids.length) byWorkspace[next.workspace] = ids;
+    else delete byWorkspace[next.workspace];
+    return { ...next, hiddenGroupsByWorkspace: byWorkspace };
+}
+
+function reduceProLayout(state: ProLayoutState, action: ProLayoutAction): ProLayoutState {
     switch (action.type) {
         case 'setWorkspace':
             if (state.workspace === action.workspace) return state;
-            return { ...state, workspace: action.workspace, maximizedGroupId: null, editFocus: false, hiddenGroupIds: [] };
+            if (action.workspace === 'classic') return { ...state, workspace: 'classic', maximizedGroupId: null, editFocus: false, hiddenGroupIds: [] };
+            const layout = state.layouts[action.workspace];
+            const hiddenGroupIds = state.rememberHiddenGroups ? normalizeHiddenGroups(layout, state.hiddenGroupsByWorkspace?.[action.workspace]) : [];
+            return { ...state, workspace: action.workspace, maximizedGroupId: null, editFocus: false, hiddenGroupIds,
+                focusedPanel: hiddenGroupIds.length ? visibleFocusPanel(layout, state.focusedPanel, hiddenGroupIds) : state.focusedPanel };
         case 'resetWorkspace': {
             const target = action.workspace ?? (state.workspace === 'classic' ? null : state.workspace);
             if (!target) return state;
-            return { ...state, layouts: { ...state.layouts, [target]: createDefaultLayout(target) }, maximizedGroupId: null, editFocus: false, hiddenGroupIds: [] };
+            const hiddenGroupsByWorkspace = { ...state.hiddenGroupsByWorkspace };
+            delete hiddenGroupsByWorkspace[target];
+            const next = { ...state, layouts: { ...state.layouts, [target]: createDefaultLayout(target) }, hiddenGroupsByWorkspace };
+            return target === state.workspace ? { ...next, maximizedGroupId: null, editFocus: false, hiddenGroupIds: [] } : next;
         }
         case 'saveWorkspaceSnapshot': {
             if (state.workspace === 'classic') return state;
@@ -625,6 +651,9 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             if (next === state && next.focusedPanel === action.panel && next.maximizedGroupId === maximizedGroupId && !state.editFocus && isGroupVisible(next.layouts[workspace], owner, state.hiddenGroupIds ?? [])) return state;
             return { ...next, focusedPanel: action.panel, maximizedGroupId, editFocus: false, hiddenGroupIds: revealDockGroup(next.layouts[workspace], owner, next.hiddenGroupIds ?? []) };
         }
+        case 'toggleRememberHiddenGroups':
+            if (state.workspace === 'classic') return state;
+            return { ...state, rememberHiddenGroups: !state.rememberHiddenGroups, hiddenGroupsByWorkspace: {} };
         case 'toggleGroupHidden': {
             if (state.workspace === 'classic' || !canToggleHiddenGroup(state, action.groupId)) return state;
             const layout = state.layouts[state.workspace];
@@ -697,13 +726,13 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
 const isPanelId = (value: unknown): value is ProPanelId => typeof value === 'string' && (ALL_PANEL_IDS as string[]).includes(value);
 
 /** Validates a stored node; returns null when anything is off (caller falls back to the default). */
-export function validateNode(raw: unknown, seenPanels = new Set<ProPanelId>(), seenIds = new Set<string>()): DockNode | null {
-    if (!raw || typeof raw !== 'object') return null;
+export function validateNode(raw: unknown, seenPanels = new Set<ProPanelId>(), seenIds = new Set<string>(), depth = 0): DockNode | null {
+    if (depth > 32 || !raw || typeof raw !== 'object') return null;
     const node = raw as Record<string, unknown>;
     if (typeof node.id !== 'string' || !node.id || seenIds.has(node.id)) return null;
     seenIds.add(node.id);
     if (node.kind === 'group') {
-        if (!Array.isArray(node.tabs) || node.tabs.length === 0) return null;
+        if (!Array.isArray(node.tabs) || node.tabs.length === 0 || node.tabs.length > ALL_PANEL_IDS.length) return null;
         const tabs: ProPanelId[] = [];
         for (const tab of node.tabs) {
             if (!isPanelId(tab) || seenPanels.has(tab)) return null;
@@ -713,52 +742,78 @@ export function validateNode(raw: unknown, seenPanels = new Set<ProPanelId>(), s
         const active = isPanelId(node.active) && tabs.includes(node.active) ? node.active : tabs[0];
         const result: DockGroup = { kind: 'group', id: node.id, tabs, active };
         if (typeof node.fixedPx === 'number' && Number.isFinite(node.fixedPx) && node.fixedPx > 0) result.fixedPx = Math.round(Math.min(400, node.fixedPx));
-        if (node.compact === true) result.compact = true;
+        if (node.compact === true) {
+            if (tabs.length !== 1 || !COMPACT_PANELS.includes(tabs[0])) return null;
+            result.compact = true;
+        }
         return result;
     }
     if (node.kind === 'split') {
         if (node.dir !== 'row' && node.dir !== 'col') return null;
-        if (!Array.isArray(node.children) || node.children.length < 2) return null;
+        if (!Array.isArray(node.children) || node.children.length < 2 || node.children.length > ALL_PANEL_IDS.length) return null;
         if (!Array.isArray(node.sizes) || node.sizes.length !== node.children.length) return null;
         const children: DockNode[] = [];
         for (const child of node.children) {
-            const parsed = validateNode(child, seenPanels, seenIds);
+            const parsed = validateNode(child, seenPanels, seenIds, depth + 1);
             if (!parsed) return null;
             children.push(parsed);
         }
-        const sizes = node.sizes.map((value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 1));
+        let sizes = node.sizes.map((value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 1));
+        const flexSum = sizes.reduce((sum, size, i) => sum + (isFlexible(children[i]) ? size : 0), 0);
+        if (!Number.isFinite(flexSum) || (children.some(isFlexible) && flexSum <= 0)) {
+            sizes = children.map(child => isFlexible(child) ? 1 : 0);
+        }
         return { kind: 'split', id: node.id, dir: node.dir, sizes, children };
     }
     return null;
 }
 
-export function serializeProLayoutState(state: ProLayoutState): string {
-    return JSON.stringify({ ...state, editFocus: false, hiddenGroupIds: [] });
-}
-
-export function deserializeProLayoutState(raw: string | null | undefined): ProLayoutState {
-    const fallback = createDefaultProLayoutState();
-    if (!raw) return fallback;
-    let parsed: Record<string, unknown>;
+function parseLayoutEnvelope(raw: string | null | undefined): Record<string, unknown> | null {
+    if (!raw) return null;
     try {
         const value = JSON.parse(raw);
-        if (!value || typeof value !== 'object') return fallback;
-        parsed = value as Record<string, unknown>;
-    } catch {
-        return fallback;
-    }
-    if (parsed.version !== 1) return fallback;
-    const rawLayouts = (parsed.layouts && typeof parsed.layouts === 'object' ? parsed.layouts : {}) as Record<string, unknown>;
+        return value && typeof value === 'object' && !Array.isArray(value) && value.version === 1 ? value : null;
+    } catch { return null; }
+}
+
+function storedLayout(raw: unknown): DockNode | null {
+    const layout = validateNode(raw);
+    return layout && listGroups(layout).some(group => !group.compact) ? layout : null;
+}
+
+function record(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function fullLayoutEnvelope(raw: string | null | undefined): boolean {
+    const parsed = parseLayoutEnvelope(raw);
+    const layouts = record(parsed?.layouts);
+    return (['editing', 'color', 'effects', 'audio'] as const).every(id => Boolean(storedLayout(layouts[id])));
+}
+
+export function serializeProLayoutState(state: ProLayoutState): string {
+    // Focus is temporary; the collapsed-group preference is opt-in and is
+    // stored per workspace instead of leaking current session visibility.
+    return JSON.stringify({ ...state, editFocus: false, hiddenGroupIds: [],
+        hiddenGroupsByWorkspace: state.rememberHiddenGroups ? state.hiddenGroupsByWorkspace ?? {} : {} });
+}
+
+export function deserializeProLayoutState(raw: string | null | undefined, backupRaw?: string | null): ProLayoutState {
+    const fallback = createDefaultProLayoutState();
+    const backup = parseLayoutEnvelope(backupRaw);
+    const parsed = parseLayoutEnvelope(raw) ?? backup;
+    if (!parsed) return fallback;
+    const rawLayouts = record(parsed.layouts);
+    const backupLayouts = record(backup?.layouts);
+    const rawSaved = record(parsed.savedLayouts);
     const layouts = { ...fallback.layouts };
     (Object.keys(layouts) as DockWorkspaceId[]).forEach((workspace) => {
-        const node = validateNode(rawLayouts[workspace]);
+        const node = storedLayout(rawLayouts[workspace]) ?? storedLayout(backupLayouts[workspace]) ?? storedLayout(rawSaved[workspace]);
         if (node) layouts[workspace] = node;
     });
     const savedLayouts: Partial<Record<DockWorkspaceId, DockNode>> = {};
-    const rawSaved = parsed.savedLayouts && typeof parsed.savedLayouts === 'object'
-        ? parsed.savedLayouts as Record<string, unknown> : {};
     (Object.keys(layouts) as DockWorkspaceId[]).forEach((workspace) => {
-        const node = validateNode(rawSaved[workspace]);
+        const node = storedLayout(rawSaved[workspace]);
         if (node) savedLayouts[workspace] = node;
     });
     const workspace = PRO_WORKSPACES.some((entry) => entry.id === parsed.workspace) ? parsed.workspace as ProWorkspaceId : fallback.workspace;
@@ -767,6 +822,19 @@ export function deserializeProLayoutState(raw: string | null | undefined): ProLa
     const maximized = typeof parsed.maximizedGroupId === 'string' && workspace !== 'classic' && findGroup(layouts[workspace], parsed.maximizedGroupId)
         ? parsed.maximizedGroupId
         : null;
+    const rememberHiddenGroups = parsed.rememberHiddenGroups === true;
+    const hiddenGroupsByWorkspace: Partial<Record<DockWorkspaceId, string[]>> = {};
+    if (rememberHiddenGroups) {
+        const stored = record(parsed.hiddenGroupsByWorkspace);
+        (Object.keys(layouts) as DockWorkspaceId[]).forEach(id => {
+            const ids = stored[id];
+            if (!Array.isArray(ids)) return;
+            const valid = normalizeHiddenGroups(layouts[id], ids.slice(0, ALL_PANEL_IDS.length).filter((value): value is string => typeof value === 'string'));
+            if (valid.length) hiddenGroupsByWorkspace[id] = valid;
+        });
+    }
+    const hiddenGroupIds = workspace === 'classic' ? [] : hiddenGroupsByWorkspace[workspace] ?? [];
+    const panel = isPanelId(parsed.focusedPanel) ? parsed.focusedPanel : fallback.focusedPanel;
     return {
         version: 1,
         workspace,
@@ -775,8 +843,11 @@ export function deserializeProLayoutState(raw: string | null | undefined): ProLa
         tool,
         maximizedGroupId: maximized,
         editFocus: false,
-        hiddenGroupIds: [],
-        focusedPanel: isPanelId(parsed.focusedPanel) ? parsed.focusedPanel : fallback.focusedPanel,
+        hiddenGroupIds,
+        rememberHiddenGroups,
+        hiddenGroupsByWorkspace,
+        focusedPanel: hiddenGroupIds.length && workspace !== 'classic' && !maximized
+            ? visibleFocusPanel(layouts[workspace], panel, hiddenGroupIds) : panel,
         hiddenTrackIds: Array.isArray(parsed.hiddenTrackIds) ? parsed.hiddenTrackIds.filter((id): id is string => typeof id === 'string').slice(0, 64) : [],
         safeMargins: parsed.safeMargins === true,
         monitorZoom: zoom,
@@ -785,18 +856,30 @@ export function deserializeProLayoutState(raw: string | null | undefined): ProLa
 }
 
 export function loadProLayoutState(storage: Pick<Storage, 'getItem'> | null | undefined): ProLayoutState {
-    try {
-        return deserializeProLayoutState(storage?.getItem(PRO_LAYOUT_STORAGE_KEY));
-    } catch {
-        return createDefaultProLayoutState();
-    }
+    let primary: string | null = null, backup: string | null = null;
+    try { primary = storage?.getItem(PRO_LAYOUT_STORAGE_KEY) ?? null; } catch { /* blocked */ }
+    try { backup = storage?.getItem(PRO_LAYOUT_BACKUP_KEY) ?? null; } catch { /* blocked */ }
+    return deserializeProLayoutState(primary, backup);
 }
 
-export function saveProLayoutState(storage: Pick<Storage, 'setItem'> | null | undefined, state: ProLayoutState): void {
-    try {
-        storage?.setItem(PRO_LAYOUT_STORAGE_KEY, serializeProLayoutState(state));
-    } catch {
-        /* storage full or blocked */
+export function saveProLayoutState(storage: (Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>>) | null | undefined, state: ProLayoutState): void {
+    if (!storage) return;
+    let serialized: string;
+    try { serialized = serializeProLayoutState(state); } catch { return; }
+    let previous: string | null = null;
+    try { previous = storage.getItem?.(PRO_LAYOUT_STORAGE_KEY) ?? null; } catch { /* still try the primary write */ }
+    if (previous === serialized) return;
+    // Prioritize committing the primary preference. A quota error while
+    // rotating the optional recovery copy must not prevent a normal save.
+    try { storage.setItem(PRO_LAYOUT_STORAGE_KEY, serialized); } catch { return; }
+    if (!storage.getItem) return;
+    if (previous && fullLayoutEnvelope(previous)) {
+        try { storage.setItem(PRO_LAYOUT_BACKUP_KEY, previous); } catch { /* storage full */ }
+    } else if (fullLayoutEnvelope(serialized)) {
+        // Never replace an existing good recovery copy with a corrupted primary.
+        try {
+            if (!fullLayoutEnvelope(storage.getItem(PRO_LAYOUT_BACKUP_KEY))) storage.setItem(PRO_LAYOUT_BACKUP_KEY, serialized);
+        } catch { /* optional backup */ }
     }
 }
 

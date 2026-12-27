@@ -1164,6 +1164,14 @@ export const WorkspaceBar: React.FC<{
                                     }}>
                                     Khôi phục bố cục đã lưu
                                 </button>
+                                <button type="button" role="menuitemcheckbox" tabIndex={-1} className="ppx-menu__item"
+                                    aria-checked={Boolean(state.rememberHiddenGroups)}
+                                    data-automation-id="pp.workspace.remember-hidden"
+                                    title="Ghi nhớ nhóm thu gọn riêng theo từng không gian làm việc, kể cả khi mở lại phần mềm"
+                                    onClick={() => dispatch({ type: 'toggleRememberHiddenGroups' })}>
+                                    <span className="ppx-menu__check">{state.rememberHiddenGroups ? '✓' : ''}</span>
+                                    Ghi nhớ nhóm đã thu gọn
+                                </button>
                                 <div className="ppx-menu__sep" role="separator" />
                                 {activeLayout && listGroups(activeLayout).map(group => {
                                     const hidden = state.editFocus || state.maximizedGroupId

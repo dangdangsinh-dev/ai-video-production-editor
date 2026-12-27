@@ -25,6 +25,7 @@ import {
     loadProLayoutState,
     proLayoutReducer,
     PRO_LAYOUT_STORAGE_KEY,
+    PRO_LAYOUT_BACKUP_KEY,
     resizeSizes,
     resolveProShortcut,
     saveProLayoutState,
@@ -549,4 +550,111 @@ test('compact-only rows do not waste workspace and reopening a utility strip res
     const toggled = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-tools' });
     assert.ok(visibleDockGroupIds(toggled.layouts.editing, toggled)?.includes('g-tools'));
     assert.ok(!toggled.hiddenGroupIds?.includes('g-timeline'));
+});
+
+
+test('remembering collapsed groups is opt-in and survives restart per workspace', () => {
+    let state = proLayoutReducer(createDefaultProLayoutState(), { type: 'toggleGroupHidden', groupId: 'g-project' });
+    assert.deepEqual(deserializeProLayoutState(serializeProLayoutState(state)).hiddenGroupIds, []);
+    state = proLayoutReducer(state, { type: 'toggleRememberHiddenGroups' });
+    assert.equal(state.rememberHiddenGroups, true);
+    assert.deepEqual(state.hiddenGroupsByWorkspace?.editing, ['g-project']);
+    state = proLayoutReducer(state, { type: 'setWorkspace', workspace: 'color' });
+    assert.deepEqual(state.hiddenGroupIds, []);
+    state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-controls' });
+    assert.deepEqual(state.hiddenGroupsByWorkspace?.color, ['g-controls']);
+    state = proLayoutReducer(state, { type: 'setWorkspace', workspace: 'editing' });
+    assert.deepEqual(state.hiddenGroupIds, ['g-project']);
+    const restored = deserializeProLayoutState(serializeProLayoutState(state));
+    assert.deepEqual(restored.hiddenGroupIds, ['g-project']);
+    assert.deepEqual(proLayoutReducer(restored, { type: 'setWorkspace', workspace: 'color' }).hiddenGroupIds, ['g-controls']);
+});
+
+test('restore all clears the remembered current layout, opt-out clears all saved groups', () => {
+    let state = proLayoutReducer(createDefaultProLayoutState(), { type: 'toggleRememberHiddenGroups' });
+    state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-project' });
+    state = proLayoutReducer(state, { type: 'setWorkspace', workspace: 'audio' });
+    state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-meters' });
+    state = proLayoutReducer(state, { type: 'restoreDock' });
+    assert.equal(state.hiddenGroupsByWorkspace?.audio, undefined);
+    assert.deepEqual(state.hiddenGroupsByWorkspace?.editing, ['g-project']);
+    state = proLayoutReducer(state, { type: 'setWorkspace', workspace: 'editing' });
+    state = proLayoutReducer(state, { type: 'toggleRememberHiddenGroups' });
+    assert.equal(state.rememberHiddenGroups, false);
+    assert.deepEqual(state.hiddenGroupIds, ['g-project']); // unchanged for the current session
+    assert.deepEqual(state.hiddenGroupsByWorkspace, {});
+    assert.deepEqual(deserializeProLayoutState(serializeProLayoutState(state)).hiddenGroupIds, []);
+});
+
+test('damaged remembered group IDs cannot hide the entire working layout', () => {
+    const raw = JSON.parse(serializeProLayoutState(createDefaultProLayoutState()));
+    raw.rememberHiddenGroups = true;
+    raw.hiddenGroupsByWorkspace = {
+        editing: ['g-controls', 'g-program', 'g-project', 'g-timeline', 'g-tools', 'g-meters'],
+        color: ['missing', 'g-project', 'g-project', 42],
+        effects: { bad: true },
+    };
+    const state = deserializeProLayoutState(JSON.stringify(raw));
+    assert.deepEqual(state.hiddenGroupIds, []);
+    assert.deepEqual(state.hiddenGroupsByWorkspace, { color: ['g-project'] });
+});
+
+test('remembered preferences do not persist temporary editing focus', () => {
+    let state = proLayoutReducer(createDefaultProLayoutState(), { type: 'toggleRememberHiddenGroups' });
+    state = proLayoutReducer(state, { type: 'toggleGroupHidden', groupId: 'g-timeline' });
+    state = proLayoutReducer(state, { type: 'toggleEditFocus' });
+    const restored = deserializeProLayoutState(serializeProLayoutState(state));
+    assert.equal(restored.editFocus, false);
+    assert.deepEqual(restored.hiddenGroupIds, ['g-timeline']);
+    assert.notEqual(restored.focusedPanel, 'timeline');
+});
+
+test('backup recovers the last valid layout after the primary becomes invalid JSON', () => {
+    const data = new Map<string, string>();
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
+    const custom = proLayoutReducer(createDefaultProLayoutState(), { type: 'resize', splitId: 'top', sizes: [0.35, 0.65] });
+    saveProLayoutState(storage, custom);
+    assert.equal(data.get(PRO_LAYOUT_BACKUP_KEY), data.get(PRO_LAYOUT_STORAGE_KEY));
+    const later = proLayoutReducer(custom, { type: 'setSafeMargins', value: true });
+    saveProLayoutState(storage, later);
+    assert.deepEqual(loadProLayoutState(storage), later);
+    data.set(PRO_LAYOUT_STORAGE_KEY, 'truncated{');
+    assert.deepEqual(loadProLayoutState(storage), custom);
+    saveProLayoutState(storage, later);
+    assert.equal(data.get(PRO_LAYOUT_BACKUP_KEY), serializeProLayoutState(custom));
+});
+
+test('partial corruption recovers only the broken workspace from backup', () => {
+    let backup = proLayoutReducer(createDefaultProLayoutState(), { type: 'resize', splitId: 'top', sizes: [0.25, 0.75] });
+    const raw = JSON.parse(serializeProLayoutState(backup));
+    raw.layouts.editing = { kind: 'group', id: 'broken', tabs: ['not-a-panel'] };
+    raw.safeMargins = true;
+    const recovered = deserializeProLayoutState(JSON.stringify(raw), serializeProLayoutState(backup));
+    assert.deepEqual(recovered.layouts.editing, backup.layouts.editing);
+    assert.equal(recovered.safeMargins, true);
+    assert.deepEqual(recovered.layouts.color, backup.layouts.color);
+});
+
+test('backup storage failure does not block the primary write or reset the current state', () => {
+    const data = new Map<string, string>();
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => {
+        if (key === PRO_LAYOUT_BACKUP_KEY) throw Error('quota');
+        data.set(key, value);
+    } };
+    const state = proLayoutReducer(createDefaultProLayoutState(), { type: 'setSafeMargins', value: true });
+    saveProLayoutState(storage, state);
+    assert.deepEqual(loadProLayoutState(storage), state);
+    assert.equal(data.has(PRO_LAYOUT_BACKUP_KEY), false);
+});
+
+test('damaged compact-only dock restores a normal working layout and zero ratios are repaired', () => {
+    const raw = JSON.parse(serializeProLayoutState(createDefaultProLayoutState()));
+    raw.layouts.editing = { kind: 'group', id: 'g-tools', tabs: ['tools'], active: 'tools', compact: true, fixedPx: 38 };
+    const restored = deserializeProLayoutState(JSON.stringify(raw));
+    assert.deepEqual(restored.layouts.editing, createDefaultLayout('editing'));
+    const layout = createDefaultLayout('editing') as DockSplit;
+    const broken = { ...layout, sizes: [0, 0] };
+    const repaired = validateNode(broken) as DockSplit;
+    assert.deepEqual(repaired.sizes, [1, 1]);
+    assert.equal(validateNode({ kind: 'group', id: 'broken', tabs: ['program'], active: 'program', compact: true }), null);
 });
