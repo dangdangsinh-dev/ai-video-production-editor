@@ -123,3 +123,10 @@ Tên | Ngoại hình | Trang phục | Tính cách
 Lưu JSON mới để dùng lại. Áp dụng, rồi xác nhận khi AI tạo cảnh.
 Đây là bộ nhớ văn bản, chưa nhận dạng mặt hoặc bảo đảm hình ảnh
 nhân vật giống nhau. Không tự thêm vào dự án đang lưu.
+
+TRỢ LÝ SẢN XUẤT — KHÔNG CẦN AI CỤC BỘ
+AI lập cảnh > nhập ý tưởng, chọn số cảnh, tỷ lệ > Trợ lý sản xuất.
+Xem Quy trình; sao chép Prompt cho AI nếu muốn dùng AI bên ngoài.
+Dán JSON trả về ở Nhập kết quả và kiểm tra trước khi dùng.
+Chỉ đưa bộ nhớ nhân vật vào prompt nếu bạn tự bật tùy chọn.
+Không tự kết nối hoặc phát sinh phí.

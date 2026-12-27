@@ -95,6 +95,8 @@ jobs:
             lite/ai_providers.py
             lite/character_memory.py
             lite/memory_gui.py
+            lite/production_assistant.py
+            lite/assistant_gui.py
             lite/planner_gui.py
             lite/video_skills.json
             lite/assembly_workflow.py

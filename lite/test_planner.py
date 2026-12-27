@@ -221,5 +221,36 @@ class CharacterMemoryTests(unittest.TestCase):
         create_plan_with_provider("Một cảnh khác",1,"9:16",skill,"qwen:7b",True,provider)
         self.assertNotIn("Tóc đen ngắn",provider.complete.call_args.args[1][1]["content"])
 
+class ProductionAssistantTests(unittest.TestCase):
+    def test_all_skills_work_offline_with_existing_schema(self):
+        from production_assistant import prepare_brief,import_manual_reply
+        with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+            for skill in load_skills():
+                with self.subTest(skill=skill["id"]):
+                    brief=prepare_brief("Thử nghiệm",1,"9:16",skill,"Clip có sẵn (Flow/Muse)")
+                    self.assertEqual(len(brief.steps),6)
+                    self.assertIn("shot-001",brief.steps[3])
+                    self.assertIn(skill["planning"],brief.prompt)
+                    plan=import_manual_reply(json.dumps({"shots":[SHOT]}),brief)
+                    self.assertEqual(plan,validate_plan({"shots":[SHOT]},1,"9:16",skill["id"]))
+                    fenced="```json\n"+json.dumps({"shots":[SHOT]})+"\n```"
+                    self.assertEqual(import_manual_reply(fenced,brief),plan)
+
+    def test_manual_reply_is_strict_and_keeps_context_optional(self):
+        from production_assistant import prepare_brief,import_manual_reply
+        from character_memory import parse_editor
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        mem=parse_editor("Tên | Tóc đen | Áo xanh | ","Bối cảnh riêng")
+        brief=prepare_brief("Phim mới",1,"9:16",skill,"ComfyUI cục bộ")
+        self.assertNotIn("Bối cảnh riêng",brief.prompt)
+        selected=prepare_brief("Phim mới",1,"9:16",skill,"ComfyUI cục bộ",memory=mem)
+        self.assertIn("Bối cảnh riêng",selected.prompt)
+        self.assertIn("ComfyUI",selected.steps[2])
+        for bad in ("", "Lời mở đầu "+json.dumps({"shots":[SHOT]}),
+                    '{"shots":[],"command":"run"}','{"shots":[],"shots":[]}',
+                    json.dumps({"shots":[SHOT,SHOT]}),json.dumps({"shots":[{**SHOT,"tools":["run"]}]})):
+            with self.subTest(reply=bad),self.assertRaises(ValueError):
+                import_manual_reply(bad,brief)
+
 if __name__=="__main__":unittest.main()
 

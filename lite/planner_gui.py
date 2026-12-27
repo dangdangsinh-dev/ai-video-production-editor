@@ -11,6 +11,7 @@ from production_planner import load_skills,suggest_skill,list_models,OllamaProvi
 from ai_providers import OpenWebUIProvider
 from character_memory import empty_memory
 from memory_gui import open_memory_editor
+from assistant_gui import open_production_assistant
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     skills=load_skills()
@@ -79,7 +80,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
@@ -156,6 +157,23 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         if (reference["characters"] or reference["notes"]) and not messagebox.askyesno(
                 "Dùng bộ nhớ nhân vật","Gửi bộ nhớ văn bản đang áp dụng cùng ý tưởng tới bộ não AI đã chọn?",parent=window):return
         launch("plan",lambda:create_plan_with_provider(*args,memory=reference))
+    def manual_assistant():
+        if busy:return
+        content=idea.get("1.0","end-1c")
+        chosen=next((x for x in skills if x["title"]==skill.get()),None)
+        if chosen is None:chosen=next(x for x in skills if x["id"]==suggest_skill(content,skills))
+        def use_manual_plan(value):
+            nonlocal plan,used_skill
+            if plan is not None and not messagebox.askyesno("Dùng danh sách mới","Thay danh sách cảnh đang mở bằng kết quả JSON đã kiểm tra?",parent=window):return False
+            plan,used_skill=value,chosen
+            skill.set(chosen["title"]);count.set(str(len(value["shots"])));ratio.set(value["ratio"])
+            show_plan();set_busy(False)
+            return True
+        try:
+            open_production_assistant(window,palette,content,int(count.get()),ratio.get(),chosen,
+                                      source_mode.get(),memory,use_manual_plan)
+        except ValueError as error:
+            messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
     def show_plan():
         result.configure(state="normal");result.delete("1.0","end")
         result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
@@ -198,6 +216,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             mark("Đã lưu: "+path,"success")
         except OSError as error:mark("Không lưu được (không ghi đè): "+str(error),"error")
     detect=ttk.Button(row,text="Tìm mô hình",command=detect_models);detect.pack(side="left")
+    assistant_button=ttk.Button(row,text="Trợ lý sản xuất",command=manual_assistant);assistant_button.pack(side="right")
     generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
     save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
     save_prompts=ttk.Button(actions,text="Lưu prompt từng cảnh",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
@@ -367,6 +386,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         if credentials.winfo_ismapped() or token.get():
             raise RuntimeError("Switching away must hide credentials and clear key")
         open_memory_editor(window,memory,apply_memory,palette,smoke=True)
+        open_production_assistant(window,palette,"Một cảnh thử",1,"9:16",skills[0],
+                                  "Clip có sẵn (Flow/Muse)",memory,lambda _:True,smoke=True)
         window.destroy();return
     poll_id=window.after(100,poll)
 

@@ -100,6 +100,12 @@
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
 - Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Tạo clip qua ComfyUI cục bộ và nhận dạng phụ đề bằng Whisper cục bộ còn ở mức thử nghiệm; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
 
+## Trợ lý sản xuất — dùng cả khi không cài AI
+- Trong AI lập cảnh, nhập ý tưởng, chọn số cảnh, tỷ lệ, Skill (hoặc Tự gợi ý), nguồn video, rồi bấm **Trợ lý sản xuất**. Chương trình chuẩn bị quy trình theo 13 Skill hoàn toàn cục bộ, không chạy mô hình hoặc kết nối mạng.
+- Tab **Prompt cho AI** chứa yêu cầu có cấu trúc JSON hiện hành; sao chép và tự dán vào AI bạn có quyền dùng. Bộ nhớ nhân vật không đi kèm mặc định; nếu muốn chia sẻ, bật tùy chọn rõ ràng. Không tự gửi dữ liệu, không đảm bảo công cụ ngoài miễn phí.
+- Tab **Nhập kết quả** nhận JSON thuần hoặc một khối mã JSON, kiểm tra đúng số cảnh, trường, dữ liệu, giữ bộ cảnh hiện có nếu sai. Chỉ thay danh sách khi người dùng xác nhận. Sau đó có thể lưu JSON, lưu prompt từng cảnh, nhập clip hoặc tạo phim như trước.
+- Cách này tương thích với AI nào trả đúng schema, không cần API key, không tự chạy lệnh/tool từ phản hồi. Gợi ý quy trình dựa trên Skill, chưa phân tích hình ảnh video hoặc tự suy luận bằng LLM. Thời lượng 5–8 giây/cảnh chỉ là ước tính chưa tính chuyển cảnh.
+
 ## Bộ nhớ nhân vật và dự án — dùng chung các bộ não AI
 - Trong AI lập cảnh, bấm **Bộ nhớ nhân vật**. Mỗi nhân vật một dòng: `Tên | Ngoại hình | Trang phục | Tính cách`. Ví dụ: `Đinh | Tóc đen ngắn, gương mặt điềm tĩnh | Quần âu, giày | Điềm đạm`. Có thể để trống một trường mô tả nhưng giữ đủ 4 cột và ít nhất một mô tả. Thêm ghi chú bối cảnh, ánh sáng, phong cách ở ô riêng.
 - Tối đa 8 nhân vật, 6000 ký tự nội dung tổng; chọn **Lưu JSON mới** để lưu tệp bộ nhớ độc lập (không ghi đè), **Mở JSON** để dùng lại. Chọn **Áp dụng** mới đưa bộ nhớ vào cửa sổ AI lập cảnh. Không tự quét tài liệu, không tải ảnh, không tự lưu nền.
