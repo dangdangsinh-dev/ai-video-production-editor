@@ -85,6 +85,20 @@ body[data-theme="light"] .ppx-dark .edit-seg__item--active { background: rgb(255
 .ppx-wsbar__tab--active::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; border-radius: 2px; background: var(--ppx-accent); }
 .ppx-wsbar__spacer { flex: 1; }
 .ppx-wsbar .edit-select { height: 22px; font-size: 11px; }
+/* Keep all controls reachable at laptop widths and when a custom aspect
+   ratio adds inputs. Only the Pro bar changes; classic retains its height. */
+.ppx-wsbar--pro { position: relative; z-index: 200; height: auto; min-height: 30px; min-width: 0; box-sizing: border-box; flex-wrap: wrap; gap: 3px 5px; padding: 3px 6px; }
+.ppx-wsbar--pro .ppx-wsbar__tabs { height: auto; min-height: 24px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.ppx-wsbar--pro .ppx-wsbar__tab { min-height: 24px; padding: 0 7px; white-space: nowrap; }
+.ppx-wsbar--pro .ppx-wsbar__spacer { flex: 1 1 0; min-width: 0; }
+.ppx-wsbar__sequence, .ppx-wsbar__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+.ppx-wsbar__sequence .edit-select { max-width: 100%; min-width: 0; }
+.ppx-wsbar__actions .ppx-btn { min-height: 24px; padding-inline: 5px; }
+.ppx-wsbar__actions .ppx-wsbar__reset { width: 25px; padding: 0; justify-content: center; }
+.ppx-wsbar__actions .ppx-menu { position: static; }
+.ppx-wsbar__actions .ppx-menu__list { right: 6px; top: 100%; min-width: min(190px, calc(100% - 12px)); max-width: calc(100% - 12px); }
+.ppx-wsbar--pro button:focus-visible { outline: 1px solid var(--ppx-accent); outline-offset: 1px; }
+.ppx-wsbar--pro button:disabled { opacity: 0.45; cursor: default; }
 
 /* ─── Buttons ─── */
 .ppx-btn {

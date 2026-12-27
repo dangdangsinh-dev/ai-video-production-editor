@@ -578,7 +578,8 @@ const FullscreenMonitor: React.FC<{
                 {children}
             </div>
             <div className="flex-shrink-0 flex items-center justify-center gap-1 py-2 text-xs" style={{ color: 'rgb(255 255 255 / 0.55)' }}>
-                Doppelklick, <kbd className="edit-kbd">{fullscreenKeyLabel(fullscreenKey)}</kbd> oder <kbd className="edit-kbd">Esc</kbd> beendet das Vollbild
+                <span>Nhấn <kbd className="edit-kbd">{fullscreenKeyLabel(fullscreenKey)}</kbd> hoặc <kbd className="edit-kbd">Esc</kbd></span>
+                <button type="button" onClick={onClose} className="ppx-btn" data-automation-id="pp.fullscreen.close">Thoát toàn màn hình</button>
             </div>
         </div>
     );
@@ -2373,7 +2374,10 @@ const EditWorkspace: React.FC<EditWorkspaceProps> = (props) => {
                     <input type="number" min="1" value={preview.height} onChange={e => handleDimChange('height', Number(e.target.value))} className="edit-input w-[4.4rem]" title="Höhe" data-automation-id="pp.sequence.height" />
                 </>
             )}
-            <button onClick={() => setShowShortcuts(true)} className="ppx-icon" title="Tastaturkürzel (?)" data-automation-id="pp.shortcuts">
+            <button type="button" onClick={() => setIsFullscreen(true)} className="ppx-icon" title={`Xem phim toàn màn hình (${fullscreenKeyLabel(fullscreenKey)})`} aria-label="Xem phim toàn màn hình" data-automation-id="pp.workspace.fullscreen">
+                <MaximizeIcon className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={() => setShowShortcuts(true)} className="ppx-icon" title="Tastaturkürzel (?)" data-automation-id="pp.shortcuts">
                 <KeyboardIcon className="w-4 h-4" />
             </button>
         </>

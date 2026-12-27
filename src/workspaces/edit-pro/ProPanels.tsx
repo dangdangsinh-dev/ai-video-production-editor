@@ -66,6 +66,7 @@ import {
     type ProLayoutState,
     type ProPanelId,
 } from './proLayout';
+import { nextWorkspaceMenuIndex } from './workspaceBarControls';
 import { computeTrackLevels, dbToMeterFraction, linearToDb, mixLevels, volumeToDb, type TrackLevel } from './audioLevels';
 import { describeChange, type HistorySnapshot } from './historyLog';
 
@@ -1078,10 +1079,14 @@ export const WorkspaceBar: React.FC<{
 }> = ({ state, dispatch, trailing }) => {
     const [menuOpen, setMenuOpen] = useState(false);
     const menuRef = useRef<HTMLDivElement>(null);
+    const menuButtonRef = useRef<HTMLButtonElement>(null);
+    const menuListRef = useRef<HTMLDivElement>(null);
+    useEffect(() => { setMenuOpen(false); }, [state.workspace]);
     useEffect(() => {
         if (!menuOpen) return;
+        menuListRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
         const close = (event: MouseEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false); };
-        const esc = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); };
+        const esc = (event: KeyboardEvent) => { if (event.key === 'Escape') { setMenuOpen(false); menuButtonRef.current?.focus(); } };
         window.addEventListener('mousedown', close);
         window.addEventListener('keydown', esc);
         return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', esc); };
@@ -1089,7 +1094,7 @@ export const WorkspaceBar: React.FC<{
     const docked = state.workspace === 'classic' ? [] : listPanels(state.layouts[state.workspace]);
     const activeLayout = state.workspace === 'classic' ? null : state.layouts[state.workspace];
     return (
-        <div className="ppx-wsbar" data-automation-id="pp.workspace-bar">
+        <div className={`ppx-wsbar ${state.workspace !== 'classic' ? 'ppx-wsbar--pro' : ''}`} data-automation-id="pp.workspace-bar">
             <nav className="ppx-wsbar__tabs" aria-label="Arbeitsbereiche">
                 {PRO_WORKSPACES.map((workspace) => (
                     <button
@@ -1106,9 +1111,9 @@ export const WorkspaceBar: React.FC<{
                 ))}
             </nav>
             <div className="ppx-wsbar__spacer" />
-            {trailing}
+            {trailing && <div className="ppx-wsbar__sequence">{trailing}</div>}
             {state.workspace !== 'classic' && (
-                <>
+                <div className="ppx-wsbar__actions" role="group" aria-label="Điều khiển bố cục">
                     {(['program', 'timeline'] as const).map(panel => {
                         const group = activeLayout && findGroupOfPanel(activeLayout, panel);
                         const active = Boolean(group && group.id === state.maximizedGroupId && group.active === panel);
@@ -1119,12 +1124,20 @@ export const WorkspaceBar: React.FC<{
                     })}
                     {state.maximizedGroupId && <button type="button" className="ppx-btn" data-automation-id="pp.focus.restore"
                         onClick={() => dispatch({ type: 'restoreDock' })}>Khôi phục</button>}
-                    <div className="ppx-menu" ref={menuRef}>
-                        <button type="button" className="ppx-btn" onClick={() => setMenuOpen((prev) => !prev)} aria-expanded={menuOpen} data-automation-id="pp.window-menu">
+                    <div className="ppx-menu" ref={menuRef} onBlur={(event) => {
+                        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setMenuOpen(false);
+                    }}>
+                        <button ref={menuButtonRef} type="button" className="ppx-btn" onClick={() => setMenuOpen((prev) => !prev)} aria-haspopup="menu" aria-expanded={menuOpen} data-automation-id="pp.window-menu">
                             Mở/ẩn panel <ChevronDown size={11} />
                         </button>
                         {menuOpen && (
-                            <div className="ppx-menu__list" role="menu">
+                            <div ref={menuListRef} className="ppx-menu__list" role="menu" aria-label="Mở hoặc ẩn panel"
+                                onKeyDown={(event) => {
+                                    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="menuitemcheckbox"]'));
+                                    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+                                    const next = nextWorkspaceMenuIndex(index, items.length, event.key);
+                                    if (next !== undefined) { event.preventDefault(); event.stopPropagation(); items[next]?.focus(); }
+                                }}>
                                 {ALL_PANEL_IDS.map((panel) => {
                                     const isDocked = docked.includes(panel);
                                     return (
@@ -1132,11 +1145,13 @@ export const WorkspaceBar: React.FC<{
                                             key={panel}
                                             type="button"
                                             role="menuitemcheckbox"
+                                            tabIndex={-1}
                                             aria-checked={isDocked}
                                             className="ppx-menu__item"
                                             onClick={() => {
                                                 dispatch(isDocked ? { type: 'closePanel', panel } : { type: 'openPanel', panel });
                                                 setMenuOpen(false);
+                                                menuButtonRef.current?.focus();
                                             }}
                                             data-automation-id={`pp.window-menu.${panel}`}
                                         >
@@ -1148,10 +1163,10 @@ export const WorkspaceBar: React.FC<{
                             </div>
                         )}
                     </div>
-                    <button type="button" className="ppx-btn" onClick={() => dispatch({ type: 'resetWorkspace' })} title="Gespeichertes Layout dieses Arbeitsbereichs zurücksetzen" data-automation-id="pp.workspace.reset">
-                        <RotateCcw size={11} /> Zurücksetzen
+                    <button type="button" className="ppx-btn ppx-wsbar__reset" onClick={() => dispatch({ type: 'resetWorkspace' })} title="Đặt lại bố cục mặc định" aria-label="Đặt lại bố cục mặc định" data-automation-id="pp.workspace.reset">
+                        <RotateCcw size={13} aria-hidden="true" />
                     </button>
-                </>
+                </div>
             )}
         </div>
     );
