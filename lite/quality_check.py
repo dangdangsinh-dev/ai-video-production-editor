@@ -90,6 +90,8 @@ def audit_planning(workspace,*,model_selected=False,local_confirmed=False,source
         if model_selected and local_confirmed and has_idea:
             add("info","ai_selected","Đã chọn mô hình và xác nhận cục bộ; chưa kiểm tra kết nối hoặc khả năng chạy.")
         else:add("info","ai_optional","AI cục bộ chưa đủ bước chọn/xác nhận hoặc chưa có ý tưởng; có thể dùng Trợ lý sản xuất, nhập JSON hoặc ghép clip có sẵn.")
+    if state.get("sceneProgress") and state["sceneProgress"]["redo"]:
+        add("warning","scene_redo","Cảnh đánh dấu làm lại: "+", ".join(map(str,state["sceneProgress"]["redo"]))+". Xem Tiến độ từng cảnh.")
     if state["memory"]["characters"] or state["memory"]["notes"]:
         add("info","memory_ready",f"Đã lưu bộ nhớ nhân vật ({len(state['memory']['characters'])} nhân vật).")
     else:add("info","memory_optional","Bộ nhớ nhân vật chưa chọn; chỉ cần khi muốn giữ nhất quán nhân vật/bối cảnh.")

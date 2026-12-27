@@ -304,3 +304,24 @@ Khi tạo/nhập clip từ danh sách đã lưu có số cảnh, tỷ lệ hoặ
 thiết lập đang chọn, chương trình hỏi xác nhận dùng danh sách đó thay vì
 âm thầm lấy thông số cũ. Không buộc phải lập cảnh bằng AI nếu chỉ muốn
 ghép clip có sẵn.
+
+### Tiến độ từng cảnh
+
+Trong **AI lập cảnh → Kiểm tra phim → Tiến độ từng cảnh…**, mở danh sách
+cảnh đã tạo hoặc nhập JSON, rồi chọn thư mục chứa clip `shot-001.mp4`, …
+Phần mềm phân biệt cảnh có tệp, còn thiếu, tệp lỗi/rỗng hoặc bị trùng số;
+cảnh ngoài danh sách hiện ở dòng trạng thái. Tệp có mặt không được coi là
+đã duyệt chất lượng. Bấm **Quét lại** sau khi tải clip mới từ Flow/Muse.
+Chọn một hoặc nhiều cảnh để đánh dấu **Làm lại** hoặc bỏ đánh dấu, rồi
+**Lưu prompt thiếu/làm lại**; prompt giữ nguyên số cảnh, không đánh số
+lại. Tệp lỗi/trùng cần xử lý thủ công hoặc chủ động đánh dấu làm lại;
+không tự đổi tên, xóa hay tạo lại clip. Có thể lưu prompt riêng cho
+những cảnh đang chọn.
+
+Khi lưu Hồ sơ phim mới có đánh dấu làm lại, định dạng v2 lưu đánh dấu gắn
+với chính danh sách cảnh (cần bản mới để mở). Hồ sơ chưa có đánh dấu vẫn
+lưu theo v1 và bản mới vẫn mở được hồ sơ v1. Thay nội dung danh sách cảnh sẽ
+khởi tạo đánh dấu mới để tránh gán nhầm cảnh. Thư mục và kết quả quét chỉ
+giữ trong phiên làm việc, không lưu đường dẫn clip vào hồ sơ; mở lại hồ
+sơ cần chọn thư mục để quét. Nếu nhập/dựng clip có sẵn khi còn đánh dấu
+làm lại, chương trình hỏi xác nhận. Không gọi AI hay đọc nội dung video.

@@ -175,39 +175,60 @@ def validate_saved_plan(data,skills=None):
 # A repeated extension is common on Windows when Explorer hides known extensions.
 _NUMBERED_VIDEO=re.compile(r"shot-(\d{1,3})(\.mp4|\.mov|\.webm|\.mkv)(?:\2)?",re.I)
 
-def find_scene_clips(directory,count):
-    """Match scene numbers exactly; never guess, rename or silently skip a scene."""
+def scan_scene_clips(directory,count):
+    """Read only numbered filenames. Keep incomplete/conflicting rows for progress."""
     if type(count) is not int or not 1<=count<=30:
         raise ValueError("Số cảnh phải từ 1 đến 30.")
     folder=Path(directory).expanduser().resolve(strict=True)
-    if not folder.is_dir():
-        raise ValueError("Chọn thư mục clip.")
-    matches={}
-    duplicates=set();extra=set()
-    for path in folder.iterdir():
+    if not folder.is_dir():raise ValueError("Chọn thư mục clip.")
+    rows={i:{"files":[],"invalid":[]} for i in range(1,count+1)}
+    extra=[];invalid_extra=[]
+    for path in sorted(folder.iterdir(),key=lambda p:(p.name.casefold(),p.name)):
         match=_NUMBERED_VIDEO.fullmatch(path.name)
-        if not match:
-            continue
+        if not match:continue
         number=int(match[1])
-        if path.is_symlink() or not path.is_file() or path.stat().st_size==0:
-            raise ValueError(f"Tệp cảnh không hợp lệ: {path.name}")
-        if not 1<=number<=count:
-            extra.add(number);continue
-        if number in matches:
-            duplicates.add(number)
-        matches[number]=path
-    missing=set(range(1,count+1))-matches.keys()
+        try:valid=not path.is_symlink() and path.is_file() and path.stat().st_size>0
+        except OSError:valid=False
+        if number not in rows:
+            extra.append(path)
+            if not valid:invalid_extra.append(path)
+        else:rows[number]["files" if valid else "invalid"].append(path)
+    return {"folder":folder,"rows":rows,"extra":extra,"invalidExtra":invalid_extra}
+
+
+def scene_file_status(row):
+    if row["invalid"]:return "invalid"
+    if len(row["files"])>1:return "duplicate"
+    if len(row["files"])==1:return "present"
+    return "missing"
+
+
+def find_scene_clips(directory,count):
+    """Match scene numbers exactly; never guess, rename or silently skip a scene."""
+    result=scan_scene_clips(directory,count);rows=result["rows"]
+    invalid=[p for row in rows.values() for p in row["invalid"]]+result["invalidExtra"]
+    if invalid:raise ValueError(f"Tệp cảnh không hợp lệ: {invalid[0].name}")
+    missing=[i for i,row in rows.items() if scene_file_status(row)=="missing"]
+    duplicates=[i for i,row in rows.items() if scene_file_status(row)=="duplicate"]
+    extra={int(_NUMBERED_VIDEO.fullmatch(p.name)[1]) for p in result["extra"]}
     issues=[]
     for label,values in (("Thiếu cảnh",missing),("Trùng cảnh",duplicates),("Cảnh ngoài danh sách",extra)):
         if values:issues.append(label+": "+", ".join(map(str,sorted(values))))
-    if issues:
-        raise ValueError("; ".join(issues)+". Không nhập bộ clip chưa khớp.")
-    return [matches[i] for i in range(1,count+1)]
+    if issues:raise ValueError("; ".join(issues)+". Không nhập bộ clip chưa khớp.")
+    return [rows[i]["files"][0] for i in range(1,count+1)]
 
 
-def prompt_pack(plan,skill):
+def prompt_pack(plan,skill,*,scene_numbers=None):
+    if scene_numbers is not None:
+        if not isinstance(scene_numbers,(tuple,list,set)) or not scene_numbers or any(type(i) is not int for i in scene_numbers):
+            raise ValueError("Chọn ít nhất một số cảnh hợp lệ.")
+        selected=set(scene_numbers)
+        if not selected.issubset({shot["shot"] for shot in plan["shots"]}):
+            raise ValueError("Số cảnh nằm ngoài danh sách.")
+    else:selected=None
     blocks=[]
     for shot in plan["shots"]:
+        if selected is not None and shot["shot"] not in selected:continue
         blocks.append(f"=== CẢNH {shot['shot']} | shot-{shot['shot']:03}.mp4 ===\n"
             f"{shot['description']}\n{shot['prompt']}\nMotion: {shot['motionPrompt']}\n"
             f"Characters: {', '.join(shot['characters'])}\nEnvironment: {shot['environment']}\n"

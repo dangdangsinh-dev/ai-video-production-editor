@@ -11,6 +11,7 @@ from reference_video import validate_profile
 from style_profiles import validate_style
 from style_library import normalize_references
 from production_memory import checked_settings, experience_context
+from scene_progress import validate_progress
 
 KIND="creative-studio-planning"
 SUFFIX=".cplan.json"
@@ -21,9 +22,10 @@ KEYS={"schemaVersion","kind","idea","skillId","count","ratio","source","memory",
 
 
 def validate_workspace(value,skills=None):
-    if (not isinstance(value,dict) or set(value)!=KEYS or type(value["schemaVersion"]) is not int
-            or value["schemaVersion"]!=1 or value["kind"]!=KIND):
-        raise ValueError("Hồ sơ phim không đúng định dạng v1.")
+    if (not isinstance(value,dict) or type(value.get("schemaVersion")) is not int
+            or value["schemaVersion"] not in (1,2) or value.get("kind")!=KIND
+            or set(value)!=(KEYS if value["schemaVersion"]==1 else KEYS|{"sceneProgress"})):
+        raise ValueError("Hồ sơ phim không đúng định dạng v1/v2.")
     skills=load_skills() if skills is None else skills
     ids=tuple(s["id"] for s in skills)
     idea=value["idea"]
@@ -44,6 +46,8 @@ def validate_workspace(value,skills=None):
             "styleReferences":None if value["styleReferences"] is None else normalize_references(value["styleReferences"]),
             "experience":None if value["experience"] is None else checked_settings(value["experience"]),
             "plan":None if plan is None else validate_saved_plan(plan,skills)[0]}
+    if value["schemaVersion"]==2:
+        result["sceneProgress"]=validate_progress(value["sceneProgress"],result["plan"])
     # Reject isolated Unicode surrogates before passing any restored text to Tk.
     try:json.dumps(result,ensure_ascii=False,allow_nan=False).encode("utf-8")
     except (UnicodeError,ValueError):raise ValueError("Hồ sơ chứa dữ liệu Unicode hoặc số không hợp lệ.") from None

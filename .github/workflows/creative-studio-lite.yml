@@ -116,6 +116,8 @@ jobs:
             lite/README.md
             lite/production_planner.py
             lite/planning_workspace.py
+            lite/scene_progress.py
+            lite/scene_progress_gui.py
             lite/ai_providers.py
             lite/character_memory.py
             lite/memory_gui.py

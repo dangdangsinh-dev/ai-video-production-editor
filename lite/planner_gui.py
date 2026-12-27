@@ -16,6 +16,8 @@ from reference_gui import open_reference
 from style_gui import open_style_editor
 from quality_check import audit_planning
 from quality_gui import open_quality
+from scene_progress import sync_progress
+from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
 
@@ -132,10 +134,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu=tk.Menu(review_button,tearoff=False)
     review_menu.add_command(label="Kiểm tra kế hoạch",command=review)
     review_menu.add_command(label="Kiểm tra nguồn video…",command=lambda:review(True))
+    review_menu.add_command(label="Tiến độ từng cảnh…",command=lambda:progress_dialog(),state="disabled")
     review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
     status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-12)))
+    scene_progress=None;progress_folder=None
     events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
@@ -147,6 +151,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
+        review_menu.entryconfigure("Tiến độ từng cảnh…",state="disabled" if value or plan is None else "normal")
         if not value and plan is None:
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
         update_movie_button()
@@ -253,18 +258,35 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                                       on_style=approve_assistant_style)
         except ValueError as error:
             messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
+    def sync_scene_progress():
+        nonlocal scene_progress,progress_folder
+        updated=sync_progress(scene_progress,plan)
+        if updated!=scene_progress:progress_folder=None
+        scene_progress=updated
+    def progress_dialog(*,smoke=False):
+        nonlocal scene_progress,progress_folder
+        if plan is None or busy:return
+        sync_scene_progress()
+        def updated(value,folder):
+            nonlocal scene_progress,progress_folder
+            scene_progress=value;progress_folder=folder
+            mark(f"Tiến độ: {len(value['redo'])} cảnh đánh dấu làm lại. Lưu hồ sơ phim để giữ trạng thái.")
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=progress_folder,smoke=smoke)
     def show_plan():
+        sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")
         result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
         mark(f"Đã có {len(plan['shots'])} cảnh · {plan['ratio']} · {used_skill['title']}. Kiểm tra trước khi tạo/nhập clip.","success")
     def capture_workspace():
         selected=next((x["id"] for x in skills if x["title"]==skill.get()),None)
-        return validate_workspace({"schemaVersion":1,"kind":KIND,"idea":idea.get("1.0","end-1c"),
+        progress=sync_progress(scene_progress,plan)
+        extra={"sceneProgress":progress} if progress and progress["redo"] else {}
+        return validate_workspace({"schemaVersion":2 if extra else 1,"kind":KIND,"idea":idea.get("1.0","end-1c"),
             "skillId":selected,"count":int(count.get()),"ratio":ratio.get(),"source":source_mode.get(),
             "memory":memory,"reference":reference_profile,"style":style_profile,"styleReferences":style_references,
-            "styleSkill":style_skill,"experience":experience_profile,"plan":plan},skills)
+            "styleSkill":style_skill,"experience":experience_profile,"plan":plan,**extra},skills)
     def restore_workspace(value):
-        nonlocal plan,used_skill,style_references,style_skill
+        nonlocal plan,used_skill,style_references,style_skill,scene_progress,progress_folder
         value=validate_workspace(value,skills)
         idea.delete("1.0","end");idea.insert("1.0",value["idea"])
         skill.set(next((x["title"] for x in skills if x["id"]==value["skillId"]),values[0]))
@@ -273,7 +295,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         style_references=value["styleReferences"];style_skill=value["styleSkill"]
         set_experience(value["experience"])
         provider_name.set("Ollama trực tiếp");token.set("");port.set("8080");reset_provider()
-        plan=value["plan"];used_skill=next((x for x in skills if plan is not None and x["id"]==plan["skillId"]),None)
+        plan=value["plan"];scene_progress=sync_progress(value.get("sceneProgress"),plan);progress_folder=None
+        used_skill=next((x for x in skills if plan is not None and x["id"]==plan["skillId"]),None)
         if plan is not None:show_plan()
         else:
             result.configure(state="normal");result.delete("1.0","end");result.configure(state="disabled")
@@ -320,8 +343,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 f"Bạn đang chọn {count.get()} cảnh · {ratio.get()} · {skill.get()}. "
                 "Tiếp tục dùng danh sách đang mở, thay vì thiết lập hiện tại?",parent=window)
         return True
+    def confirm_redo():
+        current=sync_progress(scene_progress,plan)
+        if current and current["redo"]:
+            numbers=", ".join(map(str,current["redo"]))
+            return messagebox.askyesno("Cảnh cần làm lại",f"Cảnh {numbers} đang được đánh dấu làm lại. Vẫn dùng clip hiện có?",parent=window)
+        return True
     def import_folder():
-        if not plan or not confirm_saved_plan():return
+        if not plan or not confirm_saved_plan() or not confirm_redo():return
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục chứa shot-001.mp4, shot-002.mp4…")
         if not path:return
         try:clips=find_scene_clips(path,len(plan["shots"]))
@@ -374,7 +403,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def start_movie():
         if source_mode.get()=="ComfyUI cục bộ":
             start_comfy(True);return
-        if not confirm_saved_plan():return
+        if not confirm_saved_plan() or not confirm_redo():return
         from comfy_bridge import assemble_existing_movie
         movie_plan=plan if plan is not None else {"ratio":ratio.get(),"shots":[{"shot":i} for i in range(1,int(count.get())+1)]}
         folder=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)")
@@ -468,7 +497,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=start_movie);movie_button.pack(side="left")
     update_movie_button()
     def poll():
-        nonlocal plan,used_skill,poll_id
+        nonlocal plan,used_skill,poll_id,progress_folder
         if not active:return
         try:
             while True:
@@ -483,6 +512,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     plan=value;used_skill=pending_skill
                     show_plan()
                 elif kind=="comfy":
+                    progress_folder=value[0].parent
                     mark(f"Đã lưu {len(value)} clip tại {value[0].parent}","success")
                     if on_clips and messagebox.askyesno("Nhập clip","Đưa toàn bộ clip mới vào màn hình dựng phim?",parent=window):
                         try:
@@ -566,6 +596,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         count.set("1");ratio.set("9:16");skill.set(used_skill["title"])
         with patch.object(messagebox,"askyesno",side_effect=AssertionError("Matching plan does not need confirmation")):
             if not confirm_saved_plan():raise RuntimeError("Matching plan rejected")
+        import tempfile
+        sync_scene_progress()
+        with tempfile.TemporaryDirectory() as temp:
+            progress_folder=Path(temp);(progress_folder/"shot-001.mp4").write_bytes(b"fixture")
+            progress_dialog(smoke=True)
+            if capture_workspace()["sceneProgress"]["redo"]!=[1]:raise RuntimeError("Progress flag did not persist")
+            with patch.object(messagebox,"askyesno",return_value=False) as confirm, patch.object(filedialog,"askdirectory",side_effect=AssertionError("Redo rejection must not open source selection")):
+                start_movie()
+                if confirm.call_count!=1:raise RuntimeError("Redo warning not shown")
         restore_workspace(draft)
         if not workspace_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")

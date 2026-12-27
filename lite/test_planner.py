@@ -760,5 +760,62 @@ class PlanningReadinessTests(unittest.TestCase):
         cancel=threading.Event();cancel.set()
         with self.assertRaises(RuntimeError):audit_planning(value,cancelled=cancel)
 
+class SceneProgressTests(unittest.TestCase):
+    def plan(self):
+        return validate_plan({"shots":[SHOT,SHOT,SHOT,SHOT,SHOT]},5,"9:16","romance")
+
+    def test_partial_scan_keeps_all_conflicts_and_no_file_changes(self):
+        from production_planner import scan_scene_clips,scene_file_status
+        from scene_progress import pending_numbers
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            names={"shot-001.mp4.mp4":b"valid","shot-003.mp4":b"a","shot-003.mov":b"b",
+                   "shot-004.mp4":b"","shot-005.mp4":b"valid","shot-009.mp4":b"extra","other.mp4":b"ignore"}
+            for name,data in names.items():(folder/name).write_bytes(data)
+            inv=scan_scene_clips(folder,5)
+            self.assertEqual([scene_file_status(r) for r in inv["rows"].values()],["present","missing","duplicate","invalid","present"])
+            self.assertEqual([p.name for p in inv["extra"]],["shot-009.mp4"])
+            self.assertEqual(pending_numbers(inv,[5]),[2,5])
+            self.assertEqual(pending_numbers(None,[5]),[5])
+            with self.assertRaises(ValueError):find_scene_clips(folder,5)
+            self.assertEqual({p.name:p.read_bytes() for p in folder.iterdir()},names)
+
+    def test_subset_prompt_preserves_scene_names_and_order(self):
+        plan=self.plan();skill=next(s for s in load_skills() if s["id"]=="romance")
+        text=prompt_pack(plan,skill,scene_numbers=[5,2,2])
+        self.assertIn("shot-002.mp4",text);self.assertIn("shot-005.mp4",text)
+        self.assertLess(text.index("shot-002.mp4"),text.index("shot-005.mp4"))
+        self.assertNotIn("shot-001.mp4",text)
+        self.assertEqual(text.count("=== CẢNH"),2)
+        for bad in ([],[True],[6],"2"):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):prompt_pack(plan,skill,scene_numbers=bad)
+
+    def test_redo_flags_bind_to_exact_storyboard(self):
+        from scene_progress import new_progress,validate_progress,sync_progress
+        plan=self.plan();state={**new_progress(plan),"redo":[5,2]}
+        self.assertEqual(validate_progress(state,plan)["redo"],[2,5])
+        changed=copy.deepcopy(plan);changed["shots"][0]["prompt"]="Different scene"
+        self.assertEqual(sync_progress(state,changed)["redo"],[])
+        with self.assertRaises(ValueError):validate_progress(state,changed)
+        for bad in ([True],[0],[6],[2,2]):
+            with self.assertRaises(ValueError):validate_progress({**state,"redo":bad},plan)
+        self.assertIsNone(sync_progress(state,None))
+
+    def test_workspace_v2_roundtrip_and_v1_compatibility(self):
+        from planning_workspace import save_workspace,load_workspace,validate_workspace
+        from scene_progress import new_progress
+        from quality_check import audit_planning
+        plan=self.plan()
+        v1=PlanningReadinessTests().draft(count=5,plan=plan)
+        v2={**v1,"schemaVersion":2,"sceneProgress":{**new_progress(plan),"redo":[3]}}
+        self.assertEqual(validate_workspace(v1),v1)
+        self.assertEqual(validate_workspace(v2),v2)
+        self.assertIn("scene_redo",[code for _,code,_ in audit_planning(v2).issues])
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"film.cplan.json";save_workspace(p,v2)
+            self.assertEqual(load_workspace(p),v2)
+            self.assertNotIn(str(d).encode(),p.read_bytes())
+        with self.assertRaises(ValueError):validate_workspace({**v2,"sceneProgress":{**v2["sceneProgress"],"folder":"D:/clips"}})
+
 if __name__=="__main__":unittest.main()
 
