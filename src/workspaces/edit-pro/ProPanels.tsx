@@ -56,6 +56,7 @@ import { DEFAULT_TIMELINE_FPS, formatTimecode } from '../../utils/timecode';
 import { getClipEffectLayers } from '../../utils/effects';
 import {
     ALL_PANEL_IDS,
+    canClosePanel,
     EDITOR_TOOLS,
     PRO_PANELS,
     PRO_WORKSPACES,
@@ -1156,6 +1157,7 @@ export const WorkspaceBar: React.FC<{
                                 <div className="ppx-menu__sep" role="separator" />
                                 {ALL_PANEL_IDS.map((panel) => {
                                     const isDocked = docked.includes(panel);
+                                    const protectedPanel = Boolean(isDocked && activeLayout && !canClosePanel(activeLayout, panel));
                                     return (
                                         <button
                                             key={panel}
@@ -1163,6 +1165,8 @@ export const WorkspaceBar: React.FC<{
                                             role="menuitemcheckbox"
                                             tabIndex={-1}
                                             aria-checked={isDocked}
+                                            disabled={protectedPanel}
+                                            title={protectedPanel ? 'Hãy mở một panel làm việc khác trước khi đóng panel cuối cùng' : undefined}
                                             className="ppx-menu__item"
                                             onClick={() => {
                                                 dispatch(isDocked ? { type: 'closePanel', panel } : { type: 'openPanel', panel });

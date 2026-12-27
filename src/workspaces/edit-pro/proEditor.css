@@ -634,3 +634,7 @@ body[data-theme] .ppx-root textarea.ppx-input { background: #0f0f10 !important; 
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
   pointer-events: none;
 }
+
+/* Protected last working panel remains visible but cannot be closed. */
+.ppx-menu__item:disabled, .ppx-icon:disabled { opacity: 0.4; cursor: default; }
+.ppx-menu__item:disabled:hover, .ppx-icon:disabled:hover { background: transparent; color: inherit; }

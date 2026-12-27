@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import {
     ALL_PANEL_IDS,
     canResizeAt,
+    canClosePanel,
     createDefaultLayout,
     createDefaultProLayoutState,
     deserializeProLayoutState,
     findGroup,
     findGroupOfPanel,
     listPanels,
+    listGroups,
     loadProLayoutState,
     proLayoutReducer,
     PRO_LAYOUT_STORAGE_KEY,
@@ -259,4 +261,80 @@ test('snapshot restore repairs a focused panel which is absent from the saved ge
     state = proLayoutReducer(state, { type: 'restoreWorkspaceSnapshot' });
     assert.equal(state.focusedPanel, 'timeline');
     assert.ok(!listPanels(state.layouts.editing).includes('history'));
+});
+
+test('closing every ordinary panel leaves one usable panel and still allows recovery', () => {
+    let state = createDefaultProLayoutState();
+    for (const panel of ALL_PANEL_IDS) state = proLayoutReducer(state, { type: 'closePanel', panel });
+    const panels = listPanels(state.layouts.editing);
+    assert.equal(panels.length, 1);
+    assert.equal(canClosePanel(state.layouts.editing, panels[0]), false);
+    assert.equal(proLayoutReducer(state, { type: 'closePanel', panel: panels[0] }), state);
+    state = proLayoutReducer(state, { type: 'openPanel', panel: 'timeline' });
+    assert.ok(listPanels(state.layouts.editing).includes('timeline'));
+    assert.ok(validateNode(state.layouts.editing));
+});
+
+test('reopened tools and meter strips restore compact geometry in all workspaces', () => {
+    for (const workspace of WORKSPACES) {
+        let state = proLayoutReducer(createDefaultProLayoutState(), { type: 'setWorkspace', workspace });
+        for (const panel of ['tools', 'meters'] as const) {
+            state = proLayoutReducer(state, { type: 'closePanel', panel });
+            assert.equal(findGroupOfPanel(state.layouts[workspace], panel), null);
+            state = proLayoutReducer(state, { type: 'openPanel', panel });
+            const group = findGroupOfPanel(state.layouts[workspace], panel);
+            assert.equal(group?.compact, true);
+            assert.equal(group?.fixedPx, panel === 'tools' ? 38 : workspace === 'audio' ? 96 : 64);
+            assert.deepEqual(group?.tabs, [panel]);
+            assert.ok(validateNode(state.layouts[workspace]));
+            assert.equal(proLayoutReducer(state, { type: 'openPanel', panel }), state);
+        }
+    }
+});
+
+test('legacy compact-only dock can reopen an ordinary panel without reset', () => {
+    const state = createDefaultProLayoutState();
+    state.layouts.editing = { kind: 'group', id: 'g-tools', tabs: ['tools'], active: 'tools', compact: true, fixedPx: 38 };
+    const next = proLayoutReducer(state, { type: 'openPanel', panel: 'program' });
+    assert.deepEqual(listPanels(next.layouts.editing), ['program', 'tools']);
+    assert.ok(validateNode(next.layouts.editing));
+});
+
+test('opening a panel outside a maximized group restores the dock and focuses it', () => {
+    let state = proLayoutReducer(createDefaultProLayoutState(), { type: 'focusPanelFull', panel: 'program' });
+    state = proLayoutReducer(state, { type: 'openPanel', panel: 'timeline' });
+    assert.equal(state.maximizedGroupId, null);
+    assert.equal(state.focusedPanel, 'timeline');
+    state = proLayoutReducer(state, { type: 'focusPanelFull', panel: 'program' });
+    state = proLayoutReducer(state, { type: 'moveTab', panel: 'program', toGroupId: 'g-controls' });
+    assert.equal(state.maximizedGroupId, null);
+    assert.equal(findGroupOfPanel(state.layouts.editing, 'program')?.id, 'g-controls');
+});
+
+test('repeated close open move and focus operations keep every workspace recoverable', () => {
+    let seed = 0x12345;
+    const random = (length: number) => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed % length;
+    };
+    for (const workspace of WORKSPACES) {
+        let state = proLayoutReducer(createDefaultProLayoutState(), { type: 'setWorkspace', workspace });
+        for (let i = 0; i < 400; i++) {
+            const panel = ALL_PANEL_IDS[random(ALL_PANEL_IDS.length)];
+            const groups = listGroups(state.layouts[workspace]).filter((entry) => !entry.compact);
+            switch (random(7)) {
+                case 0: state = proLayoutReducer(state, { type: 'closePanel', panel }); break;
+                case 1: state = proLayoutReducer(state, { type: 'openPanel', panel }); break;
+                case 2: state = proLayoutReducer(state, { type: 'moveTab', panel, toGroupId: groups[random(groups.length)].id }); break;
+                case 3: state = proLayoutReducer(state, { type: 'focusPanelFull', panel }); break;
+                case 4: state = proLayoutReducer(state, { type: 'restoreDock' }); break;
+                case 5: state = proLayoutReducer(state, { type: 'saveWorkspaceSnapshot' }); break;
+                case 6: state = proLayoutReducer(state, { type: 'restoreWorkspaceSnapshot' }); break;
+            }
+            const layout = state.layouts[workspace];
+            assert.ok(validateNode(layout), `${workspace} step ${i}`);
+            assert.ok(listGroups(layout).some((entry) => !entry.compact));
+            if (state.maximizedGroupId) assert.ok(findGroup(layout, state.maximizedGroupId));
+        }
+    }
 });

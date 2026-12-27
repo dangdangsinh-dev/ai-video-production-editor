@@ -228,6 +228,50 @@ export function findGroupOfPanel(node: DockNode, panel: ProPanelId): DockGroup |
     return listGroups(node).find((entry) => entry.tabs.includes(panel)) ?? null;
 }
 
+/** Never leave a normal dock stranded with only narrow utility strips. */
+export function canClosePanel(layout: DockNode, panel: ProPanelId): boolean {
+    const owner = findGroupOfPanel(layout, panel);
+    if (!owner) return false;
+    return Boolean(owner.compact || listGroups(layout).filter((entry) => !entry.compact).reduce((count, entry) => count + entry.tabs.length, 0) > 1);
+}
+
+function uniqueDockId(layout: DockNode, base: string): string {
+    const collect = (node: DockNode): string[] => node.kind === 'group' ? [node.id] : [node.id, ...node.children.flatMap(collect)];
+    const ids = new Set(collect(layout));
+    let id = base;
+    let suffix = 2;
+    while (ids.has(id)) id = `${base}-${suffix++}`;
+    return id;
+}
+
+/** Restore compact panels beside the timeline, without moving other tabs. */
+function reopenCompactPanel(layout: DockNode, panel: 'tools' | 'meters', workspace: DockWorkspaceId): DockNode {
+    const target = findGroupOfPanel(layout, 'timeline') ?? listGroups(layout).find((entry) => !entry.compact);
+    const compact = group(uniqueDockId(layout, `g-${panel}`), [panel], {
+        compact: true, fixedPx: panel === 'tools' ? 38 : workspace === 'audio' ? 96 : 64,
+    });
+    const before = panel === 'tools';
+    const splitId = uniqueDockId(layout, `reopen-${panel}`);
+    const wrap = (node: DockNode): DockSplit => split(splitId, 'row', before ? [0, 1] : [1, 0], before ? [compact, node] : [node, compact]);
+    if (!target) return wrap(layout);
+    const attach = (node: DockNode): DockNode => {
+        if (node.id === target.id) return wrap(node);
+        if (node.kind === 'group') return node;
+        const index = node.children.findIndex((child) => child.id === target.id);
+        if (index >= 0 && node.dir === 'row') {
+            const at = index + (before ? 0 : 1);
+            const children = [...node.children];
+            const sizes = [...node.sizes];
+            children.splice(at, 0, compact);
+            sizes.splice(at, 0, 0);
+            return { ...node, children, sizes };
+        }
+        const children = node.children.map(attach);
+        return children.every((child, i) => child === node.children[i]) ? node : { ...node, children };
+    };
+    return attach(layout);
+}
+
 const mapGroups = (node: DockNode, fn: (entry: DockGroup) => DockGroup | null): DockNode | null => {
     if (node.kind === 'group') return fn(node);
     const children: DockNode[] = [];
@@ -241,13 +285,15 @@ const mapGroups = (node: DockNode, fn: (entry: DockGroup) => DockGroup | null): 
     });
     if (children.length === 0) return null;
     if (children.length === 1) return children[0];
+    if (children.length === node.children.length && children.every((child, i) => child === node.children[i])) return node;
     return { ...node, children, sizes };
 };
 
 const mapSplit = (node: DockNode, splitId: string, fn: (entry: DockSplit) => DockSplit): DockNode => {
     if (node.kind === 'group') return node;
     if (node.id === splitId) return fn(node);
-    return { ...node, children: node.children.map((child) => mapSplit(child, splitId, fn)) };
+    const children = node.children.map((child) => mapSplit(child, splitId, fn));
+    return children.every((child, i) => child === node.children[i]) ? node : { ...node, children };
 };
 
 const isFlexible = (node: DockNode) => node.kind === 'split' || !node.fixedPx;
@@ -308,7 +354,11 @@ const withLayout = (state: ProLayoutState, fn: (layout: DockNode) => DockNode): 
     const current = state.layouts[state.workspace];
     const next = fn(current);
     if (next === current) return state;
-    return { ...state, layouts: { ...state.layouts, [state.workspace]: next } };
+    return {
+        ...state,
+        layouts: { ...state.layouts, [state.workspace]: next },
+        maximizedGroupId: state.maximizedGroupId && !findGroup(next, state.maximizedGroupId) ? null : state.maximizedGroupId,
+    };
 };
 
 export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction): ProLayoutState {
@@ -375,7 +425,7 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             });
         case 'closePanel': {
             const next = withLayout(state, (layout) => {
-                if (!findGroupOfPanel(layout, action.panel)) return layout;
+                if (!canClosePanel(layout, action.panel)) return layout;
                 return mapGroups(layout, (entry) => {
                     if (!entry.tabs.includes(action.panel)) return entry;
                     const tabs = entry.tabs.filter((tab) => tab !== action.panel);
@@ -392,11 +442,14 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             };
         }
         case 'openPanel': {
+            if (state.workspace === 'classic') return state;
+            const workspace = state.workspace;
             const next = withLayout(state, (layout) => {
                 const existing = findGroupOfPanel(layout, action.panel);
                 if (existing) {
                     return existing.active === action.panel ? layout : (mapGroups(layout, (entry) => (entry.id === existing.id ? { ...entry, active: action.panel } : entry)) ?? layout);
                 }
+                if (action.panel === 'tools' || action.panel === 'meters') return reopenCompactPanel(layout, action.panel, workspace);
                 const groups = listGroups(layout).filter((entry) => !entry.compact);
                 const explicit = action.groupId ? groups.find((entry) => entry.id === action.groupId) : undefined;
                 const homes = PANEL_HOME[action.panel] ?? DEFAULT_HOME;
@@ -404,10 +457,17 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
                     ?? homes.map((panel) => groups.find((entry) => entry.tabs.includes(panel))).find(Boolean)
                     ?? DEFAULT_HOME.map((panel) => groups.find((entry) => entry.tabs.includes(panel))).find(Boolean)
                     ?? groups[0];
-                if (!home) return layout;
+                if (!home) {
+                    const normal = group(uniqueDockId(layout, 'g-recovered'), [action.panel]);
+                    return split(uniqueDockId(layout, 'recovered-dock'), 'row', [1, isFlexible(layout) ? 1 : 0], [normal, layout]);
+                }
                 return mapGroups(layout, (entry) => (entry.id === home.id ? { ...entry, tabs: [...entry.tabs, action.panel], active: action.panel } : entry)) ?? layout;
             });
-            return next === state ? state : { ...next, focusedPanel: action.panel };
+            const owner = findGroupOfPanel(next.layouts[workspace], action.panel);
+            if (!owner) return state;
+            const maximizedGroupId = next.maximizedGroupId === owner.id ? next.maximizedGroupId : null;
+            if (next === state && next.focusedPanel === action.panel && next.maximizedGroupId === maximizedGroupId) return state;
+            return { ...next, focusedPanel: action.panel, maximizedGroupId };
         }
         case 'restoreDock':
             return state.maximizedGroupId ? { ...state, maximizedGroupId: null } : state;
@@ -427,8 +487,9 @@ export function proLayoutReducer(state: ProLayoutState, action: ProLayoutAction)
             if (state.maximizedGroupId) return { ...state, maximizedGroupId: null };
             const layout = state.layouts[state.workspace];
             const targetId = action.groupId ?? (state.focusedPanel ? findGroupOfPanel(layout, state.focusedPanel)?.id : undefined);
-            if (!targetId || !findGroup(layout, targetId)) return state;
-            return { ...state, maximizedGroupId: targetId };
+            const target = targetId ? findGroup(layout, targetId) : null;
+            if (!target || target.compact) return state;
+            return { ...state, maximizedGroupId: target.id };
         }
         case 'setTool':
             return TOOL_IDS.includes(action.tool) && state.tool !== action.tool ? { ...state, tool: action.tool } : state;

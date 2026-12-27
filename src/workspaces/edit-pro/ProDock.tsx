@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, Menu, Minimize2, X } from 'lucide-react';
 import {
     canResizeAt,
+    canClosePanel,
     findGroup,
     listGroups,
     PRO_PANELS,
@@ -115,6 +116,7 @@ const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
     }, [open]);
     const layout = ctx.state.workspace === 'classic' ? null : ctx.state.layouts[ctx.state.workspace];
     const targets = layout ? listGroups(layout).filter((group) => group.id !== node.id && !group.compact) : [];
+    const canClose = Boolean(layout && canClosePanel(layout, node.active));
     const run = (fn: () => void) => () => { setOpen(false); fn(); };
     return (
         <div className="ppx-panelmenu" ref={ref}>
@@ -138,7 +140,7 @@ const PanelMenu: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
                     <button type="button" role="menuitem" className="ppx-menu__item" onClick={run(() => ctx.dispatch({ type: 'toggleMaximize', groupId: node.id }))} data-automation-id={`pp.panel.${node.active}.menu.maximize`}>
                         <span className="ppx-menu__check" />{ctx.state.maximizedGroupId === node.id ? 'Wiederherstellen' : 'Bedienfeld maximieren'}
                     </button>
-                    <button type="button" role="menuitem" className="ppx-menu__item" onClick={run(() => ctx.dispatch({ type: 'closePanel', panel: node.active }))} data-automation-id={`pp.panel.${node.active}.menu.close`}>
+                    <button type="button" role="menuitem" className="ppx-menu__item" disabled={!canClose} title={!canClose ? 'Hãy mở một panel khác trước khi đóng panel cuối cùng' : undefined} onClick={run(() => ctx.dispatch({ type: 'closePanel', panel: node.active }))} data-automation-id={`pp.panel.${node.active}.menu.close`}>
                         <span className="ppx-menu__check" />Bedienfeld schließen
                     </button>
                     {targets.length > 0 && <div className="ppx-menu__sep" />}
@@ -165,6 +167,7 @@ const GroupView: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
     const [dropActive, setDropActive] = useState(false);
     const focused = state.focusedPanel !== null && node.tabs.includes(state.focusedPanel);
     const maximized = state.maximizedGroupId === node.id;
+    const canClose = state.workspace !== 'classic' && canClosePanel(state.layouts[state.workspace], node.active);
 
     const acceptsDrop = (event: React.DragEvent) => !node.compact && Array.from(event.dataTransfer.types).includes(PANEL_DRAG_TYPE);
     const onDragOver = (event: React.DragEvent) => {
@@ -235,7 +238,8 @@ const GroupView: React.FC<{ node: DockGroup; ctx: DockContext }> = ({ node, ctx 
                             type="button"
                             className="ppx-icon"
                             onClick={() => dispatch({ type: 'closePanel', panel: node.active })}
-                            title={`${PRO_PANELS[node.active].label} schließen (über „Fenster“ wieder öffnen)`}
+                            disabled={!canClose}
+                            title={canClose ? `${PRO_PANELS[node.active].label} schließen (über „Fenster“ wieder öffnen)` : 'Hãy mở một panel khác trước khi đóng panel cuối cùng'}
                             data-automation-id={`pp.panel.${node.active}.close`}
                         >
                             <X size={12} />
