@@ -39,16 +39,22 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         open_reference(window,palette,reference_profile,apply_reference)
     reference_button=ttk.Button(title_row,text="Phân tích video mẫu",command=reference_dialog)
     reference_button.pack(side="right")
-    style_profile=None
+    style_profile=None;style_references=None;style_skill=None
     def apply_style(value):
-        nonlocal style_profile
+        nonlocal style_profile,style_references,style_skill
         style_profile=value
+        if value is None:style_references=None;style_skill=None
         style_button.configure(text="Phong cách ✓" if value is not None else "Phong cách")
+    def remember_style_evidence(references,origin):
+        nonlocal style_references,style_skill
+        style_references=list(references);style_skill=origin
     def style_dialog():
         content=idea.get("1.0","end-1c")
         chosen=next((x for x in skills if x["title"]==skill.get()),None)
         if chosen is None:chosen=next(x for x in skills if x["id"]==suggest_skill(content,skills))
-        open_style_editor(window,chosen["id"],reference_profile,style_profile,apply_style)
+        open_style_editor(window,chosen["id"],reference_profile,style_profile,apply_style,
+                          initial_references=style_references if style_profile is not None else None,
+                          initial_skill=style_skill if style_profile is not None else None,on_evidence=remember_style_evidence)
     style_button=ttk.Button(title_row,text="Phong cách",command=style_dialog)
     style_button.pack(side="right",padx=(0,5))
     ttk.Label(frame,text="Ý tưởng / kịch bản").pack(anchor="w",pady=(10,3))

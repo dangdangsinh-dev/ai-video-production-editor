@@ -412,7 +412,7 @@ class QualityTests(unittest.TestCase):
             for p in (a,b,voice):p.write_bytes(b"fixture")
             srt.write_text("1\n00:00:00,000 --> 00:00:10,000\nXin chào\n",encoding="utf-8")
             def inspect(path):
-                if path==voice:return {"streams":[{"codec_type":"audio","duration":"12"}]}
+                if path==voice.resolve():return {"streams":[{"codec_type":"audio","duration":"12"}]}
                 return {"streams":[{"codec_type":"video","duration":"4","width":1280,"height":720}]}
             p=EditProject((a,b),transition_ms=300,audio=voice,subtitles=srt,ambient_volume=25,voice_volume=0)
             report=audit_project(p,inspect=inspect)
@@ -442,8 +442,11 @@ class QualityTests(unittest.TestCase):
             path=Path(d)/"shot-001.mp4"
             subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=90x160:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True)
             before=path.read_bytes()
-            r=audit_project(EditProject((path,),mute=False))
+            voice=Path(d)/"voice.wav"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=450:duration=2",str(voice)],check=True)
+            r=audit_project(EditProject((path,),mute=True,audio=voice))
             self.assertFalse(any(x[0]=="error" for x in r.issues),r.text())
+            self.assertIn("voice_trim",[x[1] for x in r.issues])
             self.assertIn("1.00",r.summary)
             self.assertEqual(path.read_bytes(),before)
 

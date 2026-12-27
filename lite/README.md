@@ -215,3 +215,8 @@ nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính th�
 - Nút **Kiểm tra** ở khung công cụ: đọc metadata nguồn cục bộ, ước tính thời lượng sau mờ chồng, báo tỷ lệ khác nhau, lời thoại/SRT có nguy cơ vượt thời gian, cấu hình xung đột và thiếu tiếng gốc. Không dựng phim, không tạo giọng, không sửa nguồn.
 - Trong AI lập cảnh, nút **Rà soát cảnh** kiểm tra prompt/mô tả trùng nguyên văn, mô tả chuyển động/bối cảnh trống, tên nhân vật lặp và thiết lập khác danh sách. Không đánh giá ngữ nghĩa hoặc tự sửa prompt.
 - Thời lượng là ước tính; chưa thể đo thời lượng Piper chưa tạo hay khẳng định chất lượng khẩu hình. Kiểm tra cuối vẫn là Xem thử phim.
+
+### Thư viện phong cách
+- AI lập cảnh → Phong cách → **Thư viện**. Mở mẫu đã lưu hoặc thêm hồ sơ tham chiếu hiện tại/nhập các hồ sơ JSON do Phân tích video mẫu tạo. Tối đa 12 hồ sơ cho mỗi mẫu, 100 mẫu đã lưu.
+- Tổng hợp gợi ý dùng trung vị thống kê theo từng hồ sơ đủ 2 giây (nhịp chỉ dùng khi có điểm đổi hình mạnh, màu chỉ dùng hồ sơ v2); hồ sơ giống hệt nhau chỉ tính một lần. Bố cục và chuyển động là gợi ý theo Skill, không phải nhận dạng.
+- Lưu mẫu mới không ghi đè; nạp mẫu vào bản chỉnh, tùy chỉnh rồi áp dụng. Xóa cần xác nhận. Mẫu lưu trong thư mục dữ liệu riêng cạnh thư viện giọng, không ghi vào Skill có sẵn. Không lưu tên/đường dẫn video, khung hình, âm thanh hoặc mốc cắt; không gọi AI hoặc huấn luyện mô hình.

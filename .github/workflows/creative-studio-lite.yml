@@ -56,22 +56,45 @@ jobs:
         run: python creative_studio_lite.py --ui-smoke
       - name: Stage Windows launch preview
         if: runner.os == 'Windows'
+        timeout-minutes: 2
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP 'Creative Studio Việt'
           python lite/build_windows_preview.py --out $dest --commit $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location $dest
-          try {
-            cmd.exe /d /c START-WINDOWS.cmd --check
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmd.exe /d /c START-WINDOWS.cmd --ui-smoke
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cmd.exe /d /c START-WINDOWS.cmd --self-test
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
+      - name: Check staged launcher
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:CREATIVE_STUDIO_PYTHON = (Get-Command python.exe).Source
+          Set-Location (Join-Path $env:RUNNER_TEMP 'Creative Studio Việt')
+          Write-Host "Testing --check with $env:CREATIVE_STUDIO_PYTHON"
+          cmd.exe /d /c START-WINDOWS.cmd --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Staged launcher --check finished"
+      - name: Smoke-test staged Windows interface
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:CREATIVE_STUDIO_PYTHON = (Get-Command python.exe).Source
+          Set-Location (Join-Path $env:RUNNER_TEMP 'Creative Studio Việt')
+          Write-Host "Testing --ui-smoke with $env:CREATIVE_STUDIO_PYTHON"
+          cmd.exe /d /c START-WINDOWS.cmd --ui-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Staged launcher --ui-smoke finished"
+      - name: Render through staged launcher
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:CREATIVE_STUDIO_PYTHON = (Get-Command python.exe).Source
+          Set-Location (Join-Path $env:RUNNER_TEMP 'Creative Studio Việt')
+          Write-Host "Testing --self-test with $env:CREATIVE_STUDIO_PYTHON"
+          cmd.exe /d /c START-WINDOWS.cmd --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Staged launcher --self-test finished"
       - name: Upload Windows launch preview
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
@@ -101,6 +124,8 @@ jobs:
             lite/reference_gui.py
             lite/style_profiles.py
             lite/style_gui.py
+            lite/style_library.py
+            lite/style_library_gui.py
             lite/quality_check.py
             lite/quality_gui.py
             lite/planner_gui.py

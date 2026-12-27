@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 RUNTIME_FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
-               "planner_gui.py","quality_check.py","quality_gui.py","comfy_bridge.py","video_skills.json")
+               "planner_gui.py","style_library.py","style_library_gui.py","quality_check.py","quality_gui.py","comfy_bridge.py","video_skills.json")
 
 
 def check_requirements(folder,version=None,find_spec=importlib.util.find_spec,which=shutil.which,run=subprocess.run):

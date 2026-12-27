@@ -1,0 +1,113 @@
+"""Local library of small, explicitly saved style recipes and aggregate evidence."""
+from __future__ import annotations
+
+import json
+import re
+import statistics
+import tempfile
+import uuid
+from pathlib import Path
+from reference_video import validate_profile
+from style_profiles import DEFAULTS, suggest_style, validate_style
+
+MAX_REFERENCES=12
+MAX_ENTRIES=100
+MAX_BYTES=32768
+ENTRY_NAME=re.compile(r"[0-9a-f]{32}\.json")
+
+
+def library_folder():
+    from creative_studio_lite import voice_library_path
+    return voice_library_path().parent/"styles"
+
+
+def normalize_references(values):
+    if not isinstance(values,(list,tuple)) or len(values)>MAX_REFERENCES:
+        raise ValueError(f"Tối đa {MAX_REFERENCES} hồ sơ mẫu.")
+    result=[]
+    for value in values:
+        item=validate_profile(value)
+        if item not in result:result.append(item)
+    return result
+
+
+def suggest_from_references(skill_id,references,name=None):
+    """Equal weight per distinct aggregate profile; never invent a composite timeline."""
+    result=suggest_style(skill_id)
+    useful=[p for p in normalize_references(references) if p["analyzedSeconds"]>=2]
+    intervals=[p["medianSegmentSeconds"] for p in useful if p["changeCount"]>0]
+    if intervals:
+        segment=statistics.median(intervals)
+        result["pace"]="energetic" if segment<=2 else "calm" if segment>=5 else "balanced"
+    visual=[p["visual"] for p in useful if p["schemaVersion"]==2]
+    if visual:
+        bright,contrast,chroma,rb=(statistics.median(v[k] for v in visual) for k in ("brightness","contrast","chroma","redBlueBalance"))
+        result.update(light="low" if bright<.32 else "bright" if bright>.68 else "balanced",
+            contrast="soft" if contrast<.12 else "strong" if contrast>.26 else "medium",
+            color="muted" if chroma<.12 else "vivid" if chroma>.42 else "natural",
+            palette="warm" if rb>.05 else "cool" if rb<-.05 else "neutral")
+    if name is not None:result["name"]=name
+    return validate_style(result)
+
+
+def validate_entry(value):
+    keys={"schemaVersion","skillId","style","references"}
+    if (not isinstance(value,dict) or set(value)!=keys or type(value["schemaVersion"]) is not int
+            or value["schemaVersion"]!=1 or not isinstance(value["skillId"],str) or value["skillId"] not in DEFAULTS
+            or not isinstance(value["references"],list)):
+        raise ValueError("Mẫu thư viện không đúng định dạng.")
+    return {"schemaVersion":1,"skillId":value["skillId"],"style":validate_style(value["style"]),
+            "references":normalize_references(value["references"])}
+
+
+def load_entry(path):
+    path=Path(path)
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>MAX_BYTES:
+        raise ValueError("Mẫu thư viện không hợp lệ.")
+    with path.open("rb") as file:raw=file.read(MAX_BYTES+1)
+    if len(raw)>MAX_BYTES:raise ValueError("Mẫu thư viện quá lớn.")
+    try:return validate_entry(json.loads(raw.decode("utf-8-sig")))
+    except (UnicodeError,json.JSONDecodeError):raise ValueError("Mẫu thư viện bị lỗi.") from None
+
+
+def entry_paths(folder):
+    folder=Path(folder)
+    if not folder.exists():return []
+    if not folder.is_dir():raise ValueError("Thư mục phong cách không hợp lệ.")
+    found=[]
+    for path in folder.iterdir():
+        if ENTRY_NAME.fullmatch(path.name):
+            found.append(path)
+            if len(found)>MAX_ENTRIES:raise ValueError("Thư viện vượt giới hạn 100 mẫu; giữ nguyên dữ liệu.")
+    return sorted(found)
+
+
+def list_entries(folder):
+    result={};invalid=0
+    for path in entry_paths(folder):
+        try:result[path.stem]=load_entry(path)
+        except (ValueError,OSError):invalid+=1
+    return result,invalid
+
+
+def save_entry(folder,skill_id,style,references):
+    from creative_studio_lite import publish_exclusive
+    value=validate_entry({"schemaVersion":1,"skillId":skill_id,"style":style,"references":list(references)})
+    folder=Path(folder)
+    if len(entry_paths(folder))>=MAX_ENTRIES:raise ValueError("Thư viện đã đủ 100 mẫu.")
+    folder.mkdir(parents=True,exist_ok=True)
+    dest=folder/(uuid.uuid4().hex+".json")
+    with tempfile.TemporaryDirectory(prefix=".style-",dir=folder) as temp:
+        draft=Path(temp)/"entry.json"
+        draft.write_text(json.dumps(value,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        publish_exclusive(draft,dest)
+    return dest.stem
+
+
+def delete_entry(folder,entry_id,expected):
+    """Delete only the specifically selected, unchanged library file."""
+    if not isinstance(entry_id,str) or not ENTRY_NAME.fullmatch(entry_id+".json"):
+        raise ValueError("Mã mẫu không hợp lệ.")
+    path=Path(folder)/(entry_id+".json")
+    if load_entry(path)!=validate_entry(expected):raise ValueError("Mẫu đã thay đổi. Hãy mở lại thư viện.")
+    path.unlink()

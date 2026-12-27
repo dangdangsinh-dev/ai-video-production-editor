@@ -415,5 +415,61 @@ class StyleProfileTests(unittest.TestCase):
         too_long=validate_plan({"shots":[{**SHOT,"prompt":"a"*12000}]},1,"9:16","romance")
         with self.assertRaises(ValueError):apply_style_to_plan(too_long,style)
 
+class StyleLibraryTests(unittest.TestCase):
+    def reference(self,bright=.2,segment=1.5,seconds=8,version=2):
+        data={"schemaVersion":version,"analyzedSeconds":seconds,"changeCount":1,"medianSegmentSeconds":segment}
+        if version==2:data["visual"]={"brightness":bright,"contrast":.3,"chroma":.6,"redBlueBalance":-.3,"withinFrameChange":.18}
+        return data
+
+    def test_multi_reference_median_and_duplicate(self):
+        from style_library import suggest_from_references
+        from style_profiles import suggest_style
+        a=self.reference(.1,1);b=self.reference(.5,4);c=self.reference(.9,6)
+        short=self.reference(.95,.5,1)
+        p=suggest_from_references("romance",[a,a,b,c,short],"Điện ảnh")
+        self.assertEqual((p["pace"],p["light"],p["palette"]),("balanced","balanced","cool"))
+        self.assertEqual(p["framing"],suggest_style("romance")["framing"])
+        self.assertEqual(p["motion"],suggest_style("romance")["motion"])
+        self.assertEqual(suggest_from_references("romance",[a]),suggest_style("romance",a))
+        old=self.reference(segment=1,version=1)
+        self.assertEqual(suggest_from_references("romance",[old])["light"],suggest_style("romance")["light"])
+        self.assertEqual(suggest_from_references("romance",[old])["pace"],"energetic")
+
+    def test_library_persistence_and_independent_entries(self):
+        from style_library import save_entry,list_entries,delete_entry
+        from style_profiles import suggest_style
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)/"Phong cách"
+            a=self.reference()
+            p=suggest_style("romance",a)
+            id1=save_entry(folder,"romance",p,[a,a])
+            id2=save_entry(folder,"romance",{**p,"name":"Khác"},[])
+            self.assertNotEqual(id1,id2)
+            entries,bad=list_entries(folder)
+            self.assertEqual(bad,0);self.assertEqual(entries[id1]["references"],[a])
+            self.assertEqual(entries[id1]["style"],p)
+            self.assertEqual(set(entries[id1]),{"schemaVersion","skillId","style","references"})
+            before=(folder/(id2+".json")).read_bytes()
+            with self.assertRaises(ValueError):delete_entry(folder,"../other",entries[id1])
+            with self.assertRaises(ValueError):delete_entry(folder,id1,entries[id2])
+            delete_entry(folder,id1,entries[id1])
+            self.assertEqual((folder/(id2+".json")).read_bytes(),before)
+            (folder/("0"*32+".json")).write_text("broken",encoding="utf-8")
+            self.assertEqual(list_entries(folder)[1],1)
+            self.assertTrue((folder/("0"*32+".json")).exists())
+
+    def test_limits_and_no_media_metadata(self):
+        from style_library import normalize_references,validate_entry,save_entry,list_entries
+        from style_profiles import suggest_style
+        a=self.reference()
+        with self.assertRaises(ValueError):normalize_references([a]*13)
+        with self.assertRaises(ValueError):normalize_references([{**a,"file":"sample.mp4"}])
+        entry={"schemaVersion":1,"skillId":"romance","style":suggest_style("romance"),"references":[a]}
+        with self.assertRaises(ValueError):validate_entry({**entry,"source":"video.mp4"})
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            with self.assertRaises(ValueError):save_entry(folder,"unknown",entry["style"],[a])
+            self.assertEqual(list_entries(folder),({},0))
+
 if __name__=="__main__":unittest.main()
 
