@@ -7,7 +7,8 @@ import threading
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from production_planner import load_skills,suggest_skill,list_models,create_plan,prompt_pack,load_saved_plan,find_scene_clips
+from production_planner import load_skills,suggest_skill,list_models,OllamaProvider,create_plan_with_provider,prompt_pack,load_saved_plan,find_scene_clips
+from ai_providers import OpenWebUIProvider
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     skills=load_skills()
@@ -34,16 +35,31 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     count=ttk.Combobox(options,values=[str(i) for i in range(1,31)],state="readonly",width=4);count.set("5");count.pack(side="left")
     ttk.Label(options,text="Tỷ lệ").pack(side="left",padx=(8,3))
     ratio=ttk.Combobox(options,values=["9:16","16:9","1:1"],state="readonly",width=6);ratio.set(initial_ratio);ratio.pack(side="left")
+    provider_row=ttk.Frame(frame);provider_row.pack(fill="x",pady=(0,4))
+    ttk.Label(provider_row,text="Bộ não AI:").pack(side="left")
+    provider_name=tk.StringVar(value="Ollama trực tiếp")
+    provider_combo=ttk.Combobox(provider_row,textvariable=provider_name,
+        values=("Ollama trực tiếp","Open WebUI cục bộ"),state="readonly",width=23)
+    provider_combo.pack(side="left",padx=6)
+    credentials=ttk.Frame(frame)
+    port=tk.StringVar(value="8080")
+    token=tk.StringVar()
+    ttk.Label(credentials,text="Cổng").pack(side="left")
+    port_entry=ttk.Entry(credentials,textvariable=port,width=7);port_entry.pack(side="left",padx=6)
+    ttk.Label(credentials,text="API key").pack(side="left")
+    token_entry=ttk.Entry(credentials,textvariable=token,show="*",width=25)
+    token_entry.pack(side="left",fill="x",expand=True,padx=6)
     consent=tk.BooleanVar(value=False)
     check=ttk.Checkbutton(frame,text="Tôi đã tắt Ollama Cloud và khởi động lại Ollama",variable=consent)
     check.pack(anchor="w")
-    ttk.Label(frame,text="Chỉ dùng mô hình GGUF đã cài trên máy. Không tự tải mô hình hoặc dùng API trả phí.",style="Muted.TLabel",wraplength=620).pack(anchor="w")
+    provider_hint=tk.StringVar(value="Chỉ dùng mô hình GGUF đã cài trên máy. Không tự tải mô hình hoặc đổi nhà cung cấp.")
+    ttk.Label(frame,textvariable=provider_hint,style="Muted.TLabel",wraplength=620).pack(anchor="w")
     row=ttk.Frame(frame);row.pack(fill="x",pady=8)
     model=ttk.Combobox(row,state="readonly",width=23);model.pack(side="left",padx=(0,8))
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=(0,6))
     video_actions=ttk.Frame(frame);video_actions.pack(fill="x",pady=(0,6))
-    result=text_area(10);result.configure(state="disabled");result.pack(fill="both",expand=True)
-    status=tk.StringVar(value="Chọn hoặc tìm mô hình Ollama đã cài.")
+    result=text_area(6);result.configure(state="disabled");result.pack(fill="both",expand=True)
+    status=tk.StringVar(value="Chọn bộ não AI và tìm mô hình đã cài.")
     status_label=ttk.Label(frame,textvariable=status,style="Status.TLabel",wraplength=620)
     status_label.pack(fill="x",pady=(8,0))
     events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
@@ -53,8 +69,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         nonlocal busy
         busy=value
         for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button):button.configure(state="disabled" if value else "normal")
-        for combo in (model,skill,count,ratio,source_combo):combo.configure(state="disabled" if value else "readonly")
+        for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
+        for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
         if not value and plan is None:
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
@@ -71,19 +88,60 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             try:events.put((kind,fn()))
             except Exception as error:events.put(("error",str(error)))
         threading.Thread(target=task,daemon=True).start()
+    def current_provider():
+        if provider_name.get()=="Ollama trực tiếp":
+            return OllamaProvider()
+        if provider_name.get()!="Open WebUI cục bộ":
+            raise ValueError("Chọn bộ não AI được hỗ trợ.")
+        if not consent.get():
+            raise ValueError("Xác nhận Open WebUI tin cậy, chỉ dùng Ollama cục bộ, đã tắt Cloud và công cụ ngoài.")
+        try:
+            number=int(port.get())
+        except ValueError:
+            raise ValueError("Cổng Open WebUI phải là số.") from None
+        return OpenWebUIProvider(number,token.get(),list_models)
+
+    def reset_provider(*_):
+        if busy:return
+        consent.set(False)
+        model.configure(values=());model.set("")
+        if provider_name.get()=="Open WebUI cục bộ":
+            credentials.pack(fill="x",after=provider_row,pady=(0,4))
+            check.configure(text="Tôi đã tắt Cloud, công cụ ngoài và tin cậy máy chủ cục bộ")
+            provider_hint.set("Chỉ nhận tên trùng với Ollama GGUF cục bộ. Open WebUI có thể chuyển tiếp dữ liệu nếu cấu hình sai; Creative Studio không xác minh được. Key chỉ giữ trong cửa sổ.")
+        else:
+            credentials.pack_forget()
+            if token.get():token.set("")
+            check.configure(text="Tôi đã tắt Ollama Cloud và khởi động lại Ollama")
+            provider_hint.set("Chỉ dùng mô hình GGUF đã cài trên máy. Không tự tải mô hình hoặc đổi nhà cung cấp.")
+        mark("Chọn mô hình của bộ não AI hiện tại.")
+
+    def detect_models():
+        try:provider=current_provider()
+        except ValueError as error:
+            messagebox.showwarning("Kết nối AI",str(error),parent=window);return
+        model.configure(values=());model.set("")
+        launch("models",provider.models)
+
+    provider_combo.bind("<<ComboboxSelected>>",reset_provider)
+    for var in (port,token):
+        var.trace_add("write",reset_provider)
     def generate_plan():
         nonlocal pending_skill
         if not consent.get():
-            messagebox.showwarning("Chưa xác nhận","Tắt Ollama Cloud trước khi gửi ý tưởng.",parent=window);return
+            messagebox.showwarning("Chưa xác nhận","Xác nhận bộ não AI chỉ chạy cục bộ trước khi gửi ý tưởng.",parent=window);return
         content=idea.get("1.0","end-1c")
         chosen=next((s for s in skills if s["title"]==skill.get()),None)
         if chosen is None:chosen=next(s for s in skills if s["id"]==suggest_skill(content,skills))
         if not content.strip() or not model.get():
             messagebox.showwarning("Thiếu thông tin","Nhập ý tưởng và chọn mô hình.",parent=window);return
         if plan is not None and not messagebox.askyesno("Tạo danh sách mới","Thay danh sách đang mở nếu AI trả về kết quả hợp lệ?",parent=window):return
+        try:provider=current_provider()
+        except ValueError as error:
+            messagebox.showwarning("Kết nối AI",str(error),parent=window);return
         pending_skill=chosen
-        args=(content,int(count.get()),ratio.get(),chosen,model.get(),True)
-        launch("plan",lambda:create_plan(*args))
+        args=(content,int(count.get()),ratio.get(),chosen,model.get(),True,provider)
+        launch("plan",lambda:create_plan_with_provider(*args))
     def show_plan():
         result.configure(state="normal");result.delete("1.0","end")
         result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
@@ -124,7 +182,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
                 file.write(json.dumps(plan,ensure_ascii=False,indent=2) if kind=="json" else prompt_pack(plan,used_skill))
             mark("Đã lưu: "+path,"success")
         except OSError as error:mark("Không lưu được (không ghi đè): "+str(error),"error")
-    detect=ttk.Button(row,text="Tìm mô hình trên máy",command=lambda:launch("models",list_models));detect.pack(side="left")
+    detect=ttk.Button(row,text="Tìm mô hình",command=detect_models);detect.pack(side="left")
     generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
     save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
     save_prompts=ttk.Button(actions,text="Lưu prompt từng cảnh",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
@@ -251,7 +309,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
                 if kind=="models":
                     model.configure(values=value)
                     model.set(value[0] if value else "")
-                    mark(f"Tìm thấy {len(value)} mô hình cục bộ." if value else "Chưa tìm thấy mô hình GGUF.","success" if value else "warning")
+                    mark(f"Tìm thấy {len(value)} mô hình phù hợp." if value else "Chưa tìm thấy mô hình GGUF phù hợp.","success" if value else "warning")
                 elif kind=="plan":
                     plan=value;used_skill=pending_skill
                     show_plan()
@@ -284,5 +342,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         window.destroy()
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
-        window.update_idletasks();window.destroy();return
+        window.update_idletasks()
+        model.configure(values=("old-model",));model.set("old-model");consent.set(True)
+        provider_name.set("Open WebUI cục bộ");reset_provider();window.update_idletasks()
+        if not credentials.winfo_ismapped() or model.get() or consent.get():
+            raise RuntimeError("Switching provider must clear stale model/consent")
+        token.set("test-key")
+        provider_name.set("Ollama trực tiếp");reset_provider();window.update_idletasks()
+        if credentials.winfo_ismapped() or token.get():
+            raise RuntimeError("Switching away must hide credentials and clear key")
+        window.destroy();return
     poll_id=window.after(100,poll)
+

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import unicodedata
+from ai_providers import StoryboardProvider
 
 MODEL_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*(?::[a-zA-Z0-9._-]+)?")
 RATIOS = ("9:16", "16:9", "1:1")
@@ -95,29 +96,47 @@ def validate_plan(data,count,ratio,skill_id):
                       "environment":_text(row["environment"],"Bối cảnh",300,False)})
     return {"schemaVersion":1,"skillId":skill_id,"ratio":ratio,"shots":shots}
 
-def create_plan(idea,count,ratio,skill,model,cloud_disabled,request=local_request):
-    if cloud_disabled is not True:
-        raise ValueError("Hãy xác nhận đã tắt Ollama Cloud trước khi gửi ý tưởng.")
+class OllamaProvider:
+    """Existing native Ollama adapter; keep the local GGUF and schema policy."""
+    def __init__(self,request=local_request):
+        self.request=request
+
+    def models(self):
+        return list_models(self.request)
+
+    def complete(self,model,messages,schema):
+        result=self.request("/api/chat",{"model":model,"stream":False,"format":schema,
+            "options":{"temperature":0.2,"num_predict":8192},"messages":messages})
+        if not isinstance(result,dict) or result.get("done") is not True or result.get("done_reason")=="length" or not isinstance(result.get("message"),dict):
+            raise ValueError("Ollama chưa trả đủ danh sách cảnh.")
+        return result["message"].get("content")
+
+
+def create_plan_with_provider(idea,count,ratio,skill,model,confirmed,provider:StoryboardProvider):
+    if confirmed is not True:
+        raise ValueError("Hãy xác nhận mô hình và máy chủ chỉ chạy cục bộ trước khi gửi ý tưởng.")
     if not _local_name(model):
-        raise ValueError("Chỉ nhận mô hình cục bộ.")
+        raise ValueError("Chỉ nhận tên mô hình cục bộ hợp lệ.")
     prompt=build_request(idea,count,ratio,skill)
-    if model not in list_models(request):
-        raise ValueError("Mô hình chưa cài trên máy; không tự tải hoặc chuyển sang cloud.")
+    if model not in provider.models():
+        raise ValueError("Mô hình chưa được xác nhận cục bộ; không tự tải hoặc chuyển sang cloud.")
     props={key:{"type":"string"} for key in ("description","prompt","motionPrompt","environment")}
     props["characters"]={"type":"array","items":{"type":"string"},"maxItems":20}
     schema={"type":"object","additionalProperties":False,"required":["shots"],"properties":{"shots":{
         "type":"array","minItems":count,"maxItems":count,"items":{"type":"object","additionalProperties":False,
         "required":list(props),"properties":props}}}}
-    result=request("/api/chat",{"model":model,"stream":False,"format":schema,"options":{"temperature":0.2,"num_predict":8192},
-        "messages":[{"role":"system","content":"You are a storyboard writer. Return only the specified JSON. No tools or external calls."},{"role":"user","content":prompt}]})
-    if not isinstance(result,dict) or result.get("done") is not True or result.get("done_reason")=="length" or not isinstance(result.get("message"),dict):
-        raise ValueError("Ollama chưa trả đủ danh sách cảnh.")
-    content=_text(result["message"].get("content"),"JSON AI",300000)
+    messages=[{"role":"system","content":"You are a storyboard writer. Return only the specified JSON. No tools or external calls."},{"role":"user","content":prompt}]
+    content=_text(provider.complete(model,messages,schema),"JSON AI",300000)
     try:
         data=json.loads(content)
     except json.JSONDecodeError as error:
         raise ValueError("JSON AI không hợp lệ.") from error
     return validate_plan(data,count,ratio,skill["id"])
+
+
+def create_plan(idea,count,ratio,skill,model,cloud_disabled,request=local_request):
+    """Backward-compatible public function used by existing tests and callers."""
+    return create_plan_with_provider(idea,count,ratio,skill,model,cloud_disabled,OllamaProvider(request))
 
 def load_saved_plan(path, skills=None):
     """Read our versioned storyboard without contacting an AI service."""
@@ -187,3 +206,4 @@ def prompt_pack(plan,skill):
             f"Visual skill: {skill['visual']}\nAspect ratio: {plan['ratio']}. "
             "No spoken dialogue, singing, generated music, text or captions. Maintain supplied character references.")
     return "\n\n".join(blocks)
+

@@ -92,6 +92,7 @@ jobs:
             lite/creative_studio_lite.py
             lite/README.md
             lite/production_planner.py
+            lite/ai_providers.py
             lite/planner_gui.py
             lite/video_skills.json
             lite/assembly_workflow.py
@@ -102,5 +103,6 @@ jobs:
             lite/lip_sync_bridge.py
             lite/lip_sync_gui.py
             lite/test_lip_sync_bridge.py
+            lite/setup_facefusion_cpu.py
           if-no-files-found: error
           retention-days: 7

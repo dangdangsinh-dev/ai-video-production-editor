@@ -100,6 +100,13 @@
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
 - Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Tạo clip qua ComfyUI cục bộ và nhận dạng phụ đề bằng Whisper cục bộ còn ở mức thử nghiệm; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
 
+## Bộ não AI — Open WebUI (tùy chọn, thử nghiệm)
+- Trong AI lập cảnh, mặc định vẫn là **Ollama trực tiếp**. Chọn **Open WebUI cục bộ** nếu đã cài máy chủ riêng; nhập cổng (mặc định 8080) và API key của chính máy chủ Open WebUI (không phải khóa OpenAI). Tài liệu chính thức: https://docs.openwebui.com/reference/api/
+- Chỉ kết nối 127.0.0.1, chỉ GET /api/models và POST /api/chat/completions, không có proxy/redirect hay gửi dữ liệu sang provider khác từ Creative Studio. Key được che trong giao diện và chỉ giữ trong bộ nhớ của cửa sổ; không lưu dự án, thiết lập hoặc log. Máy chủ Open WebUI có thể lưu/chuyển tiếp dữ liệu tùy cấu hình của nó.
+- Trước khi tìm mô hình và tạo cảnh, hãy xác nhận máy chủ tin cậy, chỉ dùng Ollama local, đã tắt Cloud, các Function/Filter, công cụ ngoài và kết nối từ xa. Danh sách chỉ nhận mã mô hình Ollama GGUF trùng chính xác với danh sách Ollama trực tiếp; không nhận alias workspace hoặc nhà cung cấp khác. Đây là bộ lọc thận trọng, không xác minh được toàn bộ hành vi máy chủ. Không tự tải hay cài AI.
+- Hai bộ kết nối dùng chung kiểm tra JSON/Skill và định dạng lưu cảnh; không có tự động chuyển provider. Nếu mô hình, API key, phiên bản hoặc JSON không tương thích, báo lỗi và giữ kế hoạch cũ. Không chạy công cụ MCP, tác vụ hệ thống hay tự gửi file. Kho kiến thức và workspace model chưa được tích hợp.
+- Kiểm thử Open WebUI dùng HTTP loopback mô phỏng, kiểm tra xác thực, lọc mô hình, UTF-8 và từ chối redirect/JSON sai. Chưa nghiệm thu máy chủ Open WebUI hoặc mô hình thật; bật tùy chọn này không làm mô hình thông minh hơn một cách tự động.
+
 ## Tạo clip bằng ComfyUI cục bộ (thử nghiệm)
 - Cài sẵn ComfyUI và mô hình video phù hợp, chạy máy chủ tại 127.0.0.1:8188. Cần workflow video API JSON của bạn, không phải JSON bố cục canvas. Trong node CLIPTextEncode chứa prompt chính, đặt toàn bộ text thành `{{PROMPT}}`. Cần đúng một node SaveVideo chọn MP4.
 - Trong AI lập cảnh, lập danh sách cảnh rồi bấm **Tạo clip ComfyUI cục bộ**. Chọn workflow API và thư mục lưu, xác nhận chạy trên máy. Phần mềm tự gửi từng prompt (kèm chuyển động) vào workflow và nhận MP4 theo thứ tự. Sau khi hoàn tất, có thể nhập cả bộ clip vào màn hình dựng.

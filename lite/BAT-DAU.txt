@@ -107,3 +107,12 @@ TÙY CHỌN: CHUẨN BỊ FACEFUSION CPU KHÔNG DÙNG CONDA
 Đây là phương án thử nghiệm với installer hỗ trợ --skip-conda.
 Nếu lỗi hoặc không hỗ trợ EDTalk, giữ nguyên bản Creative Studio cũ
 và dùng hướng dẫn Conda chính thức. Không tự xóa .venv khi lỗi.
+
+BỘ NÃO AI — OPEN WEBUI (TÙY CHỌN)
+Trong AI lập cảnh, Ollama trực tiếp vẫn là mặc định. Nếu đã cài
+Open WebUI riêng, chọn Open WebUI cục bộ, nhập cổng và API key.
+Chỉ nhận tên mô hình GGUF trùng với Ollama cục bộ. Tắt Cloud,
+công cụ ngoài và kết nối nhà cung cấp từ xa trong Open WebUI.
+Không tự cài đặt, không tự chuyển provider; không chứa model.
+Tài liệu: https://docs.openwebui.com/reference/api/
+Chưa kiểm chứng máy chủ thật; vẫn cần bạn xác nhận cấu hình.

@@ -91,4 +91,81 @@ class PlannerTests(unittest.TestCase):
             conn.close.assert_called_once()
             self.assertRaises(ValueError,local_request,"https://other.invalid")
 
+class ProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.skill=next(x for x in load_skills() if x["id"]=="romance")
+
+    def test_openwebui_real_loopback_and_shared_validation(self):
+        from ai_providers import OpenWebUIProvider
+        from production_planner import create_plan_with_provider
+        from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+        import threading
+        calls=[]
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def respond(self,data,status=200):
+                self.send_response(status);self.send_header("Content-Type","application/json")
+                self.end_headers();self.wfile.write(json.dumps(data,ensure_ascii=False).encode("utf-8"))
+            def do_GET(self):
+                calls.append((self.path,self.headers.get("Authorization"),None))
+                self.respond({"data":[{"id":"qwen:7b","owned_by":"ollama"},
+                    {"id":"cloud","owned_by":"openai"},{"id":"not-installed","owned_by":"ollama"},
+                    {"id":"alias","owned_by":"ollama","base_model_id":"qwen:7b"},
+                    {"id":"workspace","owned_by":"ollama","info":{"meta":{"toolIds":["test"]}}}]})
+            def do_POST(self):
+                payload=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append((self.path,self.headers.get("Authorization"),payload))
+                self.respond({"choices":[{"finish_reason":"stop","message":{"content":json.dumps({"shots":[SHOT]},ensure_ascii=False)}}]})
+        with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
+            worker=threading.Thread(target=server.serve_forever,daemon=True);worker.start()
+            try:
+                provider=OpenWebUIProvider(server.server_port,"test-key",lambda:["qwen:7b","alias","workspace"])
+                self.assertEqual(provider.models(),["qwen:7b"])
+                calls.clear()
+                with self.assertRaises(ValueError):
+                    create_plan_with_provider("Đinh và Ninh",1,"9:16",self.skill,"qwen:7b",False,provider)
+                self.assertEqual(calls,[])
+                plan=create_plan_with_provider("Đinh và Ninh",1,"9:16",self.skill,"qwen:7b",True,provider)
+                self.assertEqual(plan["shots"][0]["characters"],["Đinh","Ninh"])
+                self.assertEqual([x[0] for x in calls],["/api/models","/api/chat/completions"])
+                self.assertTrue(all(x[1]=="Bearer test-key" for x in calls))
+                payload=calls[-1][2]
+                self.assertIn("Đinh và Ninh",payload["messages"][1]["content"])
+                self.assertFalse(payload["stream"])
+                self.assertFalse(set(payload)&{"tools","tool_ids","files","chat_id"})
+                calls.clear()
+                with self.assertRaises(ValueError):
+                    create_plan_with_provider("x",1,"9:16",self.skill,"cloud",True,provider)
+                self.assertEqual(calls,[])
+                with self.assertRaises(ValueError):
+                    create_plan_with_provider("x",1,"9:16",self.skill,"not-installed",True,provider)
+                self.assertEqual([x[0] for x in calls],["/api/models"])
+            finally:
+                server.shutdown();worker.join(timeout=3)
+
+    def test_openwebui_rejects_redirect_token_injection_and_incomplete_results(self):
+        from ai_providers import OpenWebUIProvider
+        from production_planner import create_plan_with_provider
+        for port,key in [(0,"key"),(True,"key"),(8080,"key\r\nOther: bad"),(8080,"")]:
+            with self.assertRaises(ValueError):OpenWebUIProvider(port,key,lambda:[])
+        provider=OpenWebUIProvider(8080,"test-key",lambda:["qwen:7b"])
+        with patch("ai_providers.http.client.HTTPConnection") as factory:
+            conn=factory.return_value
+            conn.getresponse.return_value=MagicMock(status=302)
+            with self.assertRaisesRegex(RuntimeError,"302"):provider.models()
+            factory.assert_called_once_with("127.0.0.1",8080,timeout=8)
+            conn.close.assert_called_once()
+        for choice in [
+            {"finish_reason":"length","message":{"content":"{}"}},
+            {"finish_reason":"stop","message":{"content":"{}","tool_calls":[{}]}},
+            {"finish_reason":"stop","message":{"content":"not JSON"}},
+            {"finish_reason":"stop","message":{"content":'{"shots":[]}'}}]:
+            with patch.object(provider,"_request",side_effect=[
+                {"data":[{"id":"qwen:7b","owned_by":"ollama"}]},
+                {"choices":[choice]}]) as req:
+                with self.assertRaises(ValueError):
+                    create_plan_with_provider("x",1,"9:16",self.skill,"qwen:7b",True,provider)
+                self.assertEqual(req.call_count,2)
+
 if __name__=="__main__":unittest.main()
+
