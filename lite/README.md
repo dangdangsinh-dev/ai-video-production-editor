@@ -100,6 +100,13 @@
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
 - Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Tạo clip qua ComfyUI cục bộ và nhận dạng phụ đề bằng Whisper cục bộ còn ở mức thử nghiệm; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
 
+## Phân tích video mẫu — nhịp dựng tham chiếu (thử nghiệm)
+- Trong AI lập cảnh, bấm **Phân tích video mẫu**, chọn video MP4/MOV/MKV/WebM đã có quyền sử dụng trên máy. Phân tích FFmpeg CPU một luồng, lấy mẫu hình xám 96×54 ở 5 fps trong tối đa 90 giây đầu; không giải mã nội dung âm thanh. Có thể Dừng, không sửa hay xuất lại video nguồn.
+- Hiển thị độ phân giải, fps, thời lượng, có/không luồng âm thanh, thời gian đã phân tích, số điểm biến đổi hình mạnh, các vị trí ước tính và trung vị khoảng giữa các điểm. Chớp sáng, chuyển động nhanh có thể gây nhận nhầm; chuyển cảnh nhẹ có thể bị bỏ sót. Không phải bộ phát hiện chuyển cảnh AI hoàn chỉnh, chưa nhận dạng góc máy, khuôn mặt, nội dung, âm nhạc hoặc lời thoại.
+- **Lưu hồ sơ** tạo JSON mới chỉ chứa thống kê tổng hợp. **Mở hồ sơ** để dùng lại. **Dùng nhịp dựng tham chiếu** áp dụng hồ sơ vào cửa sổ lập cảnh; **Bỏ tham chiếu** bỏ hồ sơ đang dùng. Không tự ghi vào Skill hoặc dự án.
+- Khi AI tạo cảnh, xác nhận riêng nếu muốn gửi thống kê nhịp dựng tổng hợp cùng ý tưởng sang Ollama/Open WebUI. Trong Trợ lý sản xuất thủ công, tùy chọn đưa thống kê vào prompt mặc định tắt. Không gửi video, ảnh, âm thanh, tên tệp hay timeline mẫu. Chỉ gợi ý nhịp tương đối để tạo nội dung nguyên bản, không tái tạo video mẫu.
+- Kiểm thử bằng clip tổng hợp với điểm đổi màu đã biết, kiểm tra dừng trước khi chạy, tệp gốc bất biến và JSON hồ sơ không ghi đè. Chưa nghiệm thu video người dùng hoặc tốc độ trên máy cũ.
+
 ## Trợ lý sản xuất — dùng cả khi không cài AI
 - Trong AI lập cảnh, nhập ý tưởng, chọn số cảnh, tỷ lệ, Skill (hoặc Tự gợi ý), nguồn video, rồi bấm **Trợ lý sản xuất**. Chương trình chuẩn bị quy trình theo 13 Skill hoàn toàn cục bộ, không chạy mô hình hoặc kết nối mạng.
 - Tab **Prompt cho AI** chứa yêu cầu có cấu trúc JSON hiện hành; sao chép và tự dán vào AI bạn có quyền dùng. Bộ nhớ nhân vật không đi kèm mặc định; nếu muốn chia sẻ, bật tùy chọn rõ ràng. Không tự gửi dữ liệu, không đảm bảo công cụ ngoài miễn phí.

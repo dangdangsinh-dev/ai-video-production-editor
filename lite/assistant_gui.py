@@ -2,7 +2,7 @@
 from production_assistant import prepare_brief,import_manual_reply
 
 
-def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,smoke=False):
+def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,smoke=False):
     import tkinter as tk
     from tkinter import ttk,messagebox
     brief=prepare_brief(idea,count,ratio,skill,source)
@@ -25,14 +25,17 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     guidance.insert("1.0","\n\n".join(f"{i}. {step}" for i,step in enumerate(brief.steps,1)))
     guidance.configure(state="disabled")
     include=tk.BooleanVar(value=False)
+    include_reference=tk.BooleanVar(value=False)
     ttk.Label(prompt_tab,text="Sao chép để dán vào AI bạn chọn. Creative Studio không tự gửi dữ liệu.",wraplength=520).pack(anchor="w",pady=(0,6))
     def refresh_prompt():
         nonlocal brief
-        brief=prepare_brief(idea,count,ratio,skill,source,memory=memory if include.get() else None)
+        brief=prepare_brief(idea,count,ratio,skill,source,memory=memory if include.get() else None,reference=reference if include_reference.get() else None)
         prompt.configure(state="normal");prompt.delete("1.0","end");prompt.insert("1.0",brief.prompt)
         prompt.configure(state="disabled")
     if memory and (memory["characters"] or memory["notes"]):
         ttk.Checkbutton(prompt_tab,text="Bao gồm bộ nhớ nhân vật và dự án trong prompt (tùy chọn)",variable=include,command=refresh_prompt).pack(anchor="w")
+    if reference is not None:
+        ttk.Checkbutton(prompt_tab,text="Bao gồm thống kê nhịp dựng tham chiếu",variable=include_reference,command=refresh_prompt).pack(anchor="w")
     prompt_footer=ttk.Frame(prompt_tab);prompt_footer.pack(side="bottom",fill="x")
     prompt=editor(prompt_tab);refresh_prompt()
     status=tk.StringVar(value="Không liên hệ dịch vụ AI. Bạn tự chọn nơi dán prompt.")
@@ -57,7 +60,7 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         window.update_idletasks();window.update();tabs.select(prompt_tab);window.update_idletasks();window.update()
-        if not prompt.get("1.0","end-1c") or include.get():
+        if not prompt.get("1.0","end-1c") or include.get() or include_reference.get():
             raise RuntimeError("Manual AI assistant must prepare prompt without including memory by default")
         tabs.select(import_tab);window.update_idletasks();window.update()
         if not apply_button.winfo_ismapped():raise RuntimeError("Manual result import missing")

@@ -130,3 +130,10 @@ Xem Quy trình; sao chép Prompt cho AI nếu muốn dùng AI bên ngoài.
 Dán JSON trả về ở Nhập kết quả và kiểm tra trước khi dùng.
 Chỉ đưa bộ nhớ nhân vật vào prompt nếu bạn tự bật tùy chọn.
 Không tự kết nối hoặc phát sinh phí.
+
+PHÂN TÍCH VIDEO MẪU — NHỊP DỰNG (THỬ NGHIỆM)
+AI lập cảnh > Phân tích video mẫu > Chọn video > Phân tích CPU.
+Lấy mẫu tối đa 90 giây đầu, 5 fps; không đọc nhạc/lời thoại.
+Lưu hồ sơ thống kê JSON, hoặc Dùng nhịp dựng tham chiếu.
+Chỉ gửi thống kê khi xác nhận AI tạo cảnh, hoặc bật tùy chọn
+trong Trợ lý sản xuất. Chưa nhận diện góc máy/phong cách bằng AI.

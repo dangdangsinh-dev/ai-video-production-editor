@@ -252,5 +252,58 @@ class ProductionAssistantTests(unittest.TestCase):
             with self.subTest(reply=bad),self.assertRaises(ValueError):
                 import_manual_reply(bad,brief)
 
+class ReferenceVideoTests(unittest.TestCase):
+    def test_change_detection_and_profile_validation(self):
+        from reference_video import FRAME_SIZE,sampled_changes,validate_profile,pacing_context
+        raw=bytes(FRAME_SIZE)*5+bytes([255])*FRAME_SIZE*5+bytes(FRAME_SIZE)*5
+        self.assertEqual(sampled_changes(raw),(1.0,2.0))
+        self.assertEqual(sampled_changes(bytes(FRAME_SIZE)*15),())
+        p={"schemaVersion":1,"analyzedSeconds":3.0,"changeCount":2,"medianSegmentSeconds":1.0}
+        self.assertEqual(validate_profile(p),p)
+        self.assertIn("2 điểm đổi hình mạnh",pacing_context(p))
+        for bad in [{**p,"changeCount":True},{**p,"medianSegmentSeconds":float("nan")},
+                    {**p,"filename":"private.mp4"},{**p,"analyzedSeconds":100}]:
+            with self.assertRaises(ValueError):validate_profile(bad)
+
+    def test_profile_roundtrip_no_overwrite_and_opt_in(self):
+        from reference_video import save_profile,load_profile
+        from production_assistant import prepare_brief
+        p={"schemaVersion":1,"analyzedSeconds":3.0,"changeCount":2,"medianSegmentSeconds":1.0}
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"Nhịp dựng.json";save_profile(path,p);before=path.read_bytes()
+            self.assertEqual(load_profile(path),p)
+            with self.assertRaises(FileExistsError):save_profile(path,p)
+            self.assertEqual(path.read_bytes(),before)
+        skill=load_skills()[0];source="Clip có sẵn (Flow/Muse)"
+        self.assertNotIn("NHỊP DỰNG",prepare_brief("Ý tưởng gốc",1,"9:16",skill,source).prompt)
+        brief=prepare_brief("Ý tưởng gốc",1,"9:16",skill,source,reference=p)
+        self.assertIn("NHỊP DỰNG",brief.prompt)
+        self.assertIn("2 điểm đổi hình mạnh",brief.prompt)
+
+    def test_real_synthetic_video_and_cancel(self):
+        import shutil,subprocess,threading
+        from reference_video import analyze_reference
+        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("FFmpeg required")
+        with tempfile.TemporaryDirectory() as d:
+            video=Path(d)/"Cảnh mẫu.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=black:s=160x90:r=25:d=1",
+                "-f","lavfi","-i","color=white:s=160x90:r=25:d=1","-f","lavfi","-i","color=black:s=160x90:r=25:d=1",
+                "-filter_complex","[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]","-map","[v]","-c:v","libx264",
+                "-pix_fmt","yuv420p",str(video)],check=True,timeout=30)
+            before=video.read_bytes()
+            report=analyze_reference(video)
+            self.assertEqual((report.width,report.height),(160,90))
+            self.assertAlmostEqual(report.analyzed,3.0,delta=.21)
+            self.assertEqual(len(report.changes),2)
+            for actual,expected in zip(report.changes,(1,2)):
+                self.assertAlmostEqual(actual,expected,delta=.21)
+            self.assertAlmostEqual(report.median_segment,1,delta=.21)
+            self.assertFalse(report.audio)
+            self.assertEqual(video.read_bytes(),before)
+            self.assertEqual(list(Path(d).iterdir()),[video])
+            cancel=threading.Event();cancel.set()
+            with self.assertRaisesRegex(RuntimeError,"Đã dừng"):analyze_reference(video,cancel)
+
 if __name__=="__main__":unittest.main()
 

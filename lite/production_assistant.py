@@ -49,8 +49,8 @@ def workflow_steps(skill_id,count,ratio,source):
     )
 
 
-def prepare_brief(idea,count,ratio,skill,source,*,memory=None):
-    prompt=build_request(idea,count,ratio,skill,memory)
+def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None):
+    prompt=build_request(idea,count,ratio,skill,memory,reference)
     steps=workflow_steps(skill["id"],count,ratio,source)
     example={"shots":[{"description":"Mô tả cảnh bằng tiếng Việt","prompt":"English visual prompt",
                        "motionPrompt":"English camera and action prompt","characters":["Tên nhân vật"],
