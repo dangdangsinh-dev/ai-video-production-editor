@@ -33,13 +33,15 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         prompt.configure(state="disabled")
     if memory and (memory["characters"] or memory["notes"]):
         ttk.Checkbutton(prompt_tab,text="Bao gồm bộ nhớ nhân vật và dự án trong prompt (tùy chọn)",variable=include,command=refresh_prompt).pack(anchor="w")
+    prompt_footer=ttk.Frame(prompt_tab);prompt_footer.pack(side="bottom",fill="x")
     prompt=editor(prompt_tab);refresh_prompt()
     status=tk.StringVar(value="Không liên hệ dịch vụ AI. Bạn tự chọn nơi dán prompt.")
     def copy():
         window.clipboard_clear();window.clipboard_append(brief.prompt)
         status.set("Đã sao chép prompt. Chỉ dán dữ liệu bạn đồng ý chia sẻ.")
-    ttk.Button(prompt_tab,text="Sao chép prompt",command=copy).pack(anchor="e",pady=6)
+    ttk.Button(prompt_footer,text="Sao chép prompt",command=copy).pack(anchor="e",pady=6)
     ttk.Label(import_tab,text="Dán JSON do AI trả về. Chỉ chấp nhận đúng số cảnh và trường dữ liệu đã yêu cầu.",wraplength=520).pack(anchor="w",pady=(0,6))
+    import_footer=ttk.Frame(import_tab);import_footer.pack(side="bottom",fill="x")
     reply=editor(import_tab)
     def close():
         window.grab_release();window.destroy()
@@ -49,14 +51,14 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         except ValueError as error:
             messagebox.showwarning("Kiểm tra JSON",str(error),parent=window);return
         if on_plan(plan):close()
-    apply_button=ttk.Button(import_tab,text="Kiểm tra và dùng danh sách cảnh",style="Primary.TButton",command=apply)
+    apply_button=ttk.Button(import_footer,text="Kiểm tra và dùng danh sách cảnh",style="Primary.TButton",command=apply)
     apply_button.pack(anchor="e",pady=6)
     ttk.Label(body,textvariable=status,wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=(6,0))
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
-        window.update_idletasks();tabs.select(prompt_tab);window.update_idletasks()
+        window.update_idletasks();window.update();tabs.select(prompt_tab);window.update_idletasks();window.update()
         if not prompt.get("1.0","end-1c") or include.get():
             raise RuntimeError("Manual AI assistant must prepare prompt without including memory by default")
-        tabs.select(import_tab);window.update_idletasks()
+        tabs.select(import_tab);window.update_idletasks();window.update()
         if not apply_button.winfo_ismapped():raise RuntimeError("Manual result import missing")
         close()

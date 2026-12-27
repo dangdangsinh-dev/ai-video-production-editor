@@ -15,6 +15,7 @@ def open_memory_editor(parent,memory,on_apply,palette,*,smoke=False):
     previous=parent.grab_current()
     window.grab_set()
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    footer=ttk.Frame(body);footer.pack(side="bottom",fill="x")
     ttk.Label(body,text="Nhân vật (tối đa 8)",style="Section.TLabel").pack(anchor="w")
     ttk.Label(body,text="Mỗi dòng: Tên | Ngoại hình | Trang phục | Tính cách",wraplength=510).pack(anchor="w",pady=(0,4))
     def text_area(height):
@@ -62,17 +63,19 @@ def open_memory_editor(parent,memory,on_apply,palette,*,smoke=False):
         except (ValueError,OSError) as error:
             messagebox.showerror("Không lưu được bộ nhớ",str(error),parent=window);return
         status.set("Đã lưu bản riêng. Bấm Áp dụng để dùng khi lập cảnh.")
-    row=ttk.Frame(body);row.pack(fill="x",pady=8)
+    row=ttk.Frame(footer);row.pack(fill="x",pady=8)
     ttk.Button(row,text="Mở JSON",command=load).pack(side="left")
     ttk.Button(row,text="Lưu JSON mới",command=save).pack(side="left",padx=5)
     use=ttk.Button(row,text="Áp dụng",style="Primary.TButton",command=apply);use.pack(side="right")
     ttk.Button(row,text="Hủy",command=close).pack(side="right",padx=5)
-    ttk.Label(body,textvariable=status,wraplength=510).pack(anchor="w")
-    ttk.Label(body,text="Bộ nhớ áp dụng sẽ được gửi cùng ý tưởng khi bạn bấm AI tạo cảnh. Không gửi ảnh hoặc tệp khác.",wraplength=510,style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(footer,textvariable=status,wraplength=510).pack(anchor="w")
+    ttk.Label(footer,text="Bộ nhớ áp dụng sẽ được gửi cùng ý tưởng khi bạn bấm AI tạo cảnh. Không gửi ảnh hoặc tệp khác.",wraplength=510,style="Muted.TLabel").pack(anchor="w")
     populate(memory)
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
-        window.update_idletasks()
-        if current()!=validate_memory(memory) or not use.winfo_ismapped():
-            raise RuntimeError("Character memory editor did not load correctly")
+        window.update_idletasks();window.update()
+        if current()!=validate_memory(memory):
+            raise RuntimeError("Character memory editor did not preserve data")
+        if not use.winfo_ismapped() or use.winfo_height()<2:
+            raise RuntimeError("Character memory editor Apply button is not visible")
         close()
