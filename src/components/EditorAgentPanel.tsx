@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
     AgentApplyBatchSummary,
     AgentReviewPassResult,
@@ -14,6 +14,7 @@ import {
 } from '../types';
 import { generateEditPlan } from '../services/editorAgentService';
 import { AiDraftEditor, useSessionAiDraft } from './AiDraftEditor';
+import { agentTimelineRevision, agentPlanContext, agentPlanFreshness, selectAgentNonDelete, agentReadySelection, agentDeleteCount, type AgentPlanContext } from './agentPlanGuard';
 
 interface EditorAgentPanelProps {
     mediaItems: MediaItem[];
@@ -104,6 +105,11 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
 }) => {
     const [objective, setObjective] = useSessionAiDraft<string>(draftScope, 'agent-objective', 'Tighten pacing, reduce dead air, and improve continuity without changing the story.');
     const [plan, setPlan] = useState<EditPlan | null>(null);
+    const [planContext, setPlanContext] = useState<AgentPlanContext | null>(null);
+    const [appliedIds, setAppliedIds] = useState<string[]>([]);
+    const actionInFlight = useRef(false);
+    const mounted = useRef(true);
+    useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const [selectedOperationIds, setSelectedOperationIds] = useState<string[]>([]);
     const [isGenerating, setIsGenerating] = useState(false);
     const [isApplying, setIsApplying] = useState(false);
@@ -139,16 +145,21 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
         return map;
     }, [mediaById, timelineClips, trackLabels]);
 
+    const timelineRevision = useMemo(() => agentTimelineRevision(timelineClips, timelineTracks), [timelineClips, timelineTracks]);
+    const currentContext = agentPlanContext(objective, timelineRevision);
+    const freshness = agentPlanFreshness(planContext, currentContext);
     const selectedCount = selectedOperationIds.length;
     const planPreview = useMemo(
         () => (plan ? onPreviewPlan(plan, selectedOperationIds) : null),
-        [onPreviewPlan, plan, selectedOperationIds],
+        [onPreviewPlan, plan, selectedOperationIds, timelineRevision],
     );
     const previewByOperationId = useMemo(
         () => new Map((planPreview?.operationPreviews || []).map((entry) => [entry.operationId, entry])),
         [planPreview],
     );
-    const readyCount = planPreview?.readyOperationIds.length || 0;
+    const readyIds = agentReadySelection(plan?.operations ?? [], selectedOperationIds, planPreview?.readyOperationIds ?? [], appliedIds);
+    const readyCount = readyIds.length;
+    const deleteCount = agentDeleteCount(plan?.operations ?? [], readyIds);
     const rejectedCount = planPreview?.rejectedOperationIds.length || 0;
 
     useEffect(() => {
@@ -160,6 +171,7 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
     }, [reviewResult?.draftPreviewUrl]);
 
     const toggleOperation = (operationId: string) => {
+        if (actionInFlight.current || appliedIds.includes(operationId)) return;
         setSelectedOperationIds((prev) =>
             prev.includes(operationId)
                 ? prev.filter((id) => id !== operationId)
@@ -168,11 +180,14 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
     };
 
     const handleGenerate = async () => {
+        if (actionInFlight.current) return;
         if (timelineClips.length === 0) {
             setError('Add clips to the timeline first.');
             return;
         }
 
+        actionInFlight.current = true;
+        const requestContext = currentContext;
         setIsGenerating(true);
         setError(null);
         setApplyResult(null);
@@ -190,51 +205,64 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
                 analysisResult,
                 playheadPosition,
             });
+            if (!mounted.current) return;
             setPlan(nextPlan);
-            setSelectedOperationIds(nextPlan.operations.map((operation) => operation.id));
+            setPlanContext(requestContext);
+            setAppliedIds([]);
+            setSelectedOperationIds(selectAgentNonDelete(nextPlan.operations));
         } catch (err: any) {
-            setError(err instanceof Error ? err.message : String(err));
+            if (mounted.current) setError(err instanceof Error ? err.message : String(err));
         } finally {
-            setIsGenerating(false);
+            actionInFlight.current = false;
+            if (mounted.current) setIsGenerating(false);
         }
     };
 
     const handleApply = () => {
-        if (!plan || readyCount === 0) return;
+        if (actionInFlight.current || !plan || freshness !== 'ready' || readyCount === 0) return;
+        if (deleteCount && !window.confirm(`Áp dụng ${deleteCount} đề xuất xóa clip khỏi timeline? Một số thao tác có thể dịch chuyển các clip phía sau.`)) return;
 
+        actionInFlight.current = true;
         setIsApplying(true);
         setError(null);
         try {
-            const result = onApplyPlan(plan, selectedOperationIds);
+            const result = onApplyPlan(plan, readyIds);
             setApplyResult(result);
             if (result.appliedOperationIds.length > 0) {
+                setAppliedIds((prev) => [...new Set([...prev, ...result.appliedOperationIds])]);
                 setSelectedOperationIds((prev) => prev.filter((id) => !result.appliedOperationIds.includes(id)));
             }
         } catch (err: any) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
+            actionInFlight.current = false;
             setIsApplying(false);
         }
     };
 
     const handleReviewPass = async () => {
+        if (actionInFlight.current) return;
+        actionInFlight.current = true;
+        const requestContext = currentContext;
         setIsReviewing(true);
         setError(null);
         setApplyResult(null);
         try {
             const result = await onRunReviewPass(objective);
-            setReviewResult((prev) => {
-                if (prev?.draftPreviewUrl?.startsWith('blob:') && prev.draftPreviewUrl !== result.draftPreviewUrl) {
-                    URL.revokeObjectURL(prev.draftPreviewUrl);
-                }
-                return result;
-            });
+            if (!mounted.current) {
+                if (result.draftPreviewUrl?.startsWith('blob:')) URL.revokeObjectURL(result.draftPreviewUrl);
+                return;
+            }
+            setReviewResult(result);
             setPlan(result.plan);
-            setSelectedOperationIds(result.plan.operations.map((operation) => operation.id));
+            setPlanContext(requestContext);
+            setAppliedIds([]);
+            setSelectedOperationIds(selectAgentNonDelete(result.plan.operations));
         } catch (err: any) {
-            setError(err instanceof Error ? err.message : String(err));
+            if (mounted.current) setError(err instanceof Error ? err.message : String(err));
         } finally {
-            setIsReviewing(false);
+            actionInFlight.current = false;
+            if (mounted.current) setIsReviewing(false);
         }
     };
 
@@ -321,6 +349,16 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
 
                     {plan && (
                         <>
+                            {freshness === 'objective-changed' && <div className="pk-alert pk-alert--danger">Mục tiêu đã thay đổi. Hãy lập kế hoạch mới trước khi áp dụng.</div>}
+                            {freshness === 'timeline-changed' && <div className="pk-alert">
+                                Timeline đã thay đổi kể từ khi lập kế hoạch. Kiểm tra lại các đề xuất trên timeline hiện tại hoặc lập kế hoạch mới.
+                                <div style={{ marginTop: '0.4rem' }}>
+                                    <button type="button" className="edit-text-btn edit-text-btn--outline" disabled={busy}
+                                        onClick={() => { if (!actionInFlight.current && freshness === 'timeline-changed') setPlanContext(currentContext); }}>
+                                        Xác nhận đã kiểm tra lại
+                                    </button>
+                                </div>
+                            </div>}
                             <div className="pk-card">
                                 <div className="pk-card__head">
                                     <div className="pk-card__title">Plan</div>
@@ -368,8 +406,8 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
                                 <header className="fx-section__title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                     <span>Changes · {plan.operations.length}</span>
                                     <span style={{ display: 'flex', gap: '0.35rem', textTransform: 'none', letterSpacing: 0 }}>
-                                        <button type="button" className="edit-text-btn" onClick={() => setSelectedOperationIds(plan.operations.map((operation) => operation.id))}>All</button>
-                                        <button type="button" className="edit-text-btn" onClick={() => setSelectedOperationIds([])}>None</button>
+                                        <button type="button" className="edit-text-btn" disabled={busy} onClick={() => setSelectedOperationIds(selectAgentNonDelete(plan.operations, appliedIds))}>Chọn không xóa</button>
+                                        <button type="button" className="edit-text-btn" disabled={busy} onClick={() => setSelectedOperationIds([])}>Bỏ chọn</button>
                                     </span>
                                 </header>
                                 {plan.operations.length === 0 ? (
@@ -377,16 +415,19 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
                                 ) : (
                                     <div className="pk-list">
                                         {plan.operations.map((operation) => {
-                                            const checked = selectedOperationIds.includes(operation.id);
+                                            const applied = appliedIds.includes(operation.id);
+                                            const checked = !applied && selectedOperationIds.includes(operation.id);
                                             const clipLabel = clipLabelById.get(operation.clipId) || operation.clipId;
                                             const preview = previewByOperationId.get(operation.id);
                                             const blocked = preview && preview.status !== 'ready';
                                             return (
                                                 <label key={operation.id} className={`pk-row pk-row--clickable ${checked ? 'pk-row--selected' : ''}`}>
-                                                    <input type="checkbox" checked={checked} onChange={() => toggleOperation(operation.id)} aria-label={describeOperation(operation, clipLabel)} />
+                                                    <input type="checkbox" checked={checked} disabled={busy || applied} onChange={() => toggleOperation(operation.id)} aria-label={describeOperation(operation, clipLabel)} />
                                                     <div className="pk-row__body">
                                                         <div className="pk-row__title">{describeOperation(operation, summarizeText(clipLabel, operation.clipId, 40))}</div>
                                                         <div className="pk-row__meta pk-row__meta--clamp">{operation.reason}</div>
+                                                        {applied && <span className="pk-chip pk-chip--ok">Đã áp dụng</span>}
+                                                        {operation.type === 'delete_clip' && !applied && <span className="pk-chip pk-chip--warn">Xóa clip{operation.ripple ? ' · dịch chuyển clip sau' : ''}</span>}
                                                         {operation.type === 'set_text_overlay' && (
                                                             <div className="pk-row__meta">{operation.textPosition || 'center'} · {operation.textSize || 48}px · {normalizeColor(operation.textColor)}</div>
                                                         )}
@@ -419,9 +460,9 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
             <footer className="fx-browser__footer fx-browser__footer--bar">
                 {plan ? (
                     <>
-                        <span>{selectedCount} of {plan.operations.length} selected</span>
-                        <button type="button" className="edit-text-btn edit-text-btn--primary" onClick={handleApply} disabled={isApplying || readyCount === 0}>
-                            {isApplying ? 'Applying…' : `Apply ${readyCount}`}
+                        <span>{selectedCount} đã chọn · {readyCount} sẵn sàng{deleteCount ? ` · ${deleteCount} xóa clip` : ''}</span>
+                        <button type="button" className="edit-text-btn edit-text-btn--primary" onClick={handleApply} disabled={busy || freshness !== 'ready' || readyCount === 0}>
+                            {isApplying ? 'Đang áp dụng…' : `Áp dụng ${readyCount}`}
                         </button>
                     </>
                 ) : (
