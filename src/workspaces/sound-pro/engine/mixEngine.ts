@@ -34,6 +34,7 @@ import {
   defaultTrackMix,
 } from '../model.ts';
 import { InsertChain, LimiterProcessor, panGains } from './dsp.ts';
+import { createDuckingEnvelope } from './duckingEnvelope.ts';
 
 export type EngineTrack = { id: string; type: 'video' | 'audio'; isMuted: boolean; isSolo?: boolean };
 export type EngineKeyframe = { time: number; value: number; property: string; easing?: string };
@@ -176,6 +177,7 @@ export class MixEngine {
   private trackChains = new Map<string, InsertChain>();
   private busChains = new Map<string, InsertChain>();
   private mix: SoundMix = normalizeSoundMix(null);
+  private musicDucking: ((time: number) => number) | null = null;
   private masterLimiter: LimiterProcessor;
   private scratchL: Float32Array;
   private scratchR: Float32Array;
@@ -198,6 +200,9 @@ export class MixEngine {
   setDocument(doc: EngineDocument): void {
     const mix = normalizeSoundMix(doc.mix);
     this.mix = mix;
+    const ducking = mix.ducking;
+    this.musicDucking = ducking?.enabled && ducking.intervals.length > 0 && ducking.speechGain < 1
+      ? createDuckingEnvelope(ducking.intervals, ducking) : null;
     const mediaType = new Map((doc.media || []).map((m) => [m.id, m.type]));
     const tracks = (doc.tracks || []).filter((t) => t && typeof t.id === 'string');
     const hasSoloAudio = tracks.some((t) => t.type === 'audio' && t.isSolo);
@@ -419,6 +424,19 @@ export class MixEngine {
       const tMid = (postFrame + n / 2) / sr;
       const mutedByAuto = evaluateAutomation(auto.mute, tMid, 0) >= 0.5;
       const audible = track.audible && !mutedByAuto;
+
+      // Apply ducking after track inserts but before routing, including pre-fader
+      // sends so the music cannot bypass attenuation through an aux return.
+      // Use compensated track time, not the block midpoint. Explicit dialogue
+      // intervals remain authoritative until they are edited or re-analysed.
+      const duck = this.musicDucking;
+      if (duck && tm.role === 'music' && audible) {
+        for (let i = 0; i < n; i++) {
+          const g = duck((postFrame + i) / sr);
+          L[i] *= g;
+          R[i] *= g;
+        }
+      }
 
       // pre-fader sends
       for (const send of tm.sends) {

@@ -12,6 +12,8 @@
  * and fills defaults, so a damaged project file can never crash the engine.
  */
 
+import { DEFAULT_DUCKING, type DuckingSettings, type SpeechInterval } from './engine/duckingEnvelope.ts';
+
 export const SOUND_MIX_VERSION = 1;
 
 export type SoundView = 'fairlight' | 'protools' | 'studio';
@@ -143,6 +145,9 @@ export type SoundUiState = {
   zoom: number;
 };
 
+/** Explicit timeline speech intervals; not a speech detector. */
+export type TimelineDucking = DuckingSettings & { intervals: SpeechInterval[] };
+
 export type SoundMix = {
   version: number;
   tracks: Record<string, TrackMix>;
@@ -150,6 +155,8 @@ export type SoundMix = {
   buses: BusMix[];
   master: MasterMix;
   adrCues: AdrCue[];
+  /** Optional, absent on legacy projects. Only music-role tracks are affected. */
+  ducking?: TimelineDucking;
   ui: SoundUiState;
 };
 
@@ -535,6 +542,23 @@ export const repairBusRouting = (buses: BusMix[]): BusMix[] => {
   });
 };
 
+export const normalizeTimelineDucking = (raw: unknown): TimelineDucking | undefined => {
+  if (!isRecord(raw)) return undefined;
+  const intervals = (Array.isArray(raw.intervals) ? raw.intervals : [])
+    .slice(0, 20000)
+    .filter(isRecord)
+    .map(x => ({ start: clampNum(x.start, 0, 1e6, NaN), end: clampNum(x.end, 0, 1e6, NaN) }))
+    .filter(x => Number.isFinite(x.start) && Number.isFinite(x.end) && x.end > x.start);
+  return {
+    enabled: raw.enabled === true,
+    speechGain: clampNum(raw.speechGain, 0, 1, DEFAULT_DUCKING.speechGain),
+    attackSec: clampNum(raw.attackSec, 0.01, 5, DEFAULT_DUCKING.attackSec),
+    holdSec: clampNum(raw.holdSec, 0, 5, DEFAULT_DUCKING.holdSec),
+    releaseSec: clampNum(raw.releaseSec, 0.01, 10, DEFAULT_DUCKING.releaseSec),
+    intervals,
+  };
+};
+
 export const normalizeSoundMix = (raw: unknown): SoundMix => {
   const base = createSoundMix();
   if (!isRecord(raw)) return base;
@@ -560,7 +584,9 @@ export const normalizeSoundMix = (raw: unknown): SoundMix => {
   const sel = isRecord(u.selection) ? u.selection : null;
   const selStart = sel ? finite(sel.start, NaN) : NaN;
   const selEnd = sel ? finite(sel.end, NaN) : NaN;
+  const ducking = normalizeTimelineDucking(raw.ducking);
   return {
+    ...(ducking ? { ducking } : {}),
     version: SOUND_MIX_VERSION,
     tracks,
     clips,
