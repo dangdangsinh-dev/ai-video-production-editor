@@ -6,6 +6,9 @@ import json
 import os
 import re
 import threading
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
 from production_planner import scene_file_status,validate_saved_plan,scan_scene_clips,apply_continuity
 
 
@@ -171,3 +174,114 @@ def verify_approvals(folder,count,approvals,cancelled=None):
         if actual==digest:verified.add(number)
     if cancel.is_set():raise RuntimeError("Đã dừng xác minh clip.")
     return verified
+
+
+# Import/replace a numbered local clip only after explicit user selection.
+@dataclass(frozen=True)
+class ClipImport:
+    folder: Path
+    count: int
+    number: int
+    source: Path
+    source_signature: tuple
+    old: Path | None
+    old_signature: tuple | None
+    target: Path
+
+
+def _clip_signature(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Tệp clip không hợp lệ hoặc là liên kết.")
+    info=path.stat()
+    if not info.st_size:raise ValueError("Tệp clip trống.")
+    return info.st_size,info.st_mtime_ns,info.st_ino,info.st_dev
+
+
+def prepare_clip_import(folder,count,number,source):
+    """Snapshot the explicit selection, never guess from download names."""
+    if type(number) is not int or not 1<=number<=count:raise ValueError("Số cảnh không hợp lệ.")
+    inventory=scan_scene_clips(folder,count);folder=inventory["folder"]
+    row=inventory["rows"][number];status=scene_file_status(row)
+    if status not in ("missing","present"):
+        raise ValueError("Cảnh có tệp lỗi/trùng. Xử lý thủ công trước khi thay clip.")
+    path=Path(source).expanduser().absolute()
+    if path.suffix.lower() not in (".mp4",".mov",".webm",".mkv"):
+        raise ValueError("Chọn clip MP4, MOV, WEBM hoặc MKV.")
+    if path.is_symlink():raise ValueError("Không nhập clip từ liên kết.")
+    path=path.resolve(strict=True);source_signature=_clip_signature(path)
+    # A numbered file already in this project belongs to a scene; do not
+    # reinterpret it as a different download or copy over itself.
+    from production_planner import _NUMBERED_VIDEO
+    if path.parent==folder and _NUMBERED_VIDEO.fullmatch(path.name):
+        raise ValueError("Chọn bản video mới, không chọn clip đánh số đang trong dự án.")
+    old=row["files"][0] if status=="present" else None
+    if old is not None and os.path.samefile(path,old):
+        raise ValueError("Video mới và clip cũ là cùng một tệp.")
+    return ClipImport(folder,count,number,path,source_signature,old,_clip_signature(old) if old else None,
+                      folder/f"shot-{number:03}{path.suffix.lower()}")
+
+
+def import_scene_clip(prepared,*,cancelled=None,verify=None):
+    """Copy and sample a new clip, archive old bytes, publish without overwrite.
+
+    Once archival starts, finish publication or attempt no-overwrite recovery.
+    An interrupted process can always leave the old file in its backup folder.
+    """
+    from creative_studio_lite import executable,publish_exclusive
+    from quality_check import local_probe,local_scene_sample
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng nhập clip.")
+    def check_target():
+        current=prepare_clip_import(prepared.folder,prepared.count,prepared.number,prepared.source)
+        if current!=prepared:raise ValueError("Clip nguồn hoặc thư mục đã thay đổi. Chọn lại trước khi nhập.")
+    stop();check_target()
+    if verify is None:
+        probe=executable("ffprobe");decoder=executable("ffmpeg")
+        def verify(path):
+            data=local_probe(path,probe)
+            if not any(v.get("codec_type")=="video" and not v.get("disposition",{}).get("attached_pic") for v in data.get("streams",[])):
+                raise ValueError("Tệp mới không có luồng hình ảnh video.")
+            local_scene_sample(path,decoder)
+    backup=None
+    with tempfile.TemporaryDirectory(prefix=".creative-studio-import-",dir=prepared.folder) as staging:
+        staged=Path(staging)/prepared.target.name
+        with prepared.source.open("rb") as src,staged.open("xb") as dst:
+            before=os.fstat(src.fileno())
+            if (before.st_size,before.st_mtime_ns,before.st_ino,before.st_dev)!=prepared.source_signature:
+                raise ValueError("Tệp nguồn đã thay đổi.")
+            while True:
+                stop();chunk=src.read(1024*1024)
+                if not chunk:break
+                dst.write(chunk)
+            dst.flush();os.fsync(dst.fileno())
+            after=os.fstat(src.fileno())
+            if (after.st_size,after.st_mtime_ns,after.st_ino,after.st_dev)!=prepared.source_signature:
+                raise ValueError("Tệp nguồn đã thay đổi trong lúc sao chép.")
+        stop()
+        if staged.stat().st_size!=prepared.source_signature[0]:raise ValueError("Sao chép clip chưa đầy đủ.")
+        verify(staged)
+        stop();check_target();stop()
+        # Commit begins only after successful validation of the staged clip.
+        # The archive directory is unique and never scanned as active clips.
+        if prepared.old is not None:
+            archive=Path(tempfile.mkdtemp(prefix=f"creative-studio-backup-{prepared.number:03}-",dir=prepared.folder))
+            backup=archive/prepared.old.name
+            try:os.rename(prepared.old,backup)
+            except OSError:
+                if not backup.exists():archive.rmdir()
+                raise
+        try:
+            if backup is not None and _clip_signature(backup)!=prepared.old_signature:
+                raise ValueError("Clip cũ đã thay đổi trước khi lưu bản dự phòng.")
+            row=scan_scene_clips(prepared.folder,prepared.count)["rows"][prepared.number]
+            if scene_file_status(row)!="missing":raise ValueError("Cảnh có tệp khác vừa xuất hiện. Không ghi đè.")
+            publish_exclusive(staged,prepared.target)
+        except BaseException as error:
+            if backup is not None:
+                try:publish_exclusive(backup,prepared.old)
+                except (OSError,ValueError) as recovery:
+                    raise RuntimeError(f"Không nhập clip mới; không tự ghi đè khi khôi phục. Clip cũ được giữ tại: {backup}. {recovery}") from error
+                raise RuntimeError(f"Không nhập clip mới; đã khôi phục clip cũ. Bản dự phòng: {backup}. {error}") from error
+            raise
+    return prepared.target,backup

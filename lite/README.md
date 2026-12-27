@@ -39,6 +39,12 @@
 - Chỉ giải mã ảnh mẫu nhỏ vào bộ nhớ, không có tệp phụ, không gọi AI, không thay đổi video hay dấu duyệt khi chỉ xem ảnh. Mốc thời gian hiển thị là vị trí yêu cầu, không phải PTS chính xác. So sánh bằng mắt khuôn mặt, trang phục, đạo cụ và bối cảnh; quay về Tiến độ từng cảnh để xem clip đầy đủ. Không nhận dạng khuôn mặt tự động và không đánh giá chất lượng cả clip từ hai ảnh.
 - Ngay dưới từng ảnh, bấm **Làm lại** (hoặc **Bỏ cờ**), **Sửa cảnh** và **Sao chép prompt** của đúng cảnh đó. Sửa cảnh mở trình chỉnh nội dung ngay trong luồng so sánh, cập nhật mô tả và cờ làm lại khi áp dụng; ảnh vẫn là clip hiện có cho đến khi thay tệp và đọc lại. Đánh dấu/sửa làm mất dấu duyệt cũ của đúng cảnh; bỏ cờ không khôi phục dấu duyệt. Sao chép chỉ đưa prompt cảnh đó vào clipboard, không gửi mạng. Lưu Hồ sơ phim mới để giữ thay đổi.
 
+## Nhập hoặc thay clip đúng cảnh
+- Trong **Tiến độ từng cảnh**, chọn một cảnh đang thiếu hoặc có đúng một clip, bấm **Nhập/thay clip**, chọn tệp MP4/MOV/WEBM/MKV tải từ Flow/Muse và xác nhận số cảnh. Không chọn clip đánh số đang nằm trong cùng dự án. Cảnh có tệp lỗi/trùng cần xử lý thủ công trước.
+- Creative Studio sao chép video mới, kiểm tra luồng video và đọc một khung đầu trước khi nhập. Tạo tên `shot-002.mp4` (hoặc đuôi tệp tương ứng), giữ nguyên tệp tải về. Nếu có clip cũ, chuyển nó vào thư mục dự phòng riêng `creative-studio-backup-002-…` trong thư mục clip (không tính vào danh sách cảnh). Không tự ghi đè tệp khác.
+- Nếu xuất bản clip mới thất bại sau khi lưu dự phòng, phần mềm cố gắng khôi phục clip cũ mà không ghi đè tệp mới phát sinh. Nếu không thể phục hồi hoặc chương trình bị ngắt giữa lúc thay, tìm clip cũ trong thư mục dự phòng; không xóa thư mục đó khi chưa kiểm tra. Nút Dừng chờ thao tác dừng an toàn; giai đoạn chuyển tệp có thể hoàn tất trước khi dừng.
+- Cảnh vừa nhập được đánh dấu làm lại/chưa duyệt, không giữ dấu duyệt cũ. Bấm **Xem clip**, sau đó **Duyệt clip** nếu đạt. Lưu Hồ sơ phim mới. Việc đọc khung đầu không chứng minh video đúng nội dung, tỷ lệ hay chất lượng toàn bộ.
+
 ## Xem thử phim trước khi xuất
 - Sau khi chọn clip và chỉnh âm thanh, bấm **Xem thử phim** ở thanh dưới. Phần mềm dựng một MP4 tạm bằng chính quy trình xuất phim (gồm tiếng nền gốc, lời thoại, nhạc nền, thứ tự clip, chuyển cảnh và phụ đề đã chọn).
 - Bản xem thử có chiều rộng và chiều cao bằng một nửa bản xuất chính thức; được mở tự động bằng trình phát mặc định của máy, không phải trình phát nhúng. Nếu có Piper hoặc Whisper, bản xem thử cũng cần chạy các bước này. Có thể bấm Dừng trong khi dựng.

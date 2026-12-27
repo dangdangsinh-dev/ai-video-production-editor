@@ -2,7 +2,7 @@
 from pathlib import Path
 from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
@@ -17,14 +17,14 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     state=validate_progress(progress,plan);redo=set(state["redo"]);inventory=None
     viewed={};saved=approval_map(state);approved=set();checked=set()  # verified against bytes in this scan only
-    def digest_task(title,task,*,owner=None,detail="Đang đọc mã SHA-256 của video. Không thay đổi tệp nguồn."):
+    def digest_task(title,task,*,owner=None,detail="Đang đọc mã SHA-256 của video. Không thay đổi tệp nguồn.",wait_cancel=False):
         owner=owner or window
         # A cancellable worker keeps long clip hashes off the Tk thread.
         import threading,queue
         dialog=tk.Toplevel(owner);dialog.title(title);dialog.transient(owner)
         dialog.geometry("440x140");dialog.minsize(360,120);dialog.grab_set()
         frame=ttk.Frame(dialog,padding=12);frame.pack(fill="both",expand=True)
-        ttk.Label(frame,text=detail,wraplength=390).pack(anchor="w")
+        detail_label=ttk.Label(frame,text=detail,wraplength=390);detail_label.pack(anchor="w")
         bar=ttk.Progressbar(frame,mode="indeterminate");bar.pack(fill="x",pady=8);bar.start(12)
         cancel=threading.Event();events=queue.Queue();outcome=[];timer=None
         def close():
@@ -40,8 +40,13 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             try:outcome.append(events.get_nowait())
             except queue.Empty:timer=dialog.after(50,poll);return
             close()
-        ttk.Button(frame,text="Dừng",command=close).pack(anchor="e")
-        dialog.protocol("WM_DELETE_WINDOW",close)
+        def request_cancel():
+            if not wait_cancel:close();return
+            cancel.set()
+            stop_button.configure(state="disabled")
+            detail_label.configure(text="Đang dừng an toàn; chờ sao chép hoặc khôi phục hoàn tất…")
+        stop_button=ttk.Button(frame,text="Dừng",command=request_cancel);stop_button.pack(anchor="e")
+        dialog.protocol("WM_DELETE_WINDOW",request_cancel)
         threading.Thread(target=worker,daemon=True).start();timer=dialog.after(50,poll)
         owner.wait_window(dialog)
         if not outcome:raise RuntimeError("Đã dừng xác minh clip.")
@@ -120,6 +125,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         can_play=bool(on_play and len(ids)==1 and inventory and scene_file_status(inventory["rows"][ids[0]])=="present")
         play_button.configure(state="normal" if can_play else "disabled")
         approve_button.configure(state="normal" if can_play and ids[0] in viewed and ids[0] not in approved else "disabled")
+        can_import=bool(folder and inventory and len(ids)==1 and scene_file_status(inventory["rows"][ids[0]]) in ("present","missing"))
+        replace_button.configure(state="normal" if can_import else "disabled")
     def scan():
         nonlocal inventory
         viewed.clear();approved.clear();checked.clear()
@@ -161,6 +168,31 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         nonlocal folder
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục clip shot-001…",initialdir=str(folder) if folder else None)
         if path:folder=Path(path);scan();publish()
+    def replace_selected():
+        ids=selected()
+        if len(ids)!=1 or not folder:return
+        number=ids[0]
+        source=filedialog.askopenfilename(parent=window,title=f"Chọn video mới cho cảnh {number:03}",
+            filetypes=[("Video","*.mp4 *.mov *.webm *.mkv"),("Tất cả tệp","*.*")])
+        if not source:return
+        try:prepared=prepare_clip_import(folder,len(plan["shots"]),number,source)
+        except (ValueError,OSError) as error:
+            messagebox.showwarning("Nhập/thay clip",str(error),parent=window);return
+        old_text=(f"Clip cũ {prepared.old.name} sẽ chuyển vào thư mục dự phòng riêng. "
+                  if prepared.old else "Cảnh này chưa có clip. ")
+        if not messagebox.askyesno("Xác nhận nhập clip",f"Cảnh {number:03}: {prepared.source.name} → {prepared.target.name}.\n\n"+
+           old_text+"Tệp mới gốc không bị xóa. Kiểm tra một khung đầu trước khi nhập. Cần xem và duyệt lại cảnh. Tiếp tục?",parent=window):return
+        try:
+            target,backup=digest_task("Nhập/thay clip",lambda cancel:import_scene_clip(prepared,cancelled=cancel),
+                detail="Sao chép và kiểm tra video mới trước khi nhập. Giữ nguyên tệp nguồn.",wait_cancel=True)
+        except Exception as error:
+            scan()
+            messagebox.showwarning("Không nhập được clip",str(error),parent=window);return
+        # Always invalidate this scene's approval; new bytes need manual review.
+        flag_numbers([number])
+        scan()
+        message.set(f"Đã nhập {target.name}. Xem clip và Duyệt clip nếu đạt."
+                    +(f" Bản cũ: {backup.parent.name}." if backup else "")+" Lưu Hồ sơ phim mới.")
     def flag_numbers(ids,remove=False):
         nonlocal redo
         if not ids:return ""
@@ -296,6 +328,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     unflag_button=ttk.Button(flags,text="Bỏ đánh dấu",command=lambda:flag(True));unflag_button.pack(side="left",padx=5)
     copy_button=ttk.Button(flags,text="Sao chép prompt",command=copy_selected);copy_button.pack(side="left")
     edit_button=ttk.Button(flags,text="Sửa cảnh",command=revise_selected);edit_button.pack(side="left",padx=5)
+    replace_button=ttk.Button(flags,text="Nhập/thay clip",command=replace_selected);replace_button.pack(side="left")
     selected_button=ttk.Button(exports,text="Lưu prompt cảnh chọn",command=export);selected_button.pack(side="left")
     pending_button=ttk.Button(exports,text="Lưu prompt thiếu/làm lại",style="Primary.TButton",command=lambda:export(True));pending_button.pack(side="left",padx=5)
     ttk.Button(exports,text="Đóng",command=close).pack(side="right")
@@ -355,6 +388,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                     raise RuntimeError("Edited prompt not copied")
         else:flag()
         if folder:
+            if replace_button.instate(["disabled"]) or not replace_button.winfo_ismapped():
+                raise RuntimeError("Scene import button unavailable")
             if audit_button.instate(["disabled"]) or not audit_button.winfo_ismapped():
                 raise RuntimeError("Technical clip audit unavailable")
             audit_clips(test=True)
@@ -376,6 +411,18 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 raise RuntimeError("Replaced clip incorrectly retained approval")
             tree.selection_set("1");flag()
             if saved:raise RuntimeError("Redo must discard the persisted approval")
+            from scene_progress import import_scene_clip as real_import
+            downloaded=Path(folder)/"Flow download.mov";downloaded.write_bytes(b"new downloaded clip")
+            with patch.object(filedialog,"askopenfilename",return_value=str(downloaded)), \
+                 patch.object(messagebox,"askyesno",return_value=True), \
+                 patch(__name__+".import_scene_clip",side_effect=lambda prepared,**kw:real_import(prepared,verify=lambda _:None,**kw)):
+                replace_button.invoke()
+            imported=Path(folder)/"shot-001.mov"
+            if not imported.is_file() or imported.read_bytes()!=downloaded.read_bytes() or (Path(folder)/"shot-001.mp4").exists():
+                raise RuntimeError("Scene import action failed to preserve the download or canonical name")
+            backups=list(Path(folder).glob("creative-studio-backup-001-*/shot-001.mp4"))
+            if len(backups)!=1 or backups[0].read_bytes()!=b"changed fixture" or 1 not in redo or 1 in saved:
+                raise RuntimeError("Scene import backup or review status incorrect")
         close()
 
 

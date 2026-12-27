@@ -486,6 +486,20 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(frames[1]["png"],local_boundary_sample(b,"ffmpeg",0))
             self.assertEqual({p.name:p.read_bytes() for p in folder.iterdir()},before)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_import_real_video_validates_before_replacing(self):
+        from scene_progress import prepare_clip_import,import_scene_clip
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"clips";folder.mkdir()
+            source=base/"flow download.mp4";bad=base/"broken.mp4";bad.write_bytes(b"not video")
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=90x160:r=24:d=1",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(source)],check=True)
+            target,_=import_scene_clip(prepare_clip_import(folder,1,1,source))
+            self.assertEqual(target.read_bytes(),source.read_bytes())
+            with self.assertRaises(ValueError):import_scene_clip(prepare_clip_import(folder,1,1,bad))
+            self.assertEqual(target.read_bytes(),source.read_bytes())
+            self.assertEqual(list(folder.iterdir()),[target])
+
     def test_storyboard_review(self):
         from quality_check import audit_storyboard
         from copy import deepcopy

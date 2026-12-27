@@ -854,6 +854,62 @@ class SceneProgressTests(unittest.TestCase):
             with self.assertRaises(ValueError):set_redo(plan,original,invalid)
         self.assertEqual(set_redo(plan,original,[2,3])["redo"],[2,3,5])
 
+    def test_import_missing_and_replace_clip_keeps_backup_and_download(self):
+        from scene_progress import prepare_clip_import,import_scene_clip
+        from production_planner import scan_scene_clips,scene_file_status
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"Dự án";folder.mkdir()
+            source=base/"Flow coffee.mp4";source.write_bytes(b"first")
+            target,backup=import_scene_clip(prepare_clip_import(folder,3,2,source),verify=lambda p:self.assertEqual(p.read_bytes(),b"first"))
+            self.assertEqual(target,folder/"shot-002.mp4");self.assertIsNone(backup)
+            source2=base/"Flow new.mov";source2.write_bytes(b"second")
+            target2,backup=import_scene_clip(prepare_clip_import(folder,3,2,source2),verify=lambda p:self.assertEqual(p.read_bytes(),b"second"))
+            self.assertEqual(target2,folder/"shot-002.mov")
+            self.assertEqual(backup.read_bytes(),b"first");self.assertFalse(target.exists())
+            self.assertEqual(source.read_bytes(),b"first");self.assertEqual(source2.read_bytes(),b"second")
+            self.assertEqual(scan_scene_clips(folder,3)["rows"][2]["files"],[target2])
+            self.assertEqual(scene_file_status(scan_scene_clips(folder,3)["rows"][2]),"present")
+            with self.assertRaises(ValueError):prepare_clip_import(folder,3,1,target2)
+
+    def test_import_invalid_duplicate_changed_or_cancelled_never_replaces(self):
+        import threading
+        from scene_progress import prepare_clip_import,import_scene_clip
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"clips";folder.mkdir()
+            old=folder/"shot-001.mp4";old.write_bytes(b"old")
+            source=base/"flow.mp4";source.write_bytes(b"new")
+            prepared=prepare_clip_import(folder,2,1,source)
+            def invalid(_):raise ValueError("decode failed")
+            with self.assertRaises(ValueError):import_scene_clip(prepared,verify=invalid)
+            cancel=threading.Event()
+            def stop(_):cancel.set()
+            with self.assertRaises(RuntimeError):import_scene_clip(prepared,cancelled=cancel,verify=stop)
+            self.assertEqual(old.read_bytes(),b"old")
+            self.assertEqual(list(folder.iterdir()),[old])
+            old.write_bytes(b"changed externally")
+            with self.assertRaises(ValueError):import_scene_clip(prepared,verify=self.fail)
+            source2=folder/"shot-001.mov";source2.write_bytes(b"duplicate")
+            with self.assertRaises(ValueError):prepare_clip_import(folder,2,1,source)
+            self.assertEqual(old.read_bytes(),b"changed externally");self.assertEqual(source2.read_bytes(),b"duplicate")
+
+    def test_import_publication_failure_restores_old_and_retains_backup(self):
+        from scene_progress import prepare_clip_import,import_scene_clip
+        from creative_studio_lite import publish_exclusive
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"clips";folder.mkdir()
+            old=folder/"shot-001.mp4";old.write_bytes(b"old")
+            source=base/"flow.mov";source.write_bytes(b"new")
+            prepared=prepare_clip_import(folder,2,1,source)
+            def fail_staged(src,dst):
+                if src.parent.name.startswith(".creative-studio-import-"):raise OSError("simulated publication failure")
+                return publish_exclusive(src,dst)
+            with patch("creative_studio_lite.publish_exclusive",side_effect=fail_staged):
+                with self.assertRaisesRegex(RuntimeError,"khôi phục clip cũ"):import_scene_clip(prepared,verify=lambda _:None)
+            self.assertEqual(old.read_bytes(),b"old");self.assertEqual(source.read_bytes(),b"new")
+            self.assertFalse(prepared.target.exists())
+            backups=list(folder.glob("creative-studio-backup-001-*/shot-001.mp4"))
+            self.assertEqual(len(backups),1);self.assertEqual(backups[0].read_bytes(),b"old")
+
     def test_partial_scan_keeps_all_conflicts_and_no_file_changes(self):
         from production_planner import scan_scene_clips,scene_file_status
         from scene_progress import pending_numbers
