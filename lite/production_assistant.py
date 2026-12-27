@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import json
 import re
 from production_planner import build_request,validate_plan
+from style_profiles import validate_style,apply_style_to_plan
 
 MAX_REPLY=300_000
 _FENCE=re.compile(r"\A```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*\Z",re.IGNORECASE)
@@ -16,6 +17,7 @@ class ProductionBrief:
     ratio: str
     prompt: str
     steps: tuple[str,...]
+    style: dict | None = None
 
 
 def workflow_steps(skill_id,count,ratio,source):
@@ -49,8 +51,9 @@ def workflow_steps(skill_id,count,ratio,source):
     )
 
 
-def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None):
-    prompt=build_request(idea,count,ratio,skill,memory,reference)
+def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None,style=None):
+    style=validate_style(style) if style is not None else None
+    prompt=build_request(idea,count,ratio,skill,memory,reference,style)
     steps=workflow_steps(skill["id"],count,ratio,source)
     example={"shots":[{"description":"Mô tả cảnh bằng tiếng Việt","prompt":"English visual prompt",
                        "motionPrompt":"English camera and action prompt","characters":["Tên nhân vật"],
@@ -58,7 +61,7 @@ def prepare_brief(idea,count,ratio,skill,source,*,memory=None,reference=None):
     prompt+=("\n\nĐịnh dạng ví dụ (chỉ minh họa cấu trúc một cảnh, không sao chép nội dung):\n"
              +json.dumps(example,ensure_ascii=False)
              +f"\nTrả đúng {count} cảnh trong mảng shots. Không thêm trường, tiêu đề hay giải thích ngoài JSON.")
-    return ProductionBrief(skill["id"],skill["title"],count,ratio,prompt,steps)
+    return ProductionBrief(skill["id"],skill["title"],count,ratio,prompt,steps,style)
 
 
 def import_manual_reply(text,brief):
@@ -79,4 +82,4 @@ def import_manual_reply(text,brief):
         data=json.loads(clean,object_pairs_hook=unique_pairs)
     except (json.JSONDecodeError,RecursionError) as error:
         raise ValueError("Kết quả phải là một đối tượng JSON, không kèm lời giải thích.") from error
-    return validate_plan(data,brief.count,brief.ratio,brief.skill_id)
+    return apply_style_to_plan(validate_plan(data,brief.count,brief.ratio,brief.skill_id),brief.style)

@@ -13,6 +13,7 @@ from character_memory import empty_memory
 from memory_gui import open_memory_editor
 from assistant_gui import open_production_assistant
 from reference_gui import open_reference
+from style_gui import open_style_editor
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     skills=load_skills()
@@ -36,6 +37,18 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         open_reference(window,palette,reference_profile,apply_reference)
     reference_button=ttk.Button(title_row,text="Phân tích video mẫu",command=reference_dialog)
     reference_button.pack(side="right")
+    style_profile=None
+    def apply_style(value):
+        nonlocal style_profile
+        style_profile=value
+        style_button.configure(text="Phong cách ✓" if value is not None else "Phong cách")
+    def style_dialog():
+        content=idea.get("1.0","end-1c")
+        chosen=next((x for x in skills if x["title"]==skill.get()),None)
+        if chosen is None:chosen=next(x for x in skills if x["id"]==suggest_skill(content,skills))
+        open_style_editor(window,chosen["id"],reference_profile,style_profile,apply_style)
+    style_button=ttk.Button(title_row,text="Phong cách",command=style_dialog)
+    style_button.pack(side="right",padx=(0,5))
     ttk.Label(frame,text="Ý tưởng / kịch bản").pack(anchor="w",pady=(10,3))
     def text_area(height):
         return tk.Text(frame,height=height,wrap="word",bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],
@@ -91,7 +104,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
@@ -170,7 +183,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         pacing=reference_profile
         if pacing is not None and not messagebox.askyesno("Dùng hồ sơ video tham chiếu",
                 "Gửi thống kê nhịp dựng và hình ảnh tổng hợp cùng ý tưởng? Không gửi video, âm thanh hoặc mốc cắt.",parent=window):return
-        launch("plan",lambda:create_plan_with_provider(*args,memory=reference,reference=pacing))
+        direction=style_profile
+        launch("plan",lambda:create_plan_with_provider(*args,memory=reference,reference=pacing,style=direction))
     def manual_assistant():
         if busy:return
         content=idea.get("1.0","end-1c")
@@ -185,7 +199,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             return True
         try:
             open_production_assistant(window,palette,content,int(count.get()),ratio.get(),chosen,
-                                      source_mode.get(),memory,use_manual_plan,reference=reference_profile)
+                                      source_mode.get(),memory,use_manual_plan,reference=reference_profile,style=style_profile)
         except ValueError as error:
             messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
     def show_plan():
@@ -203,6 +217,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         plan,used_skill=new_plan,new_skill
         apply_memory(empty_memory())  # A saved plan does not contain its separate memory file.
         apply_reference(None)
+        apply_style(None)
         count.set(str(len(plan["shots"])));ratio.set(plan["ratio"]);skill.set(used_skill["title"])
         idea.delete("1.0","end")
         show_plan();set_busy(False)
@@ -404,6 +419,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         open_production_assistant(window,palette,"Một cảnh thử",1,"9:16",skills[0],
                                   "Clip có sẵn (Flow/Muse)",memory,lambda _:True,smoke=True)
         open_reference(window,palette,None,apply_reference,smoke=True)
+        open_style_editor(window,skills[0]["id"],None,None,apply_style,smoke=True)
         window.destroy();return
     poll_id=window.after(100,poll)
 

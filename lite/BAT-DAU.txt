@@ -139,3 +139,10 @@ Hồ sơ v2 có chỉ số độ sáng, tương phản, chênh lệch màu và b
 hình ảnh; vẫn mở được hồ sơ v1. Không đo tốc độ di chuyển camera.
 Chỉ gửi thống kê khi xác nhận AI tạo cảnh, hoặc bật tùy chọn
 trong Trợ lý sản xuất. Chưa nhận diện góc máy/phong cách bằng AI.
+
+PHONG CÁCH DỰNG PHIM
+AI lập cảnh > chọn Skill > Phong cách. Có thể áp dụng hồ sơ
+video mẫu trước để gợi ý nhịp và màu. Chỉnh từng lựa chọn,
+Lưu JSON mới hoặc Áp dụng phong cách. Không sửa Skill gốc.
+Chỉ dẫn đã duyệt được gắn vào prompt từng cảnh. Đây là gợi ý
+theo quy tắc, chưa xác minh chất lượng hình ảnh model thật.

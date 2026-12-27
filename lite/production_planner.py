@@ -9,6 +9,7 @@ import unicodedata
 from ai_providers import StoryboardProvider
 from character_memory import prompt_context
 from reference_video import pacing_context
+from style_profiles import style_context,apply_style_to_plan
 
 MODEL_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/-]*(?::[a-zA-Z0-9._-]+)?")
 RATIOS = ("9:16", "16:9", "1:1")
@@ -70,7 +71,7 @@ def local_request(path, payload=None):
 def list_models(request=local_request):
     return parse_installed_models(request("/api/tags"))
 
-def build_request(idea,count,ratio,skill,memory=None,reference=None):
+def build_request(idea,count,ratio,skill,memory=None,reference=None,style=None):
     idea=_text(idea,"Ý tưởng",50000)
     if type(count) is not int or not 1<=count<=30 or ratio not in RATIOS:
         raise ValueError("Số cảnh hoặc tỷ lệ không hợp lệ.")
@@ -80,7 +81,7 @@ def build_request(idea,count,ratio,skill,memory=None,reference=None):
         "Giữ nhất quán tên, ngoại hình, trang phục, bối cảnh. Không tự bịa lời thoại; không tạo tiếng nói, nhạc hoặc phụ đề trong clip. "
         "Chỉ trả về đối tượng JSON có khóa shots là mảng cảnh; mỗi cảnh có description, prompt, motionPrompt, characters, environment.\n"
         f"Kỹ năng: {skill['title']}\n{skill['planning']}\n{skill['visual']}\nÝ tưởng: {idea}"
-        + prompt_context(memory) + pacing_context(reference)
+        + prompt_context(memory) + pacing_context(reference) + style_context(style)
     )
 
 def validate_plan(data,count,ratio,skill_id):
@@ -115,12 +116,12 @@ class OllamaProvider:
         return result["message"].get("content")
 
 
-def create_plan_with_provider(idea,count,ratio,skill,model,confirmed,provider:StoryboardProvider,*,memory=None,reference=None):
+def create_plan_with_provider(idea,count,ratio,skill,model,confirmed,provider:StoryboardProvider,*,memory=None,reference=None,style=None):
     if confirmed is not True:
         raise ValueError("Hãy xác nhận mô hình và máy chủ chỉ chạy cục bộ trước khi gửi ý tưởng.")
     if not _local_name(model):
         raise ValueError("Chỉ nhận tên mô hình cục bộ hợp lệ.")
-    prompt=build_request(idea,count,ratio,skill,memory,reference)
+    prompt=build_request(idea,count,ratio,skill,memory,reference,style)
     if model not in provider.models():
         raise ValueError("Mô hình chưa được xác nhận cục bộ; không tự tải hoặc chuyển sang cloud.")
     props={key:{"type":"string"} for key in ("description","prompt","motionPrompt","environment")}
@@ -134,7 +135,7 @@ def create_plan_with_provider(idea,count,ratio,skill,model,confirmed,provider:St
         data=json.loads(content)
     except json.JSONDecodeError as error:
         raise ValueError("JSON AI không hợp lệ.") from error
-    return validate_plan(data,count,ratio,skill["id"])
+    return apply_style_to_plan(validate_plan(data,count,ratio,skill["id"]),style)
 
 
 def create_plan(idea,count,ratio,skill,model,cloud_disabled,request=local_request):

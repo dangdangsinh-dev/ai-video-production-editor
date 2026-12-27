@@ -358,5 +358,62 @@ class ReferenceVideoTests(unittest.TestCase):
             self.assertAlmostEqual(report.visual.within_change,0,delta=.01)
 
 
+class StyleProfileTests(unittest.TestCase):
+    def test_suggest_all_skills_and_reference_limits(self):
+        from style_profiles import suggest_style,validate_style
+        for skill in load_skills():
+            self.assertEqual(validate_style(suggest_style(skill["id"])),suggest_style(skill["id"]))
+        original=suggest_style("romance")
+        raw={"schemaVersion":2,"analyzedSeconds":8,"changeCount":5,"medianSegmentSeconds":1.5,
+             "visual":{"brightness":.2,"contrast":.3,"chroma":.6,"redBlueBalance":-.3,"withinFrameChange":.18}}
+        result=suggest_style("romance",raw)
+        self.assertEqual((result["pace"],result["light"],result["contrast"],result["color"],result["palette"]),
+                         ("energetic","low","strong","vivid","cool"))
+        self.assertEqual(result["motion"],original["motion"])
+        self.assertEqual(result["framing"],original["framing"])
+        short={**raw,"analyzedSeconds":1,"changeCount":1,"medianSegmentSeconds":.5}
+        self.assertEqual(suggest_style("romance",short),original)
+
+    def test_portable_style_roundtrip_and_schema(self):
+        from style_profiles import suggest_style,save_style,load_style,validate_style
+        profile={**suggest_style("romance"),"name":"Điện ảnh tình cảm"}
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"Phong cách.json";save_style(path,profile);before=path.read_bytes()
+            self.assertEqual(load_style(path),profile)
+            with self.assertRaises(FileExistsError):save_style(path,profile)
+            self.assertEqual(path.read_bytes(),before)
+        for bad in [{**profile,"schemaVersion":2},{**profile,"motion":"unknown"},
+                    {**profile,"name":"X\nY"},{**profile,"source":"private.mp4"}]:
+            with self.assertRaises(ValueError):validate_style(bad)
+
+    def test_style_applied_to_manual_and_provider_without_schema_change(self):
+        from style_profiles import suggest_style,apply_style_to_plan
+        from production_planner import create_plan_with_provider
+        from production_assistant import prepare_brief,import_manual_reply
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        style=suggest_style("romance")
+        original=validate_plan({"shots":[SHOT]},1,"9:16","romance")
+        styled=apply_style_to_plan(original,style)
+        self.assertNotEqual(styled["shots"][0]["prompt"],original["shots"][0]["prompt"])
+        self.assertIn("expressive close-ups",styled["shots"][0]["prompt"])
+        self.assertIn(SHOT["prompt"],styled["shots"][0]["prompt"])
+        self.assertEqual(styled["shots"][0]["description"],original["shots"][0]["description"])
+        self.assertEqual(original["shots"][0]["prompt"],SHOT["prompt"])
+        provider=MagicMock()
+        provider.models.return_value=["qwen:7b"]
+        provider.complete.return_value=json.dumps({"shots":[SHOT]})
+        with self.assertRaises(ValueError):
+            create_plan_with_provider("Ý tưởng",1,"9:16",skill,"qwen:7b",True,provider,style={**style,"pace":"invalid"})
+        provider.models.assert_not_called()
+        plan=create_plan_with_provider("Ý tưởng",1,"9:16",skill,"qwen:7b",True,provider,style=style)
+        self.assertEqual(plan,styled)
+        self.assertIn("expressive close-ups",provider.complete.call_args.args[1][1]["content"])
+        brief=prepare_brief("Ý tưởng",1,"9:16",skill,"Clip có sẵn (Flow/Muse)",style=style)
+        self.assertEqual(import_manual_reply(json.dumps({"shots":[SHOT]}),brief),styled)
+        plain=prepare_brief("Ý tưởng",1,"9:16",skill,"Clip có sẵn (Flow/Muse)")
+        self.assertEqual(import_manual_reply(json.dumps({"shots":[SHOT]}),plain),original)
+        too_long=validate_plan({"shots":[{**SHOT,"prompt":"a"*12000}]},1,"9:16","romance")
+        with self.assertRaises(ValueError):apply_style_to_plan(too_long,style)
+
 if __name__=="__main__":unittest.main()
 
