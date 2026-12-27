@@ -2,7 +2,7 @@
 from pathlib import Path
 from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
@@ -152,31 +152,43 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if not folder or len(plan["shots"])<2:return
         ids=selected()
         left=min(ids[0],len(plan["shots"])-1) if ids else 1
-        open_boundary_review(window,palette,plan,folder,left,digest_task)
+        open_boundary_review(window,palette,plan,folder,left,digest_task,
+            get_plan=lambda:plan,is_redo=lambda number:number in redo,
+            on_flag=lambda number,remove:flag_numbers([number],remove),
+            on_copy=lambda number:copy_numbers([number]),
+            on_edit=(lambda number,owner,changed:revise_scene(number,owner=owner,changed=changed)) if on_edit else None)
     def choose():
         nonlocal folder
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục clip shot-001…",initialdir=str(folder) if folder else None)
         if path:folder=Path(path);scan();publish()
-    def flag(remove=False):
-        if remove:redo.difference_update(selected())
-        else:
-            redo.update(selected());approved.difference_update(selected())
-            for i in selected():viewed.pop(i,None);saved.pop(i,None)
-        redraw();publish();message.set("Đã cập nhật đánh dấu; lưu Hồ sơ phim mới để giữ lại khi mở lần sau.")
+    def flag_numbers(ids,remove=False):
+        nonlocal redo
+        if not ids:return ""
+        updated=set_redo(plan,progress_value(plan,redo,saved),ids,remove=remove)
+        redo=set(updated["redo"])
+        if not remove:
+            approved.difference_update(ids);checked.difference_update(ids)
+            for i in ids:viewed.pop(i,None);saved.pop(i,None)
+        redraw();publish()
+        text=("Đã bỏ cờ làm lại; không khôi phục dấu duyệt cũ." if remove else "Đã đánh dấu làm lại; bỏ dấu duyệt của cảnh được chọn.")
+        message.set(text+" Lưu Hồ sơ phim mới để giữ thay đổi.")
+        return message.get()
+    def flag(remove=False):return flag_numbers(selected(),remove)
     def select_all():
         items=tree.get_children()
         if items:tree.selection_set(*items)
         update_selection()
-    def copy_selected():
-        ids=selected()
+    def copy_numbers(ids):
         if not ids:return
         try:
             content=prompt_pack(plan,skill,scene_numbers=ids)
             window.clipboard_clear();window.clipboard_append(content);window.update_idletasks()
         except (ValueError,tk.TclError) as error:
-            message.set("Không sao chép được: "+str(error));return
-        message.set(f"Đã sao chép prompt {len(ids)} cảnh. Giữ số cảnh gốc."
+            message.set("Không sao chép được: "+str(error));return message.get()
+        message.set((f"Đã sao chép prompt cảnh {ids[0]:03}." if len(ids)==1 else f"Đã sao chép prompt {len(ids)} cảnh.")+" Giữ số cảnh gốc."
                     +(" Có dữ liệu bộ nhớ; chỉ chia sẻ khi đồng ý." if CONTINUITY_BEGIN in content else " Dán vào công cụ tạo video."))
+        return message.get()
+    def copy_selected():return copy_numbers(selected())
     def play_selected():
         ids=selected()
         if len(ids)!=1 or on_play is None or not folder:return
@@ -207,12 +219,15 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         saved[number]=current[1];checked.add(number);approved.add(number);redo.discard(number);redraw();publish()
         message.set("Đã duyệt thủ công. Lưu hồ sơ phim mới để giữ dấu duyệt; quét lại sẽ xác minh mã clip.")
     def revise_selected(*,test=False):
-        nonlocal plan,state,redo
         ids=selected()
-        if len(ids)!=1 or on_edit is None:return
-        number=ids[0];shot=plan["shots"][number-1]
-        editor=tk.Toplevel(window);editor.title(f"Sửa cảnh {number:03}")
-        editor.geometry("690x620");editor.minsize(520,510);editor.transient(window)
+        if len(ids)==1:revise_scene(ids[0],test=test)
+    def revise_scene(number,*,owner=None,changed=None,test=False):
+        nonlocal plan,state,redo
+        if on_edit is None or not 1<=number<=len(plan["shots"]):return
+        owner=owner or window
+        shot=plan["shots"][number-1]
+        editor=tk.Toplevel(owner);editor.title(f"Sửa cảnh {number:03}")
+        editor.geometry("690x620");editor.minsize(520,510);editor.transient(owner)
         editor.grab_set()
         form=ttk.Frame(editor,padding=10);form.pack(fill="both",expand=True)
         footer=ttk.Frame(form);footer.pack(side="bottom",fill="x",pady=(6,0))
@@ -231,7 +246,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             scroll.pack(side="right",fill="y");widget.pack(side="left",fill="both",expand=True)
             widget.insert("1.0","\n".join(shot[key]) if key=="characters" else shot[key]);fields[key]=widget
         def dismiss():
-            editor.grab_release();editor.destroy();window.grab_set()
+            editor.grab_release();editor.destroy();owner.grab_set()
         def apply():
             nonlocal plan,state,redo
             values={key:widget.get("1.0","end-1c") for key,widget in fields.items()}
@@ -242,9 +257,10 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             if new_plan==plan:dismiss();return
             on_edit(new_plan,new_state,folder)
             plan,state,redo=new_plan,new_state,set(new_state["redo"])
-            approved.discard(number);viewed.pop(number,None);saved.pop(number,None)
+            approved.discard(number);checked.discard(number);viewed.pop(number,None);saved.pop(number,None)
             dismiss();redraw();publish()
             message.set(f"Đã sửa cảnh {number:03}. Sao chép prompt mới và lưu hồ sơ phim để giữ thay đổi.")
+            if changed:changed(message.get())
         ttk.Button(footer,text="Hủy",command=dismiss).pack(side="right",padx=5)
         apply_button=ttk.Button(footer,text="Áp dụng",style="Primary.TButton",command=apply)
         apply_button.pack(side="right")
@@ -363,8 +379,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         close()
 
 
-def open_boundary_review(parent,palette,plan,folder,left,run_task,*,smoke=False):
-    """Side-by-side visual review; does not alter scene state or approve media."""
+def open_boundary_review(parent,palette,plan,folder,left,run_task,*,get_plan=None,is_redo=None,on_flag=None,on_copy=None,on_edit=None,smoke=False):
+    """Side-by-side visual review with explicit per-scene actions; never auto-approve."""
     import tkinter as tk
     from tkinter import ttk
     from quality_check import boundary_frames
@@ -372,7 +388,7 @@ def open_boundary_review(parent,palette,plan,folder,left,run_task,*,smoke=False)
     count=len(plan["shots"])
     if not 1<=left<count:raise ValueError("Chọn hai cảnh liền nhau.")
     dialog=tk.Toplevel(parent);dialog.title("So sánh nối cảnh");dialog.transient(parent)
-    dialog.geometry("720x500");dialog.minsize(630,420);dialog.grab_set()
+    dialog.geometry("740x570");dialog.minsize(660,500);dialog.grab_set()
     body=ttk.Frame(dialog,padding=10);body.pack(fill="both",expand=True)
     head=ttk.Frame(body);head.pack(fill="x")
     pair=tk.StringVar();status=tk.StringVar()
@@ -384,7 +400,7 @@ def open_boundary_review(parent,palette,plan,folder,left,run_task,*,smoke=False)
     panels=ttk.Frame(body);panels.pack(fill="both",expand=True)
     panels.columnconfigure(0,weight=1,uniform="pair");panels.columnconfigure(1,weight=1,uniform="pair")
     panels.rowconfigure(0,weight=1)
-    items=[]
+    items=[];actions=[]
     for i in range(2):
         pane=ttk.Frame(panels,padding=5);pane.grid(row=0,column=i,sticky="nsew")
         title=ttk.Label(pane,style="Section.TLabel");title.pack(anchor="w")
@@ -395,15 +411,42 @@ def open_boundary_review(parent,palette,plan,folder,left,run_task,*,smoke=False)
         picture.pack(fill="both",expand=True)
         detail=ttk.Label(pane,wraplength=290,style="Muted.TLabel");detail.pack(anchor="w",fill="x")
         items.append((title,picture,detail))
+        row=ttk.Frame(pane);row.pack(anchor="w",fill="x",pady=(5,0))
+        flag_btn=ttk.Button(row,text="Làm lại",width=8,command=lambda i=i:toggle_flag(i))
+        edit_btn=ttk.Button(row,text="Sửa cảnh",width=10,command=lambda i=i:edit_boundary(i))
+        copy_btn=ttk.Button(row,text="Sao chép prompt",width=15,command=lambda i=i:copy_boundary(i))
+        for button,callback in ((flag_btn,on_flag),(edit_btn,on_edit),(copy_btn,on_copy)):
+            if callback:button.pack(side="left",padx=(0,3))
+        actions.append((flag_btn,edit_btn,copy_btn))
+    def update_metadata():
+        current=get_plan() if get_plan else plan
+        for i,(_,_,detail) in enumerate(items):
+            number=left+i
+            marked=bool(is_redo and is_redo(number))
+            shot=current["shots"][number-1]
+            detail.configure(text=("Cần làm lại (ảnh clip hiện có) · " if marked else "")+" ".join(shot["description"].split())[:160])
+            actions[i][0].configure(text="Bỏ cờ" if marked else "Làm lại")
+    def toggle_flag(i):
+        if on_flag:
+            number=left+i
+            status.set(on_flag(number,bool(is_redo and is_redo(number))))
+            update_metadata()
+    def copy_boundary(i):
+        if on_copy:status.set(on_copy(left+i))
+    def edit_boundary(i):
+        if not on_edit:return
+        def changed(text):
+            update_metadata()
+            status.set(text+" Ảnh vẫn là clip nguồn hiện tại.")
+        on_edit(left+i,dialog,changed)
     def refresh():
         pair.set(f"Cảnh {left:03} → {left+1:03}  ·  {left}/{count-1} cặp")
         prev.configure(state="normal" if left>1 else "disabled")
         next_.configure(state="normal" if left<count-1 else "disabled")
         for i,(title,picture,detail) in enumerate(items):
-            shot=plan["shots"][left-1+i]
             title.configure(text="Gần cuối cảnh "+f"{left:03}" if i==0 else "Đầu cảnh "+f"{left+1:03}")
             picture.configure(image="",text="Đang đọc…");picture.image=None
-            detail.configure(text=" ".join(shot["description"].split())[:160])
+        update_metadata()
         status.set("Đang đọc khung hình cục bộ…")
         try:
             frames=run_task("So sánh nối cảnh",lambda cancel:boundary_frames(folder,count,left,cancelled=cancel),
@@ -425,7 +468,7 @@ def open_boundary_review(parent,palette,plan,folder,left,run_task,*,smoke=False)
     prev=ttk.Button(controls,text="Cặp trước",command=lambda:move(-1));prev.pack(side="left")
     next_=ttk.Button(controls,text="Cặp sau",command=lambda:move(1));next_.pack(side="left",padx=5)
     ttk.Button(controls,text="Đọc lại",command=refresh).pack(side="left")
-    ttk.Label(body,textvariable=status,wraplength=660,style="Muted.TLabel").pack(side="bottom",anchor="w")
+    ttk.Label(body,textvariable=status,wraplength=680,style="Muted.TLabel").pack(side="bottom",anchor="w")
     dialog.protocol("WM_DELETE_WINDOW",close)
     refresh()
     if smoke:
@@ -434,6 +477,17 @@ def open_boundary_review(parent,palette,plan,folder,left,run_task,*,smoke=False)
             raise RuntimeError("Boundary review controls or PNG images not visible")
         next_.invoke()
         if left!=count-1 or not next_.instate(["disabled"]):raise RuntimeError("Boundary navigation failed")
+        if on_flag:
+            actions[1][0].invoke()
+            if not is_redo(3) or is_redo(2) or actions[1][0].cget("text")!="Bỏ cờ":
+                raise RuntimeError("Boundary redo action affected the wrong scene")
+            actions[1][0].invoke()
+            if is_redo(3):raise RuntimeError("Boundary redo removal failed")
+        if on_edit:
+            actions[0][1].invoke()
+            if not is_redo(2) or "Edited" not in items[0][2].cget("text"):
+                raise RuntimeError("Boundary edit did not refresh the affected scene")
+        if on_copy:actions[0][2].invoke()
         prev.invoke()
         if left!=1 or not prev.instate(["disabled"]):raise RuntimeError("Boundary back navigation failed")
         close()

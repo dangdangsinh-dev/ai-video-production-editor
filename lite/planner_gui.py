@@ -632,10 +632,27 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         def chunk(tag,data):
             return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data))
         png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(b"\x00\xff\x00\x00"))+chunk(b"IEND",b"")
-        mock_plan={"shots":[{"description":"Cảnh thử"}]*3}
+        from scene_progress import new_progress,set_redo,edit_scene
+        mock_shot={"description":"Cảnh thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
+        mock_plan=validate_plan({"shots":[mock_shot]*3},3,"9:16",used_skill["id"])
+        mock_progress=new_progress(mock_plan);copied=[]
         def mock_boundary_task(*args,**kwargs):
             return [{"png":png,"position":1.5,"error":None},{"png":png,"position":0.0,"error":None}]
-        open_boundary_review(window,palette,mock_plan,Path(temp),1,mock_boundary_task,smoke=True)
+        def mock_flag(number,remove):
+            nonlocal mock_progress
+            mock_progress=set_redo(mock_plan,mock_progress,[number],remove=remove)
+            return "Updated"
+        def mock_edit(number,owner,changed):
+            nonlocal mock_plan,mock_progress
+            mock_plan,mock_progress=edit_scene(mock_plan,mock_progress,number,{**mock_shot,"description":"Edited scene"})
+            changed("Edited")
+        def mock_copy(number):
+            copied.append(prompt_pack(mock_plan,used_skill,scene_numbers=[number]));return "Copied"
+        open_boundary_review(window,palette,mock_plan,Path(temp),1,mock_boundary_task,
+                             get_plan=lambda:mock_plan,is_redo=lambda n:n in mock_progress["redo"],
+                             on_flag=mock_flag,on_edit=mock_edit,on_copy=mock_copy,smoke=True)
+        if mock_progress["redo"]!=[2] or len(copied)!=1 or "shot-002.mp4" not in copied[0] or "shot-003.mp4" in copied[0]:
+            raise RuntimeError("Boundary actions did not preserve the exact scene identity")
         restore_workspace(draft)
         if not workspace_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")

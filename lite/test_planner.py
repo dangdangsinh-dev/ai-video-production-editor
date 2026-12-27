@@ -836,6 +836,24 @@ class SceneProgressTests(unittest.TestCase):
     def plan(self):
         return validate_plan({"shots":[SHOT,SHOT,SHOT,SHOT,SHOT]},5,"9:16","romance")
 
+    def test_explicit_redo_targets_only_selected_scene_and_never_restores_approval(self):
+        from scene_progress import set_redo,progress_value,approval_map
+        plan=self.plan()
+        original=progress_value(plan,[5],{1:"a"*64,2:"b"*64,3:"c"*64})
+        initial=copy.deepcopy(original)
+        marked=set_redo(plan,original,[2])
+        self.assertEqual(marked["redo"],[2,5])
+        self.assertEqual(approval_map(marked),{1:"a"*64,3:"c"*64})
+        self.assertEqual(original,initial)
+        # Repeated marks are safe; undo clears only the flag and does not approve.
+        self.assertEqual(set_redo(plan,marked,[2]),marked)
+        cleared=set_redo(plan,marked,[2],remove=True)
+        self.assertEqual(cleared["redo"],[5])
+        self.assertEqual(approval_map(cleared),{1:"a"*64,3:"c"*64})
+        for invalid in ([True],[0],[6],[2,"3"]):
+            with self.assertRaises(ValueError):set_redo(plan,original,invalid)
+        self.assertEqual(set_redo(plan,original,[2,3])["redo"],[2,3,5])
+
     def test_partial_scan_keeps_all_conflicts_and_no_file_changes(self):
         from production_planner import scan_scene_clips,scene_file_status
         from scene_progress import pending_numbers

@@ -57,6 +57,18 @@ def revise_progress(plan,current,changed):
                           {i:d for i,d in approval_map(current).items() if i not in changed})
 
 
+def set_redo(plan,progress,numbers,*,remove=False):
+    """Mark exactly the requested scenes; clearing a flag never restores approval."""
+    current=validate_progress(progress,plan)
+    numbers=tuple(numbers)
+    if current is None or any(type(i) is not int or not 1<=i<=len(plan["shots"]) for i in numbers):
+        raise ValueError("Số cảnh không hợp lệ.")
+    selected=set(numbers)
+    if remove:
+        return progress_value(plan,set(current["redo"])-selected,approval_map(current))
+    return revise_progress(plan,current,selected)
+
+
 def sync_progress(value,plan):
     """A changed storyboard cannot inherit the old scene flags by number."""
     if plan is None:return None

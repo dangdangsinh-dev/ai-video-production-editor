@@ -36,7 +36,8 @@
 ## So sánh nối cảnh
 - Trong **Tiến độ từng cảnh**, chọn thư mục clip (ít nhất hai cảnh trong danh sách), chọn cảnh cần so với cảnh kế tiếp rồi bấm **So sánh nối cảnh**. Nếu chọn cảnh cuối, mở cặp cuối. Nếu không chọn cảnh, mở cặp đầu.
 - Hai ảnh đặt cạnh nhau: khung gần cuối cảnh trước (vị trí yêu cầu gần cuối) và khung đầu cảnh sau. Bấm **Cặp trước**, **Cặp sau**, **Đọc lại** để kiểm tra các điểm nối. Nếu thiếu clip/trùng/lỗi, bên tương ứng hiện lý do; vẫn có thể xem bên còn lại.
-- Chỉ giải mã ảnh mẫu nhỏ vào bộ nhớ, không có tệp phụ, không gọi AI, không thay đổi video hay dấu duyệt. Mốc thời gian hiển thị là vị trí yêu cầu, không phải PTS chính xác. So sánh bằng mắt khuôn mặt, trang phục, đạo cụ và bối cảnh; quay về Tiến độ từng cảnh để xem clip đầy đủ hoặc đánh dấu làm lại. Không nhận dạng khuôn mặt tự động và không đánh giá chất lượng cả clip từ hai ảnh.
+- Chỉ giải mã ảnh mẫu nhỏ vào bộ nhớ, không có tệp phụ, không gọi AI, không thay đổi video hay dấu duyệt khi chỉ xem ảnh. Mốc thời gian hiển thị là vị trí yêu cầu, không phải PTS chính xác. So sánh bằng mắt khuôn mặt, trang phục, đạo cụ và bối cảnh; quay về Tiến độ từng cảnh để xem clip đầy đủ. Không nhận dạng khuôn mặt tự động và không đánh giá chất lượng cả clip từ hai ảnh.
+- Ngay dưới từng ảnh, bấm **Làm lại** (hoặc **Bỏ cờ**), **Sửa cảnh** và **Sao chép prompt** của đúng cảnh đó. Sửa cảnh mở trình chỉnh nội dung ngay trong luồng so sánh, cập nhật mô tả và cờ làm lại khi áp dụng; ảnh vẫn là clip hiện có cho đến khi thay tệp và đọc lại. Đánh dấu/sửa làm mất dấu duyệt cũ của đúng cảnh; bỏ cờ không khôi phục dấu duyệt. Sao chép chỉ đưa prompt cảnh đó vào clipboard, không gửi mạng. Lưu Hồ sơ phim mới để giữ thay đổi.
 
 ## Xem thử phim trước khi xuất
 - Sau khi chọn clip và chỉnh âm thanh, bấm **Xem thử phim** ở thanh dưới. Phần mềm dựng một MP4 tạm bằng chính quy trình xuất phim (gồm tiếng nền gốc, lời thoại, nhạc nền, thứ tự clip, chuyển cảnh và phụ đề đã chọn).
