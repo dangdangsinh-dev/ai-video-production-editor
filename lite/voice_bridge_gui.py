@@ -138,12 +138,21 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
     layout_acting(0)
     expression_row.bind("<Configure>",lambda event:layout_acting(event.width))
 
-    speech = tk.Text(body, height=5, wrap="word", exportselection=False)
+    # The Text widget wraps visually, without modifying characters sent to TTS.
+    # Reserve space around the line end for the caret and Vietnamese IME composition.
+    # An uncommitted IME candidate itself is drawn by Windows, not by this widget.
+    speech_area = ttk.Frame(body)
+    speech_area.pack(fill="both", expand=True)
+    speech = tk.Text(speech_area, height=5, width=1, wrap="word", exportselection=False,
+                     padx=14, pady=6, font=("Segoe UI", 11))
+    speech_scroll = ttk.Scrollbar(speech_area, orient="vertical", command=speech.yview)
+    speech.configure(yscrollcommand=speech_scroll.set)
     if palette:
         speech.configure(bg=palette["field"], fg=palette["text"], insertbackground=palette["text"])
+    speech_scroll.pack(side="right", fill="y")
+    speech.pack(side="left", fill="both", expand=True)
     speech.insert("1.0", initial_text)
     speech.edit_modified(False)
-    speech.pack(fill="both", expand=True)
     row = ttk.Frame(body); row.pack(fill="x", pady=6)
     ttk.Label(row, text="Tốc độ").pack(side="left")
     speed_box = ttk.Entry(row, textvariable=speed, width=6); speed_box.pack(side="left", padx=6)
@@ -291,6 +300,29 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
             window.destroy()
             if previous_grab is not None and previous_grab.winfo_exists():previous_grab.grab_set()
     if smoke:
+        # Exercise the actual editor after geometry recalculation at both sizes.
+        # Include Vietnamese, punctuation with no following space, and one long word.
+        sample = ("Chiều nay mưa thật nhiều,tự nhiên lại thấy buồn. Anh nhớ em. " * 5
+                  + "chữ" * 75)
+        speech.delete("1.0", "end")
+        for character in sample:
+            speech.insert("end", character)
+        for geometry in ("560x510", "410x390"):
+            window.geometry(geometry)
+            window.update_idletasks()
+            window.update()
+            if speech.get("1.0", "end-1c") != sample:
+                raise RuntimeError("Visual wrapping must not alter Vietnamese dialogue")
+            count = speech.count("1.0", "end-1c", "displaylines")
+            if not count or count[0] < 2 or speech.cget("wrap") != "word":
+                raise RuntimeError("Long dialogue must wrap inside the editor")
+            if tuple(speech.xview()) != (0.0, 1.0) or not speech_scroll.winfo_ismapped():
+                raise RuntimeError("Dialogue must stay within the horizontal viewport")
+            if int(speech.cget("padx")) < 12:
+                raise RuntimeError("Dialogue needs an inner margin for typing")
+            if speech.winfo_width() + speech_scroll.winfo_width() > speech_area.winfo_width()+1:
+                raise RuntimeError("Dialogue and scrollbar must fit the available width")
+        speech.delete("1.0", "end")
         window.geometry("410x390")
         window.update_idletasks()
         window.update()
