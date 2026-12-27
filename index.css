@@ -1831,8 +1831,9 @@ body[data-theme="light"] .app-toggle {
 }
 
 .ai-tool-dock__trigger {
-  min-height: 3.1rem;
-  padding: 0.42rem 0.78rem 0.42rem 0.52rem;
+  min-height: max(36px, 2.25rem);
+  padding: 0.25rem 0.62rem;
+  gap: 0.38rem;
   border-radius: 999px;
   background:
     linear-gradient(180deg, rgb(var(--app-accent-rgb) / 0.22), rgb(var(--app-accent-rgb) / 0.1)),
@@ -1883,7 +1884,6 @@ body[data-theme="light"] .app-toggle {
   line-height: 1.05;
 }
 
-.ai-tool-dock__trigger small,
 .ai-tool-dock__item small {
   color: var(--app-muted);
   font-size: 0.66rem;
@@ -4759,7 +4759,7 @@ body[data-theme="studio"] .studio-workspace textarea {
   }
 
   .ai-tool-dock {
-    right: -0.125rem;
+    right: 0.5rem;
     bottom: 0.85rem;
   }
 
@@ -4768,7 +4768,7 @@ body[data-theme="studio"] .studio-workspace textarea {
     min-height: 2.75rem;
     justify-content: center;
     padding: 0;
-    border-radius: 999px 0 0 999px;
+    border-radius: 999px;
   }
 
   .ai-tool-dock__trigger span {
