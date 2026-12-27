@@ -389,6 +389,62 @@ with wave.open(a.f,'wb') as out:
 
 
 class QualityTests(unittest.TestCase):
+    def test_scene_inventory_audit_partial_conflicts_and_warnings(self):
+        from quality_check import audit_scene_inventory
+        import threading
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            names={"shot-001.mp4":b"one","shot-003.mp4":b"", "shot-004.mp4":b"a",
+                   "shot-004.mov":b"b","shot-005.mp4":b"five","shot-008.mp4":b"extra"}
+            for name,data in names.items():(base/name).write_bytes(data)
+            def inspect(path):
+                return {"streams":[{"codec_type":"video","duration":"8" if path.name.startswith("shot-001") else "3",
+                                    "width":720 if path.name.startswith("shot-001") else 1280,
+                                    "height":1280 if path.name.startswith("shot-001") else 720,"avg_frame_rate":"24/1"}]}
+            sampled=[]
+            report=audit_scene_inventory({"shots":[{}]*5,"ratio":"9:16"},base,inspect=inspect,sample=sampled.append)
+            codes=[code for _,code,_ in report.issues]
+            self.assertEqual([p.name for p in sampled],["shot-001.mp4","shot-005.mp4"])
+            for code in ("scene_missing","scene_invalid","scene_duplicate","scene_extra","aspect","scene_duration"):
+                self.assertIn(code,codes)
+            self.assertEqual(codes.count("scene_readable"),2)
+            self.assertIn("2/5",report.summary);self.assertNotIn("tổng",report.summary)
+            self.assertIn("24.00 FPS",report.text())
+            self.assertEqual({p.name:p.read_bytes() for p in base.iterdir()},names)
+            event=threading.Event();event.set()
+            with self.assertRaises(RuntimeError):audit_scene_inventory({"shots":[{}],"ratio":"9:16"},base,inspect=inspect,sample=self.fail,cancelled=event)
+
+    def test_scene_audit_sample_failure_or_replacement_not_readable(self):
+        from quality_check import audit_scene_inventory
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);one=base/"shot-001.mp4";two=base/"shot-002.mp4"
+            one.write_bytes(b"fixture");two.write_bytes(b"fixture")
+            def inspect(_):
+                return {"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            def sample(path):
+                if path.name==one.name:raise ValueError("decode failed")
+                path.write_bytes(b"replacement")
+            report=audit_scene_inventory({"shots":[{},{}],"ratio":"9:16"},base,inspect=inspect,sample=sample)
+            self.assertIn("0/2",report.summary)
+            self.assertEqual([code for _,code,_ in report.issues].count("media"),2)
+            self.assertNotIn("scene_readable",[code for _,code,_ in report.issues])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_scene_audit_real_frame_and_invalid_container(self):
+        from quality_check import audit_scene_inventory
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d);good=folder/"shot-001.mp4";bad=folder/"shot-002.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=red:s=90x160:r=24:d=1",
+                            "-c:v","libx264","-pix_fmt","yuv420p",str(good)],check=True)
+            bad.write_bytes(b"not video")
+            original=good.read_bytes()
+            report=audit_scene_inventory({"shots":[{},{}],"ratio":"9:16"},folder)
+            self.assertIn("1/2",report.summary)
+            self.assertIn("90×160",report.text())
+            self.assertIn("media",[code for _,code,_ in report.issues])
+            self.assertEqual(good.read_bytes(),original);self.assertEqual(bad.read_bytes(),b"not video")
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),["shot-001.mp4","shot-002.mp4"])
+
     def test_storyboard_review(self):
         from quality_check import audit_storyboard
         from copy import deepcopy

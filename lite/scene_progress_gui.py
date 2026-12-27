@@ -1,4 +1,4 @@
-"""Compact checklist of a storyboard and numbered files; no video decoding or renaming."""
+"""Compact checklist; optional read-only technical audit, no source modification."""
 from pathlib import Path
 from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
@@ -73,6 +73,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                          f"{statuses.count('invalid')+statuses.count('duplicate')} lỗi/trùng · {len(redo)} làm lại")
         pending_button.configure(state="normal" if pending_numbers(inventory,redo) else "disabled")
         rescan_button.configure(state="normal" if folder else "disabled")
+        audit_button.configure(state="normal" if folder else "disabled")
         update_selection()
     def update_selection(*_):
         ids=selected();shown=len(tree.get_children())
@@ -97,6 +98,14 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         message.set(("Có clip ngoài danh sách: "+", ".join(p.name for p in extra[:6])+("…" if len(extra)>6 else "")+". " if extra else "")+
                     "Có tệp không đồng nghĩa đã duyệt nội dung. Xử lý tệp lỗi/trùng trước khi nhập cả bộ.")
         return True
+    def audit_clips(*,test=False):
+        if not folder:return
+        from quality_check import audit_scene_inventory
+        from quality_gui import open_quality
+        # The child dialog runs a worker; no changes to plan, inventory or redo.
+        snapshot=plan;source=folder
+        open_quality(window,palette,lambda cancel:audit_scene_inventory(snapshot,source,cancelled=cancel),
+                     title="Kỹ thuật từng clip",smoke=test)
     def choose():
         nonlocal folder
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục clip shot-001…",initialdir=str(folder) if folder else None)
@@ -219,6 +228,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     rescan_button=ttk.Button(toolbar,text="Quét lại",command=scan);rescan_button.pack(side="left",padx=5)
     play_button=ttk.Button(toolbar,text="Xem clip",command=play_selected);play_button.pack(side="left")
     approve_button=ttk.Button(toolbar,text="Duyệt clip",command=approve_selected);approve_button.pack(side="left",padx=5)
+    audit_button=ttk.Button(toolbar,text="Kiểm tra clip",command=audit_clips);audit_button.pack(side="left")
     select_all_button=ttk.Button(filter_row,text="Chọn tất cả",command=select_all);select_all_button.pack(side="left")
     ttk.Label(filter_row,textvariable=selection_label,style="Muted.TLabel").pack(side="right")
     flag_button=ttk.Button(flags,text="Đánh dấu làm lại",command=flag);flag_button.pack(side="left")
@@ -283,6 +293,10 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 if "Revised outdoor scene" not in append.call_args.args[0]:
                     raise RuntimeError("Edited prompt not copied")
         else:flag()
+        if folder:
+            if audit_button.instate(["disabled"]) or not audit_button.winfo_ismapped():
+                raise RuntimeError("Technical clip audit unavailable")
+            audit_clips(test=True)
         if folder and on_play:
             if play_button.instate(["disabled"]) or not approve_button.instate(["disabled"]):
                 raise RuntimeError("Scene review controls not ready")

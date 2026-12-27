@@ -22,6 +22,11 @@
 - Lưu **Hồ sơ phim** mới để giữ danh sách cảnh đã sửa và đánh dấu làm lại. Không tự xóa, đổi tên hay tạo lại clip. Không gọi Ollama khi sửa thủ công.
 - Nhận diện cả tên lặp đuôi như `shot-001.mp4..mp4`; vẫn báo trùng nếu có thêm tệp cùng số cảnh. Nên dùng tên chuẩn `shot-001.mp4`.
 
+## Kiểm tra kỹ thuật từng clip
+- Trong **Tiến độ từng cảnh**, chọn thư mục clip rồi bấm **Kiểm tra clip**. Báo cáo kiểm tra cả bộ, kể cả khi còn thiếu cảnh; phát hiện tệp trùng/trống, clip không đọc được, tỷ lệ khác mục tiêu, thời lượng ngoài gợi ý 5–8 giây.
+- FFprobe đọc thông tin và FFmpeg giải mã một khung hình đầu vào bộ nhớ, không dựng hay thay đổi video nguồn. Báo độ phân giải, thời lượng, FPS và có/không có luồng tiếng; tổng thời lượng nếu đủ dữ liệu. Có thể đóng để dừng; tiến trình đang đọc một clip có thời hạn tối đa 15 giây.
+- Đây là kiểm tra kỹ thuật mẫu, không xác nhận mọi khung hình hoặc chất lượng nội dung, không tự đánh dấu đã duyệt/làm lại và không thay đổi luồng xuất phim. Rà soát cảnh bằng **Xem clip**.
+
 ## Xem và duyệt clip từng cảnh
 - Trong **Tiến độ từng cảnh**, chọn thư mục clip và một cảnh có đúng một tệp. Bấm **Xem clip** để mở trình phát mặc định của hệ điều hành. Không mở tệp thiếu, trùng hay liên kết.
 - Sau khi kiểm tra nội dung, bấm **Duyệt clip** và xác nhận; phần mềm bỏ cờ làm lại của cảnh nếu có. Trạng thái duyệt chỉ có trong phiên cửa sổ này; quét lại hoặc sửa cảnh yêu cầu duyệt lại. Không kiểm tra nội dung bằng AI và không tự bảo đảm chất lượng clip.

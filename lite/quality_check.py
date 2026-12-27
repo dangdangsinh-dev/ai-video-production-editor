@@ -185,6 +185,99 @@ def display_ratio(stream):
     except (ValueError,KeyError,TypeError,ZeroDivisionError):return None
 
 
+def local_scene_sample(path,ffmpeg):
+    """Decode just one small frame to memory; no output file or network protocol."""
+    p=subprocess.run([ffmpeg,"-nostdin","-v","error","-xerror","-threads","1",
+        "-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm",
+        "-i",str(path),"-map","0:V:0","-frames:v","1","-vf",
+        "scale=160:160:force_original_aspect_ratio=decrease","-an","-sn","-dn",
+        "-c:v","png","-threads","1","-f","image2pipe","-"],
+        capture_output=True,timeout=15,check=False)
+    if p.returncode or not p.stdout.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Không giải mã được khung hình đầu tiên.")
+
+
+def audit_scene_inventory(plan,folder,*,inspect=None,sample=None,cancelled=None):
+    """Optional preflight for an incomplete numbered set, independent of export.
+
+    Inspect container metadata and one video frame per available unique clip.
+    Never change files or mark scenes approved; later frames are not checked.
+    """
+    from production_planner import scan_scene_clips,scene_file_status,RATIOS
+    from fractions import Fraction
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra.")
+    count=len(plan["shots"]);ratio=plan["ratio"]
+    report=Report(f"Kiểm tra kỹ thuật {count} cảnh · {ratio}")
+    stop()
+    if ratio not in RATIOS:
+        report.add("error","ratio","Tỷ lệ cảnh không hợp lệ.");return report
+    try:inventory=scan_scene_clips(folder,count)
+    except (OSError,ValueError) as error:
+        report.add("error","source_invalid",str(error));return report
+    if inspect is None or sample is None:
+        try:
+            from creative_studio_lite import executable
+            if inspect is None:
+                binary=executable("ffprobe")
+                inspect=lambda path:local_probe(path,binary)
+            if sample is None:
+                decoder=executable("ffmpeg")
+                sample=lambda path:local_scene_sample(path,decoder)
+        except (OSError,ValueError,RuntimeError) as error:
+            report.add("error","ffprobe",str(error));return report
+    want=float(Fraction(ratio.replace(":","/")))
+    opened=0;good_durations=[]
+    for number,row in inventory["rows"].items():
+        stop()
+        status=scene_file_status(row);role=f"Cảnh {number:03}"
+        if status!="present":
+            label={"missing":"Thiếu clip.","invalid":"Tệp trống, lỗi hoặc liên kết.","duplicate":"Có nhiều clip cùng số cảnh."}[status]
+            report.add("error","scene_"+status,f"{role}: {label}");continue
+        path=row["files"][0];role+=f" ({path.name})"
+        try:
+            if path.is_symlink() or not path.is_file():raise ValueError("Clip không còn hợp lệ.")
+            before=path.stat()
+            data=inspect(path)
+            stream=next((v for v in data["streams"] if v.get("codec_type")=="video" and not v.get("disposition",{}).get("attached_pic")),None)
+            if stream is None:raise ValueError("Không có luồng hình ảnh video.")
+            width,height=int(stream["width"]),int(stream["height"])
+            if width<=0 or height<=0:raise ValueError("Kích thước video không hợp lệ.")
+            length=duration(stream,data)
+            stop()
+            sample(path)
+            after=path.stat()
+            if path.is_symlink() or (before.st_size,before.st_mtime_ns,before.st_ino,before.st_dev)!=(after.st_size,after.st_mtime_ns,after.st_ino,after.st_dev):
+                raise ValueError("Tệp thay đổi trong lúc kiểm tra; hãy kiểm tra lại.")
+        except (OSError,ValueError,TypeError,KeyError,AttributeError,subprocess.TimeoutExpired) as error:
+            report.add("error","media",f"{role}: {error}");continue
+        stop()
+        opened+=1
+        actual=display_ratio(stream)
+        if actual is None:report.add("warning","aspect_unknown",f"{role}: chưa xác định tỷ lệ hiển thị.")
+        elif abs(actual/want-1)>.05:report.add("warning","aspect",f"{role}: khác tỷ lệ {ratio}, có thể có viền đen.")
+        if length is None:report.add("warning","duration",f"{role}: chưa xác định thời lượng.")
+        else:
+            good_durations.append(length)
+            if length<4.95 or length>8.15:
+                report.add("warning","scene_duration",f"{role}: {length:.2f}s ngoài khoảng gợi ý 5–8s; có thể là chủ ý.")
+        try:
+            fps=float(Fraction(str(stream.get("avg_frame_rate","0/0"))))
+            rate=f"{fps:.2f} FPS" if math.isfinite(fps) and fps>0 else "FPS chưa rõ"
+        except (ValueError,ZeroDivisionError,OverflowError):rate="FPS chưa rõ"
+        time=f"{length:.2f}s" if length is not None else "thời lượng chưa rõ"
+        audio="có luồng tiếng" if any(v.get("codec_type")=="audio" for v in data["streams"]) else "không có luồng tiếng"
+        report.add("info","scene_readable",f"{role}: {width}×{height} · {time} · {rate} · {audio}; đã đọc khung đầu.")
+    stop()
+    if inventory["extra"]:
+        report.add("warning","scene_extra","Clip ngoài danh sách: "+", ".join(p.name for p in inventory["extra"][:10]))
+    report.summary=f"{opened}/{count} cảnh đọc được khung đầu · {ratio}"
+    if len(good_durations)==count:report.summary+=f" · tổng {sum(good_durations):.2f}s trước chuyển cảnh"
+    report.add("info","scene_limit","Chỉ kiểm tra dữ liệu kỹ thuật và một khung đầu của mỗi clip; chưa xác nhận các khung khác, lời thoại, nhận dạng nhân vật hoặc nội dung.")
+    return report
+
+
 def audit_project(project, *, engine=None, inspect=None, cancelled=None):
     if engine is None:
         import creative_studio_lite as engine
