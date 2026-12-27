@@ -9,6 +9,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from production_planner import load_skills,suggest_skill,list_models,OllamaProvider,create_plan_with_provider,prompt_pack,load_saved_plan,find_scene_clips
 from ai_providers import OpenWebUIProvider
+from character_memory import empty_memory
+from memory_gui import open_memory_editor
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     skills=load_skills()
@@ -41,6 +43,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     provider_combo=ttk.Combobox(provider_row,textvariable=provider_name,
         values=("Ollama trực tiếp","Open WebUI cục bộ"),state="readonly",width=23)
     provider_combo.pack(side="left",padx=6)
+    memory=empty_memory()
+    def apply_memory(value):
+        nonlocal memory
+        memory=value
+        memory_button.configure(text=f"Bộ nhớ nhân vật ({len(memory['characters'])})" if memory["characters"] or memory["notes"] else "Bộ nhớ nhân vật")
+    def edit_memory():
+        open_memory_editor(window,memory,apply_memory,palette)
+    memory_button=ttk.Button(provider_row,text="Bộ nhớ nhân vật",command=edit_memory)
+    memory_button.pack(side="right")
     credentials=ttk.Frame(frame)
     port=tk.StringVar(value="8080")
     token=tk.StringVar()
@@ -68,7 +79,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
@@ -141,7 +152,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             messagebox.showwarning("Kết nối AI",str(error),parent=window);return
         pending_skill=chosen
         args=(content,int(count.get()),ratio.get(),chosen,model.get(),True,provider)
-        launch("plan",lambda:create_plan_with_provider(*args))
+        reference=memory
+        if (reference["characters"] or reference["notes"]) and not messagebox.askyesno(
+                "Dùng bộ nhớ nhân vật","Gửi bộ nhớ văn bản đang áp dụng cùng ý tưởng tới bộ não AI đã chọn?",parent=window):return
+        launch("plan",lambda:create_plan_with_provider(*args,memory=reference))
     def show_plan():
         result.configure(state="normal");result.delete("1.0","end")
         result.insert("1.0",prompt_pack(plan,used_skill));result.configure(state="disabled")
@@ -155,6 +169,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
             messagebox.showerror("Không mở được danh sách cảnh",str(error),parent=window);return
         if plan is not None and not messagebox.askyesno("Mở danh sách khác","Thay danh sách cảnh đang mở?",parent=window):return
         plan,used_skill=new_plan,new_skill
+        apply_memory(empty_memory())  # A saved plan does not contain its separate memory file.
         count.set(str(len(plan["shots"])));ratio.set(plan["ratio"]);skill.set(used_skill["title"])
         idea.delete("1.0","end")
         show_plan();set_busy(False)
@@ -351,6 +366,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         provider_name.set("Ollama trực tiếp");reset_provider();window.update_idletasks()
         if credentials.winfo_ismapped() or token.get():
             raise RuntimeError("Switching away must hide credentials and clear key")
+        open_memory_editor(window,memory,apply_memory,palette,smoke=True)
         window.destroy();return
     poll_id=window.after(100,poll)
 

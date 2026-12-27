@@ -93,6 +93,8 @@ jobs:
             lite/README.md
             lite/production_planner.py
             lite/ai_providers.py
+            lite/character_memory.py
+            lite/memory_gui.py
             lite/planner_gui.py
             lite/video_skills.json
             lite/assembly_workflow.py

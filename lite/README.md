@@ -100,6 +100,13 @@
 - Chọn chủ đề trong 13 kỹ năng, số cảnh, tỷ lệ; tìm mô hình trên máy rồi bấm AI tạo cảnh. Xem kết quả và lưu JSON hoặc prompt TXT. Clip vẫn cần được tạo ở công cụ tương ứng rồi nhập vào mục dựng phim.
 - Kiểm thử Ollama sử dụng mô phỏng API, chưa xác minh chất lượng đầu ra mô hình thật. Tạo clip qua ComfyUI cục bộ và nhận dạng phụ đề bằng Whisper cục bộ còn ở mức thử nghiệm; có thể nhập SRT để ghép tự động. Không kèm Python, Ollama hoặc FFmpeg dưới dạng file thực thi.
 
+## Bộ nhớ nhân vật và dự án — dùng chung các bộ não AI
+- Trong AI lập cảnh, bấm **Bộ nhớ nhân vật**. Mỗi nhân vật một dòng: `Tên | Ngoại hình | Trang phục | Tính cách`. Ví dụ: `Đinh | Tóc đen ngắn, gương mặt điềm tĩnh | Quần âu, giày | Điềm đạm`. Có thể để trống một trường mô tả nhưng giữ đủ 4 cột và ít nhất một mô tả. Thêm ghi chú bối cảnh, ánh sáng, phong cách ở ô riêng.
+- Tối đa 8 nhân vật, 6000 ký tự nội dung tổng; chọn **Lưu JSON mới** để lưu tệp bộ nhớ độc lập (không ghi đè), **Mở JSON** để dùng lại. Chọn **Áp dụng** mới đưa bộ nhớ vào cửa sổ AI lập cảnh. Không tự quét tài liệu, không tải ảnh, không tự lưu nền.
+- Khi bấm AI tạo cảnh, xác nhận gửi bộ nhớ văn bản cùng ý tưởng sang bộ não đang chọn. Làm việc như nhau với Ollama và Open WebUI. Chỉ đưa văn bản tham chiếu vào prompt, không thao tác hệ thống hay chạy công cụ. Không bảo đảm AI giữ đúng ngoại hình; ảnh tham chiếu vẫn do người dùng cung cấp tại công cụ tạo video.
+- Định dạng danh sách cảnh v1 không đổi. Bộ nhớ lưu riêng, không nhúng vào dự án hoặc danh sách cảnh; khi mở một danh sách cảnh đã lưu, bộ nhớ đang áp dụng được xóa khỏi phiên lập cảnh để tránh dùng nhầm (tệp bộ nhớ đã lưu giữ nguyên). Mở lại tệp bộ nhớ đúng dự án nếu cần.
+- Kiểm thử lưu/đọc JSON Unicode, từ chối hồ sơ sai, không ghi đè, không kết nối khi chưa xác nhận, kiểm tra nội dung prompt với adapter mô phỏng. Chưa nghiệm thu kết quả nhân vật do model thật tạo.
+
 ## Bộ não AI — Open WebUI (tùy chọn, thử nghiệm)
 - Trong AI lập cảnh, mặc định vẫn là **Ollama trực tiếp**. Chọn **Open WebUI cục bộ** nếu đã cài máy chủ riêng; nhập cổng (mặc định 8080) và API key của chính máy chủ Open WebUI (không phải khóa OpenAI). Tài liệu chính thức: https://docs.openwebui.com/reference/api/
 - Chỉ kết nối 127.0.0.1, chỉ GET /api/models và POST /api/chat/completions, không có proxy/redirect hay gửi dữ liệu sang provider khác từ Creative Studio. Key được che trong giao diện và chỉ giữ trong bộ nhớ của cửa sổ; không lưu dự án, thiết lập hoặc log. Máy chủ Open WebUI có thể lưu/chuyển tiếp dữ liệu tùy cấu hình của nó.

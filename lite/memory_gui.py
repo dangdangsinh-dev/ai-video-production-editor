@@ -1,0 +1,78 @@
+"""Portable project-specific character memory editor, independent from AI provider."""
+from __future__ import annotations
+
+from character_memory import editor_lines,parse_editor,load_memory,save_memory,validate_memory
+
+
+def open_memory_editor(parent,memory,on_apply,palette,*,smoke=False):
+    import tkinter as tk
+    from tkinter import ttk,filedialog,messagebox
+    window=tk.Toplevel(parent)
+    window.title("Bộ nhớ nhân vật và dự án")
+    window.geometry("660x510")
+    window.minsize(540,430)
+    window.transient(parent)
+    previous=parent.grab_current()
+    window.grab_set()
+    body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    ttk.Label(body,text="Nhân vật (tối đa 8)",style="Section.TLabel").pack(anchor="w")
+    ttk.Label(body,text="Mỗi dòng: Tên | Ngoại hình | Trang phục | Tính cách",wraplength=510).pack(anchor="w",pady=(0,4))
+    def text_area(height):
+        frame=ttk.Frame(body);frame.pack(fill="both",expand=True)
+        text=tk.Text(frame,height=height,width=1,wrap="word",padx=12,pady=5,
+            bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
+        scroll=ttk.Scrollbar(frame,orient="vertical",command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right",fill="y");text.pack(side="left",fill="both",expand=True)
+        return text
+    profiles=text_area(5)
+    ttk.Label(body,text="Ghi chú dự án: bối cảnh, phong cách, tính liên tục",style="Section.TLabel").pack(anchor="w",pady=(8,4))
+    notes=text_area(4)
+    status=tk.StringVar(value="Chỉ dùng văn bản; chưa lưu hoặc nhận dạng khuôn mặt.")
+    def populate(value):
+        value=validate_memory(value)
+        profiles.delete("1.0","end");profiles.insert("1.0",editor_lines(value))
+        notes.delete("1.0","end");notes.insert("1.0",value["notes"])
+    def current():
+        return parse_editor(profiles.get("1.0","end-1c"),notes.get("1.0","end-1c"))
+    def close():
+        window.grab_release();window.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    def apply():
+        try:value=current()
+        except ValueError as error:
+            messagebox.showwarning("Kiểm tra bộ nhớ",str(error),parent=window);return
+        on_apply(value);close()
+    def load():
+        path=filedialog.askopenfilename(parent=window,filetypes=[("Bộ nhớ JSON","*.json")])
+        if not path:return
+        try:value=load_memory(path)
+        except (ValueError,OSError) as error:
+            messagebox.showerror("Không mở được bộ nhớ",str(error),parent=window);return
+        if not messagebox.askyesno("Mở bộ nhớ","Thay nội dung đang chỉnh trong cửa sổ này?",parent=window):return
+        populate(value);status.set("Đã mở bộ nhớ. Bấm Áp dụng để dùng khi lập cảnh.")
+    def save():
+        try:value=current()
+        except ValueError as error:
+            messagebox.showwarning("Kiểm tra bộ nhớ",str(error),parent=window);return
+        path=filedialog.asksaveasfilename(parent=window,defaultextension=".json",
+            initialfile="bo-nho-nhan-vat.json",filetypes=[("Bộ nhớ JSON","*.json")])
+        if not path:return
+        try:save_memory(path,value)
+        except (ValueError,OSError) as error:
+            messagebox.showerror("Không lưu được bộ nhớ",str(error),parent=window);return
+        status.set("Đã lưu bản riêng. Bấm Áp dụng để dùng khi lập cảnh.")
+    row=ttk.Frame(body);row.pack(fill="x",pady=8)
+    ttk.Button(row,text="Mở JSON",command=load).pack(side="left")
+    ttk.Button(row,text="Lưu JSON mới",command=save).pack(side="left",padx=5)
+    use=ttk.Button(row,text="Áp dụng",style="Primary.TButton",command=apply);use.pack(side="right")
+    ttk.Button(row,text="Hủy",command=close).pack(side="right",padx=5)
+    ttk.Label(body,textvariable=status,wraplength=510).pack(anchor="w")
+    ttk.Label(body,text="Bộ nhớ áp dụng sẽ được gửi cùng ý tưởng khi bạn bấm AI tạo cảnh. Không gửi ảnh hoặc tệp khác.",wraplength=510,style="Muted.TLabel").pack(anchor="w")
+    populate(memory)
+    window.protocol("WM_DELETE_WINDOW",close)
+    if smoke:
+        window.update_idletasks()
+        if current()!=validate_memory(memory) or not use.winfo_ismapped():
+            raise RuntimeError("Character memory editor did not load correctly")
+        close()

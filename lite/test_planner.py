@@ -167,5 +167,59 @@ class ProviderTests(unittest.TestCase):
                     create_plan_with_provider("x",1,"9:16",self.skill,"qwen:7b",True,provider)
                 self.assertEqual(req.call_count,2)
 
+class CharacterMemoryTests(unittest.TestCase):
+    def setUp(self):
+        from character_memory import parse_editor
+        self.memory=parse_editor("Đinh | Tóc đen ngắn | Quần âu | Điềm tĩnh\nNinh | Tóc nâu dài | Váy xanh | Vui vẻ",
+                                 "Giữ cảnh chiều, tông điện ảnh.")
+    def test_roundtrip_offline_and_no_overwrite(self):
+        from character_memory import save_memory,load_memory,editor_lines,parse_editor
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"Nhân vật.json"
+            with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+                self.assertEqual(save_memory(path,self.memory),path)
+                before=path.read_bytes()
+                self.assertEqual(load_memory(path),self.memory)
+                self.assertEqual(parse_editor(editor_lines(self.memory),self.memory["notes"]),self.memory)
+                with self.assertRaises(FileExistsError):save_memory(path,{**self.memory,"notes":"Khác"})
+                self.assertEqual(path.read_bytes(),before)
+                self.assertEqual(list(Path(d).iterdir()),[path])
+
+    def test_invalid_profiles_are_rejected(self):
+        from character_memory import validate_memory,parse_editor,load_memory
+        bad=[{**self.memory,"schemaVersion":2},{**self.memory,"notes":"a"*2001},
+             {**self.memory,"characters":self.memory["characters"]+[{"name":"đinh","appearance":"Khác","wardrobe":"","personality":""}]},
+             {**self.memory,"characters":[{"name":"Tên","appearance":"a|b","wardrobe":"","personality":""}]},
+             {**self.memory,"characters":[{"name":"Tên","appearance":"","wardrobe":"","personality":""}]},
+             {**self.memory,"characters":[{"name":"Tên","appearance":"a","wardrobe":"","personality":"","image":"private.png"}]}]
+        for data in bad:
+            with self.subTest(data=data),self.assertRaises(ValueError):validate_memory(data)
+        with self.assertRaises(ValueError):parse_editor("Thiếu cột | a","")
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"bad.json";p.write_text("not JSON")
+            with self.assertRaises(ValueError):load_memory(p)
+
+    def test_memory_shared_by_providers_and_opt_in(self):
+        from production_planner import create_plan_with_provider
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        provider=MagicMock()
+        provider.models.return_value=["qwen:7b"]
+        provider.complete.return_value=json.dumps({"shots":[SHOT]})
+        with self.assertRaises(ValueError):
+            create_plan_with_provider("Một cảnh",1,"9:16",skill,"qwen:7b",False,provider,memory=self.memory)
+        provider.models.assert_not_called()
+        invalid={**self.memory,"schemaVersion":99}
+        with self.assertRaises(ValueError):
+            create_plan_with_provider("Một cảnh",1,"9:16",skill,"qwen:7b",True,provider,memory=invalid)
+        provider.models.assert_not_called()
+        plan=create_plan_with_provider("Một cảnh",1,"9:16",skill,"qwen:7b",True,provider,memory=self.memory)
+        prompt=provider.complete.call_args.args[1][1]["content"]
+        self.assertIn("Tóc đen ngắn",prompt)
+        self.assertIn("Váy xanh",prompt)
+        self.assertIn("Giữ cảnh chiều",prompt)
+        self.assertEqual(set(plan),{"schemaVersion","skillId","ratio","shots"})
+        create_plan_with_provider("Một cảnh khác",1,"9:16",skill,"qwen:7b",True,provider)
+        self.assertNotIn("Tóc đen ngắn",provider.complete.call_args.args[1][1]["content"])
+
 if __name__=="__main__":unittest.main()
 

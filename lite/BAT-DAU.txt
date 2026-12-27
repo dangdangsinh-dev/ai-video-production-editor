@@ -116,3 +116,10 @@ công cụ ngoài và kết nối nhà cung cấp từ xa trong Open WebUI.
 Không tự cài đặt, không tự chuyển provider; không chứa model.
 Tài liệu: https://docs.openwebui.com/reference/api/
 Chưa kiểm chứng máy chủ thật; vẫn cần bạn xác nhận cấu hình.
+
+BỘ NHỚ NHÂN VẬT
+Trong AI lập cảnh > Bộ nhớ nhân vật: mỗi dòng có 4 mục:
+Tên | Ngoại hình | Trang phục | Tính cách
+Lưu JSON mới để dùng lại. Áp dụng, rồi xác nhận khi AI tạo cảnh.
+Đây là bộ nhớ văn bản, chưa nhận dạng mặt hoặc bảo đảm hình ảnh
+nhân vật giống nhau. Không tự thêm vào dự án đang lưu.
