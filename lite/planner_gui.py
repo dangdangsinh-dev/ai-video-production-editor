@@ -14,10 +14,10 @@ from memory_gui import open_memory_editor
 from assistant_gui import open_production_assistant
 from reference_gui import open_reference
 from style_gui import open_style_editor
-from quality_check import audit_storyboard
+from quality_check import audit_planning
 from quality_gui import open_quality
 from production_memory import experience_context,settings_text
-from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings
+from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None):
     skills=load_skills()
@@ -113,12 +113,26 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     result=text_area(6);result.configure(state="disabled");result.pack(fill="both",expand=True)
     status=tk.StringVar(value="Chọn bộ não AI và tìm mô hình đã cài.")
     status_row=ttk.Frame(frame);status_row.pack(side="bottom",fill="x",pady=(8,0),before=result)
-    def review():
-        if plan is None:return
-        report=audit_storyboard(plan,int(count.get()),ratio.get())
-        open_quality(window,palette,lambda _:report)
-    review_button=ttk.Button(status_row,text="Rà soát cảnh",command=review,state="disabled")
-    review_button.pack(side="right")
+    def review(check_source=False,*,smoke=False):
+        if busy:return
+        try:snapshot=capture_workspace()
+        except (ValueError,TypeError) as error:
+            messagebox.showwarning("Kiểm tra phim",str(error),parent=window);return
+        path=None
+        if check_source:
+            if snapshot["source"]==SOURCES[0]:
+                path=filedialog.askdirectory(parent=window,title="Kiểm tra thư mục chứa clip đánh số")
+            else:
+                path=filedialog.askopenfilename(parent=window,title="Kiểm tra cấu trúc workflow ComfyUI",filetypes=[("Workflow API JSON","*.json")])
+            if not path:return
+        selected=bool(model.get());confirmed=consent.get()
+        open_quality(window,palette,lambda cancel:audit_planning(snapshot,model_selected=selected,
+                     local_confirmed=confirmed,source_path=path,cancelled=cancel),title="Kiểm tra kế hoạch phim",smoke=smoke)
+    review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
+    review_menu=tk.Menu(review_button,tearoff=False)
+    review_menu.add_command(label="Kiểm tra kế hoạch",command=review)
+    review_menu.add_command(label="Kiểm tra nguồn video…",command=lambda:review(True))
+    review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
     status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-12)))
@@ -134,7 +148,6 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
         if not value and plan is None:
-            review_button.configure(state="disabled")
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
         update_movie_button()
     def update_movie_button(*_):
@@ -299,8 +312,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         count.set(str(len(plan["shots"])));ratio.set(plan["ratio"]);skill.set(used_skill["title"])
         idea.delete("1.0","end")
         show_plan();set_busy(False)
+    def confirm_saved_plan():
+        selected=next((x["id"] for x in skills if x["title"]==skill.get()),None)
+        if plan_settings_mismatch(plan,int(count.get()),ratio.get(),selected):
+            return messagebox.askyesno("Thiết lập khác danh sách cảnh",
+                f"Danh sách đang mở có {len(plan['shots'])} cảnh · {plan['ratio']} · {used_skill['title']}. "
+                f"Bạn đang chọn {count.get()} cảnh · {ratio.get()} · {skill.get()}. "
+                "Tiếp tục dùng danh sách đang mở, thay vì thiết lập hiện tại?",parent=window)
+        return True
     def import_folder():
-        if not plan:return
+        if not plan or not confirm_saved_plan():return
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục chứa shot-001.mp4, shot-002.mp4…")
         if not path:return
         try:clips=find_scene_clips(path,len(plan["shots"]))
@@ -335,7 +356,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     workspace_menu.add_command(label="Mở hồ sơ…",command=open_planning)
     workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
     def start_comfy(movie=False):
-        if not plan:return
+        if not plan or not confirm_saved_plan():return
         from comfy_bridge import load_workflow,generate_batch,generate_movie
         workflow=filedialog.askopenfilename(parent=window,title="Chọn workflow API JSON cục bộ ({{PROMPT}} và SaveVideo MP4)",filetypes=[("Workflow API JSON","*.json")])
         if not workflow:return
@@ -353,6 +374,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def start_movie():
         if source_mode.get()=="ComfyUI cục bộ":
             start_comfy(True);return
+        if not confirm_saved_plan():return
         from comfy_bridge import assemble_existing_movie
         movie_plan=plan if plan is not None else {"ratio":ratio.get(),"shots":[{"shot":i} for i in range(1,int(count.get())+1)]}
         folder=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)")
@@ -529,6 +551,22 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         restore_workspace(draft)
         if capture_workspace()!=draft or token.get() or port.get()!="8080" or consent.get() or model.get():
             raise RuntimeError("Planning workspace restore failed")
+        if not review_button.winfo_ismapped() or review_button.instate(["disabled"]):
+            raise RuntimeError("Planning check must be accessible before a storyboard exists")
+        review(smoke=True)
+        from production_planner import validate_plan
+        from unittest.mock import patch
+        used_skill=skills[0]
+        plan=validate_plan({"shots":[{"description":"Thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}]},
+                           1,"9:16",used_skill["id"])
+        count.set("3");source_mode.set(SOURCES[0])
+        with patch.object(messagebox,"askyesno",return_value=False) as confirm,                 patch.object(filedialog,"askdirectory",side_effect=AssertionError("Rejected plan must not open source selection")):
+            start_movie()
+            if confirm.call_count!=1:raise RuntimeError("Mismatched plan was not confirmed before assembly")
+        count.set("1");ratio.set("9:16");skill.set(used_skill["title"])
+        with patch.object(messagebox,"askyesno",side_effect=AssertionError("Matching plan does not need confirmation")):
+            if not confirm_saved_plan():raise RuntimeError("Matching plan rejected")
+        restore_workspace(draft)
         if not workspace_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")
         window.destroy();return

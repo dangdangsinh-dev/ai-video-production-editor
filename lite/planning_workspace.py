@@ -50,11 +50,14 @@ def validate_workspace(value,skills=None):
     return result
 
 
+def plan_settings_mismatch(plan,count,ratio,skill_id):
+    return plan is not None and (len(plan["shots"])!=count or plan["ratio"]!=ratio
+                                 or skill_id not in (None,plan["skillId"]))
+
+
 def workspace_warnings(value):
     warnings=[]
-    plan=value["plan"]
-    if plan is not None and (len(plan["shots"])!=value["count"] or plan["ratio"]!=value["ratio"]
-                             or value["skillId"] not in (None,plan["skillId"])):
+    if plan_settings_mismatch(value["plan"],value["count"],value["ratio"],value["skillId"]):
         warnings.append("Danh sách cảnh đã lưu khác thiết lập hiện tại; cần rà soát trước khi dùng.")
     if value["experience"] is not None:
         try:experience_context(value["experience"],value["count"],value["ratio"])

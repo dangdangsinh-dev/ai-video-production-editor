@@ -47,6 +47,81 @@ def audit_storyboard(plan, selected_count, selected_ratio):
     return report
 
 
+def audit_planning(workspace,*,model_selected=False,local_confirmed=False,source_path=None,cancelled=None):
+    """Check a planning snapshot and optionally a local source, without AI or rendering.
+
+    Source checks only verify numbered file presence or supported workflow structure.
+    They do not prove that media decodes, models are installed, or a server is ready.
+    """
+    from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch
+    from production_planner import load_skills,suggest_skill,find_scene_clips
+    from production_memory import experience_context
+    cancelled=cancelled or threading.Event()
+    def stop():
+        if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
+    stop()
+    skills=load_skills()
+    try:state=validate_workspace(workspace,skills)
+    except (ValueError,TypeError) as error:
+        report=Report("Kiểm tra kế hoạch phim")
+        report.add("error","planning_invalid",str(error));return report
+    plan=state["plan"];count=state["count"];ratio=state["ratio"]
+    source=state["source"];has_idea=bool(state["idea"].strip())
+    target_skill=state["skillId"] or (suggest_skill(state["idea"],skills) if has_idea else plan["skillId"] if plan else "general")
+    title=next(s["title"] for s in skills if s["id"]==target_skill)
+    actual_count=len(plan["shots"]) if plan else count
+    actual_ratio=plan["ratio"] if plan else ratio
+    report=Report(f"Kế hoạch {count} cảnh · {ratio} · {title}\nNguồn: {source}")
+    add=report.add
+    if has_idea:add("info","idea_ready","Đã có ý tưởng/kịch bản.")
+    elif plan:add("info","idea_optional","Đã có danh sách cảnh; ý tưởng gốc chưa được lưu, không bắt buộc.")
+    else:add("info","idea_missing","Chưa nhập ý tưởng. Cần nếu muốn lập cảnh mới, không bắt buộc khi ghép clip có sẵn.")
+    if plan:
+        add("info","plan_ready",f"Danh sách cảnh đã lưu: {actual_count} cảnh · {actual_ratio}. Chưa xác nhận nội dung khớp ý tưởng hiện tại.")
+        if plan_settings_mismatch(plan,count,ratio,state["skillId"]):
+            add("warning","planning_mismatch","Thiết lập hiện tại khác danh sách cảnh. Nếu dùng danh sách cũ, số cảnh và tỷ lệ của danh sách sẽ được dùng khi tạo/nhập clip.")
+        elif state["skillId"] is None and has_idea and plan["skillId"]!=target_skill:
+            add("warning","auto_skill_changed","Skill tự gợi ý theo ý tưởng hiện tại khác Skill của danh sách đã lưu; rà soát trước khi dùng.")
+        report.issues.extend(i for i in audit_storyboard(plan,count,ratio).issues if i[1]!="settings")
+    elif source==SOURCES[1]:
+        add("error","plan_required","ComfyUI cần danh sách cảnh. Dùng AI tạo cảnh hoặc nhập JSON đã kiểm tra.")
+    else:add("info","plan_optional","Có thể dựng trực tiếp clip đánh số theo số cảnh đã chọn, không cần AI lập cảnh.")
+    if not plan:
+        if model_selected and local_confirmed and has_idea:
+            add("info","ai_selected","Đã chọn mô hình và xác nhận cục bộ; chưa kiểm tra kết nối hoặc khả năng chạy.")
+        else:add("info","ai_optional","AI cục bộ chưa đủ bước chọn/xác nhận hoặc chưa có ý tưởng; có thể dùng Trợ lý sản xuất, nhập JSON hoặc ghép clip có sẵn.")
+    if state["memory"]["characters"] or state["memory"]["notes"]:
+        add("info","memory_ready",f"Đã lưu bộ nhớ nhân vật ({len(state['memory']['characters'])} nhân vật).")
+    else:add("info","memory_optional","Bộ nhớ nhân vật chưa chọn; chỉ cần khi muốn giữ nhất quán nhân vật/bối cảnh.")
+    if state["reference"] is not None:
+        add("info","reference_ready","Đã có hồ sơ thống kê video mẫu; không cần video gốc để dùng hồ sơ.")
+    if state["style"] is not None:
+        add("info","style_ready","Đã duyệt phong cách; không tự sửa danh sách cảnh đã lưu.")
+        if state["styleSkill"] not in (None,target_skill,"general"):
+            add("warning","style_skill","Phong cách có nguồn Skill khác; xem lại trước khi tạo cảnh mới.")
+    if state["experience"] is not None:
+        try:experience_context(state["experience"],count,ratio)
+        except ValueError as error:add("warning","experience_mismatch",str(error))
+        else:add("info","experience_ready","Đã duyệt kinh nghiệm hậu kỳ phù hợp số cảnh/tỷ lệ; chưa áp dụng vào clip.")
+    stop()
+    if source_path is None:
+        add("info","source_unchecked","Chưa chọn nguồn để kiểm tra. Dùng Kiểm tra phim → Kiểm tra nguồn video…")
+    else:
+        try:
+            if source==SOURCES[0]:
+                clips=find_scene_clips(source_path,actual_count)
+                add("info","source_files_ok",f"Đủ {len(clips)} tệp đánh số cho {actual_count} cảnh · {actual_ratio}; chưa xác minh nội dung, thời lượng hoặc luồng video.")
+            else:
+                from comfy_bridge import load_workflow
+                graph,_,_=load_workflow(source_path)
+                add("info","source_workflow_ok",f"Workflow JSON có {len(graph)} node đúng cấu trúc được hỗ trợ; chưa kiểm tra máy chủ, mô hình hay khả năng chạy.")
+        except (ValueError,OSError,RecursionError) as error:
+            add("error","source_invalid","Nguồn video: "+str(error))
+    stop()
+    add("info","next_check","Sau khi có clip, dùng Kiểm tra trước khi dựng ở màn hình chính để kiểm tra thời lượng, phụ đề và âm thanh. Chưa kết luận phim sẵn sàng xuất.")
+    return report
+
+
 def local_probe(path, ffprobe):
     """No render, no remote protocol, no playlist demuxer."""
     p=subprocess.run([ffprobe,"-v","error","-protocol_whitelist","file,pipe",

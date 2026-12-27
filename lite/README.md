@@ -287,3 +287,20 @@ chỉnh lại ở cửa sổ Phong cách hoặc bỏ. Tùy chọn đưa phong c�
 AI luôn cần chọn riêng, kể cả sau khi duyệt. Kinh nghiệm hậu kỳ và nhắc
 việc chất lượng vẫn giữ cơ chế duyệt độc lập; không đổi clip, âm thanh,
 thư viện chung hoặc tự gọi AI.
+
+### Kiểm tra phim ngay từ phần lập cảnh
+
+Trong **AI lập cảnh → Kiểm tra phim**, chọn **Kiểm tra kế hoạch** ngay cả
+khi chưa có danh sách cảnh. Báo cáo phân biệt phần cần làm khi chọn ComfyUI
+với phần tùy chọn khi ghép clip có sẵn; rà soát cài đặt khác danh sách
+cảnh đã lưu, prompt trùng, nhân vật, phong cách và kinh nghiệm hậu kỳ.
+Chọn **Kiểm tra nguồn video…** để đối chiếu thư mục clip đánh số hoặc kiểm
+tra cấu trúc workflow API JSON cục bộ. Không gửi prompt, không kết nối
+server, không dựng phim; kiểm tra tệp không xác nhận giải mã video hoặc
+mô hình có thể chạy. Để kiểm tra kỹ thuật clip, giọng nói, thời lượng và
+phụ đề, dùng nút Kiểm tra ở màn hình dựng chính sau khi nhập media.
+
+Khi tạo/nhập clip từ danh sách đã lưu có số cảnh, tỷ lệ hoặc Skill khác
+thiết lập đang chọn, chương trình hỏi xác nhận dùng danh sách đó thay vì
+âm thầm lấy thông số cũ. Không buộc phải lập cảnh bằng AI nếu chỉ muốn
+ghép clip có sẵn.

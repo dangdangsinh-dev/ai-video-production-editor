@@ -682,5 +682,83 @@ class PlanningWorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):load_workspace(old)
             with self.assertRaises(ValueError):save_workspace(old,self.draft())
 
+class PlanningReadinessTests(unittest.TestCase):
+    def draft(self,**changes):
+        from planning_workspace import KIND,SOURCES
+        from character_memory import empty_memory
+        return {"schemaVersion":1,"kind":KIND,"idea":"","skillId":None,"count":2,"ratio":"9:16",
+                "source":SOURCES[0],"memory":empty_memory(),"reference":None,"style":None,"styleReferences":None,
+                "styleSkill":None,"experience":None,"plan":None,**changes}
+
+    def codes(self,report):
+        return {code:level for level,code,_ in report.issues}
+
+    def test_existing_clips_without_idea_or_AI_are_valid_route(self):
+        from quality_check import audit_planning
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for i in (1,2):(folder/f"shot-{i:03}.mp4").write_bytes(b"fixture")
+            with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+                report=audit_planning(self.draft(),source_path=folder)
+            self.assertNotIn("error",self.codes(report).values())
+            self.assertIn("plan_optional",self.codes(report))
+            self.assertIn("source_files_ok",self.codes(report))
+            self.assertIn("chưa xác minh",report.text())
+            self.assertEqual((folder/"shot-001.mp4").read_bytes(),b"fixture")
+            (folder/"shot-002.mp4").unlink()
+            self.assertEqual(self.codes(audit_planning(self.draft(),source_path=folder))["source_invalid"],"error")
+
+    def test_saved_plan_is_effective_source_count_and_mismatch_warned(self):
+        from quality_check import audit_planning
+        from planning_workspace import plan_settings_mismatch
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=self.draft(count=3,ratio="16:9",skillId="general",plan=plan)
+        before=copy.deepcopy(state)
+        self.assertTrue(plan_settings_mismatch(plan,3,"16:9","general"))
+        self.assertFalse(plan_settings_mismatch(plan,2,"9:16",None))
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for i in (1,2):(folder/f"shot-{i:03}.mp4").write_bytes(b"x")
+            report=audit_planning(state,source_path=folder)
+            codes=self.codes(report)
+            self.assertEqual(codes["planning_mismatch"],"warning")
+            self.assertIn("duplicate",codes)
+            self.assertIn("source_files_ok",codes)
+            self.assertEqual(state,before)
+
+    def test_comfy_requires_plan_and_workflow_is_only_static(self):
+        from quality_check import audit_planning
+        from planning_workspace import SOURCES
+        from test_comfy import GRAPH
+        state=self.draft(source=SOURCES[1],idea="Ý tưởng")
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"workflow.json";path.write_text(json.dumps(GRAPH),encoding="utf-8")
+            with patch("comfy_bridge.json_request",side_effect=AssertionError("network not allowed")):
+                report=audit_planning(state,source_path=path,model_selected=True,local_confirmed=True)
+                codes=self.codes(report)
+                self.assertEqual(codes["plan_required"],"error")
+                self.assertIn("source_workflow_ok",codes)
+                self.assertIn("ai_selected",codes)
+                self.assertIn("chưa kiểm tra máy chủ",report.text())
+                state["plan"]=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+                self.assertNotIn("plan_required",self.codes(audit_planning(state,source_path=path)))
+                path.write_text('{"1":{"class_type":"PaidAPINode","inputs":{}}}',encoding="utf-8")
+                self.assertEqual(self.codes(audit_planning(state,source_path=path))["source_invalid"],"error")
+
+    def test_optional_context_and_cancel(self):
+        import threading
+        from quality_check import audit_planning
+        from production_memory import snapshot
+        from style_profiles import suggest_style
+        value=self.draft(skillId="romance",style=suggest_style("general"),styleSkill="music-video",
+                         experience=snapshot("16:9",0,True,None,{},None,25,100,25))
+        codes=self.codes(audit_planning(value))
+        self.assertEqual(codes["style_skill"],"warning")
+        self.assertEqual(codes["experience_mismatch"],"warning")
+        self.assertIn("source_unchecked",codes)
+        self.assertEqual(self.codes(audit_planning({}))["planning_invalid"],"error")
+        cancel=threading.Event();cancel.set()
+        with self.assertRaises(RuntimeError):audit_planning(value,cancelled=cancel)
+
 if __name__=="__main__":unittest.main()
 
