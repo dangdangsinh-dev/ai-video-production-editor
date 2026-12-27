@@ -1,7 +1,7 @@
 """Optional local video reference analyzer and reusable pacing profile."""
 import queue
 import threading
-from reference_video import analyze_reference,report_text,validate_profile,load_profile,save_profile
+from reference_video import analyze_reference,report_text,validate_profile,load_profile,save_profile,visual_text
 
 
 def open_reference(parent,palette,initial,on_apply,*,smoke=False):
@@ -13,7 +13,7 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     footer=ttk.Frame(body);footer.pack(side="bottom",fill="x")
     path=tk.StringVar()
-    status=tk.StringVar(value="Chọn video trên máy hoặc mở hồ sơ nhịp dựng đã lưu.")
+    status=tk.StringVar(value="Chọn video trên máy hoặc mở hồ sơ hình ảnh đã lưu.")
     profile=validate_profile(initial) if initial is not None else None
     busy=False;cancel=threading.Event();events=queue.Queue();poll_id=None
     row=ttk.Frame(body);row.pack(fill="x",pady=(0,6))
@@ -22,7 +22,7 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
         selected=filedialog.askopenfilename(parent=window,filetypes=[("Video","*.mp4 *.mov *.mkv *.webm")])
         if selected:path.set(selected)
     choose=ttk.Button(row,text="Chọn video",command=pick);choose.pack(side="left",padx=5)
-    ttk.Label(body,text="Chỉ lấy mẫu 90 giây đầu, 5 fps, CPU. Không sao chép hoặc đọc lời thoại/nhạc.",wraplength=500).pack(anchor="w",pady=(0,6))
+    ttk.Label(body,text="Lấy mẫu hình ảnh 90 giây đầu, 5 fps, CPU. Không sao chép hoặc đọc lời thoại/nhạc.",wraplength=500).pack(anchor="w",pady=(0,6))
     result_area=ttk.Frame(body);result_area.pack(fill="both",expand=True)
     result=tk.Text(result_area,width=1,height=6,wrap="word",padx=12,pady=6,font=("Segoe UI",11),
                    bg=palette["field"],fg=palette["text"],insertbackground=palette["text"])
@@ -34,7 +34,8 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
         return (f"Hồ sơ nhịp dựng: {p['analyzedSeconds']:.1f} giây phân tích.\n"
                 f"Điểm đổi hình mạnh: {p['changeCount']}.\n"
                 f"Trung vị đoạn giữa các điểm: {p['medianSegmentSeconds']:.1f} giây.\n\n"
-                "Đây là thống kê ước tính, không phải cảnh hay timeline gốc.")
+                + (visual_text(p)+"\n\n" if p["schemaVersion"]==2 else "")
+                + "Đây là thống kê ước tính, không phải cảnh hay timeline gốc.")
     def set_busy(value):
         nonlocal busy
         busy=value
@@ -71,7 +72,7 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
         path.set("");profile=new;show(profile_text(profile));status.set("Đã mở hồ sơ tổng hợp.");set_busy(False)
     def save():
         selected=filedialog.asksaveasfilename(parent=window,defaultextension=".json",
-            initialfile="nhip-dung-tham-chieu.json",filetypes=[("Hồ sơ JSON","*.json")])
+            initialfile="ho-so-video-tham-chieu.json",filetypes=[("Hồ sơ JSON","*.json")])
         if not selected:return
         try:save_profile(selected,profile)
         except (ValueError,OSError) as error:messagebox.showerror("Không lưu được hồ sơ",str(error),parent=window);return
@@ -93,7 +94,7 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
     open_button=ttk.Button(row2,text="Mở hồ sơ",command=load);open_button.pack(side="left",padx=4)
     save_button=ttk.Button(row2,text="Lưu hồ sơ",command=save);save_button.pack(side="left",padx=4)
     row3=ttk.Frame(footer);row3.pack(fill="x")
-    use_button=ttk.Button(row3,text="Dùng nhịp dựng tham chiếu",command=apply);use_button.pack(side="right")
+    use_button=ttk.Button(row3,text="Dùng hồ sơ tham chiếu",command=apply);use_button.pack(side="right")
     clear_button=ttk.Button(row3,text="Bỏ tham chiếu",command=clear);clear_button.pack(side="right",padx=6)
     ttk.Label(footer,textvariable=status,wraplength=500).pack(anchor="w",pady=6)
     def poll():
@@ -101,7 +102,7 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
         try:
             kind,value=events.get_nowait()
             if kind=="ok":
-                profile=validate_profile(value.profile);show(report_text(value));status.set("Đã phân tích. Kiểm tra trước khi dùng nhịp dựng.")
+                profile=validate_profile(value.profile);show(report_text(value));status.set("Đã phân tích. Kiểm tra trước khi dùng hồ sơ.")
             else:
                 status.set("Không hoàn thành.");show(value)
             set_busy(False)

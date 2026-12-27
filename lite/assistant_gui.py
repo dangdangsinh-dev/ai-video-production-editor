@@ -35,7 +35,7 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     if memory and (memory["characters"] or memory["notes"]):
         ttk.Checkbutton(prompt_tab,text="Bao gồm bộ nhớ nhân vật và dự án trong prompt (tùy chọn)",variable=include,command=refresh_prompt).pack(anchor="w")
     if reference is not None:
-        ttk.Checkbutton(prompt_tab,text="Bao gồm thống kê nhịp dựng tham chiếu",variable=include_reference,command=refresh_prompt).pack(anchor="w")
+        ttk.Checkbutton(prompt_tab,text="Bao gồm thống kê nhịp dựng/hình ảnh tham chiếu",variable=include_reference,command=refresh_prompt).pack(anchor="w")
     prompt_footer=ttk.Frame(prompt_tab);prompt_footer.pack(side="bottom",fill="x")
     prompt=editor(prompt_tab);refresh_prompt()
     status=tk.StringVar(value="Không liên hệ dịch vụ AI. Bạn tự chọn nơi dán prompt.")

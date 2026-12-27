@@ -31,7 +31,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
     def apply_reference(value):
         nonlocal reference_profile
         reference_profile=value
-        reference_button.configure(text="Nhịp dựng ✓" if value is not None else "Phân tích video mẫu")
+        reference_button.configure(text="Hồ sơ mẫu ✓" if value is not None else "Phân tích video mẫu")
     def reference_dialog():
         open_reference(window,palette,reference_profile,apply_reference)
     reference_button=ttk.Button(title_row,text="Phân tích video mẫu",command=reference_dialog)
@@ -168,8 +168,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None):
         if (reference["characters"] or reference["notes"]) and not messagebox.askyesno(
                 "Dùng bộ nhớ nhân vật","Gửi bộ nhớ văn bản đang áp dụng cùng ý tưởng tới bộ não AI đã chọn?",parent=window):return
         pacing=reference_profile
-        if pacing is not None and not messagebox.askyesno("Dùng nhịp dựng tham chiếu",
-                "Gửi thống kê nhịp dựng tổng hợp cùng ý tưởng? Không gửi video, âm thanh hoặc mốc cắt.",parent=window):return
+        if pacing is not None and not messagebox.askyesno("Dùng hồ sơ video tham chiếu",
+                "Gửi thống kê nhịp dựng và hình ảnh tổng hợp cùng ý tưởng? Không gửi video, âm thanh hoặc mốc cắt.",parent=window):return
         launch("plan",lambda:create_plan_with_provider(*args,memory=reference,reference=pacing))
     def manual_assistant():
         if busy:return

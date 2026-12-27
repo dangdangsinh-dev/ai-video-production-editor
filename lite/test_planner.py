@@ -253,6 +253,48 @@ class ProductionAssistantTests(unittest.TestCase):
                 import_manual_reply(bad,brief)
 
 class ReferenceVideoTests(unittest.TestCase):
+    def test_rgb_statistics_static_color_contrast_and_change(self):
+        from reference_video import FRAME_SIZE,analyze_rgb_samples
+        red=bytes([255,0,0])*FRAME_SIZE
+        blue=bytes([0,0,255])*FRAME_SIZE
+        black=bytes([0,0,0])*FRAME_SIZE
+        white=bytes([255,255,255])*FRAME_SIZE
+        changes,r=analyze_rgb_samples(red*3)
+        self.assertEqual(changes,())
+        self.assertAlmostEqual(r.chroma,1)
+        self.assertAlmostEqual(r.red_blue,1)
+        self.assertEqual(r.within_change,0)
+        self.assertAlmostEqual(r.contrast,0)
+        _,b=analyze_rgb_samples(blue*2)
+        self.assertAlmostEqual(b.red_blue,-1)
+        self.assertLess(b.brightness,r.brightness)
+        changes,mixed=analyze_rgb_samples(black*5+white*5)
+        self.assertEqual(changes,(1.0,))
+        self.assertAlmostEqual(mixed.brightness,.5,delta=.01)
+        self.assertEqual(mixed.within_change,0)  # Strong transitions excluded.
+        half=bytes([0,0,0])*(FRAME_SIZE//2)+bytes([255,255,255])*(FRAME_SIZE//2)
+        _,contrast=analyze_rgb_samples(half)
+        self.assertAlmostEqual(contrast.contrast,.5,delta=.01)
+        self.assertIsNone(contrast.within_change)
+
+    def test_visual_profile_v2_strict_but_v1_compatible(self):
+        from reference_video import validate_profile,visual_text,pacing_context,save_profile,load_profile
+        v1={"schemaVersion":1,"analyzedSeconds":4,"changeCount":1,"medianSegmentSeconds":2}
+        v2={**v1,"schemaVersion":2,"visual":{"brightness":.5,"contrast":.2,"chroma":.3,
+                                        "redBlueBalance":-.15,"withinFrameChange":.02}}
+        self.assertEqual(validate_profile(v1),v1)
+        self.assertEqual(visual_text(v1),"")
+        self.assertIn("thiên xanh lam",visual_text(v2))
+        self.assertIn("màu/độ sáng",pacing_context(v2))
+        for name,value in (("chroma",1.01),("contrast",.51),("brightness",True),
+                           ("redBlueBalance",float("inf")),("withinFrameChange",.21)):
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                validate_profile({**v2,"visual":{**v2["visual"],name:value}})
+        with tempfile.TemporaryDirectory() as d:
+            old=Path(d)/"old.json";new=Path(d)/"new.json"
+            save_profile(old,v1);save_profile(new,v2)
+            self.assertEqual(load_profile(old),v1);self.assertEqual(load_profile(new),v2)
+
     def test_change_detection_and_profile_validation(self):
         from reference_video import FRAME_SIZE,sampled_changes,validate_profile,pacing_context
         raw=bytes(FRAME_SIZE)*5+bytes([255])*FRAME_SIZE*5+bytes(FRAME_SIZE)*5
@@ -300,10 +342,21 @@ class ReferenceVideoTests(unittest.TestCase):
                 self.assertAlmostEqual(actual,expected,delta=.21)
             self.assertAlmostEqual(report.median_segment,1,delta=.21)
             self.assertFalse(report.audio)
+            self.assertEqual(report.profile["schemaVersion"],2)
+            self.assertAlmostEqual(report.visual.brightness,1/3,delta=.04)
+            self.assertAlmostEqual(report.visual.chroma,0,delta=.01)
             self.assertEqual(video.read_bytes(),before)
             self.assertEqual(list(Path(d).iterdir()),[video])
             cancel=threading.Event();cancel.set()
             with self.assertRaisesRegex(RuntimeError,"Đã dừng"):analyze_reference(video,cancel)
+            colored=Path(d)/"Màu đỏ.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=red:s=90x160:r=25:d=1",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(colored)],check=True,timeout=30)
+            report=analyze_reference(colored)
+            self.assertGreater(report.visual.red_blue,.8)
+            self.assertGreater(report.visual.chroma,.8)
+            self.assertAlmostEqual(report.visual.within_change,0,delta=.01)
+
 
 if __name__=="__main__":unittest.main()
 

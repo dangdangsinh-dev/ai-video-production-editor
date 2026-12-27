@@ -1,4 +1,4 @@
-"""Bounded local visual pacing analysis. No audio decoding, copying, or model training."""
+"""Bounded local visual pacing and color statistics. No audio decoding or model training."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -17,8 +17,23 @@ MAX_SECONDS=90
 FRAME_WIDTH=96
 FRAME_HEIGHT=54
 FRAME_SIZE=FRAME_WIDTH*FRAME_HEIGHT
+RGB_FRAME_SIZE=FRAME_SIZE*3
 THRESHOLD=.20
 MIN_GAP=.6
+
+
+@dataclass(frozen=True)
+class VisualStats:
+    brightness: float
+    contrast: float
+    chroma: float
+    red_blue: float
+    within_change: float | None
+
+    def profile(self):
+        return {"brightness":round(self.brightness,4),"contrast":round(self.contrast,4),
+                "chroma":round(self.chroma,4),"redBlueBalance":round(self.red_blue,4),
+                "withinFrameChange":None if self.within_change is None else round(self.within_change,4)}
 
 
 @dataclass(frozen=True)
@@ -31,11 +46,15 @@ class ReferenceReport:
     audio: bool
     changes: tuple[float,...]
     median_segment: float
+    visual: VisualStats | None = None
 
     @property
     def profile(self):
-        return {"schemaVersion":1,"analyzedSeconds":round(self.analyzed,2),
+        result={"schemaVersion":1,"analyzedSeconds":round(self.analyzed,2),
                 "changeCount":len(self.changes),"medianSegmentSeconds":round(self.median_segment,2)}
+        if self.visual is not None:
+            result.update(schemaVersion=2,visual=self.visual.profile())
+        return result
 
 
 def _capture(args,cancel,timeout,max_bytes):
@@ -83,6 +102,39 @@ def sampled_changes(raw,cancel=None):
     return tuple(changes)
 
 
+def analyze_rgb_samples(raw,cancel=None):
+    """Use one RGB pass; measures pixels, not semantic camera motion or lighting."""
+    if not raw or len(raw)%RGB_FRAME_SIZE or len(raw)>RGB_FRAME_SIZE*SAMPLE_FPS*MAX_SECONDS:
+        raise ValueError("Mẫu RGB không hợp lệ.")
+    cancel=cancel or threading.Event()
+    changes=[];within=[];previous=None
+    brightness=contrast=chroma=red_blue=0.
+    count=len(raw)//RGB_FRAME_SIZE
+    for index in range(count):
+        if cancel.is_set():raise RuntimeError("Đã dừng phân tích.")
+        frame=raw[index*RGB_FRAME_SIZE:(index+1)*RGB_FRAME_SIZE]
+        # Approximate display-referred weighted luma (not physical light).
+        y=bytearray();total_chroma=total_rb=0
+        for r,g,b in zip(frame[0::3],frame[1::3],frame[2::3]):
+            y.append((54*r+183*g+19*b)//256)
+            total_chroma+=max(r,g,b)-min(r,g,b)
+            total_rb+=r-b
+        average=sum(y)/FRAME_SIZE
+        brightness+=average/255
+        contrast+=math.sqrt(max(0,sum(v*v for v in y)/FRAME_SIZE-average*average))/255
+        chroma+=total_chroma/(FRAME_SIZE*255)
+        red_blue+=total_rb/(FRAME_SIZE*255)
+        if previous is not None:
+            difference=sum(abs(a-b) for a,b in zip(previous,y))/(FRAME_SIZE*255)
+            position=index/SAMPLE_FPS
+            if difference>=THRESHOLD:
+                if not changes or position-changes[-1]>=MIN_GAP:changes.append(position)
+            else:within.append(difference)
+        previous=y
+    visual=VisualStats(brightness/count,contrast/count,chroma/count,red_blue/count,
+                       statistics.mean(within) if within else None)
+    return tuple(changes),visual
+
 def analyze_reference(path,cancelled=None):
     from creative_studio_lite import VIDEO_EXTENSIONS,executable
     cancel=cancelled or threading.Event()
@@ -111,31 +163,56 @@ def analyze_reference(path,cancelled=None):
     duration_limit=min(duration,MAX_SECONDS)
     frames=_capture([ffmpeg,"-nostdin","-v","error","-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm",
         "-threads","1","-i",str(path),"-map","0:V:0","-an","-sn","-dn","-filter_threads","1",
-        "-t",str(duration_limit),"-vf",f"fps={SAMPLE_FPS},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:force_original_aspect_ratio=decrease,"
-        f"pad={FRAME_WIDTH}:{FRAME_HEIGHT}:(ow-iw)/2:(oh-ih)/2,format=gray",
+        "-t",str(duration_limit),"-vf",f"fps={SAMPLE_FPS},scale={FRAME_WIDTH}:{FRAME_HEIGHT},format=rgb24",
         "-frames:v",str(SAMPLE_FPS*MAX_SECONDS),"-c:v","rawvideo","-threads","1","-f","rawvideo","-"],cancel,180,
-        FRAME_SIZE*SAMPLE_FPS*MAX_SECONDS)
-    changes=sampled_changes(frames,cancel)
-    analyzed=min(duration_limit,len(frames)/FRAME_SIZE/SAMPLE_FPS)
+        RGB_FRAME_SIZE*SAMPLE_FPS*MAX_SECONDS)
+    changes,visual=analyze_rgb_samples(frames,cancel)
+    analyzed=min(duration_limit,len(frames)/RGB_FRAME_SIZE/SAMPLE_FPS)
     if analyzed<.2:raise ValueError("Video quá ngắn hoặc không đủ khung mẫu.")
     changes=tuple(x for x in changes if x<analyzed)
     points=(0.,*changes,analyzed)
     median=statistics.median(b-a for a,b in zip(points,points[1:]))
-    return ReferenceReport(duration,analyzed,width,height,fps,any(s.get("codec_type")=="audio" for s in streams),changes,median)
+    return ReferenceReport(duration,analyzed,width,height,fps,any(s.get("codec_type")=="audio" for s in streams),changes,median,visual)
 
 
 def validate_profile(profile):
-    if (not isinstance(profile,dict) or set(profile)!={"schemaVersion","analyzedSeconds","changeCount","medianSegmentSeconds"}
-        or type(profile["schemaVersion"]) is not int or profile["schemaVersion"]!=1):
+    base={"schemaVersion","analyzedSeconds","changeCount","medianSegmentSeconds"}
+    if (not isinstance(profile,dict) or type(profile.get("schemaVersion")) is not int
+        or profile["schemaVersion"] not in (1,2)
+        or set(profile)!=(base if profile["schemaVersion"]==1 else base|{"visual"})):
         raise ValueError("Hồ sơ nhịp dựng không hợp lệ.")
     a,m=profile["analyzedSeconds"],profile["medianSegmentSeconds"]
     count=profile["changeCount"]
-    if (type(a) not in (int,float) or type(m) not in (int,float) or not math.isfinite(a) or not math.isfinite(m)
+    if (type(a) not in (int,float) or type(m) not in (int,float)
         or not .2<=a<=MAX_SECONDS or not 0<m<=a or type(count) is not int or not 0<=count<SAMPLE_FPS*MAX_SECONDS
         or count>=math.ceil(a*SAMPLE_FPS)):
         raise ValueError("Thông số nhịp dựng không hợp lệ.")
-    return dict(profile)
+    result=dict(profile)
+    if profile["schemaVersion"]==2:
+        visual=profile["visual"]
+        keys={"brightness","contrast","chroma","redBlueBalance","withinFrameChange"}
+        if not isinstance(visual,dict) or set(visual)!=keys:raise ValueError("Hồ sơ màu sắc không hợp lệ.")
+        for name,value in visual.items():
+            if name=="withinFrameChange" and value is None:continue
+            if type(value) not in (int,float):
+                raise ValueError("Chỉ số hình ảnh không hợp lệ.")
+            lower=-1 if name=="redBlueBalance" else 0
+            upper=.5 if name=="contrast" else (.20 if name=="withinFrameChange" else 1)
+            if not lower<=value<=upper:raise ValueError("Chỉ số hình ảnh vượt giới hạn.")
+        result["visual"]=dict(visual)
+    return result
 
+
+def visual_text(profile):
+    p=validate_profile(profile)
+    if p["schemaVersion"]==1:return ""
+    v=p["visual"]
+    tone="thiên đỏ" if v["redBlueBalance"]>.05 else "thiên xanh lam" if v["redBlueBalance"]<-.05 else "cân bằng đỏ/lam gần trung tính"
+    motion=v["withinFrameChange"]
+    return (f"Độ sáng mẫu: {v['brightness']*100:.0f}/100 · tương phản mẫu: {v['contrast']*100:.0f}/100\n"
+            f"Chênh lệch kênh màu: {v['chroma']*100:.0f}/100 · {tone}\n"
+            +("Biến đổi hình ảnh giữa các mẫu không đột biến: chưa đủ mẫu" if motion is None else
+               f"Biến đổi hình ảnh giữa các mẫu không đột biến: {motion*100:.1f}/100"))
 
 def pacing_context(profile):
     if profile is None:return ""
@@ -145,7 +222,9 @@ def pacing_context(profile):
         f"{p['changeCount']} điểm đổi hình mạnh trong {p['analyzedSeconds']:.1f} giây phân tích; "
         f"trung vị khoảng giữa các điểm {p['medianSegmentSeconds']:.1f} giây. "
         "Chỉ dùng như gợi ý nhịp nhanh/chậm; tự tạo nội dung, bố cục và thứ tự cảnh mới, "
-        "không khôi phục video mẫu. Ưu tiên số cảnh và thời lượng người dùng yêu cầu.")
+        "không khôi phục video mẫu. Ưu tiên số cảnh và thời lượng người dùng yêu cầu."
+        + ("\nChỉ số màu/độ sáng/chuyển động ảnh tham khảo (không phải phân tích ngữ nghĩa):\n"
+           +visual_text(p) if p["schemaVersion"]==2 else ""))
 
 
 def report_text(report):
@@ -158,8 +237,10 @@ def report_text(report):
             f"Điểm đổi hình mạnh (ước tính): {len(report.changes)}\n"
             f"Trung vị đoạn giữa các điểm: {report.median_segment:.1f} giây\n"
             f"Vị trí gần đúng: {times}\n\n"
-            "Đây là phát hiện thay đổi độ sáng/hình ảnh đơn giản. Chuyển động nhanh hoặc chớp sáng có thể bị tính là chuyển cảnh; "
-            "chuyển cảnh nhẹ có thể bị bỏ sót. Chưa phân tích góc máy, khuôn mặt, lời thoại hoặc âm nhạc.")
+            + (visual_text(report.profile)+"\n\n" if report.visual is not None else "")
+            + "Chỉ số pixel lấy mẫu thô, không phải đánh giá ánh sáng thực, nhiệt độ màu hoặc tốc độ camera. "
+            "Chớp sáng/chuyển động nhanh có thể bị tính là chuyển cảnh; chuyển cảnh nhẹ có thể bị bỏ sót. "
+            "Chưa phân tích góc máy, khuôn mặt, lời thoại hoặc âm nhạc.")
 
 
 def load_profile(path):
