@@ -520,6 +520,56 @@ class StyleRecommendationTests(unittest.TestCase):
         with self.assertRaises(ValueError):rank_styles(entries,"unknown")
         with self.assertRaises(ValueError):rank_styles({"bad":{}},"romance")
 
+class StyleConsensusTests(unittest.TestCase):
+    def entry(self,skill="romance",**changes):
+        from style_profiles import suggest_style
+        return {"schemaVersion":1,"skillId":skill,"style":{**suggest_style(skill),**changes},"references":[]}
+
+    def test_strict_majority_and_current_reference_fallback(self):
+        from style_library import consensus_style
+        from style_profiles import OPTIONS
+        entries={"a":self.entry(pace="calm",palette="cool"),
+                 "b":self.entry(pace="energetic",palette="cool"),
+                 "c":self.entry(pace="balanced",palette="warm"),
+                 "other":self.entry("music-video",palette="warm")}
+        before=copy.deepcopy(entries)
+        reference={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":1}
+        with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+            value=consensus_style(entries,"romance",reference)
+        self.assertEqual(value["distinct"],3)
+        self.assertEqual(value["agreed"]["palette"],2)
+        self.assertEqual(value["style"]["palette"],"cool")
+        self.assertNotIn("pace",value["agreed"])
+        self.assertEqual(value["style"]["pace"],"energetic")
+        self.assertEqual(set(value["style"]),{"schemaVersion","name",*OPTIONS})
+        self.assertEqual(entries,before)
+
+    def test_renamed_copies_do_not_amplify_preference(self):
+        from style_library import consensus_style
+        a=self.entry(palette="cool")
+        b=self.entry(palette="warm")
+        copies={str(i):self.entry(name="Copy "+str(i),palette="cool") for i in range(8)}
+        self.assertIsNone(consensus_style(copies,"romance"))
+        copies["b"]=b
+        result=consensus_style(copies,"romance")
+        self.assertEqual(result["distinct"],2)
+        self.assertNotIn("palette",result["agreed"])
+        self.assertEqual(result["style"]["palette"],"warm")
+        self.assertIsNone(consensus_style({"a":a,"b":self.entry("general")},"romance"))
+
+    def test_synthesis_does_not_claim_source_evidence(self):
+        from style_library import consensus_style
+        from production_assistant import prepare_brief,import_manual_reply
+        skill=next(x for x in load_skills() if x["id"]=="romance")
+        result=consensus_style({"a":self.entry(palette="cool"),"b":self.entry(pace="balanced",palette="cool")},"romance")
+        plain=prepare_brief("Ý tưởng",1,"9:16",skill,"Clip có sẵn (Flow/Muse)")
+        selected=prepare_brief("Ý tưởng",1,"9:16",skill,"Clip có sẵn (Flow/Muse)",style=result["style"])
+        self.assertNotIn("Phong cách đã được người dùng duyệt",plain.prompt)
+        self.assertIn("Phong cách đã được người dùng duyệt",selected.prompt)
+        self.assertNotIn("Tổng hợp phong cách",selected.prompt)
+        self.assertIn("Approved visual direction",import_manual_reply(json.dumps({"shots":[SHOT]}),selected)["shots"][0]["prompt"])
+        self.assertNotIn("Approved visual direction",import_manual_reply(json.dumps({"shots":[SHOT]}),plain)["shots"][0]["prompt"])
+
 class ExperienceAdvisorTests(unittest.TestCase):
     def make_settings(self,ratio="9:16",fade=300,voice=80):
         from production_memory import snapshot

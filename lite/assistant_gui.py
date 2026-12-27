@@ -4,9 +4,11 @@ from production_memory import (memory_folder,list_records,recommend_for_plan,set
                                snapshot,export_snapshot)
 from quality_lessons import lesson_path,load_lessons,applicable_lessons
 from quality_lessons_gui import open_quality_lessons
+from style_library import library_folder,list_entries,rank_styles,consensus_style
+from style_profiles import OPTIONS,validate_style,suggest_style
 
 
-def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,style=None,experience=None,audio_hint=None,on_experience=None,on_editor_settings=None,smoke=False):
+def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,style=None,experience=None,audio_hint=None,on_experience=None,on_editor_settings=None,on_style=None,smoke=False):
     import tkinter as tk
     from tkinter import ttk,messagebox
     brief=prepare_brief(idea,count,ratio,skill,source)
@@ -17,8 +19,8 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     ttk.Label(body,text=f"{brief.skill_title} · {count} cảnh · {ratio}",style="Section.TLabel",wraplength=550).pack(anchor="w",pady=(0,6))
     tabs=ttk.Notebook(body);tabs.pack(fill="both",expand=True)
     guide=ttk.Frame(tabs,padding=8);prompt_tab=ttk.Frame(tabs,padding=8);import_tab=ttk.Frame(tabs,padding=8)
-    experience_tab=ttk.Frame(tabs,padding=10)
-    tabs.add(guide,text="Quy trình");tabs.add(experience_tab,text="Kinh nghiệm");tabs.add(prompt_tab,text="Prompt cho AI");tabs.add(import_tab,text="Nhập kết quả")
+    experience_tab=ttk.Frame(tabs,padding=10);style_tab=ttk.Frame(tabs,padding=10)
+    tabs.add(guide,text="Quy trình");tabs.add(style_tab,text="Phong cách");tabs.add(experience_tab,text="Kinh nghiệm");tabs.add(prompt_tab,text="Prompt cho AI");tabs.add(import_tab,text="Nhập kết quả")
     def editor(frame):
         area=ttk.Frame(frame);area.pack(fill="both",expand=True)
         text=tk.Text(area,width=1,height=5,wrap="word",padx=12,pady=6,font=("Segoe UI",11),
@@ -52,10 +54,11 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     include_experience=tk.BooleanVar(value=False)
     include_lessons=tk.BooleanVar(value=False)
     proposal=None
+    current_style=validate_style(style) if style is not None else None
     ttk.Label(prompt_tab,text="Sao chép để dán vào AI bạn chọn. Creative Studio không tự gửi dữ liệu.",wraplength=520).pack(anchor="w",pady=(0,6))
     def refresh_prompt():
         nonlocal brief
-        brief=prepare_brief(idea,count,ratio,skill,source,memory=memory if include.get() else None,reference=reference if include_reference.get() else None,style=style if include_style.get() else None,
+        brief=prepare_brief(idea,count,ratio,skill,source,memory=memory if include.get() else None,reference=reference if include_reference.get() else None,style=current_style if include_style.get() else None,
             experience=proposal[0] if proposal and include_experience.get() else None,
             lessons=active_lessons,include_lessons=include_lessons.get())
         prompt.configure(state="normal");prompt.delete("1.0","end");prompt.insert("1.0",brief.prompt)
@@ -66,8 +69,9 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         ttk.Checkbutton(prompt_tab,text="Bao gồm bộ nhớ nhân vật và dự án trong prompt (tùy chọn)",variable=include,command=refresh_prompt).pack(anchor="w")
     if reference is not None:
         ttk.Checkbutton(prompt_tab,text="Bao gồm thống kê nhịp dựng/hình ảnh tham chiếu",variable=include_reference,command=refresh_prompt).pack(anchor="w")
-    if style is not None:
-        ttk.Checkbutton(prompt_tab,text="Bao gồm phong cách đã duyệt",variable=include_style,command=refresh_prompt).pack(anchor="w")
+    style_check=ttk.Checkbutton(prompt_tab,text="Bao gồm phong cách đã duyệt",variable=include_style,command=refresh_prompt,
+        state="normal" if current_style is not None else "disabled")
+    style_check.pack(anchor="w")
     experience_check=ttk.Checkbutton(prompt_tab,text="Bao gồm gợi ý hậu kỳ từ kinh nghiệm đã duyệt",variable=include_experience,command=refresh_prompt,state="disabled")
     experience_check.pack(anchor="w")
     lessons_check=ttk.Checkbutton(prompt_tab,text="Bao gồm nhắc việc chất lượng đã lưu",variable=include_lessons,command=refresh_prompt,state="disabled")
@@ -97,6 +101,77 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         if on_plan(plan):close()
     apply_button=ttk.Button(import_footer,text="Kiểm tra và dùng danh sách cảnh",style="Primary.TButton",command=apply)
     apply_button.pack(anchor="e",pady=6)
+    # Suggestions stay local until the user expressly selects a style and then
+    # separately opts into including it in the manually copied AI prompt.
+    style_labels={"pace":"Nhịp dựng","light":"Ánh sáng","contrast":"Tương phản","palette":"Tông màu",
+                  "color":"Độ rực màu","motion":"Chuyển động máy (gợi ý)","framing":"Bố cục (gợi ý)"}
+    candidates={}
+    try:
+        if smoke:
+            base=suggest_style(skill["id"])
+            other={**base,"name":"Mẫu thứ hai","pace":next(k for k in OPTIONS["pace"] if k!=base["pace"])}
+            entries={"a"*32:{"schemaVersion":1,"skillId":skill["id"],"style":base,"references":[]},
+                     "b"*32:{"schemaVersion":1,"skillId":skill["id"],"style":other,"references":[]}}
+            invalid_styles=0
+        else:entries,invalid_styles=list_entries(library_folder())
+        summary=consensus_style(entries,skill["id"],reference)
+        if summary:
+            candidates["Tổng hợp cùng Skill"]=(summary["style"],[],skill["id"],
+                f"{len(summary['agreed'])}/{len(OPTIONS)} lựa chọn đồng thuận trong {summary['distinct']} công thức khác nhau. Khác biệt dùng gợi ý Skill/mẫu hiện tại.",
+                summary["agreed"])
+        for match in rank_styles(entries,skill["id"],reference):
+            if not match["recommended"]:continue
+            k=match["id"];entry=entries[k]
+            candidates[f"{entry['style']['name']} · {k[:8]}"]=(entry["style"],entry["references"],entry["skillId"],match["reason"],None)
+        style_note=f"{len(entries)} mẫu thư viện · {len(candidates)} gợi ý có thể chọn"
+        if invalid_styles:style_note+=f" · {invalid_styles} tệp lỗi được giữ nguyên"
+    except (ValueError,OSError) as error:
+        candidates={};style_note="Không đọc được thư viện phong cách: "+str(error)
+    ttk.Label(style_tab,text=style_note,wraplength=520,style="Muted.TLabel").pack(anchor="w",pady=(0,5))
+    choice=tk.StringVar(value=next(iter(candidates),""))
+    style_combo=ttk.Combobox(style_tab,textvariable=choice,values=list(candidates),state="readonly" if candidates else "disabled")
+    style_combo.pack(fill="x",pady=(0,5))
+    selected_style_status=tk.StringVar()
+    style_footer=ttk.Frame(style_tab);style_footer.pack(side="bottom",fill="x")
+    ttk.Label(style_footer,textvariable=selected_style_status,wraplength=520).pack(anchor="w",pady=(4,4))
+    style_row=ttk.Frame(style_footer);style_row.pack(fill="x")
+    def update_style_controls():
+        selected_style_status.set("Đang dùng: "+current_style["name"] if current_style is not None else "Chưa duyệt phong cách cho phim.")
+        style_check.configure(state="normal" if current_style is not None else "disabled")
+        clear_style_button.configure(state="normal" if current_style is not None and on_style else "disabled")
+    def set_style(candidate):
+        nonlocal current_style
+        if on_style is None:return
+        if candidate is None:
+            on_style(None,[],skill["id"]);current_style=None
+        else:
+            profile,refs,origin,_,_=candidate
+            current_style=validate_style(profile);on_style(current_style,refs,origin)
+        include_style.set(False);update_style_controls();refresh_prompt()
+    def approve_style():
+        candidate=candidates.get(choice.get())
+        if candidate is not None:set_style(candidate)
+    approve_style_button=ttk.Button(style_row,text="Duyệt cho phim",style="Primary.TButton",command=approve_style,
+        state="normal" if candidates and on_style else "disabled")
+    approve_style_button.pack(side="left")
+    clear_style_button=ttk.Button(style_row,text="Bỏ phong cách",command=lambda:set_style(None))
+    clear_style_button.pack(side="left",padx=6)
+    style_preview=editor(style_tab)
+    def display_style(*_):
+        candidate=candidates.get(choice.get())
+        if candidate is None:
+            content="Chưa có mẫu cùng Skill hoặc tổng quát. Bạn có thể lưu mẫu trong Phong cách → Thư viện."
+        else:
+            profile,_,_,reason,agreed=candidate
+            lines=[reason,""]
+            for key,options in OPTIONS.items():
+                suffix=("" if agreed is None else f" · {agreed[key]} công thức đồng thuận" if key in agreed else " · gợi ý mặc định/mẫu hiện tại")
+                lines.append(f"{style_labels[key]}: {options[profile[key]][0]}"+suffix)
+            lines.extend(("","Không tự áp dụng hoặc gửi AI. Sau khi duyệt, chọn riêng mục đưa phong cách vào prompt nếu muốn."))
+            content="\n".join(lines)
+        style_preview.configure(state="normal");style_preview.delete("1.0","end");style_preview.insert("1.0",content);style_preview.configure(state="disabled")
+    style_combo.bind("<<ComboboxSelected>>",display_style)
+    display_style();update_style_controls()
     modes={"Tắt âm thanh gốc":"silent","Giữ âm thanh gốc":"original","Âm thanh mới / giọng đọc":"replacement","Lồng tiếng theo cảnh":"scene-dialogue"}
     suggested_context=experience or audio_hint or {"audioMode":"silent","hasMusic":False}
     selected_mode=tk.StringVar(value=next((k for k,v in modes.items() if v==suggested_context.get("audioMode")),next(iter(modes))))
@@ -167,6 +242,18 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         window.update_idletasks();window.update();tabs.select(prompt_tab);window.update_idletasks();window.update()
         if not prompt.get("1.0","end-1c") or include.get() or include_reference.get() or include_style.get() or include_experience.get() or include_lessons.get():
             raise RuntimeError("Manual AI assistant must prepare prompt without including memory by default")
+        tabs.select(style_tab);window.update_idletasks();window.update()
+        if not approve_style_button.winfo_ismapped() or choice.get()!="Tổng hợp cùng Skill" or "đồng thuận" not in style_preview.get("1.0","end-1c"):
+            raise RuntimeError("Style recommendation tab not ready")
+        if on_style:
+            approve_style_button.invoke()
+            if current_style is None or include_style.get() or "Phong cách đã được người dùng duyệt" in brief.prompt:
+                raise RuntimeError("Style approval must not opt in to an AI prompt")
+            include_style.set(True);refresh_prompt()
+            if "Phong cách đã được người dùng duyệt" not in brief.prompt:raise RuntimeError("Style prompt opt-in failed")
+            clear_style_button.invoke()
+            if current_style is not None or include_style.get():raise RuntimeError("Style clear failed")
+        tabs.select(prompt_tab);window.update_idletasks();window.update()
         if not proposal or experience_check.instate(["disabled"]):raise RuntimeError("Experience suggestion not available in smoke fixture")
         if not active_lessons or "Nhắc việc chất lượng người dùng" in brief.prompt:raise RuntimeError("Quality lessons must stay local by default")
         include_lessons.set(True);refresh_prompt()

@@ -53,6 +53,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if style_profile is None:
             style_references=None;style_skill=None;return
         style_references=list(references);style_skill=origin
+    def approve_assistant_style(value,references,origin):
+        apply_style(value);remember_style_evidence(references,origin)
+        mark("Đã duyệt phong cách cho phim." if value is not None else "Đã bỏ phong cách khỏi phim.")
     def style_dialog():
         content=idea.get("1.0","end-1c")
         chosen=next((x for x in skills if x["title"]==skill.get()),None)
@@ -233,7 +236,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         try:
             open_production_assistant(window,palette,content,int(count.get()),ratio.get(),chosen,
                                       source_mode.get(),memory,use_manual_plan,reference=reference_profile,style=style_profile,
-                                      experience=experience_profile,audio_hint=audio_hint,on_experience=set_experience,on_editor_settings=on_editor_settings)
+                                      experience=experience_profile,audio_hint=audio_hint,on_experience=set_experience,on_editor_settings=on_editor_settings,
+                                      on_style=approve_assistant_style)
         except ValueError as error:
             messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
     def show_plan():
@@ -495,12 +499,20 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if credentials.winfo_ismapped() or token.get():
             raise RuntimeError("Switching away must hide credentials and clear key")
         open_memory_editor(window,memory,apply_memory,palette,smoke=True)
-        smoke_applied=[]
+        smoke_applied=[];smoke_styles=[]
+        def smoke_style(value,references,origin):
+            approve_assistant_style(value,references,origin)
+            current=capture_workspace()
+            smoke_styles.append((current["style"],current["styleReferences"],current["styleSkill"]))
         open_production_assistant(window,palette,"Một cảnh thử",1,"9:16",skills[0],
                                   "Clip có sẵn (Flow/Muse)",memory,lambda _:True,smoke=True,
-                                  on_experience=set_experience,on_editor_settings=lambda value,parent:smoke_applied.append(value) or True)
+                                  on_experience=set_experience,on_editor_settings=lambda value,parent:smoke_applied.append(value) or True,
+                                  on_style=smoke_style)
         if experience_profile is not None or len(smoke_applied)!=1 or smoke_applied[0]["ratio"]!="9:16":
             raise RuntimeError("Experience assistant dispatch failed")
+        if (len(smoke_styles)!=2 or smoke_styles[0][0] is None or smoke_styles[0][1:]!=([],skills[0]["id"])
+                or smoke_styles[1]!=(None,None,None)):
+            raise RuntimeError("Assistant style approval/clear must update workspace evidence")
         open_reference(window,palette,None,apply_reference,smoke=True)
         from style_profiles import suggest_style
         apply_style(suggest_style(skills[0]["id"]))

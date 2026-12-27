@@ -270,3 +270,20 @@ Skill. Dòng trạng thái nói rõ lý do gợi ý và số hồ sơ đã lưu.
 nhận dạng nội dung, bố cục, chuyển động máy từ video. Không tự áp dụng mẫu:
 bấm **Mở**, rồi **Nạp vào bản chỉnh** và **Áp dụng phong cách** khi hài lòng.
 Không cần mô hình AI, không gọi mạng, không thay đổi thư viện gốc.
+
+### Trợ lý sản xuất — tổng hợp phong cách từ thư viện
+
+Trong **AI lập cảnh → Trợ lý sản xuất → Phong cách**, xem mẫu đã lưu cùng
+Skill hoặc mẫu tổng quát mà không cần mở thư viện riêng. Nếu cùng Skill
+có ít nhất hai công thức phong cách khác nhau, trợ lý có thể tạo gợi ý
+tổng hợp: chỉ ghi nhận lựa chọn có ít nhất hai công thức ủng hộ và chiếm
+đa số tuyệt đối. Công thức trùng nhau (kể cả đổi tên) không tăng số phiếu.
+Các lựa chọn chưa đồng thuận giữ gợi ý mặc định hoặc từ hồ sơ tham chiếu
+hiện tại. Đây là tổng hợp sở thích đã lưu, không phải đánh giá kết quả phim
+hay huấn luyện mô hình AI; không gắn hồ sơ nguồn giả cho mẫu tổng hợp.
+
+Bấm **Duyệt cho phim** mới thay phong cách trong phần lập cảnh; có thể
+chỉnh lại ở cửa sổ Phong cách hoặc bỏ. Tùy chọn đưa phong cách vào prompt
+AI luôn cần chọn riêng, kể cả sau khi duyệt. Kinh nghiệm hậu kỳ và nhắc
+việc chất lượng vẫn giữ cơ chế duyệt độc lập; không đổi clip, âm thanh,
+thư viện chung hoặc tự gọi AI.

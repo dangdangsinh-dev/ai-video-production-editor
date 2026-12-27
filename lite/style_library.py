@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 import re
 import statistics
 import tempfile
@@ -93,6 +94,37 @@ def rank_styles(entries,target_skill,reference=None):
         ranked.append(((tier,-matched,-defaults,style["name"].casefold(),entry_id),
                        {"id":entry_id,"recommended":tier<2,"reason":reason}))
     return [item for _,item in sorted(ranked,key=lambda pair:pair[0])]
+
+
+def consensus_style(entries,target_skill,reference=None):
+    """Summarize distinct saved recipes of the same Skill, not film outcomes.
+
+    Renaming or repeatedly saving an identical direction does not add a vote.
+    Only fields supported by a strict majority of at least two distinct recipes
+    override the current Skill/reference suggestion. No source evidence is
+    attached to the synthesized recipe.
+    """
+    if not isinstance(target_skill,str) or target_skill not in DEFAULTS:
+        raise ValueError("Skill đích không hợp lệ.")
+    if not isinstance(entries,dict) or len(entries)>MAX_ENTRIES:
+        raise ValueError("Thư viện không hợp lệ.")
+    result=suggest_style(target_skill,reference)
+    recipes=set()
+    for raw in entries.values():
+        entry=validate_entry(raw)
+        if entry["skillId"]==target_skill:
+            recipes.add(tuple(entry["style"][k] for k in OPTIONS))
+    total=len(recipes)
+    if total<2:return None
+    agreed={}
+    for i,key in enumerate(OPTIONS):
+        counts=Counter(recipe[i] for recipe in recipes)
+        choice,votes=counts.most_common(1)[0]
+        if votes>=2 and votes*2>total:
+            result[key]=choice;agreed[key]=votes
+    if not agreed:return None
+    result["name"]="Tổng hợp phong cách "+target_skill
+    return {"style":validate_style(result),"distinct":total,"agreed":agreed}
 
 
 def load_entry(path):
