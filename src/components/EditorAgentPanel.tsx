@@ -254,7 +254,7 @@ const EditorAgentPanel: React.FC<EditorAgentPanelProps> = ({
                 <div className="pk-stack">
                     <AiDraftEditor label="Mục tiêu chỉnh sửa" value={objective} onChange={setObjective} rows={3}
                         placeholder="Bạn muốn AI chỉnh sửa điều gì? Ví dụ: bỏ khoảng lặng, cải thiện nhịp phim…"
-                        automationId="editor-agent.objective" />
+                        automationId="editor-agent.objective" enableAgentTemplates />
 
                     <div className="pk-actions">
                         <button type="button" className="edit-text-btn edit-text-btn--primary grow" onClick={handleGenerate} disabled={busy || timelineClips.length === 0}>

@@ -1,5 +1,6 @@
 import React, { useCallback, useId, useRef, useState } from 'react';
 import { aiDraftKey, sessionAiDrafts, type AiDraftField } from './aiDraftStore';
+import { AgentPromptLibrary } from './AgentPromptLibrary';
 import './aiDraftEditor.css';
 
 /** Draft writes are immediate so unmounting a tab cannot cancel a queued save. */
@@ -30,9 +31,10 @@ type AiDraftEditorProps = {
     placeholder?: string;
     rows?: number;
     automationId: string;
+    enableAgentTemplates?: boolean;
 };
 
-export const AiDraftEditor: React.FC<AiDraftEditorProps> = ({ label, value, onChange, placeholder, rows = 4, automationId }) => {
+export const AiDraftEditor: React.FC<AiDraftEditorProps> = ({ label, value, onChange, placeholder, rows = 4, automationId, enableAgentTemplates = false }) => {
     const id = useId();
     const [expanded, setExpanded] = useState(false);
     const textarea = useRef<HTMLTextAreaElement>(null);
@@ -53,6 +55,7 @@ export const AiDraftEditor: React.FC<AiDraftEditorProps> = ({ label, value, onCh
             <textarea ref={textarea} id={id} value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder}
                 data-automation-id={`${automationId}.text`} rows={expanded ? Math.max(rows + 6, 12) : rows}
                 className={expanded ? 'ai-draft-editor__text ai-draft-editor__text--expanded' : 'ai-draft-editor__text'} />
+            {enableAgentTemplates && <AgentPromptLibrary value={value} onChange={onChange} automationId={`${automationId}.templates`} />}
         </div>
     );
 };
