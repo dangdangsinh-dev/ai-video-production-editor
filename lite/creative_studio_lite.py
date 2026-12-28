@@ -686,7 +686,17 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         if sound:
             progress("Đang ghép âm thanh mới…")
             final = work / "final.mp4"
-            run_ffmpeg(ffmpeg, ["-i", joined, "-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest", "-movflags", "+faststart", final], cancelled)
+            # MP4 has a known, normalized video duration. Do not feed an infinite
+            # apad stream into a shortest-mux operation: FFmpeg versions can differ
+            # in how they stop stream copy when the other input never ends.
+            joined_data=probe(joined,ffprobe)
+            joined_video=next(x for x in joined_data["streams"] if x.get("codec_type")=="video")
+            from quality_check import duration as media_duration
+            seconds=media_duration(joined_video,joined_data)
+            if seconds is None or not math.isfinite(seconds) or seconds<=0:
+                raise RuntimeError("Không xác định được thời lượng video đã ghép để thay âm thanh.")
+            length=f"{seconds:.6f}"
+            run_ffmpeg(ffmpeg, ["-i", joined, "-i", sound, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-af", f"apad=whole_dur={length},atrim=duration={length}", "-t", length, "-movflags", "+faststart", final], cancelled)
         intervals=[]
         if dialogue:
             final,caption_data,intervals=build_dialogue(clips,dialogue,work,joined,transition_ms,ffmpeg,ffprobe,cancelled,progress)

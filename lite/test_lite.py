@@ -18,9 +18,9 @@ class LiteTests(unittest.TestCase):
         self.a=self.root/"shot-10.mp4"
         self.b=self.root/"shot-2.mp4"
         for path,color in [(self.a,"red"),(self.b,"blue")]:
-            subprocess.run([FFMPEG,"-v","error","-y","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=0.4","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True)
+            subprocess.run([FFMPEG,"-v","error","-y","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=0.4","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
         self.audio=self.root/"silence.wav"
-        subprocess.run([FFMPEG,"-v","error","-y","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","0.2",str(self.audio)],check=True)
+        subprocess.run([FFMPEG,"-v","error","-y","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","0.2",str(self.audio)],check=True,timeout=30)
     def tearDown(self):
         self.temp.cleanup()
     def test_mp4_and_order(self):
@@ -31,7 +31,7 @@ class LiteTests(unittest.TestCase):
         self.assertEqual((video["width"],video["height"],video["codec_name"]),(720,1280,"h264"))
         self.assertFalse(any(s["codec_type"]=="audio" for s in data["streams"]))
         self.assertAlmostEqual(float(data["format"]["duration"]),0.8,delta=0.1)
-        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"])
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
         self.assertGreater(frame[2],frame[0]) # first clip blue, sorted numerically
         original=out.read_bytes()
         with self.assertRaises(FileExistsError):assemble([self.a],out,mute=True,progress=lambda _:None)
@@ -53,12 +53,24 @@ class LiteTests(unittest.TestCase):
         data=probe(out,FFPROBE)
         self.assertTrue(any(s["codec_name"]=="aac" for s in data["streams"]))
         self.assertAlmostEqual(float(data["format"]["duration"]),0.8,delta=0.12)
+    def test_replacement_long_audio_is_trimmed_to_video(self):
+        voice=self.root/"long.wav"
+        subprocess.run([FFMPEG,"-nostdin","-v","error","-f","lavfi","-i",
+            "sine=frequency=450:duration=2",str(voice)],check=True,timeout=30)
+        out=assemble([self.a,self.b],self.root/"trimmed.mp4",audio=voice,progress=lambda _:None)
+        data=probe(out,FFPROBE)
+        video=next(x for x in data["streams"] if x["codec_type"]=="video")
+        audio=next(x for x in data["streams"] if x["codec_type"]=="audio")
+        self.assertAlmostEqual(float(video["duration"]),0.8,delta=0.1)
+        self.assertAlmostEqual(float(audio["duration"]),0.8,delta=0.1)
+        self.assertEqual(int(video["nb_frames"]),24)
+
     def test_mix_keeps_original_under_voice_and_after_voice_ends(self):
         import math,struct
         clip=self.root/"rain.mp4";voice=self.root/"speech.wav"
         subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=1.2",
-            "-f","lavfi","-i","sine=frequency=400:duration=1.2","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",str(clip)],check=True)
-        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=900:duration=0.5",str(voice)],check=True)
+            "-f","lavfi","-i","sine=frequency=400:duration=1.2","-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",str(clip)],check=True,timeout=30)
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=900:duration=0.5",str(voice)],check=True,timeout=30)
         original=clip.read_bytes();recording=voice.read_bytes()
         mixed=assemble([clip],self.root/"mixed.mp4",ratio="1:1",mute=True,audio=voice,ambient_volume=37,progress=lambda _:None)
         replaced=assemble([clip],self.root/"replace.mp4",ratio="1:1",mute=True,audio=voice,progress=lambda _:None)
@@ -68,7 +80,7 @@ class LiteTests(unittest.TestCase):
             video=next(stream for stream in probe(out,FFPROBE)["streams"] if stream["codec_type"]=="video")
             self.assertEqual((video["width"],video["height"]),expected_size)
         def magnitude(path,hz,start,end):
-            raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
+            raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"],timeout=30)
             values=struct.unpack("<"+"h"*(len(raw)//2),raw)[int(start*16000):int(end*16000)]
             return 2*abs(sum(v*complex(math.cos(2*math.pi*hz*i/16000),math.sin(2*math.pi*hz*i/16000)) for i,v in enumerate(values)))/len(values)/32768
         for out in (mixed,dubbed,preview):
@@ -78,7 +90,7 @@ class LiteTests(unittest.TestCase):
             self.assertLess(magnitude(out,900,.75,.95),.005)
             self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),1.2,delta=.1)
         bed=self.root/"bed-test.wav"
-        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1.2",str(bed)],check=True)
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1.2",str(bed)],check=True,timeout=30)
         reduced=assemble([clip],self.root/"quieter-preview.mp4",ratio="1:1",mute=True,audio=voice,
             ambient_volume=37,voice_volume=50,music=bed,music_volume=40,preview=True,progress=lambda _:None)
         silenced=assemble([clip],self.root/"silent-dub.mp4",ratio="1:1",mute=True,dialogue={clip:(voice,"Xin chào")},
@@ -99,10 +111,10 @@ class LiteTests(unittest.TestCase):
         for i in range(2):
             clip=self.root/f"scene-{i}.mp4"
             subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=1",
-                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
             clips.append(clip)
         signal=self.root/"background-test.wav"
-        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1",str(signal)],check=True)
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1",str(signal)],check=True,timeout=30)
         srt=self.root/"caption.srt"
         srt.write_text("1\n00:00:00,100 --> 00:00:01,300\nXin chào\n",encoding="utf-8")
         target=self.root/"preview.mp4"
@@ -113,7 +125,7 @@ class LiteTests(unittest.TestCase):
         self.assertEqual((video["width"],video["height"]),(360,640))
         self.assertTrue(any(stream["codec_type"]=="audio" for stream in data["streams"]))
         self.assertAlmostEqual(float(data["format"]["duration"]),1.7,delta=.1)
-        frame=subprocess.check_output([FFMPEG,"-v","error","-ss","0.9","-i",str(target),"-frames:v","1","-pix_fmt","gray","-f","rawvideo","-"])
+        frame=subprocess.check_output([FFMPEG,"-v","error","-ss","0.9","-i",str(target),"-frames:v","1","-pix_fmt","gray","-f","rawvideo","-"],timeout=30)
         self.assertGreater(max(frame),100)
         before=target.read_bytes()
         with self.assertRaises(FileExistsError):assemble(clips,target,preview=True,progress=lambda _:None)
