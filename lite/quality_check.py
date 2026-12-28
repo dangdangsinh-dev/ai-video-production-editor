@@ -380,6 +380,7 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         except Exception as err:
             add("error","media",f"{role}: {err}");return None
     durations={}
+    exact_durations={}
     missing_ambient=0
     for i,clip in enumerate(clips,1):
         role=f"Cảnh {i} ({clip.name})"
@@ -387,11 +388,14 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         if result is None:continue
         _,data,stream,d=result
         durations[clip]=d
+        exact_durations[clip]=duration(stream,{})
         actual=display_ratio(stream)
         if actual and target and abs(actual/(target[0]/target[1])-1)>.05:
             add("warning","aspect",f"{role}: khác tỷ lệ xuất; có thể xuất hiện viền đen.")
         if fade and d is not None and d<=2*fade+1/30:
-            add("warning","short_transition",f"{role}: {d:.2f}s quá sát hoặc ngắn hơn mức cần thiết cho chuyển cảnh; giảm mờ chồng.")
+            exact=exact_durations[clip]
+            level="error" if exact is not None and exact+2/30<=2*fade else "warning"
+            add(level,"short_transition",f"{role}: {d:.2f}s quá sát hoặc ngắn hơn mức cần thiết cho chuyển cảnh; giảm mờ chồng.")
         if not any(s.get("codec_type")=="audio" for s in data["streams"]):missing_ambient+=1
     total=None
     if len(durations)==len(clips) and all(v is not None for v in durations.values()):
@@ -406,7 +410,10 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
     if project.subtitles:
         try:
             _,end=engine.read_subtitles(engine.project_path(project.subtitles))
-            if total is not None and end>total+.15:add("warning","srt_end",f"SRT kết thúc {end:.2f}s, vượt thời lượng phim ước tính {total:.2f}s.")
+            if total is not None and end>total+.15:
+                exact_total=sum(exact_durations.values())-(len(clips)-1)*fade if len(exact_durations)==len(clips) and all(v is not None for v in exact_durations.values()) else None
+                level="error" if exact_total is not None and end>exact_total+.15+len(clips)*2/30 else "warning"
+                add(level,"srt_end",f"SRT kết thúc {end:.2f}s, vượt thời lượng phim ước tính {total:.2f}s.")
         except Exception as err:add("error","srt",str(err))
     dialogue=project.dialogue or {}
     if dialogue and (project.audio or project.subtitles or not project.mute):
@@ -431,7 +438,12 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         d=durations.get(clip)
         if take and take[3] is not None and d is not None:
             available=d-fade*((i>0)+(i<len(clips)-1))
-            if take[3]>available+1/30:add("warning","dialogue_timing",f"Cảnh {i+1}: lời thoại {take[3]:.2f}s vượt phần cảnh không chuyển tiếp khoảng {available:.2f}s.")
+            if take[3]>available+1/30:
+                source_duration=duration(take[2],{})
+                clip_duration=exact_durations.get(clip)
+                exact_available=None if clip_duration is None else clip_duration-fade*((i>0)+(i<len(clips)-1))
+                level="error" if source_duration is not None and exact_available is not None and source_duration>exact_available+2/30 else "warning"
+                add(level,"dialogue_timing",f"Cảnh {i+1}: lời thoại {take[3]:.2f}s vượt phần cảnh không chuyển tiếp khoảng {available:.2f}s.")
     if missing_ambient and ((not project.mute and not project.audio) or (project.ambient_volume and (project.audio or dialogue))):
         add("info","silent_clips",f"{missing_ambient} clip không có âm thanh gốc để giữ/trộn.")
     if (project.audio or dialogue) and not project.voice_volume:add("warning","muted_voice","Âm lượng lời thoại đang ở 0%.")

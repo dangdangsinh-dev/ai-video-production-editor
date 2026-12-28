@@ -1445,7 +1445,7 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
         raise ValueError("Lồng tiếng theo cảnh cần tắt âm thanh gốc và bỏ MP3/SRT chung, phụ đề Whisper.")
     w,h=RATIOS[plan.ratio]
     if plan.preview_only:w,h=w//2,h//2
-    mode="Xem thử phim" if plan.preview_only else "Xuất MP4"
+    mode="Chỉ kiểm tra dự án" if plan.check_only else "Xem thử phim" if plan.preview_only else "Xuất MP4"
     lines=[f"{len(clips)} clip · {plan.ratio} · {w} × {h}",
            "Thứ tự: "+("Hiện tại" if plan.preserve_order else "Theo tên")+(" (đảo ngược)" if plan.reverse else "")]
     if dialogue:
@@ -1460,6 +1460,8 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
         lines.append(f"Mờ chồng {plan.transition_ms}ms · phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây.")
         lines.append("Kiểm tra mốc âm thanh và SRT theo thời lượng mới.")
     else:lines.append("Chuyển cảnh: Không mờ chồng")
+    if plan.check_only:lines.append("Chỉ kiểm tra kỹ thuật; không tạo phim hay thư mục xuất.")
+    if plan.check_before:lines.append("Cần hoàn tất kiểm tra trước khi dựng; nếu có lỗi thì dừng.")
     if plan.preview_only:lines.append("Bản xem thử tạm, không xuất phim chính thức.")
     if plan.audit_after:lines.append("Sau xuất: tự kiểm tra kỹ thuật, lấy mẫu tối đa 6 giây.")
     if plan.piper_manifest:lines.append("Tạo giọng Piper từ một danh sách TXT theo số cảnh và thư viện giọng; giữ các cảnh đã thiết lập. Không tải mô hình hoặc gọi API.")
@@ -1482,6 +1484,25 @@ def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,a
         audio if plan.use_audio else None,subtitles if plan.use_subtitles else None,
         music if plan.use_music else None,plan.music_volume,
         asr_model if plan.use_asr else None,dict(dialogue or {}),plan.ambient_volume,plan.voice_volume,plan.preserve_order)
+
+
+def audit_command_plan(project,cancelled=None):
+    """Read-only media audit plus a tiny encoder capability test (no project render)."""
+    from dataclasses import replace
+    from quality_check import audit_project
+    cancelled=cancelled or threading.Event()
+    def absolute(value):return Path(value).expanduser().absolute() if value else None
+    local=replace(project,clips=tuple(absolute(p) for p in project.clips),
+                  audio=absolute(project.audio),subtitles=absolute(project.subtitles),
+                  music=absolute(project.music),asr_model=absolute(project.asr_model))
+    report=audit_project(local,engine=sys.modules[__name__],cancelled=cancelled)
+    if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
+    if not report.counts()["error"]:
+        try:verify_h264_engine(executable("ffmpeg"))
+        except (RuntimeError,OSError) as error:report.add("error","ffmpeg",str(error))
+        else:report.add("info","ffmpeg","Bộ mã hóa H.264 đã chạy thử thành công.")
+    if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
+    return report
 
 
 def choose_recent_project(parent,history,*,smoke=False):
@@ -1557,7 +1578,7 @@ def save_command_project_dialog(parent,snapshot):
     return True
 
 
-def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng"):
+def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng",require_check=False):
     """Scrollable review, with fixed actions even for 30 long file names."""
     import tkinter as tk
     from tkinter import ttk
@@ -1575,12 +1596,16 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
         result.append(True);window.destroy()
     go=ttk.Button(actions,text=mode,style="Primary.TButton",command=confirm);go.pack(side="right")
     cancel=ttk.Button(actions,text="Quay lại",command=window.destroy);cancel.pack(side="right",padx=(0,6))
+    if require_check and check_task is None:
+        window.destroy();raise ValueError("Thiếu tác vụ kiểm tra bắt buộc.")
     if check_task is not None:
-        check_status=tk.StringVar(value="Chưa kiểm tra nhanh")
+        if require_check:go.configure(state="disabled")
+        check_status=tk.StringVar(value="Cần kiểm tra trước khi dựng" if require_check else "Chưa kiểm tra nhanh")
         status_label=ttk.Label(frame,textvariable=check_status,style="Muted.TLabel",wraplength=550)
         status_label.pack(side="bottom",fill="x",pady=(6,0))
         def checked(report):
             if report is None:
+                if require_check:go.configure(state="disabled")
                 check_status.set("Kiểm tra chưa hoàn tất; có thể kiểm tra lại.")
                 return
             counts=report.counts()
@@ -1588,6 +1613,8 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
             check_status.set(f"{counts['error']} lỗi · {counts['warning']} cảnh báo. "+("Sửa lỗi và kiểm tra lại trước khi dựng." if counts["error"] else "Có thể tiếp tục; xem cảnh báo nếu có."))
         def check():
             from quality_gui import open_quality
+            if require_check:
+                go.configure(state="disabled");check_status.set("Chưa hoàn tất kiểm tra bắt buộc.")
             open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke,on_report=checked)
         check_button=ttk.Button(actions,text="Kiểm tra nhanh",command=check);check_button.pack(side="left")
 
@@ -1609,6 +1636,7 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
             save_button.invoke()
             if window.grab_current()!=window:raise RuntimeError("Plan save released parent modal")
         if check_task is not None:
+            if require_check and str(go.cget("state"))!="disabled":raise RuntimeError("Mandatory preflight did not block rendering")
             if not check_button.winfo_ismapped():raise RuntimeError("Plan check action missing")
             check_button.invoke()
             if window.grab_current()!=window:raise RuntimeError("Plan check did not restore parent modal")
@@ -1622,6 +1650,7 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
 
 
         window.destroy();return False
+    if require_check:check()
     parent.wait_window(window)
     return bool(result)
 
@@ -2622,9 +2651,12 @@ def gui(smoke=False):
                 if output is not None:description=f"Nơi xuất: {output}\n"+description
                 snapshot=command_project_snapshot(plan,files,**media,asr_model=asr_model.get(),dialogue=effective_dialogue)
                 def review_command(cancel_event):
-                    from quality_check import audit_project
-                    return audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel_event)
-                if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot)):
+                    return audit_command_plan(snapshot,cancel_event)
+                if plan.check_only:
+                    from quality_gui import open_quality
+                    open_quality(root,UI_COLORS,review_command,title="Kiểm tra dự án theo lệnh (không dựng)")
+                    return
+                if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before):
                     last_command=(tuple(files),command)
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output)
                     return
@@ -2767,7 +2799,7 @@ def gui(smoke=False):
             demo=parse_command("Dựng 30 clip; xem thử phim",30)
             mode,description=describe_assembly_plan(demo,[f"shot-{i:03d}-"+("long-name-"*10)+".mp4" for i in range(1,31)])
             save_clicked=[]
-            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True)
+            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True,require_check=True)
             if save_clicked!=[True]:raise RuntimeError("Plan save callback did not run")
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
@@ -2846,6 +2878,13 @@ if __name__ == "__main__":
             profiles=load_voice_library(project_path(Path(args.voice_library).expanduser().absolute())) if args.voice_library else None
             effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles,script=args.dialogue_script)
             media=resolve_command_media(plan,args.clips,audio=args.audio,subtitles=args.subtitles,music=args.music)
+            if plan.check_only and args.out:parser.error("Chỉ kiểm tra dự án không dùng --out.")
+            if plan.check_only or plan.check_before:
+                project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
+                report=audit_command_plan(project)
+                print(report.text())
+                if report.counts()["error"]:raise SystemExit(2)
+                if plan.check_only:raise SystemExit(0)
             output=resolve_command_output(plan,args.clips,args.out)
             if output is None:parser.error("Cần --out hoặc lệnh lưu phim tự động.")
             if not args.out:output=prepare_command_output(args.clips,output)

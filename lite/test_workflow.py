@@ -377,6 +377,14 @@ class WorkflowTests(unittest.TestCase):
             dest.unlink();dest.parent.rmdir();dest.parent.write_bytes(b"not a folder")
             with self.assertRaises(ValueError):resolve_command_output(plan,[a,b])
 
+    def test_command_preflight_modes_and_conflicts(self):
+        plan=parse_command("Dựng 2 clip; chỉ kiểm tra dự án",2)
+        self.assertTrue(plan.check_only);self.assertFalse(plan.check_before)
+        plan=parse_command("Dựng 2 clip; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; kiểm tra sau xuất",2)
+        self.assertTrue(plan.check_before and plan.auto_output and plan.audit_after)
+        for command in ("chỉ kiểm tra; xuất MP4","chỉ kiểm tra; xem thử","chỉ kiểm tra; lưu phim tự động","chỉ kiểm tra; kiểm tra sau xuất","chỉ kiểm tra; kiểm tra trước khi dựng","kiểm tra trước khi dựng; kiểm tra trước khi dựng"):
+            with self.subTest(command=command),self.assertRaises(ValueError):parse_command("Dựng 2 clip; "+command,2)
+
     def test_polite_suffix_preserves_transition_nhe(self):
         self.assertEqual(parse_command("Dựng 2 clip; chuyển cảnh nhẹ",2).transition_ms,300)
         self.assertEqual(parse_command("Dựng 2 clip rồi chuyển cảnh nhẹ nhé.",2).transition_ms,300)

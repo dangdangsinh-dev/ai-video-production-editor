@@ -304,3 +304,10 @@ Ghép tất cả clip theo tên rồi xuất MP4 dọc và lưu phim tự độn
 Phim nằm trong thư mục exports cạnh clip, tên Creative-Studio.mp4,
 lần sau Creative-Studio-002.mp4... Không ghi đè.
 Xác nhận kế hoạch trước khi tạo thư mục. Bỏ cụm lệnh tự lưu để chọn nơi xuất.
+
+
+KIỂM TRA BẰNG CÂU LỆNH
+Dựng tất cả clip; chỉ kiểm tra dự án.
+Chỉ báo cáo, không xuất phim.
+Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động.
+Chỉ dựng khi kiểm tra bắt buộc hoàn tất và không có lỗi.

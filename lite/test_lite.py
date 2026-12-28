@@ -123,6 +123,28 @@ class LiteTests(unittest.TestCase):
         self.assertEqual(clips_from_folder(self.root),[self.b.resolve(),self.a.resolve()])
         for path,content in before.items():self.assertEqual(path.read_bytes(),content)
 
+    def test_command_check_only_and_mandatory_preflight_gate(self):
+        import sys
+        script=str(Path(__file__).with_name("creative_studio_lite.py").resolve())
+        base=[sys.executable,script,"--clips-folder",str(self.root),"--command"]
+        folder=self.root/"exports"
+        check=subprocess.run(base+["Dựng tất cả clip; chỉ kiểm tra dự án"],capture_output=True,timeout=60)
+        self.assertEqual(check.returncode,0,check.stderr.decode("utf-8",errors="replace"))
+        self.assertIn("0 lỗi",check.stdout.decode("utf-8",errors="replace"))
+        self.assertFalse(folder.exists())
+        srt=self.root/"phu-de.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:09,000\nQuá dài\n",encoding="utf-8")
+        command="Dựng tất cả clip; tự tìm phụ đề SRT; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động"
+        blocked=subprocess.run(base+[command],capture_output=True,timeout=60)
+        self.assertEqual(blocked.returncode,2,blocked.stderr.decode("utf-8",errors="replace"))
+        self.assertIn("[Lỗi] SRT",blocked.stdout.decode("utf-8",errors="replace"))
+        self.assertFalse(folder.exists())
+        srt.write_text("1\n00:00:00,000 --> 00:00:00,600\nXin chào\n",encoding="utf-8")
+        good=subprocess.run(base+[command],capture_output=True,timeout=90)
+        self.assertEqual(good.returncode,0,good.stderr.decode("utf-8",errors="replace")+good.stdout.decode("utf-8",errors="replace"))
+        self.assertTrue((folder/"Creative-Studio.mp4").is_file())
+        self.assertIn("0 lỗi",good.stdout.decode("utf-8",errors="replace"))
+
     def test_mp4_and_order(self):
         self.assertEqual(ordered_inputs([self.a,self.b]),[self.b.resolve(),self.a.resolve()])
         out=assemble([self.a,self.b],self.root/"vertical.mp4",mute=True,progress=lambda _:None)

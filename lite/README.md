@@ -89,6 +89,11 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Chỉ tạo thư mục exports sau xác nhận trên giao diện; nếu đường dẫn bị thay đổi hoặc tên đã bị chiếm thì dừng. Không dùng cho bản xem thử hoặc nhiều thư mục clip; bỏ cụm “lưu phim tự động” để chọn nơi xuất thủ công.
 - CLI: dùng `--clips-folder` và câu lệnh có “lưu phim tự động” thì không cần `--out`; nếu cung cấp `--out`, đường dẫn chỉ định được ưu tiên. Dự án lưu thiết lập dựng, không cố định nơi xuất tự động.
 
+## Kiểm tra dự án bằng câu lệnh
+- **Dựng tất cả clip; chỉ kiểm tra dự án**: trả báo cáo kỹ thuật của các thiết lập hiện hành/lệnh, không render, không tạo thư mục xuất. Có thể thêm các lệnh tự tìm tệp hoặc lồng tiếng để kiểm tra đúng nguồn định sử dụng; thiếu nguồn sẽ báo lỗi.
+- **Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; kiểm tra sau xuất**: kiểm tra bắt buộc trước khi dựng, khóa nút xuất đến khi báo cáo hoàn tất và không có lỗi. CLI trả mã 2 khi báo cáo có lỗi. Cảnh báo vẫn cho phép tiếp tục; mốc thời gian rõ ràng không phù hợp sẽ được phân loại lỗi theo cùng dung sai của bộ dựng.
+- Kiểm tra đọc metadata và thử bộ mã hóa H.264 với một khung tổng hợp, không tạo phim. Không khẳng định chất lượng nội dung, phát âm hay tất cả khung hình. Không dùng chung chế độ chỉ kiểm tra với yêu cầu xuất phim/lưu tự động/kiểm tra sau xuất.
+
 ## Chuyển cảnh mờ chồng
 - Chọn Không (mặc định), 0,2 / 0,3 / 0,5 giây; tự áp dụng vào mọi điểm nối. Khi giữ tiếng gốc, phần âm thanh cũng mờ chồng đồng thời.
 - Mỗi điểm nối rút ngắn phim đúng thời lượng chồng. Ví dụ 5 clip × 8 giây, chuyển cảnh 300ms → 38,8 giây. Tệp âm thanh mới và phụ đề phải khớp thời gian mới; không tự dịch mốc lời thoại. Nếu phải giữ nguyên 40 giây, chọn Không.
