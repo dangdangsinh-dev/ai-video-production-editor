@@ -7,8 +7,17 @@ import subprocess
 import sys
 import tempfile
 
-RUNTIME_FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py","planning_workspace.py","scene_progress.py","scene_progress_gui.py",
-               "planner_gui.py","style_library.py","style_library_gui.py","quality_check.py","quality_gui.py","quality_lessons.py","quality_lessons_gui.py","postflight.py","production_memory.py","production_memory_gui.py","comfy_bridge.py","video_skills.json")
+# Every shipped application module (including lazily loaded dialogs) is checked.
+# The separate optional FaceFusion install script is not needed to launch Studio.
+RUNTIME_FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py",
+               "planning_workspace.py","scene_progress.py","scene_progress_gui.py",
+               "ai_providers.py","character_memory.py","memory_gui.py","production_assistant.py",
+               "assistant_gui.py","reference_video.py","reference_gui.py","style_profiles.py",
+               "style_gui.py","style_library.py","style_library_gui.py","quality_check.py",
+               "quality_gui.py","quality_lessons.py","quality_lessons_gui.py","postflight.py",
+               "production_memory.py","production_memory_gui.py","planner_gui.py","comfy_bridge.py",
+               "vietnamese_voice_bridge.py","voice_bridge_gui.py","lip_sync_bridge.py",
+               "lip_sync_gui.py","video_skills.json")
 
 
 def check_requirements(folder,version=None,find_spec=importlib.util.find_spec,which=shutil.which,run=subprocess.run):
@@ -22,7 +31,17 @@ def check_requirements(folder,version=None,find_spec=importlib.util.find_spec,wh
     missing=[name for name in RUNTIME_FILES if not (folder/name).is_file()]
     if missing:
         issues.append("Thiếu tệp: "+", ".join(missing)+". Hãy giải nén lại cả gói ZIP.")
-    from creative_studio_lite import resolve_tool, verify_h264_engine
+    if missing or version[:2]<(3,10):
+        # A partial ZIP or old Python must not import the application at all.
+        # Report PATH hints without attempting to run external executables.
+        for name in ("ffmpeg","ffprobe"):
+            if not which(name):issues.append("Chưa tìm thấy "+name+" trong PATH.")
+        return issues
+    try:
+        from creative_studio_lite import resolve_tool, verify_h264_engine
+    except (ImportError,SyntaxError,OSError) as error:
+        issues.append("Không nạp được mã ứng dụng: "+str(error)+". Hãy giải nén lại cả gói ZIP.")
+        return issues
     paths={}
     for name in ("ffmpeg","ffprobe"):
         try:path=resolve_tool(name,folder=folder,which=which)

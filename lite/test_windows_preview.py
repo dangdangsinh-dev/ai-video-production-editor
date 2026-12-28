@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from build_windows_preview import build_preview, FILES
-from launch_windows import check_requirements
+from launch_windows import check_requirements, RUNTIME_FILES
 from creative_studio_lite import resolve_tool, winget_ffmpeg_pair
 
 
@@ -111,6 +111,37 @@ class WindowsPreviewTests(unittest.TestCase):
             self.assertEqual(resolve_tool("ffprobe",app,wrong,root),str((expected/"ffprobe.exe").resolve()))
             self.assertIsNone(winget_ffmpeg_pair(root/"missing"))
             self.assertEqual(resolve_tool("ffmpeg",app,wrong,root/"missing"),wrong("ffmpeg"))
+
+    def test_runtime_manifest_covers_all_application_modules(self):
+        expected={name for name in FILES if name.endswith(".py") or name=="video_skills.json"}
+        expected-={"launch_windows.py","setup_facefusion_cpu.py"}
+        self.assertEqual(set(RUNTIME_FILES),expected)
+
+    def test_partial_extraction_reports_missing_without_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/"partial";target.mkdir()
+            (target/"launch_windows.py").write_bytes((SOURCE/"launch_windows.py").read_bytes())
+            env={**os.environ,"PYTHONPATH":"","PYTHONIOENCODING":"cp1252"}
+            proc=subprocess.run([sys.executable,str(target/"launch_windows.py"),"--check"],
+                cwd=target,capture_output=True,timeout=30,env=env)
+            output=proc.stdout.decode("utf-8","replace")+proc.stderr.decode("utf-8","replace")
+            self.assertEqual(proc.returncode,1)
+            self.assertIn("Thiếu tệp",output)
+            self.assertIn("creative_studio_lite.py",output)
+            self.assertIn("voice_bridge_gui.py",output)
+            self.assertIn("Hãy giải nén lại cả gói ZIP",output)
+            self.assertNotIn("Traceback",output)
+
+    def test_missing_lazy_dialog_is_detected_before_external_checks(self):
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d)/"package";build_preview(SOURCE,target,"local")
+            (target/"lip_sync_gui.py").unlink()
+            runner=Mock()
+            issues=check_requirements(target,version=(3,12,0),find_spec=lambda _:object(),
+                                      which=lambda name:name,run=runner)
+            self.assertEqual(len(issues),1)
+            self.assertIn("lip_sync_gui.py",issues[0])
+            runner.assert_not_called()
 
     def test_missing_source_does_not_create_package(self):
         with tempfile.TemporaryDirectory() as d:
