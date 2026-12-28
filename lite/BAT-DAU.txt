@@ -200,7 +200,13 @@ Không kết hợp cả hai yêu cầu trong cùng câu lệnh.
 
 
 THƯ VIỆN CÂU LỆNH
-Dựng theo lệnh mở trình soạn có các mẫu phim dọc/ngang và xem thử.
+Dựng theo lệnh → Từ dự án đang mở: dùng clip/thiết lập đang làm.
+Dựng theo lệnh → Từ thư mục clip riêng…: dựng 1–30 clip trực tiếp,
+không đổi dự án hiện tại. Mặc định phim dọc, tắt tiếng gốc,
+không lấy nhạc, phụ đề hoặc giọng của dự án đang mở. Mẫu đầu
+kiểm tra trước, lưu kế hoạch và MP4 vào exports, kiểm tra sau xuất.
+Hủy trước xác nhận không tạo thư mục xuất. Có thể sửa câu lệnh.
+Trình soạn có các mẫu phim dọc/ngang và xem thử.
 Bấm Dùng mẫu để điền, Lưu mẫu để lưu câu lệnh của bạn trên máy,
 Xóa mẫu để xóa mẫu đã lưu (có xác nhận). Mẫu không tự thực thi.
 Dùng “Dựng tất cả clip” để áp dụng cho số clip khác nhau.

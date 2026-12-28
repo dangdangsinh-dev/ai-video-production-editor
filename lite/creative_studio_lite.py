@@ -1512,6 +1512,19 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
     return mode,"\n".join(lines)
 
 
+def folder_command_source(folder):
+    """Independent, read-only command context; do not inherit another project's media."""
+    return EditProject(tuple(clips_from_folder(folder)))
+
+
+def parse_project_command(command,source):
+    """Apply command defaults from the selected source snapshot, not live widgets."""
+    return parse_command(command,len(source.clips),source.ratio,source.mute,source.reverse,
+        bool(source.audio),bool(source.subtitles),source.transition_ms,bool(source.music),bool(source.asr_model),
+        preserve_order=source.manual_order,music_volume=source.music_volume,ambient_volume=source.ambient_volume,
+        voice_volume=source.voice_volume,dialogue=bool(source.dialogue))
+
+
 def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
     """The audit reads the exact command settings rather than the sliders."""
     return EditProject(tuple(files),plan.ratio,plan.mute,plan.reverse,plan.transition_ms,
@@ -2587,20 +2600,23 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None):
         nonlocal worker
-        if not files:
+        if worker and worker.is_alive():return
+        source=command_source if command_source is not None else snapshot_project()
+        selected_files=list(source.clips)
+        if not selected_files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
             return
-        fade_ms=plan.transition_ms if plan else TRANSITIONS[transition.get()]
-        if fade_ms and len(files)<2:
+        fade_ms=plan.transition_ms if plan else source.transition_ms
+        if fade_ms and len(selected_files)<2:
             messagebox.showwarning("Chuyển cảnh","Cần ít nhất 2 clip.");return
-        if fade_ms and not plan and not messagebox.askyesno("Xác nhận mờ chồng",f"Phim ngắn hơn {(len(files)-1)*fade_ms/1000:g} giây. Âm thanh mới và SRT cần khớp thời gian mới. Tiếp tục?"):
+        if fade_ms and not plan and not messagebox.askyesno("Xác nhận mờ chồng",f"Phim ngắn hơn {(len(selected_files)-1)*fade_ms/1000:g} giây. Âm thanh mới và SRT cần khớp thời gian mới. Tiếp tục?"):
             return
         dest = None
         if not preview:
             if output_override is not None:
-                try:dest=prepare_command_output(files,output_override,save_plan=bool(plan and plan.save_plan))
+                try:dest=prepare_command_output(selected_files,output_override,save_plan=bool(plan and plan.save_plan))
                 except (ValueError,OSError) as error:messagebox.showerror("Không chọn được nơi xuất",str(error),parent=root);return
             else:
                 dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
@@ -2610,21 +2626,21 @@ def gui(smoke=False):
                 messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
                 return
         resolved=media_override if media_override is not None else {
-            "audio":(audio.get() or None) if not plan or plan.use_audio else None,
-            "subtitles":(subtitle_path.get() or None) if not plan or plan.use_subtitles else None,
-            "music":(music_path.get() or None) if not plan or plan.use_music else None}
-        values=(list(files),dest,plan.ratio if plan else ratio.get(),plan.mute if plan else mute.get(),
-                resolved["audio"],plan.reverse if plan else reverse.get())
+            "audio":source.audio if not plan or plan.use_audio else None,
+            "subtitles":source.subtitles if not plan or plan.use_subtitles else None,
+            "music":source.music if not plan or plan.use_music else None}
+        values=(selected_files,dest,plan.ratio if plan else source.ratio,plan.mute if plan else source.mute,
+                resolved["audio"],plan.reverse if plan else source.reverse)
         captions=resolved["subtitles"]
-        selected_dialogue=dict(dialogue if dialogue_override is None else dialogue_override)
-        selected_asr=(asr_model.get() or None) if not plan or plan.use_asr else None
+        selected_dialogue=dict((source.dialogue or {}) if dialogue_override is None else dialogue_override)
+        selected_asr=source.asr_model if not plan or plan.use_asr else None
         if selected_asr and (captions or selected_dialogue or (values[3] and not values[4])):
             messagebox.showwarning("Phụ đề tự động","Cần giữ âm thanh gốc hoặc chọn âm thanh mới; không dùng đồng thời SRT/lời thoại theo cảnh.");return
         selected_music=resolved["music"]
-        selected_volume=plan.music_volume if plan else music_volume.get()
-        selected_ambient=plan.ambient_volume if plan else ambient_level.get()
-        selected_voice=plan.voice_volume if plan else voice_level.get()
-        selected_manual_order=plan.preserve_order if plan else manual_order.get()
+        selected_volume=plan.music_volume if plan else source.music_volume
+        selected_ambient=plan.ambient_volume if plan else source.ambient_volume
+        selected_voice=plan.voice_volume if plan else source.voice_volume
+        selected_manual_order=plan.preserve_order if plan else source.manual_order
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
         if preview:
@@ -2680,37 +2696,51 @@ def gui(smoke=False):
     start_button.pack(side="left")
     preview_button=ttk.Button(buttons,text="Xem thử phim",command=lambda:start(preview=True))
     preview_button.pack(side="left",padx=(8,0));controls.append(preview_button)
-    last_command=None
-    def command_dialog():
-        nonlocal last_command
-        if not files:
-            messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        initial=last_command[1] if last_command and last_command[0]==tuple(files) else f"Dựng {len(files)} clip; xuất MP4"
+    last_commands={}
+    def command_dialog(from_folder=False):
+        if worker and worker.is_alive():return
+        if from_folder or not files:
+            folder=filedialog.askdirectory(parent=root,title="Chọn thư mục riêng chứa clip cần dựng")
+            if not folder:return
+            try:source=folder_command_source(folder)
+            except (ValueError,OSError) as error:
+                messagebox.showerror("Không đọc được thư mục clip",str(error),parent=root);return
+            from_folder=True
+        else:source=snapshot_project()
+        source_files=source.clips
+        source_dialogue=source.dialogue or {}
+        key=(from_folder,source_files)
+        initial=last_commands.get(key)
+        if initial is None:
+            initial=("Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất"
+                     if from_folder else f"Dựng {len(source_files)} clip; xuất MP4")
         while True:
             command=choose_assembly_command(root,initial,voice_library_path().with_name("commands.json"))
             if command is None:return
             initial=command
             try:
-                plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
+                plan=parse_project_command(command,source)
                 folder=None;script=None
-                if plan.piper_manifest and len(dialogue)<len(files):
-                    if not plan.choose_dialogue_script:script=default_piper_manifest(files)
+                if plan.piper_manifest and len(source_dialogue)<len(source_files):
+                    if not plan.choose_dialogue_script:script=default_piper_manifest(source_files)
                     if script is None:
                         script=filedialog.askopenfilename(parent=root,title="Chọn danh sách cảnh TXT",filetypes=[("TXT","*.txt")])
                         if not script:return
-                elif plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in files})>1) and len(dialogue)<len(files):
+                elif plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in source_files})>1) and len(source_dialogue)<len(source_files):
                     folder=filedialog.askdirectory(parent=root,title="Chọn thư mục lời thoại cho các clip")
                     if not folder:return
-                effective_dialogue=resolve_command_dialogue(plan,files,dialogue,folder,script=script)
-                media=resolve_command_media(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get())
-                mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
-                    **media,asr_model=asr_model.get(),dialogue=effective_dialogue)
+                effective_dialogue=resolve_command_dialogue(plan,source_files,source_dialogue,folder,script=script)
+                media=resolve_command_media(plan,source_files,audio=source.audio,subtitles=source.subtitles,music=source.music)
+                mode,description=describe_assembly_plan(plan,ordered_inputs(source_files,plan.reverse,preserve_order=plan.preserve_order),
+                    **media,asr_model=source.asr_model,dialogue=effective_dialogue)
                 if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
-                output=resolve_command_output(plan,files)
+                output=resolve_command_output(plan,source_files)
                 if output is not None:
                     description=f"Nơi xuất: {output}\n"+description
                     if plan.save_plan:description=f"Kế hoạch: {paired_command_project(output)}\n"+description
-                snapshot=command_project_snapshot(plan,files,**media,asr_model=asr_model.get(),dialogue=effective_dialogue)
+                if from_folder:
+                    description=f"Nguồn riêng: {source_files[0].parent}\nKhông thay đổi dự án đang mở.\n"+description
+                snapshot=command_project_snapshot(plan,source_files,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
                 def review_command(cancel_event):
                     return audit_command_plan(snapshot,cancel_event)
                 if plan.check_only:
@@ -2718,11 +2748,19 @@ def gui(smoke=False):
                     open_quality(root,UI_COLORS,review_command,title="Kiểm tra dự án theo lệnh (không dựng)")
                     return
                 if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before):
-                    last_command=(tuple(files),command)
-                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output)
+                    # Remember only the most recently confirmed command in each source mode.
+                    for old_key in list(last_commands):
+                        if old_key[0]==from_folder:del last_commands[old_key]
+                    last_commands[key]=command
+                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
-    command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
+    command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
+    command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
+        activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])
+    command_menu.add_command(label="Từ dự án đang mở",command=command_dialog)
+    command_menu.add_command(label="Từ thư mục clip riêng…",command=lambda:command_dialog(True))
+    command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
     stop_button.pack(side="left", padx=8)
@@ -2862,6 +2900,40 @@ def gui(smoke=False):
             save_clicked=[]
             confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True,require_check=True)
             if save_clicked!=[True]:raise RuntimeError("Plan save callback did not run")
+            # Exercise the actual menu callbacks, including cancellation and the
+            # confirmed worker arguments, while an unrelated edit is unsaved.
+            from unittest.mock import patch
+            engine=sys.modules[__name__]
+            separate=Path(test_dir).resolve()/"new-clips";separate.mkdir()
+            a=separate/"scene-2.mp4";b=separate/"scene-10.mp4"
+            for path in (a,b):path.write_bytes(b"fixture")
+            old=Path(test_dir).resolve()/"old.mp4";old.write_bytes(b"fixture")
+            files.append(old);ratio.set("16:9");audio.set(str(Path(test_dir)/"old.wav"));voice_level.set(61)
+            editor_before=snapshot_project()
+            with patch.object(filedialog,"askdirectory",return_value=""), patch.object(engine,"choose_assembly_command") as chooser:
+                command_menu.invoke(1);chooser.assert_not_called()
+            def fail_dialog(_title,message,**_kwargs):raise RuntimeError(message)
+            with patch.object(filedialog,"askdirectory",return_value=str(separate)), patch.object(messagebox,"showerror",side_effect=fail_dialog):
+                with patch.object(engine,"choose_assembly_command",side_effect=["Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất",None]), patch.object(engine,"confirm_assembly_plan",return_value=False) as review:
+                    command_menu.invoke(1)
+                    description=review.call_args.args[2]
+                    if (not review.call_args.kwargs["require_check"] or "Nguồn riêng" not in description or "9:16" not in description or "scene-2.mp4" not in description or "old.mp4" in description or "old.wav" in description):
+                        raise RuntimeError("Independent folder command review is incorrect")
+                    if (separate/"exports").exists():raise RuntimeError("Cancelled folder command created output")
+                with patch.object(engine,"choose_assembly_command",return_value="Dựng tất cả clip theo tên; xem thử phim"),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble",side_effect=lambda *args,**kwargs:args[1]) as render,patch.object(engine,"open_local_video") as open_movie:
+                    command_menu.invoke(1)
+                    if worker is None:raise RuntimeError("Folder command did not start worker")
+                    worker.join(timeout=10)
+                    if worker.is_alive():raise RuntimeError("Folder command worker stalled")
+                    poll()
+                    render.assert_called_once();open_movie.assert_called_once()
+                    if (render.call_args.args[0]!=[a,b] or render.call_args.args[2:6]!=("9:16",True,None,False) or render.call_args.kwargs["voice_volume"]!=100 or not render.call_args.kwargs["preview"]):
+                        raise RuntimeError("Folder command rendered unrelated editor settings")
+            if snapshot_project()!=editor_before:raise RuntimeError("Folder workflow modified open project")
+            files.clear();ratio.set("9:16");audio.set("");voice_level.set(100);update_project_indicator()
+            with patch.object(filedialog,"askdirectory",return_value=str(separate)),patch.object(engine,"choose_assembly_command",return_value=None) as chooser:
+                command_menu.invoke(0);chooser.assert_called_once()
+            if files or (separate/"exports").exists():raise RuntimeError("Empty editor folder fallback mutated state")
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync
@@ -2882,7 +2954,7 @@ def gui(smoke=False):
             raise RuntimeError("Scene review or archive preview did not open selected clip")
         root.update_idletasks()
         root.update()
-        root.destroy()
+        destroy_window()
         return
     root.mainloop()
 

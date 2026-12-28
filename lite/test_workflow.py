@@ -32,6 +32,36 @@ class WorkflowTests(unittest.TestCase):
         save.return_value=True
         self.assertTrue(allow_project_replacement(changed,saved,ask,save))
 
+    def test_folder_command_source_is_independent_and_plans_without_writes(self):
+        from creative_studio_lite import (EditProject,folder_command_source,parse_project_command,
+            resolve_command_media,resolve_command_output,command_project_snapshot,describe_assembly_plan)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();folder=root/"Cảnh mới";folder.mkdir()
+            a,b=folder/"scene-2.mp4",folder/"scene-10.mp4"
+            for path in (a,b):path.write_bytes(b"clip")
+            existing=EditProject((root/"old.mp4",),ratio="16:9",mute=False,reverse=True,
+                audio=root/"old.wav",music=root/"old-music.wav",subtitles=root/"old.srt",voice_volume=61,manual_order=True)
+            old_plan=parse_project_command("Dựng tất cả clip; xuất MP4",existing)
+            self.assertTrue(old_plan.use_audio and old_plan.use_music and old_plan.use_subtitles and old_plan.preserve_order)
+            source=folder_command_source(folder)
+            self.assertEqual(source,EditProject((a,b)))
+            plan=parse_project_command("Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất",source)
+            self.assertTrue(plan.check_before and plan.auto_output and plan.save_plan and plan.audit_after)
+            self.assertEqual((plan.ratio,plan.mute,plan.reverse,plan.voice_volume),("9:16",True,False,100))
+            media=resolve_command_media(plan,source.clips)
+            self.assertEqual(media,{"audio":None,"subtitles":None,"music":None})
+            snapshot=command_project_snapshot(plan,source.clips,**media)
+            self.assertEqual(snapshot.clips,(a,b))
+            self.assertEqual(resolve_command_output(plan,source.clips),folder/"exports"/"Creative-Studio.mp4")
+            _,description=describe_assembly_plan(plan,source.clips,**media)
+            self.assertLess(description.index(a.name),description.index(b.name))
+            self.assertNotIn("old",description)
+            self.assertFalse((folder/"exports").exists())
+            self.assertEqual(existing.ratio,"16:9")
+            self.assertEqual(existing.audio,root/"old.wav")
+            self.assertEqual(a.read_bytes(),b"clip")
+            self.assertEqual(b.read_bytes(),b"clip")
+
     def test_folder_import_natural_order_and_direct_video_only(self):
         from creative_studio_lite import clips_from_folder,update_clip_selection
         with tempfile.TemporaryDirectory() as d:
