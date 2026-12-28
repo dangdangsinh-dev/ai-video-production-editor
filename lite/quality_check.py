@@ -7,16 +7,72 @@ import subprocess
 import threading
 
 
+@dataclass(frozen=True)
+class TimelineEntry:
+    clip: Path
+    start: float
+    end: float
+    speech_start: float
+    speech_end: float
+
+
+def estimate_timeline(clips, durations, transition_ms):
+    """Estimate the render order and speech-safe windows from existing probe results.
+
+    Never produce a partial/misleading timeline when a duration is unknown or
+    the overlap would consume a scene. Actual rendering uses normalized frames.
+    """
+    clips=tuple(clips)
+    if not clips or transition_ms not in (0,200,300,500) or (transition_ms and len(clips)<2):
+        return ()
+    fade=transition_ms/1000
+    elapsed=0.0
+    entries=[]
+    for i,clip in enumerate(clips):
+        length=durations.get(clip)
+        if length is None or not math.isfinite(length) or length<=0:
+            return ()
+        # The renderer requires room for two fades even on first/last scenes.
+        if fade and length<=2*fade+1/30:
+            return ()
+        end=elapsed+length
+        if not math.isfinite(end*100):return ()
+        entries.append(TimelineEntry(clip,elapsed,end,
+            elapsed+(fade if i else 0),end-(fade if i<len(clips)-1 else 0)))
+        elapsed=end-fade
+    return tuple(entries)
+
+
+def timeline_text(entries):
+    lines=["Timeline ước tính · thứ tự dựng thực tế"]
+    if not entries:
+        return "\n".join(lines+["Chưa đủ thời lượng hợp lệ để lập Timeline."])
+    def clock(seconds):
+        centiseconds=round(seconds*100)
+        minutes,rest=divmod(centiseconds,6000)
+        return f"{minutes:02d}:{rest//100:02d}.{rest%100:02d}"
+    for i,entry in enumerate(entries,1):
+        lines.append(f"Cảnh {i} · {entry.clip.name}")
+        lines.append(f"  {clock(entry.start)} – {clock(entry.end)}  ({entry.end-entry.start:.2f}s)")
+        lines.append(f"  Khoảng không chồng: {clock(entry.speech_start)} – {clock(entry.speech_end)}"
+                     f"  ({entry.speech_end-entry.speech_start:.2f}s)")
+    lines.append(f"Tổng phim ước tính: {clock(entries[-1].end)}")
+    lines.append("Mốc tính từ metadata nguồn, có thể lệch khi chuẩn hóa 30 FPS. Khoảng không chồng là cửa sổ đặt lời thoại theo cảnh; chưa đo giọng Piper hoặc đồng bộ khẩu hình.")
+    return "\n".join(lines)
+
+
 @dataclass
 class Report:
     summary: str
     issues: list = field(default_factory=list)
+    timeline: tuple | None = None
     def add(self, level, code, message):
         self.issues.append((level, code, message))
     def counts(self):
         return {level:sum(item[0]==level for item in self.issues) for level in ("error","warning","info")}
     def text(self,level=None):
         names={"error":"Lỗi","warning":"Cảnh báo","info":"Thông tin"}
+        if level=="timeline":return timeline_text(self.timeline)
         if level is not None and level not in names:raise ValueError("Bộ lọc báo cáo không hợp lệ.")
         counts=self.counts()
         lines=[self.summary, f"{counts['error']} lỗi · {counts['warning']} cảnh báo · {counts['info']} thông tin", ""]
@@ -26,6 +82,7 @@ class Report:
             lines.append("Không có mục thuộc loại đã chọn.")
         for kind in (names if level is None else (level,)):
             lines.extend(f"[{names[kind]}] {message}" for current,_,message in self.issues if current==kind)
+        if level is None and self.timeline is not None:lines.extend(("",timeline_text(self.timeline)))
         return "\n".join(lines)+"\n\nKhông thay đổi dữ liệu. Kiểm tra kỹ thuật không thay thế việc xem thử phim."
 
 
@@ -400,6 +457,7 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
     total=None
     if len(durations)==len(clips) and all(v is not None for v in durations.values()):
         total=sum(durations.values())-(len(clips)-1)*fade
+    report.timeline=estimate_timeline(clips,durations,project.transition_ms)
     report.summary=f"{len(clips)} clip · {project.ratio}"+(f" · khoảng {total:.2f} giây sau chuyển cảnh" if total is not None and total>0 else " · chưa xác định thời lượng")
     audio=read(project.audio,"audio","Âm thanh chính",engine.AUDIO_EXTENSIONS) if project.audio else None
     if audio and audio[3] is not None and total is not None and audio[3]>total+.15:

@@ -1279,6 +1279,50 @@ class QualityTests(unittest.TestCase):
         report=Report("Chỉ cảnh báo");report.add("warning","timing","Cảnh báo")
         self.assertIn("Không có mục thuộc loại đã chọn",report.text("error"))
 
+    def test_timeline_respects_actual_render_order_and_overlap(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,c=(base/name for name in ("shot-1.mp4","shot-2.mp4","shot-10.mp4"))
+            durations={a:8,b:5,c:6}
+            for p in durations:p.write_bytes(b"fixture")
+            calls=[]
+            def inspect(path):
+                calls.append(path)
+                return {"streams":[{"codec_type":"video","duration":str(durations[path]),"width":720,"height":1280}]}
+            for manual,reverse,order in ((False,False,(a,b,c)),(False,True,(c,b,a)),
+                                         (True,False,(c,a,b)),(True,True,(b,a,c))):
+                with self.subTest(manual=manual,reverse=reverse):
+                    calls.clear()
+                    report=audit_project(EditProject((c,a,b),reverse=reverse,manual_order=manual,transition_ms=300),inspect=inspect)
+                    self.assertEqual(tuple(e.clip for e in report.timeline),order)
+                    self.assertEqual(calls,list(order))  # No extra media probes.
+                    self.assertAlmostEqual(report.timeline[0].start,0)
+                    self.assertAlmostEqual(report.timeline[-1].end,18.4)
+                    for i,e in enumerate(report.timeline):
+                        self.assertAlmostEqual(e.speech_start,e.start+(.3 if i else 0))
+                        self.assertAlmostEqual(e.speech_end,e.end-(.3 if i<2 else 0))
+                        if i:self.assertAlmostEqual(report.timeline[i-1].end-e.start,.3)
+                    self.assertIn("00:18.40",report.text("timeline"))
+                    self.assertIn("Timeline ước tính",report.text())
+                    self.assertNotIn("Timeline ước tính",report.text("error"))
+            for p in durations:self.assertEqual(p.read_bytes(),b"fixture")
+
+    def test_timeline_refuses_partial_or_invalid_estimates(self):
+        from quality_check import estimate_timeline,Report
+        a,b=Path("shot-1.mp4"),Path("shot-2.mp4")
+        for durations,fade in (({a:5},0),({a:5,b:None},0),({a:5,b:float("nan")},0),
+                               ({a:5,b:float("inf")},0),({a:5,b:0},0),({a:5,b:.5},300),
+                               ({a:5,b:5},123),({a:5,b:1e308},0)):
+            with self.subTest(durations=durations,fade=fade):
+                self.assertEqual(estimate_timeline((a,b),durations,fade),())
+        timeline=estimate_timeline((a,b),{a:5,b:8},0)
+        self.assertEqual((timeline[1].start,timeline[1].end,timeline[1].speech_start,timeline[1].speech_end),(5,13,5,13))
+        self.assertEqual(estimate_timeline((a,),{a:5},300),())
+        self.assertIn("Chưa đủ thời lượng",Report("Kiểm tra",timeline=()).text())
+        self.assertNotIn("Timeline",Report("Báo cáo khác").text())
+
     def test_project_review(self):
         from creative_studio_lite import EditProject
         from quality_check import audit_project

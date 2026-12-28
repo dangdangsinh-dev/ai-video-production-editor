@@ -35,6 +35,11 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
             tag=next((key for prefix,key in (("[Lỗi]","error"),("[Cảnh báo]","warning"),("[Thông tin]","info")) if line.startswith(prefix)),None)
             text.insert("end",line,tag or ())
         text.configure(state="disabled");text.yview_moveto(0)
+    def update_filters():
+        if completed_report is not None and getattr(completed_report,"timeline",None) is not None:
+            options["Timeline"]="timeline"
+        else:options.pop("Timeline",None)
+        selector.configure(values=list(options))
     def apply_filter(*_):
         if completed_report is not None:display(completed_report.text(options.get(selected.get())))
     selector.bind("<<ComboboxSelected>>",apply_filter)
@@ -67,6 +72,7 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         try:completed_report,value=events.get_nowait()
         except queue.Empty:
             timer=window.after(100,poll);return
+        update_filters()
         display(value)
         selector.configure(state="readonly" if completed_report is not None else "disabled")
         if on_report is not None:on_report(completed_report)
@@ -84,6 +90,15 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         selected.set("Lỗi");apply_filter()
         if "Lỗi mẫu" not in text.get("1.0","end-1c") or "Cảnh báo mẫu" in text.get("1.0","end-1c") or not text.tag_ranges("error"):
             raise RuntimeError("Report filter or severity color unavailable")
+        from pathlib import Path
+        from quality_check import TimelineEntry
+        completed_report.timeline=(TimelineEntry(Path("shot-001.mp4"),0,8,0,8),)
+        update_filters()
+        if "Timeline" not in selector.cget("values"):raise RuntimeError("Timeline filter missing")
+        selected.set("Timeline");apply_filter()
+        content=text.get("1.0","end-1c")
+        if "shot-001.mp4" not in content or "00:08.00" not in content or "Lỗi mẫu" in content:
+            raise RuntimeError("Timeline filter content unavailable")
         open_quality_lessons(window,palette,("dark_frames",),smoke=True)
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()
