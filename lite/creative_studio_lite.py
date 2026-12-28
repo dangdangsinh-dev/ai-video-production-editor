@@ -1920,17 +1920,20 @@ def gui(smoke=False):
     start_button.pack(side="left")
     preview_button=ttk.Button(buttons,text="Xem thử phim",command=lambda:start(preview=True))
     preview_button.pack(side="left",padx=(8,0));controls.append(preview_button)
+    last_command=None
     def command_dialog():
+        nonlocal last_command
         from tkinter import simpledialog
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo thứ tự hiện tại hoặc theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; nhạc nền 20%; lời thoại 90%; tiếng nền gốc 10%; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
-            initialvalue=f"Dựng {len(files)} clip; xuất MP4",parent=root)
+        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo thứ tự hiện tại hoặc theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; nhạc nền 20%; lời thoại 90%; tiếng nền gốc 10%; chuyển cảnh 300ms; xem thử phim hoặc xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
+            initialvalue=last_command[1] if last_command and last_command[0]==tuple(files) else f"Dựng {len(files)} clip; xuất MP4",parent=root)
         if command is None:return
         try:
             plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
             names="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),1))
-            description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("Whisper tự động" if plan.use_asr else "SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
+            mode="Xem thử · độ phân giải một nửa · không lưu phim chính thức" if plan.preview_only else "Xuất MP4 · chất lượng đầy đủ"
+            description=f"{mode}\n{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("Whisper tự động" if plan.use_asr else "SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
             description+= "\nThứ tự: "+("Hiện tại" if plan.preserve_order else "Theo tên")+(" (đảo ngược)" if plan.reverse else "")
             if plan.use_asr:
                 description+="\nNhận dạng tiếng Việt cục bộ từ âm thanh chính trước khi ghép nhạc."
@@ -1943,7 +1946,9 @@ def gui(smoke=False):
                 description+=f"\n\nMờ chồng {plan.transition_ms}ms: phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây. Âm thanh mới và SRT phải khớp thời gian mới."
             else:
                 description+="\n\nKhông mờ chồng."
-            if messagebox.askyesno("Xác nhận kế hoạch dựng",description,parent=root):start(plan)
+            if messagebox.askyesno("Xác nhận kế hoạch dựng",description,parent=root):
+                last_command=(tuple(files),command)
+                start(plan,preview=plan.preview_only)
         except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
     command_button.pack(side="left",padx=8);controls.append(command_button)
@@ -2135,7 +2140,7 @@ if __name__ == "__main__":
             parser.error("Cần --out.")
         if args.command:
             plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model),music_volume=args.music_volume,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
-            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order)
+            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only)
         else:
             assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
     else:

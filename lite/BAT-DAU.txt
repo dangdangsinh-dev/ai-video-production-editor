@@ -189,3 +189,11 @@ shot-003...) chỉ cảnh báo, không tự thêm/bỏ clip. Đây là kiểm tr
 thông tin tệp, không bảo đảm mọi khung hình đều giải mã thành công.
 Khi xác định được thời lượng luồng video, phần âm thanh gốc/đệm
 im lặng được giới hạn theo thời lượng đó để tránh kéo dài phim.
+
+
+XEM THỬ THEO CÂU LỆNH
+Dựng 7 clip; chuyển cảnh nhẹ; xem thử phim.
+Bản xem thử dùng nửa độ phân giải, không hỏi nơi lưu phim chính thức.
+Mở lại Dựng theo lệnh để lấy câu lệnh vừa xác nhận (cùng danh sách
+clip trong phiên này), thay “xem thử phim” bằng “xuất MP4”.
+Không kết hợp cả hai yêu cầu trong cùng câu lệnh.

@@ -360,6 +360,14 @@ with wave.open(a.f,'wb') as out:
                     assemble(clips,target,mute=True,dialogue={clips[0]:(LocalVoice(model,0),"Chúc mừng năm mới!")},progress=lambda _:None)
             self.assertFalse(target.exists())
 
+    def test_command_preview_is_exclusive_with_export(self):
+        for phrase in ("xem thử","xem thử phim","dựng bản xem thử","chỉ xem thử"):
+            self.assertTrue(parse_command("Dựng 2 clip; "+phrase,2).preview_only)
+        self.assertFalse(parse_command("Dựng 2 clip",2).preview_only)
+        self.assertFalse(parse_command("Dựng 2 clip; xuất MP4",2).preview_only)
+        for command in ("xem thử phim; xuất MP4","xuất MP4; xem thử","xem thử; chỉ xem thử"):
+            with self.assertRaises(ValueError):parse_command("Dựng 2 clip; "+command,2)
+
     def test_command_audio_levels(self):
         plan=parse_command("Dựng 2 clip; nhạc nền 23%; lời thoại 90%; tiếng nền gốc 10%",2,music=True,audio=True)
         self.assertEqual((plan.music_volume,plan.voice_volume,plan.ambient_volume),(23,90,10))

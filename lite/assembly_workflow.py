@@ -19,6 +19,7 @@ class AssemblyPlan:
     music_volume:int=25
     ambient_volume:int=0
     voice_volume:int=100
+    preview_only:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
@@ -36,6 +37,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         if key in seen:raise ValueError("Lệnh mâu thuẫn hoặc bị lặp: "+key)
         seen.add(key)
     keep_explicit=False
+    preview_only=False
     for part in re.split(r"\s*[,;]\s*|\s+va\s+",fold(command.replace("\n",";")).rstrip(".!?")):
         if not part:continue
         match=re.fullmatch(r"(?:hay )?(?:dung|ghep|noi)(?: phim| video)?(?: (?:tat ca|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
@@ -91,7 +93,9 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         elif part in ("chuyen canh nhe","chuyen canh 200ms","chuyen canh 300ms","chuyen canh 500ms","khong chuyen canh"):
             once("chuyển cảnh")
             transition_ms=0 if part.startswith("khong") else 300 if part.endswith("nhe") else int(part.split()[-1][:-2])
-        elif part=="xuat mp4":once("xuất MP4")
+        elif part=="xuat mp4":once("kiểu xuất");preview_only=False
+        elif part in ("xem thu","xem thu phim","dung ban xem thu","chi xem thu"):
+            once("kiểu xuất");preview_only=True
         else:raise ValueError("Chưa hỗ trợ phần lệnh: "+part+". Không thực hiện một phần lệnh.")
     if "dựng" not in seen:raise ValueError("Bắt đầu bằng ‘Dựng … clip’.")
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
@@ -100,7 +104,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
     if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only)
 
 STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")

@@ -74,6 +74,22 @@ class LiteTests(unittest.TestCase):
         self.assertGreater(len(raw),1000)
         self.assertLessEqual(max(abs(x[0]) for x in struct.iter_unpack("<h",raw)),4)
 
+    def test_command_cli_preview_uses_half_resolution_and_preserves_order(self):
+        import sys
+        out=self.root/"command-preview.mp4"
+        cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
+             str(self.a),str(self.b),"--out",str(out),"--command",
+             "Dựng 2 clip theo thứ tự hiện tại; tắt âm thanh gốc; tỷ lệ 9:16; xem thử phim"]
+        proc=subprocess.run(cmd,capture_output=True,timeout=60)
+        self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace"))
+        video=next(s for s in probe(out,FFPROBE)["streams"] if s["codec_type"]=="video")
+        self.assertEqual((video["width"],video["height"]),(360,640))
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:180:320","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(frame[0],frame[2])
+        original=out.read_bytes()
+        self.assertNotEqual(subprocess.run(cmd,capture_output=True,timeout=60).returncode,0)
+        self.assertEqual(out.read_bytes(),original)
+
     def test_preflight_rejects_bad_inputs_before_render(self):
         from unittest.mock import patch
         bad=self.root/"broken.mp4";bad.write_bytes(b"not media")
