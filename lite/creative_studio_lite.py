@@ -1129,14 +1129,32 @@ def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,a
         asr_model if plan.use_asr else None,dict(dialogue or {}),plan.ambient_volume,plan.voice_volume,plan.preserve_order)
 
 
-def confirm_assembly_plan(parent,mode,description,*,check_task=None,smoke=False):
+def save_command_project_dialog(parent,snapshot):
+    """Save the command's effective settings, not the current editor sliders."""
+    from tkinter import filedialog,messagebox
+    path=filedialog.asksaveasfilename(parent=parent,defaultextension=".cstudio.json",
+        initialfile="Ke-hoach-dung.cstudio.json",filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+    if not path:return False
+    try:
+        saved=save_edit_project(path,snapshot)
+    except Exception as error:
+        messagebox.showerror("Không lưu được kế hoạch",str(error),parent=parent);return False
+    messagebox.showinfo("Đã lưu kế hoạch",str(saved)+"\nMở tệp bằng Mở dự án khi cần tiếp tục. Chưa dựng phim, không đổi dự án hiện tại.",parent=parent)
+    return True
+
+
+def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False):
     """Scrollable review, with fixed actions even for 30 long file names."""
     import tkinter as tk
     from tkinter import ttk
     window=tk.Toplevel(parent);window.title("Xác nhận kế hoạch dựng");window.transient(parent)
     window.geometry("640x450");window.minsize(480,330);window.configure(bg=UI_COLORS["bg"])
     frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
-    ttk.Label(frame,text=mode,style="Section.TLabel").pack(anchor="w",pady=(0,8))
+    heading=ttk.Frame(frame);heading.pack(fill="x",pady=(0,8))
+    ttk.Label(heading,text=mode,style="Section.TLabel").pack(side="left")
+    if save_task is not None:
+        save_button=ttk.Button(heading,text="Lưu kế hoạch",command=lambda:save_task(window));save_button.pack(side="right")
+
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
     result=[]
     def confirm():
@@ -1172,6 +1190,10 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,smoke=False)
         mapped=tuple(bool(w.winfo_ismapped()) for w in (go,cancel,scrollbar))
         if not all(mapped) or body.yview()[1]<.99:
             raise RuntimeError(f"Scrollable plan or fixed actions unavailable: mapped={mapped}, scroll={body.yview()}")
+        if save_task is not None:
+            if not save_button.winfo_ismapped():raise RuntimeError("Plan save action missing")
+            save_button.invoke()
+            if window.grab_current()!=window:raise RuntimeError("Plan save released parent modal")
         if check_task is not None:
             if not check_button.winfo_ismapped():raise RuntimeError("Plan check action missing")
             check_button.invoke()
@@ -2103,7 +2125,7 @@ def gui(smoke=False):
                 def review_command(cancel_event):
                     from quality_check import audit_project
                     return audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel_event)
-                if confirm_assembly_plan(root,mode,description,check_task=review_command):
+                if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot)):
                     last_command=(tuple(files),command)
                     start(plan,preview=plan.preview_only)
                     return
@@ -2239,7 +2261,9 @@ def gui(smoke=False):
             choose_assembly_command(root,"Dựng 2 clip",Path(test_dir)/"commands.json",smoke=True)
             demo=parse_command("Dựng 30 clip; xem thử phim",30)
             mode,description=describe_assembly_plan(demo,[f"shot-{i:03d}-"+("long-name-"*10)+".mp4" for i in range(1,31)])
-            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,smoke=True)
+            save_clicked=[]
+            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True)
+            if save_clicked!=[True]:raise RuntimeError("Plan save callback did not run")
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync

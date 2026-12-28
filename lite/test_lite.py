@@ -49,6 +49,26 @@ class LiteTests(unittest.TestCase):
         frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
         self.assertGreater(frame[0],frame[2]) # manual order: red first
 
+    def test_command_plan_saved_reopened_and_rendered(self):
+        from assembly_workflow import parse_command
+        from creative_studio_lite import command_project_snapshot,save_edit_project,load_edit_project,render_edit_project
+        plan=parse_command("Dựng 2 clip theo thứ tự hiện tại; tắt âm thanh gốc; không chèn âm thanh mới; tỷ lệ 9:16; xem thử phim",
+                           2,ratio="16:9",mute=False,audio=True)
+        project=command_project_snapshot(plan,[self.a,self.b],audio=self.audio)
+        dest=self.root/"saved-plan.cstudio.json";save_edit_project(dest,project)
+        reopened=load_edit_project(dest)
+        self.assertEqual(reopened.clips,(self.a.resolve(),self.b.resolve()))
+        self.assertEqual(reopened.ratio,"9:16");self.assertTrue(reopened.mute);self.assertIsNone(reopened.audio)
+        before=dest.read_bytes()
+        with self.assertRaises(FileExistsError):save_edit_project(dest,project)
+        self.assertEqual(dest.read_bytes(),before)
+        out=render_edit_project(dest,self.root/"saved-plan.mp4",progress=lambda _:None)
+        data=probe(out,FFPROBE);video=next(s for s in data["streams"] if s["codec_type"]=="video")
+        self.assertEqual((video["width"],video["height"]),(720,1280))
+        self.assertFalse(any(s["codec_type"]=="audio" for s in data["streams"]))
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(frame[0],frame[2])
+
     def test_command_cli_respects_explicit_input_order(self):
         import sys
         out=self.root/"command.mp4"

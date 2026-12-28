@@ -219,3 +219,11 @@ phản và các nhãn chữ. Sao chép đầy đủ luôn sao chép toàn bộ b
 Nếu Kiểm tra nhanh trong kế hoạch theo lệnh phát hiện lỗi, nút dựng
 tạm bị khóa; sửa lỗi và kiểm tra lại hoặc Quay lại. Cảnh báo không
 tự động chặn dựng. Không thay thế kiểm tra chính xác khi render.
+
+
+LƯU KẾ HOẠCH DỰNG
+Trong xác nhận kế hoạch, bấm Lưu kế hoạch và chọn tên dự án mới
+.cstudio.json. Lưu đúng các thiết lập câu lệnh, không xuất video
+hay thay đổi dự án đang mở. Mở dự án để tiếp tục sau này.
+Các tệp media vẫn nằm tại vị trí cũ; không sao chép media.
+Chọn Xem thử phim hoặc Dựng và xuất MP4 khi mở lại.
