@@ -585,6 +585,48 @@ class StyleLibraryTests(unittest.TestCase):
         self.assertEqual(suggest_from_references("romance",[old])["light"],suggest_style("romance")["light"])
         self.assertEqual(suggest_from_references("romance",[old])["pace"],"energetic")
 
+    def test_reference_agreement_preserves_draft_on_disagreement(self):
+        from style_library import reference_agreement
+        from style_profiles import suggest_style
+        from style_library_gui import agreement_text
+        a=self.reference(.1,1);b=self.reference(.9,6)
+        draft={**suggest_style("romance"),"light":"bright","pace":"calm","motion":"dynamic","framing":"space"}
+        result=reference_agreement("romance",[a,a,b],draft)
+        self.assertEqual(result["useful"],2)
+        self.assertEqual(result["fields"]["pace"]["reason"],"mixed")
+        self.assertEqual(result["fields"]["light"]["votes"],{"low":1,"bright":1})
+        self.assertEqual(result["style"]["light"],"bright")
+        self.assertEqual(result["style"]["pace"],"calm")
+        self.assertEqual(result["style"]["palette"],"cool")
+        self.assertEqual(result["style"]["motion"],"dynamic")
+        self.assertEqual(result["style"]["framing"],"space")
+        self.assertEqual(draft["palette"],"warm")
+        summary=agreement_text(result)
+        self.assertIn("chưa có đa số",summary)
+        self.assertIn("Đồng thuận 2/2",summary)
+
+    def test_reference_agreement_requires_majority_and_labels_lone_sample(self):
+        from style_library import reference_agreement
+        from style_profiles import suggest_style
+        a=self.reference(.1,1);b=self.reference(.15,1.3);c=self.reference(.8,6)
+        result=reference_agreement("romance",[a,b,c])
+        self.assertEqual(result["fields"]["pace"]["reason"],"majority")
+        self.assertEqual(result["fields"]["pace"]["votes"],{"energetic":2,"calm":1})
+        self.assertEqual(result["style"]["pace"],"energetic")
+        self.assertEqual(result["style"]["light"],"low")
+        old=self.reference(segment=1,version=1)
+        result=reference_agreement("romance",[a,old])
+        self.assertEqual(result["fields"]["light"]["reason"],"insufficient")
+        self.assertEqual(result["style"]["light"],suggest_style("romance")["light"])
+        self.assertEqual(result["fields"]["pace"]["reason"],"majority")
+        tiny=self.reference(.9,.5,1)
+        result=reference_agreement("romance",[a,a,tiny])
+        self.assertEqual(result["useful"],1)
+        self.assertEqual(result["fields"]["light"]["reason"],"single")
+        self.assertEqual(result["style"],suggest_style("romance",a))
+        result=reference_agreement("romance",[tiny])
+        self.assertEqual(result["style"],suggest_style("romance"))
+
     def test_library_persistence_and_independent_entries(self):
         from style_library import save_entry,list_entries,delete_entry
         from style_profiles import suggest_style

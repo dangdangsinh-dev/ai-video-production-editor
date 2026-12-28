@@ -1,11 +1,27 @@
 """Manage saved styles and combine reference summaries without media or AI access."""
 from style_profiles import OPTIONS,validate_style
 from style_library import (MAX_REFERENCES,library_folder,normalize_references,suggest_from_references,
-                           list_entries,save_entry,delete_entry,rank_styles)
+                           list_entries,save_entry,delete_entry,rank_styles,reference_agreement)
 from reference_video import load_profile
 
 LABELS={"pace":"Nhịp dựng","light":"Ánh sáng","contrast":"Tương phản","palette":"Tông màu",
         "color":"Độ rực màu","motion":"Chuyển động","framing":"Bố cục"}
+
+
+def agreement_text(agreement):
+    lines=[f"{agreement['useful']} hồ sơ đủ mẫu (mỗi hồ sơ khác biệt có một phiếu)."]
+    reasons={"none":"chưa đo","insufficient":"chỉ một phiếu đủ dữ liệu","mixed":"chưa có đa số"}
+    for key,item in agreement["fields"].items():
+        votes=", ".join(f"{OPTIONS[key][choice][0]}: {count}" for choice,count in item["votes"].items())
+        chosen=item["selected"]
+        if chosen is None:
+            decision=f"Giữ bản chỉnh ({reasons[item['reason']]})."
+        else:
+            label="Một mẫu" if item["reason"]=="single" else f"Đồng thuận {item['votes'][chosen]}/{item['total']}"
+            decision=f"{label} → {OPTIONS[key][chosen][0]}."
+        lines.append(f"{LABELS[key]}: {decision}"+(f" ({votes})" if chosen is None and votes else ""))
+    lines.append("Giữ nguyên bố cục và chuyển động của bản chỉnh.")
+    return "\n".join(lines)
 
 
 def open_style_library(parent,skill_id,style,references,current_reference,on_use,*,smoke=False,target_skill=None):
@@ -121,7 +137,20 @@ def open_style_library(parent,skill_id,style,references,current_reference,on_use
         if not messagebox.askyesno("Tổng hợp","Tạo lại gợi ý nhịp và màu theo trung vị các hồ sơ đủ mẫu; bố cục/chuyển động theo Skill. Thay bản chỉnh?",parent=window):return
         try:draft=suggest_from_references(draft_skill,refs,name.get());redraw();status.set("Đã tổng hợp gợi ý; có thể chỉnh lại trước khi áp dụng.")
         except ValueError as error:messagebox.showerror("Tổng hợp",str(error),parent=window)
-    ttk.Button(body,text="Tổng hợp gợi ý",command=combine).pack(anchor="w",pady=(2,4))
+    def combine_agreement():
+        nonlocal draft
+        if not refs:
+            messagebox.showwarning("Tổng hợp","Thêm ít nhất một hồ sơ mẫu.",parent=window);return
+        try:agreement=reference_agreement(draft_skill,refs,current(),name.get())
+        except ValueError as error:messagebox.showerror("Tổng hợp",str(error),parent=window);return
+        if not messagebox.askyesno("Tổng hợp đồng thuận",agreement_text(agreement)+"\n\nNạp các gợi ý này vào bản chỉnh? Chưa áp dụng vào dự án.",parent=window):return
+        draft=agreement["style"];redraw()
+        applied=sum(item["selected"] is not None for item in agreement["fields"].values())
+        status.set(f"Đã nạp {applied}/5 gợi ý nhịp/màu; các lựa chọn còn lại giữ nguyên. Chưa áp dụng vào dự án.")
+    combine_row=ttk.Frame(body);combine_row.pack(fill="x",pady=(2,4))
+    agreement_button=ttk.Button(combine_row,text="Tổng hợp đồng thuận",command=combine_agreement)
+    agreement_button.pack(side="left")
+    ttk.Button(combine_row,text="Trung vị",command=combine).pack(side="left",padx=5)
     preview_label=ttk.Label(body,textvariable=preview,wraplength=605);preview_label.pack(anchor="w",pady=4)
     note=ttk.Label(body,text="Chỉ học thống kê nhịp và màu; không lưu video, âm thanh, đường dẫn hoặc timeline gốc.",style="Muted.TLabel",wraplength=600);note.pack(anchor="w",pady=(0,5))
     def save():
@@ -145,9 +174,23 @@ def open_style_library(parent,skill_id,style,references,current_reference,on_use
     if smoke:
         window.update_idletasks();window.update()
         if not use_button.winfo_ismapped():raise RuntimeError("Style library action not mapped")
+        if not agreement_button.winfo_ismapped():raise RuntimeError("Reference agreement action missing")
         if choices.get(library.get())!="a"*32 or "Cùng Skill" not in status.get():
             raise RuntimeError("Style library recommendation not visible")
         load_draft("a"*32)
         if current()!=entries["a"*32]["style"] or draft_skill!=target_skill:
             raise RuntimeError("Recommended style did not load correctly")
+        from unittest.mock import patch
+        a={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":1}
+        b={**a,"medianSegmentSeconds":1.5}
+        refs=normalize_references([a,b])
+        redraw()
+        before=current()
+        with patch.object(messagebox,"askyesno",return_value=False):
+            agreement_button.invoke()
+        if current()!=before:raise RuntimeError("Declined agreement changed the draft")
+        with patch.object(messagebox,"askyesno",return_value=True):
+            agreement_button.invoke()
+        if current()["pace"]!="energetic" or current()["framing"]!=before["framing"] or "1/5" not in status.get():
+            raise RuntimeError("Approved agreement did not preserve unmeasured choices")
         close()

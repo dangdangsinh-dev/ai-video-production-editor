@@ -341,6 +341,7 @@ nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính th�
 ### Thư viện phong cách
 - AI lập cảnh → Phong cách → **Thư viện**. Mở mẫu đã lưu hoặc thêm hồ sơ tham chiếu hiện tại/nhập các hồ sơ JSON do Phân tích video mẫu tạo. Tối đa 12 hồ sơ cho mỗi mẫu, 100 mẫu đã lưu.
 - Tổng hợp gợi ý dùng trung vị thống kê theo từng hồ sơ đủ 2 giây (nhịp chỉ dùng khi có điểm đổi hình mạnh, màu chỉ dùng hồ sơ v2); hồ sơ giống hệt nhau chỉ tính một lần. Bố cục và chuyển động là gợi ý theo Skill, không phải nhận dạng.
+- **Tổng hợp đồng thuận** là lựa chọn mới trong thư viện: xem số phiếu của từng nhóm nhịp, ánh sáng, tương phản, tông và độ rực màu. Với nhiều hồ sơ đủ mẫu, chỉ nạp lựa chọn có đa số nghiêm ngặt và ít nhất hai phiếu đã đo; nếu xung đột hoặc thiếu bằng chứng thì giữ bản chỉnh. Một hồ sơ hữu ích được ghi rõ là gợi ý một mẫu. Giữ nguyên bố cục và chuyển động đã chọn, xác nhận trước khi nạp; nút **Trung vị** vẫn giữ phương pháp cũ.
 - Lưu mẫu mới không ghi đè; nạp mẫu vào bản chỉnh, tùy chỉnh rồi áp dụng. Xóa cần xác nhận. Mẫu lưu trong thư mục dữ liệu riêng cạnh thư viện giọng, không ghi vào Skill có sẵn. Không lưu tên/đường dẫn video, khung hình, âm thanh hoặc mốc cắt; không gọi AI hoặc huấn luyện mô hình.
 
 ### Bộ nhớ kinh nghiệm sản xuất

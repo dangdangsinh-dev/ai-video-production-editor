@@ -51,6 +51,43 @@ def suggest_from_references(skill_id,references,name=None):
     return validate_style(result)
 
 
+REFERENCE_FIELDS=("pace","light","contrast","palette","color")
+
+
+def reference_agreement(skill_id,references,current=None,name=None):
+    """Explain agreement across distinct, sufficiently sampled reference profiles.
+
+    With multiple useful profiles, only a strict majority of at least two
+    measured votes may replace a draft choice. A lone useful reference is
+    explicitly labeled as single-sample guidance, not learned consensus.
+    """
+    base=suggest_style(skill_id)
+    draft=validate_style(current) if current is not None else base
+    result=dict(draft)
+    if name is not None:result["name"]=name
+    useful=[p for p in normalize_references(references) if p["analyzedSeconds"]>=2]
+    votes={key:Counter() for key in REFERENCE_FIELDS}
+    for p in useful:
+        measured=suggest_style(skill_id,p)
+        if p["changeCount"]>0:votes["pace"][measured["pace"]]+=1
+        if p["schemaVersion"]==2:
+            for key in REFERENCE_FIELDS[1:]:votes[key][measured[key]]+=1
+    evidence={}
+    for key in REFERENCE_FIELDS:
+        counts=votes[key];total=sum(counts.values())
+        reason="none" if not total else "insufficient" if total==1 else "mixed"
+        chosen=None
+        if total:
+            winner,count=counts.most_common(1)[0]
+            if len(useful)==1:
+                chosen=winner;reason="single"
+            elif count>=2 and count*2>total:
+                chosen=winner;reason="majority"
+        if chosen is not None:result[key]=chosen
+        evidence[key]={"votes":dict(counts),"total":total,"selected":chosen,"reason":reason}
+    return {"style":validate_style(result),"useful":len(useful),"fields":evidence}
+
+
 def validate_entry(value):
     keys={"schemaVersion","skillId","style","references"}
     if (not isinstance(value,dict) or set(value)!=keys or type(value["schemaVersion"]) is not int
