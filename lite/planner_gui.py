@@ -16,7 +16,7 @@ from reference_gui import open_reference
 from style_gui import open_style_editor
 from quality_check import audit_planning
 from quality_gui import open_quality
-from scene_progress import sync_progress,update_continuity,update_style
+from scene_progress import sync_progress,update_continuity,update_style,generation_selection
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
@@ -144,6 +144,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Kiểm tra nguồn video…",command=lambda:review(True))
     review_menu.add_command(label="Tiến độ từng cảnh…",command=lambda:progress_dialog(),state="disabled")
     review_menu.add_command(label="Cập nhật phong cách vào cảnh…",command=lambda:attach_style(),state="disabled")
+    review_menu.add_command(label="ComfyUI: tạo cảnh thiếu/làm lại…",command=lambda:start_comfy(pending=True),state="disabled")
     review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
@@ -160,7 +161,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
-        for label in ("Tiến độ từng cảnh…","Cập nhật phong cách vào cảnh…"):
+        for label in ("Tiến độ từng cảnh…","Cập nhật phong cách vào cảnh…","ComfyUI: tạo cảnh thiếu/làm lại…"):
             review_menu.entryconfigure(label,state="disabled" if value or plan is None else "normal")
         if not value and plan is None:
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
@@ -172,7 +173,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if busy:return
         busy_kind=kind
         set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang chuẩn bị phim…" if kind=="movie" else "Đang kiểm tra workflow ComfyUI…","warning")
-        stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","movie") else "disabled")
+        stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","comfy-pending","movie") else "disabled")
         def task():
             try:events.put((kind,fn()))
             except Exception as error:events.put(("error",str(error)))
@@ -416,8 +417,21 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     workspace_menu.add_command(label="Lưu hồ sơ mới…",command=save_planning)
     workspace_menu.add_command(label="Mở hồ sơ…",command=open_planning)
     workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
-    def start_comfy(movie=False):
-        if not plan or not confirm_saved_plan():return
+    def start_comfy(movie=False,*,pending=False):
+        nonlocal progress_folder
+        if busy or not plan or not confirm_saved_plan():return
+        selection=None
+        if pending:
+            source=filedialog.askdirectory(parent=window,title="Chọn thư mục bộ cảnh đang làm",
+                                           initialdir=str(progress_folder) if progress_folder else None)
+            if not source:return
+            try:selection=generation_selection(plan,sync_progress(scene_progress,plan),source)
+            except (ValueError,OSError) as error:messagebox.showerror("Kiểm tra cảnh",str(error),parent=window);return
+            conflicts=", ".join(map(str,selection["conflicts"]))
+            if not selection["selected"]:
+                messagebox.showinfo("Không có cảnh cần tạo","Không có cảnh thiếu/làm lại đủ điều kiện."
+                    +(" Xử lý tệp trùng/lỗi ở cảnh "+conflicts+" trước." if conflicts else ""),parent=window);return
+
         from comfy_bridge import load_workflow,generate_batch,generate_movie
         workflow=filedialog.askopenfilename(parent=window,title="Chọn workflow API JSON cục bộ ({{PROMPT}} và SaveVideo MP4)",filetypes=[("Workflow API JSON","*.json")])
         if not workflow:return
@@ -425,6 +439,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         except Exception as error:messagebox.showerror("Workflow không hợp lệ",str(error),parent=window);return
         if movie:
             setup_movie(graph,generate_movie,plan)
+            return
+        if pending:
+            dest=selection["folder"]
+            selected=selection["selected"]
+            detail="Cảnh sẽ tạo: "+", ".join(map(str,selected))+"."
+            if conflicts:detail+=" Bỏ qua cảnh trùng/lỗi: "+conflicts+"."
+            if selection["extra"]:detail+=f" Có {selection['extra']} tệp ngoài danh sách; giữ nguyên."
+            if not messagebox.askyesno("Chạy ComfyUI cục bộ",detail+" Chạy workflow core trên 127.0.0.1:8188; "
+                "xác nhận máy chủ tin cậy, chỉ mô hình cục bộ, không dịch vụ trả phí. "
+                "Bản mới nằm trong thư mục con riêng; không thay clip hiện có hoặc bỏ cờ làm lại. Tiếp tục?",parent=window):return
+            try:
+                if generation_selection(plan,sync_progress(scene_progress,plan),dest)!=selection:
+                    raise ValueError("Danh sách cảnh thiếu/làm lại đã thay đổi. Hãy chọn lại.")
+            except (ValueError,OSError) as error:messagebox.showwarning("Kiểm tra cảnh",str(error),parent=window);return
+            progress_folder=dest
+            batch_cancel.clear()
+            launch("comfy-pending",lambda:generate_batch(plan,graph,dest,True,batch_cancel,
+                   lambda v:events.put(("progress",v)),scene_numbers=selected))
             return
         dest=filedialog.askdirectory(parent=window,title="Chọn thư mục lưu clip")
         if not dest:return
@@ -595,10 +627,18 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                             if on_clips(value,plan["ratio"]):
                                 set_busy(False);close();return
                         except Exception as error:messagebox.showerror("Không nhập được clip",str(error),parent=window)
+                elif kind=="comfy-pending":
+                    mark(f"Đã tạo {len(value)} bản clip riêng. Nhập/thay clip trong Tiến độ từng cảnh.","success")
+                    messagebox.showinfo("Đã tạo cảnh cần làm lại/thiếu",
+                        f"Bản clip mới: {value[0].parent}\nDùng Tiến độ từng cảnh → Nhập/thay clip đúng số cảnh. "
+                        "Clip đang dùng và dấu duyệt không tự thay đổi.",parent=window)
                 elif kind=="movie":
                     movie,project=value
                     mark(f"Đã xuất MP4: {movie}","success")
                     messagebox.showinfo("Đã tạo phim",f"Video: {movie}\nDự án để sửa lại: {project}\nBáo cáo kỹ thuật trước/sau xuất: {project.parent}\nXem lại phim để đánh giá nội dung và chất lượng.",parent=window)
+                elif busy_kind=="comfy-pending":
+                    mark("Tạo cảnh chưa hoàn tất; giữ các bản đã tải.","error")
+                    messagebox.showerror("Tạo cảnh chưa hoàn tất",value,parent=window)
                 elif busy_kind=="movie":
                     mark("Quy trình phim chưa hoàn tất. Xem thông báo để phục hồi.","error")
                     messagebox.showerror("Quy trình phim chưa hoàn tất",value,parent=window)
@@ -614,7 +654,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 batch_cancel.set();mark("Đang dừng quy trình…","warning")
             return
         if busy and not messagebox.askyesno("AI đang xử lý","Đóng cửa sổ? Tác vụ hiện tại trên máy chủ có thể vẫn chạy.",parent=window):return
-        if busy_kind in ("comfy","movie"):batch_cancel.set()
+        if busy_kind in ("comfy","comfy-pending","movie"):batch_cancel.set()
         active=False
         if poll_id is not None:window.after_cancel(poll_id)
         window.destroy()
@@ -712,6 +752,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             with patch.object(messagebox,"askyesno",return_value=True):
                 review_menu.invoke("Cập nhật phong cách vào cảnh…")
             if capture_workspace()["plan"]!=after["plan"]:raise RuntimeError("Style removal changed other prompt content")
+            with patch.object(filedialog,"askdirectory",return_value=temp),patch.object(filedialog,"askopenfilename",return_value="mock.json"), \
+                    patch("comfy_bridge.load_workflow",return_value=({},None,None)),patch.object(messagebox,"askyesno",return_value=False) as confirm, \
+                    patch("comfy_bridge.generate_batch",side_effect=AssertionError("Rejected selection must not generate")):
+                review_menu.invoke("ComfyUI: tạo cảnh thiếu/làm lại…")
+                if confirm.call_count!=1 or "Cảnh sẽ tạo: 1." not in confirm.call_args.args[1]:
+                    raise RuntimeError("Pending generation confirmation missing original scene number")
+            if capture_workspace()["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp):
+                raise RuntimeError("Rejected pending generation changed progress")
+
 
 
         from scene_progress_gui import open_boundary_review

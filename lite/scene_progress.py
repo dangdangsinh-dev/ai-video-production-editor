@@ -87,6 +87,18 @@ def pending_numbers(inventory,redo):
     return sorted(pending)
 
 
+def generation_selection(plan,progress,folder):
+    """Select missing and explicitly marked scenes; never resolve conflicts automatically."""
+    state=validate_progress(progress,plan)
+    if state is None:raise ValueError("Chưa có danh sách cảnh.")
+    inventory=scan_scene_clips(folder,len(plan["shots"]))
+    pending=pending_numbers(inventory,state["redo"])
+    conflicts=[n for n,row in inventory["rows"].items() if scene_file_status(row) in ("duplicate","invalid")]
+    eligible=[n for n in pending if n not in conflicts]
+    return {"folder":inventory["folder"],"selected":eligible,"conflicts":conflicts,
+            "extra":len(inventory["extra"]),"redo":list(state["redo"])}
+
+
 def visible_scene_numbers(plan,inventory,redo,mode="all"):
     """Filter the checklist, without changing scene identities or redo flags."""
     if mode not in ("all","pending","conflicts","redo","present"):

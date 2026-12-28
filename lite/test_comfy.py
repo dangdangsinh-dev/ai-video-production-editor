@@ -41,6 +41,42 @@ class ComfyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(ValueError):cb.generate_batch(PLAN,GRAPH,d,False)
 
+    def test_selected_batch_preserves_scene_names_and_original_files(self):
+        plan={"ratio":"9:16","shots":[{"shot":i,"prompt":f"Scene {i}","motionPrompt":"Steady"} for i in range(1,5)]}
+        calls=[];records={}
+        def request(path,payload=None):
+            if path.startswith("/object_info/"):
+                cls=path.rsplit("/",1)[1];return {cls:{"python_module":"nodes"}}
+            if path=="/prompt":
+                graph=payload["prompt"];calls.append(graph)
+                folder,stem=graph["3"]["inputs"]["filename_prefix"].rsplit("/",1)
+                pid=f"job-{len(calls)}"
+                records[pid]={"status":{"completed":True},"outputs":{"3":{"videos":[
+                    {"filename":stem+"_0001.mp4","subfolder":folder,"type":"output"}]}}}
+                return {"prompt_id":pid}
+            pid=path.rsplit("/",1)[1];return {pid:records[pid]}
+        def download(name,folder,target,cancelled):target.write_bytes(b"fixture")
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);existing=base/"shot-002.mp4";existing.write_bytes(b"original")
+            with patch.object(cb,"probe",return_value={"format":{"format_name":"mp4","duration":"1"},"streams":[{"codec_type":"video"}]}),patch.object(cb,"executable",return_value="ffprobe"):
+                clips=cb.generate_batch(plan,GRAPH,base,True,request=request,download=download,
+                    progress=lambda _:None,scene_numbers=[4,2])
+            self.assertEqual([x.name for x in clips],["shot-002.mp4","shot-004.mp4"])
+            self.assertEqual(existing.read_bytes(),b"original")
+            self.assertTrue(all(x.parent!=base for x in clips))
+            self.assertEqual(len(calls),2)
+            self.assertTrue(calls[0]["1"]["inputs"]["text"].startswith("Scene 2\n"))
+            self.assertTrue(calls[1]["1"]["inputs"]["text"].startswith("Scene 4\n"))
+            self.assertEqual(GRAPH["1"]["inputs"]["text"],"{{PROMPT}}")
+
+    def test_invalid_selection_never_contacts_provider(self):
+        with tempfile.TemporaryDirectory() as d:
+            for selection in ([],[1,1],[0],[3],[True],["1"],"1"):
+                with self.subTest(selection=selection),self.assertRaises(ValueError):
+                    cb.generate_batch(PLAN,GRAPH,d,True,scene_numbers=selection,
+                                      request=lambda *_:self.fail("provider must not be contacted"))
+            self.assertEqual(list(Path(d).iterdir()),[])
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_loopback_batch(self):
         with tempfile.TemporaryDirectory() as d:

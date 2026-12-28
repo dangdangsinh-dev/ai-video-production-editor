@@ -1058,6 +1058,26 @@ class SceneProgressTests(unittest.TestCase):
     def plan(self):
         return validate_plan({"shots":[SHOT,SHOT,SHOT,SHOT,SHOT]},5,"9:16","romance")
 
+    def test_generation_selection_only_missing_or_redo_and_no_conflicts(self):
+        from scene_progress import generation_selection,progress_value
+        plan=validate_plan({"shots":[SHOT]*6},6,"9:16","romance")
+        state=progress_value(plan,[2,3,4],{1:"a"*64})
+        before=copy.deepcopy(state)
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for name in ("shot-001.mp4","shot-002.mp4","shot-003.mp4","shot-003.mov","shot-006.mp4","shot-007.mp4"):
+                (folder/name).write_bytes(b"fixture")
+            (folder/"shot-004.mp4").touch()
+            selected=generation_selection(plan,state,folder)
+            self.assertEqual(selected["selected"],[2,5])
+            self.assertEqual(selected["conflicts"],[3,4])
+            self.assertEqual(selected["extra"],1)
+            self.assertEqual(selected["redo"],[2,3,4])
+            self.assertEqual(state,before)
+            (folder/"shot-005.mp4").write_bytes(b"new")
+            self.assertNotEqual(generation_selection(plan,state,folder),selected)
+            self.assertEqual(generation_selection(plan,state,folder)["selected"],[2])
+
     def test_explicit_redo_targets_only_selected_scene_and_never_restores_approval(self):
         from scene_progress import set_redo,progress_value,approval_map
         plan=self.plan()

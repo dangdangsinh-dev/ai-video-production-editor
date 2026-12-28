@@ -122,20 +122,27 @@ def download_output(name,folder,target,cancelled):
             if not total or (size and size!=total):raise ValueError("Tệp MP4 chưa tải đủ.")
     finally:conn.close()
 
-def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800):
-    """Submit one scene at a time; never resubmit a lost request or overwrite a clip."""
+def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None):
+    """Submit selected scenes with original numbering; never resubmit or overwrite."""
     if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
     cancelled=cancelled or threading.Event()
     graph,prompt_id,save_id=validate_workflow(workflow)
     shots=plan.get("shots") if isinstance(plan,dict) else None
     if not isinstance(shots,list) or not 1<=len(shots)<=30:raise ValueError("Danh sách cảnh không hợp lệ.")
+    if scene_numbers is None:selected=set(range(1,len(shots)+1))
+    else:
+        if (not isinstance(scene_numbers,(list,tuple)) or not scene_numbers or
+                any(type(n) is not int or not 1<=n<=len(shots) for n in scene_numbers) or
+                len(set(scene_numbers))!=len(scene_numbers)):
+            raise ValueError("Chọn số cảnh khác nhau, nằm trong danh sách.")
+        selected=set(scene_numbers)
     prompts=[]
     for i,shot in enumerate(shots,1):
         if not isinstance(shot,dict) or shot.get("shot")!=i:raise ValueError("Số thứ tự cảnh không khớp.")
         text=shot.get("prompt");motion=shot.get("motionPrompt","")
         if not isinstance(text,str) or not text.strip() or len(text)>12000 or not isinstance(motion,str) or len(motion)>6000:
             raise ValueError(f"Prompt cảnh {i} không hợp lệ.")
-        prompts.append(text+"\nMotion: "+motion+"\nNo generated soundtrack, music, dialogue or subtitles.")
+        if i in selected:prompts.append((i,text+"\nMotion: "+motion+"\nNo generated soundtrack, music, dialogue or subtitles."))
     outdir=Path(outdir).expanduser().resolve(strict=True)
     if not outdir.is_dir():raise ValueError("Chọn thư mục có sẵn.")
     if cancelled.is_set():raise RuntimeError("Đã dừng.")
@@ -144,18 +151,18 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
     dest=outdir/("CreativeStudio-"+batch[:10]);dest.mkdir()
     clips=[]
     try:
-        for i,prompt in enumerate(prompts,1):
+        for index,(i,prompt) in enumerate(prompts,1):
             if cancelled.is_set():raise RuntimeError("Đã dừng.")
             stem=f"shot-{i:03}"
             g=copy.deepcopy(graph)
             g[prompt_id]["inputs"]["text"]=prompt
             g[save_id]["inputs"]["filename_prefix"]=folder+"/"+stem
-            progress(f"ComfyUI: đang gửi cảnh {i}/{len(shots)}…")
+            progress(f"ComfyUI: đang gửi cảnh {i} ({index}/{len(prompts)})…")
             response=request("/prompt",{"prompt":g,"client_id":batch})
             pid=response.get("prompt_id") if isinstance(response,dict) else None
             if not isinstance(pid,str) or not ID.fullmatch(pid) or response.get("node_errors"):
                 raise RuntimeError("ComfyUI từ chối tác vụ; kiểm tra workflow hoặc mô hình.")
-            progress(f"ComfyUI: đang chờ cảnh {i}/{len(shots)}…")
+            progress(f"ComfyUI: đang chờ cảnh {i} ({index}/{len(prompts)})…")
             deadline=time.monotonic()+timeout
             while True:
                 if cancelled.is_set():raise RuntimeError("Đã dừng; cảnh đang chạy có thể vẫn tiếp tục trong ComfyUI.")
@@ -175,9 +182,9 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
                     raise ValueError("Tệp tải về không có video.")
                 if cancelled.is_set():raise RuntimeError("Đã dừng.")
                 path=dest/(stem+".mp4");publish_exclusive(tmp,path);clips.append(path)
-            progress(f"Đã lưu cảnh {i}/{len(shots)}: {path.name}")
+            progress(f"Đã lưu cảnh {i} ({index}/{len(prompts)}): {path.name}")
     except Exception as error:
-        raise RuntimeError(f"{error}\nĐã lưu {len(clips)}/{len(shots)} cảnh tại {dest}. Không tự gửi lại.") from error
+        raise RuntimeError(f"{error}\nĐã lưu {len(clips)}/{len(prompts)} cảnh đã chọn tại {dest}. Không tự gửi lại.") from error
     return clips
 
 
