@@ -1078,6 +1078,65 @@ class SceneProgressTests(unittest.TestCase):
             self.assertNotEqual(generation_selection(plan,state,folder),selected)
             self.assertEqual(generation_selection(plan,state,folder)["selected"],[2])
 
+    def test_numbered_batch_import_keeps_approved_and_archives_replaced(self):
+        from scene_progress import prepare_numbered_import,import_numbered_batch,progress_value
+        plan=self.plan();state=progress_value(plan,[2,4,5],{1:"a"*64})
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);dest=base/"clips";dest.mkdir();source=dest/"new";source.mkdir()
+            for name,data in (("shot-001.mp4",b"approved"),("shot-002.mp4",b"old"),("shot-004.mp4",b"a"),("shot-004.mov",b"b")):
+                (dest/name).write_bytes(data)
+            for name,data in (("shot-001.mp4",b"ignored"),("shot-002.mov",b"replacement"),("shot-003.mp4",b"missing"),("shot-004.mp4",b"conflict"),("shot-006.mp4",b"extra")):
+                (source/name).write_bytes(data)
+            before={p.name:p.read_bytes() for p in source.iterdir()}
+            proposal=prepare_numbered_import(plan,state,dest,source)
+            self.assertEqual([x.number for x in proposal["jobs"]],[2,3])
+            self.assertEqual(proposal["skipped"],{"conflict":[4],"notNeeded":[1],"noSource":[5],"unavailable":[]})
+            self.assertEqual(proposal["extra"],1)
+            outcome=import_numbered_batch(proposal["jobs"],verify=lambda _:None)
+            self.assertEqual([x["number"] for x in outcome["completed"]],[2,3])
+            self.assertFalse(outcome["remaining"]);self.assertIsNone(outcome["failure"])
+            self.assertEqual((dest/"shot-001.mp4").read_bytes(),b"approved")
+            self.assertEqual((dest/"shot-002.mov").read_bytes(),b"replacement")
+            self.assertEqual(outcome["completed"][0]["backup"].read_bytes(),b"old")
+            self.assertEqual((dest/"shot-003.mp4").read_bytes(),b"missing")
+            self.assertEqual({p.name:p.read_bytes() for p in source.iterdir()},before)
+            with self.assertRaises(ValueError):prepare_numbered_import(plan,state,dest,dest)
+
+    def test_numbered_batch_partial_failure_and_cancel_preserve_sources(self):
+        from scene_progress import prepare_numbered_import,import_numbered_batch,new_progress
+        import threading
+        plan=self.plan();state=new_progress(plan)
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);dest=base/"clips";dest.mkdir();source=base/"new";source.mkdir()
+            for i in range(1,4):(source/f"shot-{i:03}.mp4").write_bytes(str(i).encode())
+            jobs=prepare_numbered_import(plan,state,dest,source)["jobs"]
+            def fail_second(path):
+                if path.name=="shot-002.mp4":raise ValueError("decode failure")
+            result=import_numbered_batch(jobs,verify=fail_second)
+            self.assertEqual([x["number"] for x in result["completed"]],[1])
+            self.assertEqual(result["remaining"],[2,3]);self.assertEqual(result["failure"]["number"],2)
+            self.assertEqual([p.name for p in dest.iterdir()],["shot-001.mp4"])
+            retry=prepare_numbered_import(plan,state,dest,source)["jobs"]
+            cancel=threading.Event()
+            def stop(path):cancel.set()
+            result=import_numbered_batch(retry,cancelled=cancel,verify=stop)
+            self.assertTrue(result["cancelled"]);self.assertEqual(result["completed"],[])
+            self.assertEqual(result["remaining"],[2,3]);self.assertFalse((dest/"shot-002.mp4").exists())
+            self.assertEqual((source/"shot-002.mp4").read_bytes(),b"2")
+
+    def test_numbered_batch_revalidates_all_before_first_write(self):
+        from scene_progress import prepare_numbered_import,import_numbered_batch,new_progress
+        plan=self.plan()
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);dest=base/"clips";dest.mkdir();source=base/"new";source.mkdir()
+            (source/"shot-001.mp4").write_bytes(b"first")
+            b=source/"shot-002.mp4";b.write_bytes(b"second")
+            jobs=prepare_numbered_import(plan,new_progress(plan),dest,source)["jobs"]
+            b.write_bytes(b"second changed")
+            result=import_numbered_batch(jobs,verify=self.fail)
+            self.assertEqual(result["completed"],[]);self.assertEqual(result["failure"]["number"],2)
+            self.assertEqual(result["remaining"],[1,2]);self.assertEqual(list(dest.iterdir()),[])
+
     def test_explicit_redo_targets_only_selected_scene_and_never_restores_approval(self):
         from scene_progress import set_redo,progress_value,approval_map
         plan=self.plan()

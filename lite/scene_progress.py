@@ -309,6 +309,61 @@ def import_scene_clip(prepared,*,cancelled=None,verify=None):
     return prepared.target,backup
 
  
+def prepare_numbered_import(plan,progress,folder,source):
+    """Plan a batch for missing/redo scenes only; skip conflicts on either side."""
+    state=validate_progress(progress,plan)
+    if state is None:raise ValueError("Chưa có danh sách cảnh.")
+    count=len(plan["shots"])
+    target=scan_scene_clips(folder,count);incoming=scan_scene_clips(source,count)
+    if target["folder"]==incoming["folder"]:
+        raise ValueError("Chọn thư mục bản clip mới khác thư mục clip đang dùng.")
+    jobs=[];skipped={"conflict":[],"notNeeded":[],"noSource":[],"unavailable":[]}
+    marked=set(state["redo"])
+    for n in range(1,count+1):
+        a,b=(scene_file_status(inv["rows"][n]) for inv in (target,incoming))
+        if a in ("invalid","duplicate") or b in ("invalid","duplicate"):
+            skipped["conflict"].append(n);continue
+        if a=="present" and n not in marked:
+            if b=="present":skipped["notNeeded"].append(n)
+            continue
+        if b=="missing":skipped["noSource"].append(n);continue
+        try:jobs.append(prepare_clip_import(target["folder"],count,n,incoming["rows"][n]["files"][0]))
+        except (ValueError,OSError):skipped["unavailable"].append(n)
+    return {"jobs":tuple(jobs),"skipped":skipped,"extra":len(incoming["extra"]),
+            "folder":target["folder"],"source":incoming["folder"]}
+
+
+def import_numbered_batch(prepared,*,cancelled=None,verify=None):
+    """Commit valid snapshots one at a time; stop on first failure, report partial success."""
+    cancel=cancelled or threading.Event()
+    jobs=tuple(prepared)
+    if (not jobs or any(not isinstance(job,ClipImport) for job in jobs) or
+            len({job.number for job in jobs})!=len(jobs) or
+            len({(job.folder,job.count) for job in jobs})!=1):
+        raise ValueError("Danh sách nhập clip không hợp lệ.")
+    completed=[];failure=None
+    # Revalidate all snapshots before the first write. Per-scene import checks
+    # again before publishing, so a later external change stops the batch safely.
+    for job in jobs:
+        if cancel.is_set():break
+        try:
+            if prepare_clip_import(job.folder,job.count,job.number,job.source)!=job:
+                raise ValueError("Clip nguồn hoặc đích đã thay đổi. Hãy chuẩn bị lại danh sách.")
+        except (OSError,ValueError) as error:
+            failure={"number":job.number,"message":str(error)};break
+    if not failure:
+        for job in jobs:
+            if cancel.is_set():break
+            try:target,backup=import_scene_clip(job,cancelled=cancel,verify=verify)
+            except Exception as error:
+                failure={"number":job.number,"message":str(error)};break
+            completed.append({"number":job.number,"target":target,"backup":backup})
+    successful={row["number"] for row in completed}
+    return {"completed":completed,"remaining":[job.number for job in jobs if job.number not in successful],
+            "failure":failure,"cancelled":cancel.is_set()}
+
+
+
 @dataclass(frozen=True)
 class ClipBackup:
     path: Path

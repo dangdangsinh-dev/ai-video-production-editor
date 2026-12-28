@@ -45,6 +45,9 @@
 - Nếu xuất bản clip mới thất bại sau khi lưu dự phòng, phần mềm cố gắng khôi phục clip cũ mà không ghi đè tệp mới phát sinh. Nếu không thể phục hồi hoặc chương trình bị ngắt giữa lúc thay, tìm clip cũ trong thư mục dự phòng; không xóa thư mục đó khi chưa kiểm tra. Nút Dừng chờ thao tác dừng an toàn; giai đoạn chuyển tệp có thể hoàn tất trước khi dừng.
 - Cảnh vừa nhập được đánh dấu làm lại/chưa duyệt, không giữ dấu duyệt cũ. Bấm **Xem clip**, sau đó **Duyệt clip** nếu đạt. Lưu Hồ sơ phim mới. Việc đọc khung đầu không chứng minh video đúng nội dung, tỷ lệ hay chất lượng toàn bộ.
 
+- **Nhập nhiều clip** trong Tiến độ từng cảnh: sau khi quét thư mục đang dựng, chọn thư mục bản mới có tên đánh số (ví dụ thư mục con ComfyUI hoặc bộ clip Flow/Muse đã đặt tên). Chỉ nhận cảnh thiếu hoặc đã có cờ làm lại; bỏ qua tệp trùng/lỗi, cảnh không cần thay và số ngoài danh sách. Hiển thị số cảnh sẽ nhập/thay và lý do bỏ qua trước khi xác nhận. Nguồn không bị xóa, bản cũ được sao lưu từng cảnh.
+- Kiểm tra lại các tệp đã chọn trước khi ghi; xử lý tuần tự và dừng khi lỗi hoặc khi người dùng dừng. Không phải giao dịch toàn bộ: các cảnh đã nhập trước lỗi vẫn giữ; báo cảnh đã nhập, chưa nhập và lý do. Chỉ bỏ dấu duyệt/đánh dấu làm lại cảnh nhập thành công; cần xem và duyệt thủ công. Lưu Hồ sơ phim mới, không tự dựng toàn bộ.
+
 ## Lịch sử và khôi phục bản clip cũ
 - Trong **Tiến độ từng cảnh**, chọn một cảnh rồi bấm **Bản clip cũ**. Danh sách chỉ hiện bản dự phòng hợp lệ của đúng số cảnh trong thư mục clip hiện tại, kèm tên, dung lượng và thời điểm sửa thư mục. Không quét video bên ngoài; bỏ qua thư mục liên kết, bản rỗng hoặc nhiều tệp đánh số.
 - Chọn **Xem bản cũ** để mở bằng trình phát mặc định; việc xem bản cũ không duyệt clip hiện tại. Chọn **Khôi phục bản chọn**, xác nhận lại: sao chép bản dự phòng sang clip đang dùng theo cùng quy trình kiểm tra và sao lưu, giữ cả bản dự phòng đã chọn và clip đang dùng trước khi khôi phục. Không tự xóa/ghi đè kho dự phòng.

@@ -2,7 +2,7 @@
 from pathlib import Path
 from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip,list_scene_backups,validate_scene_backup,prepare_backup_restore
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip,list_scene_backups,validate_scene_backup,prepare_backup_restore,prepare_numbered_import,import_numbered_batch
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
@@ -111,6 +111,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         pending_button.configure(state="normal" if pending_numbers(inventory,redo) else "disabled")
         rescan_button.configure(state="normal" if folder else "disabled")
         audit_button.configure(state="normal" if folder else "disabled")
+        batch_import_button.configure(state="normal" if folder and inventory is not None else "disabled")
         boundary_button.configure(state="normal" if folder and len(plan["shots"])>1 else "disabled")
         update_selection()
     def update_selection(*_):
@@ -180,6 +181,47 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         except (ValueError,OSError) as error:
             messagebox.showwarning("Nhập/thay clip",str(error),parent=window);return
         commit_import(prepared)
+    def import_batch():
+        if not folder or inventory is None:return
+        source=filedialog.askdirectory(parent=window,title="Chọn thư mục chứa bản clip mới đánh số",
+                                       initialdir=str(folder))
+        if not source:return
+        try:prepared=prepare_numbered_import(plan,progress_value(plan,redo,saved),folder,source)
+        except (ValueError,OSError) as error:
+            messagebox.showwarning("Nhập nhiều clip",str(error),parent=window);return
+        jobs=prepared["jobs"]
+        def numbers(items):return ", ".join(map(str,items))
+        skips=[]
+        for key,label in (("notNeeded","Không cần thay"),("conflict","Tệp lỗi/trùng"),
+                          ("noSource","Chưa có bản mới"),("unavailable","Không thể chuẩn bị")):
+            if prepared["skipped"][key]:skips.append(label+": "+numbers(prepared["skipped"][key]))
+        if prepared["extra"]:skips.append(f"Tệp nguồn ngoài danh sách: {prepared['extra']}")
+        details="\n".join(skips)
+        if not jobs:
+            messagebox.showinfo("Nhập nhiều clip","Không có cảnh đủ điều kiện nhập.\n"+details,parent=window);return
+        missing=[x.number for x in jobs if x.old is None];replacing=[x.number for x in jobs if x.old is not None]
+        summary=("Nhập cảnh thiếu: "+numbers(missing)+"\n" if missing else "")+(
+            "Thay cảnh đã đánh dấu: "+numbers(replacing)+"\n" if replacing else "")
+        if not messagebox.askyesno("Nhập nhiều clip",summary+"\n"+details+
+            "\n\nChỉ nhập các cảnh trên; giữ nguồn và sao lưu clip cũ. Dừng khi gặp lỗi; cảnh đã nhập trước lỗi vẫn giữ. "
+            "Các cảnh mới cần xem và duyệt lại. Tiếp tục?",parent=window):return
+        try:
+            outcome=digest_task("Nhập nhiều clip",lambda cancel:import_numbered_batch(jobs,cancelled=cancel),
+                detail="Sao chép tuần tự, kiểm tra video và giữ bản dự phòng. Không thay cảnh ngoài danh sách.",wait_cancel=True)
+        except Exception as error:
+            scan();messagebox.showwarning("Nhập nhiều clip",str(error),parent=window);return
+        imported=[row["number"] for row in outcome["completed"]]
+        if imported:flag_numbers(imported)
+        scan()
+        status=f"Đã nhập {len(imported)}/{len(jobs)} cảnh."
+        if imported:status+=" Cần xem/duyệt: "+numbers(imported)+". Lưu Hồ sơ phim mới."
+        if outcome["remaining"]:status+=" Chưa nhập: "+numbers(outcome["remaining"])+"."
+        message.set(status)
+        if outcome["failure"] or outcome["cancelled"]:
+            failure=outcome["failure"]
+            reason=(f"\nCảnh {failure['number']}: {failure['message']}" if failure else "\nĐã dừng.")
+            messagebox.showwarning("Nhập chưa hoàn tất",status+reason,parent=window)
+        else:messagebox.showinfo("Nhập nhiều clip",status,parent=window)
     def commit_import(prepared,*,owner=None,dismiss_owner=None,restoring=False):
         owner=owner or window
         number=prepared.number
@@ -335,6 +377,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     play_button=ttk.Button(toolbar,text="Xem clip",command=play_selected);play_button.pack(side="left")
     approve_button=ttk.Button(toolbar,text="Duyệt clip",command=approve_selected);approve_button.pack(side="left",padx=5)
     audit_button=ttk.Button(toolbar,text="Kiểm tra clip",command=audit_clips);audit_button.pack(side="left")
+    batch_import_button=ttk.Button(toolbar,text="Nhập nhiều clip",command=import_batch);batch_import_button.pack(side="left",padx=5)
     select_all_button=ttk.Button(filter_row,text="Chọn tất cả",command=select_all);select_all_button.pack(side="left")
     boundary_button=ttk.Button(filter_row,text="So sánh nối cảnh",command=compare_boundaries);boundary_button.pack(side="left",padx=5)
     ttk.Label(filter_row,textvariable=selection_label,style="Muted.TLabel").pack(side="right")
@@ -446,6 +489,21 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 raise RuntimeError("History restore did not preserve the archive or restore the chosen bytes")
             if len(list_scene_backups(folder,len(plan["shots"]),1))!=2 or 1 not in redo or 1 in saved:
                 raise RuntimeError("History restore lost the previous version or incorrectly approved it")
+            batch=Path(folder)/"new-batch";batch.mkdir()
+            new_clip=batch/"shot-001.mp4";new_clip.write_bytes(b"batch replacement")
+            if batch_import_button.instate(["disabled"]) or not batch_import_button.winfo_ismapped():
+                raise RuntimeError("Numbered batch import not available")
+            with patch.object(filedialog,"askdirectory",return_value=str(batch)),patch.object(messagebox,"askyesno",return_value=False):
+                batch_import_button.invoke()
+            if restored.read_bytes()!=b"changed fixture":raise RuntimeError("Rejected batch replaced clip")
+            with patch.object(filedialog,"askdirectory",return_value=str(batch)),patch.object(messagebox,"askyesno",return_value=True), \
+                    patch.object(messagebox,"showinfo"),patch("scene_progress.import_scene_clip",
+                    side_effect=lambda prepared,**kw:real_import(prepared,cancelled=kw.get("cancelled"),verify=lambda _:None)):
+                batch_import_button.invoke()
+            if (restored.read_bytes()!=b"batch replacement" or new_clip.read_bytes()!=b"batch replacement" or
+                    len(list_scene_backups(folder,len(plan["shots"]),1))!=3 or 1 not in redo or 1 in saved):
+                raise RuntimeError("Numbered batch did not preserve source/backup/redo")
+
         close()
 
 
