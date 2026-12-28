@@ -303,6 +303,30 @@ class WorkflowTests(unittest.TestCase):
         for bad in ["Dựng 4 clip","Dựng 5 clip; tạo giọng nữ","Dựng 5 clip; chèn phụ đề","Dựng 5 clip; 9:16; 1:1","Dựng 5 clip; dùng AI trả phí"]:
             with self.assertRaises(ValueError):parse_command(bad,5)
         with self.assertRaises(ValueError):parse_command("Dựng 5 clip; giữ âm thanh gốc",5,audio=True)
+    def test_natural_vietnamese_command_matches_structured_plan(self):
+        structured="Dựng 7 clip theo tên; tắt tiếng gốc; tạo giọng Piper từ danh sách cảnh; chuyển cảnh 300ms; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất"
+        natural=("Hãy ghép nối tất cả 7 clip theo số thứ tự tăng dần, bỏ tiếng gốc, "
+                 "lồng tiếng bằng Piper từ danh sách cảnh và tạo phụ đề từ lời thoại. "
+                 "Chuyển cảnh mờ chồng 0,3 giây rồi xuất video MP4 dọc 9:16 và kiểm tra phim sau khi xuất nhé.")
+        self.assertEqual(parse_command(natural,7),parse_command(structured,7))
+        for phrase,ms in (("chuyển cảnh 0,2 giây",200),("chuyển cảnh 0.3 giây",300),("chuyển cảnh mờ chồng 500 ms",500)):
+            p=parse_command("Dựng 2 clip, "+phrase+" rồi xuất file MP4 ngang",2)
+            self.assertEqual((p.transition_ms,p.ratio),(ms,"16:9"))
+        self.assertEqual(parse_command("Nối tất cả clip. Video vuông rồi xuất tệp MP4",2).ratio,"1:1")
+        self.assertTrue(parse_command("Dựng tất cả clip theo số thứ tự giảm dần rồi xuất MP4",2).reverse)
+        self.assertTrue(parse_command("Dựng 2 clip, tạo phụ đề từ lời thoại",2,dialogue=True).mute)
+
+    def test_natural_vietnamese_command_does_not_guess_invalid_requests(self):
+        for phrase in ("xuất MP4 dọc 16:9","phim ngang 9:16","video dọc rồi xuất MP4 1:1",
+                       "chuyển cảnh 0,4 giây","chuyển cảnh 0.35 giây",
+                       "chuyển cảnh 0,3 giây rồi chuyển cảnh 200ms",
+                       "xuất MP4 rồi gửi lên mạng","tạo phụ đề từ lời thoại",
+                       "tạo giọng Piper từ danh sách cảnh và chèn phụ đề SRT",
+                       "tạo giọng Piper từ danh sách cảnh và tạo phụ đề từ lời thoại và không chèn phụ đề"):
+            with self.subTest(phrase=phrase),self.assertRaises(ValueError):
+                parse_command("Dựng 2 clip, "+phrase,2,subtitles=True)
+        with self.assertRaises(ValueError):parse_command("Ghép nối tất cả 3 clip rồi xuất MP4",2)
+
     def test_command_auto_dialogue_and_postflight_reject_conflicts(self):
         plan=parse_command("Dựng 2 clip; nhập lời thoại tự động; lời thoại 90%; xuất MP4; kiểm tra phim sau xuất",2,mute=False,audio=True,subtitles=True,asr=True,music=True)
         self.assertTrue(plan.auto_dialogue and plan.audit_after and plan.mute)
@@ -396,6 +420,29 @@ class WorkflowTests(unittest.TestCase):
                     resolve_command_dialogue(plan,[b,a],**kwargs)
             duplicate=root/"shot_2_other.mp4";duplicate.write_bytes(b"fixture")
             with self.assertRaisesRegex(ValueError,"không trùng"):resolve_command_dialogue(plan,[a,duplicate],**kwargs)
+
+    def test_piper_manifest_auto_detects_only_standard_local_filename(self):
+        import json
+        from creative_studio_lite import LocalVoice,resolve_command_dialogue,default_piper_manifest
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();other=root/"other";other.mkdir()
+            a=root/"shot-1.mp4";b=root/"shot-2.mp4";c=other/"shot-2.mp4";model=root/"vi.onnx"
+            for p in (a,b,c,model):p.write_bytes(b"fixture")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":1}),encoding="utf-8")
+            profiles={"Đinh":LocalVoice(model)}
+            plan=parse_command("Dựng 2 clip; tạo giọng Piper từ danh sách cảnh",2)
+            self.assertIsNone(default_piper_manifest([a,b]))
+            manifest=root/"loi-thoai.txt"
+            manifest.write_text("1 | Đinh | Chào em\n2 | Đinh | Chào anh",encoding="utf-8")
+            self.assertEqual(default_piper_manifest([b,a]),manifest)
+            self.assertIsNone(default_piper_manifest([a,c]))
+            self.assertEqual(resolve_command_dialogue(plan,[b,a],voice_profiles=profiles)[a][1],"Chào em")
+            explicit=parse_command("Dựng 2 clip; tạo giọng Piper từ tệp danh sách cảnh",2)
+            self.assertTrue(explicit.choose_dialogue_script)
+            with self.assertRaises(ValueError):resolve_command_dialogue(explicit,[a,b],voice_profiles=profiles)
+            alternate=root/"other.txt";alternate.write_text("1 | Đinh | Khác\n2 | Đinh | Chào anh",encoding="utf-8")
+            self.assertEqual(resolve_command_dialogue(explicit,[a,b],voice_profiles=profiles,script=alternate)[a][1],"Khác")
+            self.assertEqual(resolve_command_dialogue(plan,[a,b],voice_profiles=profiles,script=alternate)[a][1],"Khác")
 
     def test_command_preserves_current_order_or_explicitly_sorts(self):
         for command,manual,reverse,expect in [

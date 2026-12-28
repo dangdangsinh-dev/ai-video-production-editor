@@ -28,10 +28,21 @@ class AssemblyPlan:
     choose_dialogue_folder:bool=False
     piper_script:bool=False
     piper_manifest:bool=False
+    choose_dialogue_script:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+def command_parts(command):
+    """Split only recognized connectors; preserve decimal commas and dots."""
+    normalized=fold(command.replace("\n",";")).rstrip(".!?")
+    normalized=re.sub(r"\s+nhe$","",normalized)
+    for part in re.split(r"\s*;\s*|(?<!\d)[,.]|[,.](?!\d)|\s+(?:va sau do|va roi|sau do|tiep theo|roi|va)\s+",normalized):
+        part=part.strip()
+        if part.startswith("hay "):part=part[4:]
+        if part:yield part
+
 
 def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False, *, preserve_order=False, music_volume=25, ambient_volume=0, voice_volume=100, dialogue=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
@@ -51,9 +62,10 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     choose_dialogue_folder=False
     piper_script=False
     piper_manifest=False
-    for part in re.split(r"\s*[,;]\s*|\s+va\s+",fold(command.replace("\n",";")).rstrip(".!?")):
+    choose_dialogue_script=False
+    for part in command_parts(command):
         if not part:continue
-        match=re.fullmatch(r"(?:hay )?(?:dung|ghep|noi)(?: phim| video)?(?: (?:tat ca|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
+        match=re.fullmatch(r"(?:dung|ghep noi|ghep|noi)(?: phim| video)?(?: (?:tat ca(?: \d{1,2})?|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so(?: thu tu)?)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
         if match:
             once("dựng")
             requested=re.search(r"\b(\d{1,2}) (?:clip|canh|video)\b",part)
@@ -71,8 +83,12 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             once("âm thanh gốc");mute=True
         elif re.fullmatch(r"giu(?: nguyen)? (?:am thanh|tieng) goc",part):
             once("âm thanh gốc");mute=False;keep_explicit=True
-        elif re.fullmatch(r"(?:(?:ty le|khung hinh) )?(9:16|16:9|1:1)",part):
-            once("tỷ lệ");ratio=part.split()[-1]
+        elif (aspect:=re.fullmatch(r"(?:(?:ty le|khung hinh) )?(9:16|16:9|1:1)|(?:phim|video|khung hinh) (doc|ngang|vuong)(?: (9:16|16:9|1:1))?",part)):
+            once("tỷ lệ")
+            if aspect[1]:ratio=aspect[1]
+            else:
+                ratio={"doc":"9:16","ngang":"16:9","vuong":"1:1"}[aspect[2]]
+                if aspect[3] and aspect[3]!=ratio:raise ValueError("Hướng khung hình và tỷ lệ mâu thuẫn.")
         elif part in ("ghep am thanh moi","chen am thanh moi"):
             once("âm thanh mới")
             if not audio:raise ValueError("Chưa chọn tệp âm thanh mới.")
@@ -85,6 +101,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             subtitles=True;asr=False
         elif part in ("khong chen phu de","khong ghep phu de"):
             once("phụ đề");subtitles=False;asr=False
+        elif part in ("tao phu de tu loi thoai","tu dong tao phu de tu loi thoai","chen phu de tu loi thoai"):
+            once("phụ đề lời thoại")
         elif part in ("tao phu de tu dong","nhan dang loi noi"):
             once("phụ đề")
             if not asr:raise ValueError("Chưa chọn mô hình Whisper cục bộ.")
@@ -103,22 +121,31 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             if kind=="nhac nen":once("âm lượng nhạc nền");music_volume=amount
             elif kind=="tieng nen goc":once("âm lượng tiếng nền gốc");ambient_volume=amount
             else:once("âm lượng lời thoại");voice_volume=amount
-        elif part in ("chuyen canh nhe","chuyen canh 200ms","chuyen canh 300ms","chuyen canh 500ms","khong chuyen canh"):
+        elif (fade:=re.fullmatch(r"chuyen canh (?:mo chong )?(?:0[,.]([235]) giay|([235]00)\s*ms)",part)):
+            once("chuyển cảnh");transition_ms=int(fade[1])*100 if fade[1] else int(fade[2])
+        elif part in ("chuyen canh nhe","khong chuyen canh"):
             once("chuyển cảnh")
-            transition_ms=0 if part.startswith("khong") else 300 if part.endswith("nhe") else int(part.split()[-1][:-2])
+            transition_ms=0 if part.startswith("khong") else 300
         elif part in ("nhap loi thoai tu dong","ghep loi thoai tu dong","nhap loi thoai tu thu muc"):
             once("lời thoại tự động");auto_dialogue=True;choose_dialogue_folder=part.endswith("tu thu muc")
         elif part in ("tao giong piper theo kich ban","tao giong piper tu thu muc"):
             once("lời thoại tự động");auto_dialogue=True;piper_script=True;choose_dialogue_folder=part.endswith("tu thu muc")
-        elif part=="tao giong piper tu danh sach canh":
-            once("lời thoại tự động");auto_dialogue=True;piper_script=True;piper_manifest=True
-        elif part in ("kiem tra phim sau xuat","kiem tra sau xuat"):
+        elif part in ("tao giong piper tu danh sach canh","long tieng piper tu danh sach canh","long tieng bang piper tu danh sach canh","tao giong piper tu tep danh sach canh"):
+            once("lời thoại tự động");auto_dialogue=True;piper_script=True;piper_manifest=True;choose_dialogue_script="tu tep" in part
+        elif part in ("kiem tra phim sau xuat","kiem tra sau xuat","kiem tra phim sau khi xuat","kiem tra sau khi xuat"):
             once("kiểm tra sau xuất");audit_after=True
-        elif part=="xuat mp4":once("kiểu xuất");preview_only=False
+        elif (export:=re.fullmatch(r"xuat (?:file |tep |video |phim )?mp4(?: (?:ty le )?(9:16|16:9|1:1)| (doc|ngang|vuong)(?: (9:16|16:9|1:1))?)?",part)):
+            once("kiểu xuất");preview_only=False
+            if any(export.groups()):
+                once("tỷ lệ")
+                ratio=export[1] or {"doc":"9:16","ngang":"16:9","vuong":"1:1"}[export[2]]
+                if export[3] and export[3]!=ratio:raise ValueError("Hướng khung hình và tỷ lệ mâu thuẫn.")
         elif part in ("xem thu","xem thu phim","dung ban xem thu","chi xem thu"):
             once("kiểu xuất");preview_only=True
         else:raise ValueError("Chưa hỗ trợ phần lệnh: "+part+". Không thực hiện một phần lệnh.")
     if "dựng" not in seen:raise ValueError("Bắt đầu bằng ‘Dựng … clip’.")
+    if "phụ đề lời thoại" in seen and (not (auto_dialogue or dialogue) or "phụ đề" in seen):
+        raise ValueError("Phụ đề từ lời thoại cần lồng tiếng theo cảnh, không dùng cùng SRT/Whisper.")
     if auto_dialogue:
         if keep_explicit or ("âm thanh mới" in seen and audio) or "phụ đề" in seen:
             raise ValueError("Lời thoại tự động tự tạo phụ đề và thay âm thanh/SRT chung; không dùng lệnh phụ đề riêng hoặc giữ tiếng gốc.")
@@ -130,7 +157,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
     if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue or auto_dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script)
 
 BUILTIN_COMMANDS={
     "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",

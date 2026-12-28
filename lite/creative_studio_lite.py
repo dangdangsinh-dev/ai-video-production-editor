@@ -1298,6 +1298,16 @@ def render_edit_project(path,output,progress=print,cancelled=None):
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
 
 
+def default_piper_manifest(clips):
+    """Only detect the explicitly documented local filename in a shared folder."""
+    paths=ordered_inputs(clips,preserve_order=True)
+    parents={clip.parent for clip in paths}
+    if len(parents)!=1:return None
+    candidate=next(iter(parents))/"loi-thoai.txt"
+    if candidate.is_symlink() or not candidate.is_file():return None
+    return project_path(candidate)
+
+
 def match_piper_manifest(clips,script,existing,profiles):
     """Match planner-format dialogue by explicit shot number, never list position."""
     from comfy_bridge import parse_movie_dialogue
@@ -1339,7 +1349,8 @@ def resolve_command_dialogue(plan,clips,existing=None,folder=None,*,voice_profil
     existing=validate_dialogue(clips,existing or {})
     if len(existing)==len(clips):return existing
     if plan.piper_manifest:
-        if script is None:raise ValueError("Chọn danh sách cảnh TXT hoặc dùng --dialogue-script.")
+        if script is None and not plan.choose_dialogue_script:script=default_piper_manifest(clips)
+        if script is None:raise ValueError("Chọn danh sách cảnh TXT hoặc dùng --dialogue-script; có thể đặt loi-thoai.txt cùng thư mục clip.")
         profiles=load_voice_library(voice_library_path()) if voice_profiles is None else voice_profiles
         return {**existing,**match_piper_manifest(clips,script,existing,profiles)}
     if folder is None:
@@ -1585,7 +1596,7 @@ def choose_assembly_command(parent,initial,library_path,*,smoke=False):
     ttk.Button(row,text="Dùng mẫu",command=apply_template).pack(side="left",padx=(4,0))
     ttk.Label(frame,text="Câu lệnh (tối đa 500 ký tự)",style="Muted.TLabel").pack(anchor="w")
     text.pack(fill="both",expand=True,pady=(4,6));text.insert("1.0",initial)
-    ttk.Label(frame,text="Ví dụ: Dựng tất cả clip; nhập lời thoại tự động; xuất MP4; kiểm tra phim sau xuất.\nDùng “nhập lời thoại từ thư mục” nếu bản thu nằm riêng.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(frame,text="Ví dụ: Ghép tất cả clip theo tên, chuyển cảnh 0,3 giây rồi xuất video MP4 dọc.\nDùng “nhập lời thoại từ thư mục” nếu bản thu nằm riêng.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=(8,0))
     def save():
         nonlocal saved
@@ -2528,14 +2539,17 @@ def gui(smoke=False):
                 plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
                 folder=None;script=None
                 if plan.piper_manifest and len(dialogue)<len(files):
-                    script=filedialog.askopenfilename(parent=root,title="Chọn danh sách cảnh TXT",filetypes=[("TXT","*.txt")])
-                    if not script:return
+                    if not plan.choose_dialogue_script:script=default_piper_manifest(files)
+                    if script is None:
+                        script=filedialog.askopenfilename(parent=root,title="Chọn danh sách cảnh TXT",filetypes=[("TXT","*.txt")])
+                        if not script:return
                 elif plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in files})>1) and len(dialogue)<len(files):
                     folder=filedialog.askdirectory(parent=root,title="Chọn thư mục lời thoại cho các clip")
                     if not folder:return
                 effective_dialogue=resolve_command_dialogue(plan,files,dialogue,folder,script=script)
                 mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
                     audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
+                if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
                 snapshot=command_project_snapshot(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
                 def review_command(cancel_event):
                     from quality_check import audit_project

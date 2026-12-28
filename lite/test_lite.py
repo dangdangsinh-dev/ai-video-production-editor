@@ -65,7 +65,7 @@ class LiteTests(unittest.TestCase):
         output=self.root/"film.mp4"
         cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
              "--clips-folder",str(self.root),"--dialogue-folder",str(folder),"--out",str(output),
-             "--command","Dựng tất cả clip theo tên; nhập lời thoại tự động; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất"]
+             "--command","Hãy ghép tất cả clip theo số thứ tự, nhập lời thoại tự động và tạo phụ đề từ lời thoại rồi xuất video MP4 dọc và kiểm tra phim sau khi xuất nhé."]
         proc=subprocess.run(cmd,capture_output=True,timeout=90)
         self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace")+proc.stdout.decode("utf-8",errors="replace"))
         self.assertIn("Tổng vùng lấy mẫu",proc.stdout.decode("utf-8"))

@@ -279,4 +279,13 @@ Ví dụ: 1 | Đinh | Chào em!
         2 | Ninh | Chào anh!
 Đặt tên clip theo số shot-001.mp4, shot-002.mp4...
 Dựng tất cả clip; tạo giọng Piper từ danh sách cảnh; xuất MP4; kiểm tra phim sau xuất
-Chọn một TXT UTF-8. Tên giọng khớp chính xác thư viện Piper.
+Đặt loi-thoai.txt UTF-8 cùng thư mục clip để tự nhận; nếu không có thì chọn TXT.
+Dùng “tạo giọng Piper từ tệp danh sách cảnh” để chọn tệp khác.
+Tên giọng khớp chính xác thư viện Piper.
+
+
+CÂU LỆNH TIẾNG VIỆT TỰ NHIÊN HƠN
+Ghép tất cả clip theo số thứ tự, chuyển cảnh 0,3 giây
+rồi xuất video MP4 dọc và kiểm tra phim sau khi xuất.
+Hỗ trợ dấu phẩy, dấu chấm, và, rồi, sau đó, tiếp theo.
+Không suy đoán ý ngoài danh sách lệnh đã hỗ trợ.
