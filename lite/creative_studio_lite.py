@@ -619,6 +619,58 @@ def mix_original_ambience(video, original, volume, work, ffmpeg, ffprobe, cancel
     return result
 
 
+def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info,cancelled,progress):
+    """Check all sources before the first expensive render; retain probe results."""
+    from quality_check import duration as media_duration
+    inspected=[];durations=[];warnings=[]
+    fade=transition_ms/1000
+    def check_cancel():
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    def warn(message):
+        warnings.append(message);progress("Cảnh báo: "+message)
+    for i,clip in enumerate(clips,1):
+        check_cancel()
+        progress(f"Đang kiểm tra đầu vào {i}/{len(clips)}: {clip.name}")
+        data=probe(clip,ffprobe);check_cancel()
+        stream=next((x for x in data["streams"] if x.get("codec_type")=="video" and not x.get("disposition",{}).get("attached_pic")),None)
+        if stream is None:raise ValueError(f"Tệp không có video: {clip.name}")
+        # Stream duration only; the container may also include longer audio.
+        d=media_duration(stream,{})
+        durations.append(d);inspected.append(data)
+        if fade and d is not None and d+2/30<=2*fade:
+            raise ValueError(f"Cảnh {i} ({clip.name}) quá ngắn cho chuyển cảnh đã chọn; giảm thời lượng mờ chồng.")
+        if clip in dialogue:
+            source,_=dialogue[clip]
+            if not isinstance(source,LocalVoice):
+                voice_info=probe(source,ffprobe);check_cancel()
+                voice_stream=next((x for x in voice_info["streams"] if x.get("codec_type")=="audio"),None)
+                if voice_stream is None:raise ValueError(f"Lời thoại cảnh {i} không có luồng âm thanh.")
+                length=media_duration(voice_stream,{})
+                available=None if d is None else d-fade*((i>1)+(i<len(clips)))
+                if length is not None and available is not None and length>available+2/30:
+                    raise ValueError(f"Lời thoại cảnh {i} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn câu thoại/bản thu hoặc giảm chuyển cảnh.")
+    numbers=[re.match(r"^shot[-_](\d{1,4})(?=[_.-]|$)",p.stem,re.I) for p in clips]
+    if numbers and all(numbers):
+        ids={int(x[1]) for x in numbers}
+        if len(ids)==len(clips):
+            gaps=sorted(set(range(min(ids),max(ids)+1))-ids)
+            if gaps:
+                detail=", ".join(str(x) for x in gaps[:12])+ (f"… ({len(gaps)} số)" if len(gaps)>12 else "")
+                warn("Tên clip thiếu số cảnh "+detail+". Có thể bạn đã bỏ qua có chủ ý; vẫn giữ các clip đã chọn.")
+    if all(d is not None for d in durations):
+        total=sum(durations)-(len(clips)-1)*fade
+        # A generous tolerance avoids rejecting normal frame-rate rounding.
+        if caption_data and caption_data[1]>total+.15+len(clips)*2/30:
+            raise ValueError("Phụ đề dài hơn video ước tính. Hãy chỉnh mốc thời gian SRT trước khi xuất.")
+        if sound_info:
+            audio_stream=next((s for s in sound_info["streams"] if s.get("codec_type")=="audio"),None)
+            d=media_duration(audio_stream,sound_info) if audio_stream is not None else None
+            if d is not None and d>total+.15+len(clips)*2/30:
+                warn("Âm thanh mới dài hơn phim ước tính; phần dư sẽ bị cắt.")
+    check_cancel()
+    return inspected,warnings
+
+
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
              progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None, preserve_order=False) -> Path:
     cancelled = cancelled or threading.Event()
@@ -644,10 +696,12 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
     if cancelled.is_set():raise RuntimeError("Đã dừng.")
     verify_h264_engine(ffmpeg)
     sound = Path(audio).expanduser().resolve(strict=True) if audio else None
+    sound_info=None
     if sound:
         if not sound.is_file() or sound.suffix.lower() not in AUDIO_EXTENSIONS:
             raise ValueError("Chỉ nhận tệp âm thanh đã có trên máy.")
-        if not any(s.get("codec_type") == "audio" for s in probe(sound, ffprobe)["streams"]):
+        sound_info=probe(sound,ffprobe)
+        if not any(s.get("codec_type") == "audio" for s in sound_info["streams"]):
             raise ValueError("Tệp không có luồng âm thanh.")
     background = Path(music).expanduser().resolve(strict=True) if music else None
     if background:
@@ -670,6 +724,8 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         if subtitles or dialogue or (mute and not sound):
             raise ValueError("Phụ đề tự động cần âm thanh chính; không dùng cùng SRT hoặc lồng tiếng theo cảnh.")
         asr_worker_command()
+    input_info,input_warnings=preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info,cancelled,progress)
+    if review_info is not None:review_info["inputWarnings"]=input_warnings
     mix_ambience = bool(ambient_volume and (sound or dialogue))
     keep_original = (not mute and not sound) or mix_ambience
     with tempfile.TemporaryDirectory(prefix=".creative-studio-", dir=dest.parent) as temp:
@@ -677,10 +733,8 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         for i, clip in enumerate(clips, 1):
             if cancelled.is_set():
                 raise RuntimeError("Đã dừng.")
-            data = probe(clip, ffprobe)
+            data = input_info[i-1]
             streams = data["streams"]
-            if not any(s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic") for s in streams):
-                raise ValueError(f"Tệp không có video: {clip.name}")
             progress(f"Đang xử lý {i}/{len(clips)}: {clip.name}")
             args = ["-i", clip]
             has_audio = any(s.get("codec_type") == "audio" for s in streams)
@@ -689,7 +743,17 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             args += ["-map", "0:V:0", "-vf", f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
                      "-c:v", "libx264", "-preset", preset, "-crf", crf]
             if keep_original:
-                args += ["-map", "0:a:0" if has_audio else "1:a:0", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-af", "apad", "-shortest"]
+                from quality_check import duration as media_duration
+                source_stream=next(s for s in streams if s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic"))
+                seconds=media_duration(source_stream,{})
+                args += ["-map", "0:a:0" if has_audio else "1:a:0", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]
+                if seconds is not None:
+                    # Bound silence/padding to the known video duration. Infinite
+                    # apad + shortest can overrun particularly short silent clips.
+                    length=f"{seconds:.6f}"
+                    args += ["-af",f"apad=whole_dur={length},atrim=duration={length}","-t",length]
+                else:
+                    args += ["-af","apad","-shortest"]
             else:
                 args += ["-an"]
             args += [work / f"clip-{i:03}.mp4"]
@@ -1844,7 +1908,7 @@ def gui(smoke=False):
                         from postflight import signature
                         baseline={"settings":used_settings["settings"],"joined_duration":review_info.get("joinedDuration"),"expected_signature":signature(assembled)}
                     except Exception:pass  # Review metadata is optional; the movie is already saved.
-                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline)))
+                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[]))))
             except Exception as e:
                 events.put(("error", str(e)))
         worker = threading.Thread(target=task, daemon=True)
@@ -1898,7 +1962,7 @@ def gui(smoke=False):
         try:
             while True:
                 kind, value = events.get_nowait()
-                if kind=="done":value,last_experience,last_review=value
+                if kind=="done":value,last_experience,last_review,input_warnings=value
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "preview_done", "error"}:
                     for item in controls:
@@ -1907,7 +1971,8 @@ def gui(smoke=False):
                     stop_button.configure(state="disabled")
                     if kind == "done":
                         last_movie=Path(value);output_button.configure(state="normal")
-                        if messagebox.askyesno("Hoàn thành",value+"\nMở phim vừa xuất?",parent=root):play_last()
+                        warning_text=("\n\nLưu ý đầu vào:\n"+"\n".join(input_warnings)) if input_warnings else ""
+                        if messagebox.askyesno("Hoàn thành",value+warning_text+"\nMở phim vừa xuất?",parent=root):play_last()
                     elif kind == "preview_done":
                         set_status("Bản xem thử đã sẵn sàng · chưa xuất phim chính thức.", "success")
                         try:open_local_video(Path(value))

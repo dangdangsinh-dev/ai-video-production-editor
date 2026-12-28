@@ -178,3 +178,14 @@ tiếng nền gốc 10%; chuyển cảnh nhẹ; xuất MP4.
 Chọn đủ tệp và lời thoại trước khi dùng các lệnh tương ứng.
 Xác nhận kế hoạch trước khi dựng. Mức âm lượng 0–100% chỉ áp dụng
 cho lần dựng theo lệnh này, không thay đổi thiết lập dự án.
+
+
+KIỂM TRA ĐẦU VÀO TỰ ĐỘNG
+Trước khi mã hóa, phần mềm đọc thông tin tất cả clip và bản thu
+lời thoại. Tệp không đọc được hoặc quá ngắn rõ ràng sẽ báo lỗi sớm.
+SRT vượt thời lượng ước tính quá nhiều sẽ bị chặn; kiểm tra chính
+xác vẫn chạy sau khi chuẩn hóa. Khoảng trống số cảnh (shot-001,
+shot-003...) chỉ cảnh báo, không tự thêm/bỏ clip. Đây là kiểm tra
+thông tin tệp, không bảo đảm mọi khung hình đều giải mã thành công.
+Khi xác định được thời lượng luồng video, phần âm thanh gốc/đệm
+im lặng được giới hạn theo thời lượng đó để tránh kéo dài phim.

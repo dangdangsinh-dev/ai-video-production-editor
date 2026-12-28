@@ -74,6 +74,34 @@ class LiteTests(unittest.TestCase):
         self.assertGreater(len(raw),1000)
         self.assertLessEqual(max(abs(x[0]) for x in struct.iter_unpack("<h",raw)),4)
 
+    def test_preflight_rejects_bad_inputs_before_render(self):
+        from unittest.mock import patch
+        bad=self.root/"broken.mp4";bad.write_bytes(b"not media")
+        invalid_voice=self.root/"broken.wav";invalid_voice.write_bytes(b"not audio")
+        captions=self.root/"long.srt";captions.write_text("1\n00:00:00,000 --> 00:00:05,000\nXin chào\n",encoding="utf-8")
+        cases=[
+            ([self.a,bad],{},"Không đọc được"),
+            ([self.a,self.b],{"transition_ms":300},"quá ngắn"),
+            ([self.a,self.b],{"subtitles":captions},"Phụ đề dài hơn"),
+            ([self.a,self.b],{"mute":True,"dialogue":{self.b:(invalid_voice,"Chào em")}},"Không đọc được"),
+        ]
+        for n,(clips,kwargs,message) in enumerate(cases):
+            out=self.root/f"failed-{n}.mp4"
+            with self.subTest(message=message),patch("creative_studio_lite.run_ffmpeg") as render:
+                with self.assertRaisesRegex(ValueError,message):
+                    assemble(clips,out,progress=lambda _:None,**kwargs)
+                render.assert_not_called()
+            self.assertFalse(out.exists())
+        self.assertFalse(any(p.name.startswith(".creative-studio-") for p in self.root.iterdir()))
+
+    def test_preflight_warns_number_gaps_and_keeps_selected_clips(self):
+        info={};messages=[]
+        out=assemble([self.a,self.b],self.root/"gaps.mp4",review_info=info,progress=messages.append)
+        self.assertTrue(out.is_file())
+        self.assertTrue(any("thiếu số cảnh" in x for x in info["inputWarnings"]))
+        self.assertTrue(any("Cảnh báo:" in x for x in messages))
+        self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),.8,delta=.1)
+
     def test_preview_reads_small_png_without_modifying_input(self):
         import struct
         before=self.a.read_bytes()

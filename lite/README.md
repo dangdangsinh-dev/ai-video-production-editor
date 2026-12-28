@@ -55,6 +55,13 @@
 - Bản xem thử có chiều rộng và chiều cao bằng một nửa bản xuất chính thức; được mở tự động bằng trình phát mặc định của máy, không phải trình phát nhúng. Nếu có Piper hoặc Whisper, bản xem thử cũng cần chạy các bước này. Có thể bấm Dừng trong khi dựng.
 - Không cần chọn nơi lưu bản xem thử; không ghi đè nguồn hoặc phim đã xuất. Có thể chỉnh các mức âm lượng rồi bấm xem thử lại. Khi đóng Creative Studio, chương trình cố gắng dọn các bản tạm (Windows có thể giữ tệp đang phát). Bấm **Dựng và xuất MP4** để lưu phim chất lượng đầy đủ như trước.
 
+Trước mỗi lần dựng, ứng dụng kiểm tra thông tin các clip và bản thu
+lời thoại, phát hiện tệp không đọc được, thiếu luồng video/âm thanh,
+chuyển cảnh quá dài rõ ràng và SRT vượt thời lượng ước tính quá nhiều,
+trước khi mã hóa. Số cảnh thiếu giữa các tên shot đánh số chỉ là cảnh
+báo, không tự bỏ hay tạo clip. Kiểm tra dựa trên metadata, không quét
+toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ nguyên.
+
 ## Dựng theo lệnh và phụ đề
 - Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
 - Bấm Dựng theo lệnh, kiểm tra kế hoạch rồi xác nhận. Mặc định giữ thiết lập và thứ tự hiện tại; “theo tên” sắp tăng dần, “theo tên giảm dần” sắp giảm dần, “đảo thứ tự hiện tại” đảo danh sách đang hiển thị. CLI có thể dùng “theo thứ tự hiện tại” để dựng theo thứ tự tham số clip. Đây là bộ lệnh cục bộ có giới hạn, không phải AI hiểu lệnh tự do.
