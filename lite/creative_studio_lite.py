@@ -1305,10 +1305,11 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
         else:on_report(stage,report)
     if verify:
         progress("Kiểm tra kỹ thuật trước khi dựng")
-        report=audit_command_plan(project,cancelled)
+        report,guard=audit_guarded_command(project,cancelled)
         report_result("before",report)
         if report.counts()["error"]:
             raise ProjectVerificationError("Kiểm tra trước khi dựng có lỗi; chưa xuất MP4.")
+        verify_command_inputs(project,guard)
     movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order,review_info=review_info)
@@ -1568,6 +1569,59 @@ def audit_command_plan(project,cancelled=None):
         else:report.add("info","ffmpeg","Bộ mã hóa H.264 đã chạy thử thành công.")
     if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
     return report
+
+
+def command_input_manifest(project):
+    """In-memory file identity/metadata for the exact effective command inputs.
+
+    No media content reads, uploads, new files or persistent path records.
+    """
+    sources=list(project.clips)
+    sources.extend(p for p in (project.audio,project.subtitles,project.music) if p)
+    for voice,_ in (project.dialogue or {}).values():
+        if isinstance(voice,LocalVoice):
+            sources.extend((voice.model,Path(str(voice.model)+".json")))
+        else:sources.append(voice)
+    if project.asr_model:
+        raw_model=Path(project.asr_model).expanduser().absolute()
+        model=checked_asr_model(project_path(raw_model))
+        for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt","vocabulary.json","preprocessor_config.json"):
+            if (model/name).exists():sources.append(raw_model/name)
+    result={}
+    for source in sources:
+        raw=Path(source).expanduser().absolute()
+        resolved=project_path(raw)
+        if not resolved.is_file():raise ValueError(f"Nguồn không phải tệp cục bộ: {raw.name}")
+        st=resolved.stat()
+        result[raw]=(resolved,st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino)
+    return result
+
+
+def verify_command_inputs(project,expected):
+    """Reject stale check results before encoding, including same-name replacements."""
+    try:actual=command_input_manifest(project)
+    except (OSError,ValueError) as error:
+        raise ProjectVerificationError("Nguồn đã thay đổi hoặc không còn đọc được; hãy kiểm tra lại. "+str(error)) from error
+    changed=[p.name for p in sorted(expected.keys()|actual.keys(),key=str) if expected.get(p)!=actual.get(p)]
+    if changed:
+        raise ProjectVerificationError("Nguồn đã thay đổi sau kiểm tra: "+", ".join(changed[:8])+("…" if len(changed)>8 else "")+". Hãy kiểm tra lại trước khi dựng.")
+
+
+def audit_guarded_command(project,cancelled=None):
+    """Only return a usable guard if the same inputs survived a successful preflight."""
+    before=None;capture_error=None
+    try:before=command_input_manifest(project)
+    except (OSError,ValueError) as error:capture_error=str(error)
+    report=audit_command_plan(project,cancelled)
+    if report.counts()["error"]:return report,None
+    if capture_error is not None:
+        report.add("error","command_inputs","Không xác minh được nguồn trước kiểm tra: "+capture_error)
+        return report,None
+    try:verify_command_inputs(project,before)
+    except ProjectVerificationError as error:
+        report.add("error","command_inputs",str(error));return report,None
+    report.add("info","command_inputs","Đã ghi nhận trạng thái tệp nguồn tại lúc kiểm tra; sẽ đối chiếu lại trước khi dựng.")
+    return report,before
 
 
 def choose_recent_project(parent,history,*,smoke=False):
@@ -2600,7 +2654,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None):
         nonlocal worker
         if worker and worker.is_alive():return
         source=command_source if command_source is not None else snapshot_project()
@@ -2664,11 +2718,13 @@ def gui(smoke=False):
             saved_plan=None
             history_warning=""
             try:
+                project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue) if plan else None
+                if input_guard is not None:verify_command_inputs(project,input_guard)
                 if plan and plan.save_plan:
                     if cancel.is_set():raise RuntimeError("Đã dừng.")
-                    project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue)
                     saved_plan,history_warning=save_command_recovery(values[1],project)
                     events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
+                if input_guard is not None:verify_command_inputs(project,input_guard)
                 assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
                 baseline=None
                 if not preview:
@@ -2741,18 +2797,25 @@ def gui(smoke=False):
                 if from_folder:
                     description=f"Nguồn riêng: {source_files[0].parent}\nKhông thay đổi dự án đang mở.\n"+description
                 snapshot=command_project_snapshot(plan,source_files,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+                checked_inputs=None
                 def review_command(cancel_event):
-                    return audit_command_plan(snapshot,cancel_event)
+                    nonlocal checked_inputs
+                    checked_inputs=None
+                    report,checked_inputs=audit_guarded_command(snapshot,cancel_event)
+                    return report
                 if plan.check_only:
                     from quality_gui import open_quality
                     open_quality(root,UI_COLORS,review_command,title="Kiểm tra dự án theo lệnh (không dựng)")
                     return
                 if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before):
+                    if plan.check_before and checked_inputs is None:
+                        raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
+                    if checked_inputs is not None:verify_command_inputs(snapshot,checked_inputs)
                     # Remember only the most recently confirmed command in each source mode.
                     for old_key in list(last_commands):
                         if old_key[0]==from_folder:del last_commands[old_key]
                     last_commands[key]=command
-                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source)
+                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
@@ -3014,12 +3077,14 @@ if __name__ == "__main__":
             effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles,script=args.dialogue_script)
             media=resolve_command_media(plan,args.clips,audio=args.audio,subtitles=args.subtitles,music=args.music)
             if plan.check_only and args.out:parser.error("Chỉ kiểm tra dự án không dùng --out.")
+            checked_inputs=None
             if plan.check_only or plan.check_before:
                 project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
-                report=audit_command_plan(project)
+                report,checked_inputs=audit_guarded_command(project)
                 print(report.text())
                 if report.counts()["error"]:raise SystemExit(2)
                 if plan.check_only:raise SystemExit(0)
+            if checked_inputs is not None:verify_command_inputs(project,checked_inputs)
             output=resolve_command_output(plan,args.clips,args.out)
             if output is None:parser.error("Cần --out hoặc lệnh lưu phim tự động.")
             if not args.out:output=prepare_command_output(args.clips,output,save_plan=plan.save_plan)
@@ -3027,6 +3092,7 @@ if __name__ == "__main__":
                 project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
                 saved_plan,history_warning=save_command_recovery(output,project)
                 print(f"Kế hoạch đã lưu: {saved_plan}"+history_warning,flush=True)
+            if checked_inputs is not None:verify_command_inputs(project,checked_inputs)
             review_info={}
             movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
             print(f"Phim đã lưu: {movie}")

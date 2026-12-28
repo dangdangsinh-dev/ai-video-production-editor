@@ -388,6 +388,75 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(clip.read_bytes(),b"source")
                     output.unlink()
 
+    def test_command_guard_tracks_all_effective_local_media(self):
+        from creative_studio_lite import EditProject,LocalVoice,command_input_manifest,verify_command_inputs,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            def source(name):
+                p=root/name;p.write_bytes(b"source");return p
+            first=source("shot-1.mp4");second=source("shot-2.mp4")
+            voice=source("voice.wav");audio=source("main.wav")
+            srt=source("subs.srt");music=source("music.wav")
+            piper=source("voice.onnx");config=source("voice.onnx.json")
+            model=root/"whisper";model.mkdir()
+            models=[source("whisper/"+name) for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt")]
+            project=EditProject((first,second),audio=audio,subtitles=srt,music=music,asr_model=model,
+                                dialogue={first:(voice,""),second:(LocalVoice(piper), "Xin chào!")})
+            before=command_input_manifest(project)
+            self.assertEqual(set(before),{first,second,voice,audio,srt,music,piper,config,*models})
+            source("unrelated.txt")
+            verify_command_inputs(project,before)
+            for path in (first,audio,srt,music,voice,config,models[0]):
+                with self.subTest(path=path):
+                    guard=command_input_manifest(project)
+                    path.write_bytes(b"changed content")
+                    with self.assertRaisesRegex(ProjectVerificationError,path.name):
+                        verify_command_inputs(project,guard)
+            guard=command_input_manifest(project)
+            first.unlink()
+            with self.assertRaises(ProjectVerificationError):verify_command_inputs(project,guard)
+
+    def test_command_guard_rejects_changes_during_preflight(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,audit_guarded_command,verify_command_inputs
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";clip.write_bytes(b"source")
+            project=EditProject((clip,))
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")):
+                report,guard=audit_guarded_command(project)
+                self.assertEqual(report.counts()["error"],0)
+                verify_command_inputs(project,guard)
+            def audit(*args):
+                clip.write_bytes(b"changed during audit")
+                return Report("Before")
+            with patch("creative_studio_lite.audit_command_plan",side_effect=audit):
+                report,guard=audit_guarded_command(project)
+                self.assertEqual(report.counts()["error"],1)
+                self.assertIsNone(guard)
+            bad=Report("Before");bad.add("error","test","test failure")
+            with patch("creative_studio_lite.audit_command_plan",return_value=bad):
+                self.assertIsNone(audit_guarded_command(project)[1])
+
+    def test_verified_project_refuses_source_changed_after_report(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            project=root/"saved.cstudio.json";output=root/"finished.mp4"
+            save_edit_project(project,EditProject((clip,)))
+            before=project.read_bytes()
+            def on_report(stage,report):
+                self.assertEqual(stage,"before")
+                clip.write_bytes(b"changed after report")
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")),patch("creative_studio_lite.assemble") as assemble_mock:
+                with self.assertRaisesRegex(ProjectVerificationError,"Nguồn đã thay đổi"):
+                    render_edit_project(project,output,progress=lambda _:None,verify=True,on_report=on_report)
+                assemble_mock.assert_not_called()
+            self.assertFalse(output.exists())
+            self.assertEqual(project.read_bytes(),before)
+
     def test_command_recovery_history_failure_is_nonfatal(self):
         from unittest.mock import patch
         from creative_studio_lite import EditProject,save_command_recovery,load_recent_projects,load_edit_project

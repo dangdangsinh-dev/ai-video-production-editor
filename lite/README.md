@@ -326,6 +326,9 @@ venv chưa được nghiệm thu với installer thật và model thực trên W
 nếu phiên bản không hỗ trợ, dùng Conda theo hướng dẫn chính thức.
 
 ### Kiểm tra trước khi dựng
+
+- Khi dựng theo lệnh có kiểm tra trước hoặc dựng lại dự án đã lưu với `--verify`, chương trình đối chiếu trạng thái tệp clip, âm thanh, SRT và mô hình giọng/phụ đề cục bộ trước và sau kiểm tra, rồi kiểm tra lại trước khi dựng. Nếu nguồn đã đổi hoặc mất, hãy kiểm tra lại. Cơ chế nhẹ này dùng thông tin tệp, không khóa nguồn và không xác minh nội dung từng byte trong lúc dựng.
+
 - Nút **Kiểm tra** ở khung công cụ: đọc metadata nguồn cục bộ, ước tính thời lượng sau mờ chồng, báo tỷ lệ khác nhau, lời thoại/SRT có nguy cơ vượt thời gian, cấu hình xung đột và thiếu tiếng gốc. Không dựng phim, không tạo giọng, không sửa nguồn.
 - Trong AI lập cảnh, nút **Rà soát cảnh** kiểm tra prompt/mô tả trùng nguyên văn, mô tả chuyển động/bối cảnh trống, tên nhân vật lặp và thiết lập khác danh sách. Không đánh giá ngữ nghĩa hoặc tự sửa prompt.
 - Thời lượng là ước tính; chưa thể đo thời lượng Piper chưa tạo hay khẳng định chất lượng khẩu hình. Kiểm tra cuối vẫn là Xem thử phim.
