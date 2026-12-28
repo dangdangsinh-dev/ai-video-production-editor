@@ -208,17 +208,17 @@ def parse_movie_dialogue(text,count,profiles):
     return result
 
 
-def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100):
+def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0):
     """Create clips with ComfyUI, then assemble a recoverable local movie."""
     return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume)
 
 
-def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,review_guard=None):
+def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,review_guard=None,keep_original=False,ambient_volume=0):
     """No AI video server needed: assemble numbered local clips from any source."""
     if folder is None:raise ValueError("Chọn thư mục clip có sẵn.")
     return _movie_pipeline(plan,None,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder,review_guard=review_guard)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder,review_guard=review_guard,keep_original=keep_original,ambient_volume=ambient_volume)
 
 
 def save_movie_quality_report(folder,stage,report):
@@ -234,7 +234,7 @@ def save_movie_quality_report(folder,stage,report):
     return dest
 
 
-def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None):
+def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None,keep_original=False,ambient_volume=0):
     """Common validation, project persistence and render for both source modes."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
         project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command,
@@ -248,8 +248,10 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         raise ValueError("Danh sách cảnh hoặc tỷ lệ không hợp lệ.")
     if type(transition_ms) is not int or transition_ms not in TRANSITIONS.values() or (transition_ms and len(shots)<2):
         raise ValueError("Chuyển cảnh cần giá trị hợp lệ và ít nhất hai cảnh.")
-    if any(type(value) is not int or value not in VOLUME_LEVELS for value in (music_volume,voice_volume)):
-        raise ValueError("Âm lượng lời thoại và nhạc nền cần số nguyên từ 0 đến 100%.")
+    if type(keep_original) is not bool:
+        raise ValueError("Chọn bật/tắt tiếng gốc hợp lệ.")
+    if any(type(value) is not int or value not in VOLUME_LEVELS for value in (music_volume,voice_volume,ambient_volume)):
+        raise ValueError("Âm lượng lời thoại, nền gốc và nhạc nền cần số nguyên từ 0 đến 100%.")
     out=Path(output).expanduser().absolute()
     parent=project_path(out.parent)
     dest=parent/out.name
@@ -326,9 +328,12 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
     try:
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 2/4: lưu dự án dựng phim.")
-        save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=True,transition_ms=transition_ms,
+        # Main editor uses mute for original-only mode; speech replacement
+        # deliberately mutes the original, then mixes the selected ambience.
+        mute=bool(sound or lines) or not keep_original
+        save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=mute,transition_ms=transition_ms,
             audio=sound,subtitles=captions,asr_model=asr,dialogue={clips[i-1]:entry for i,entry in lines.items()},
-            music=background,music_volume=music_volume,voice_volume=voice_volume))
+            music=background,music_volume=music_volume,voice_volume=voice_volume,ambient_volume=ambient_volume))
         history_notice=record_recent_project(project)
         if history_notice:progress(history_notice.strip())
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")

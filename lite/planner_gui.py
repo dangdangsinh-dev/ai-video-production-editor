@@ -497,12 +497,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         settings.bind("<Button-4>",lambda _:canvas.yview_scroll(-1,"units"))
         settings.bind("<Button-5>",lambda _:canvas.yview_scroll(1,"units"))
         ttk.Label(body,text=f"{len(movie_plan['shots'])} cảnh · {movie_plan['ratio']} · "+("Clip có sẵn" if existing_folder else "ComfyUI cục bộ"),style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(body,text="Tắt tiếng gốc. Chọn lời thoại hoặc âm thanh chính, nhạc nền và phụ đề nếu cần. Không chọn nguồn tiếng thì phim im lặng.",wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=8)
+        ttk.Label(body,text="Chọn tiếng gốc, lời thoại, nhạc nền và phụ đề nếu cần.",wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=8)
         review_text=assembly_review_summary(review_guard[1]) if review_guard is not None else ""
         if review_text:
             ttk.Label(body,text=review_text,wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=(0,5))
         sound=tk.StringVar();captions=tk.StringVar();fade=tk.StringVar(value="Không")
         music=tk.StringVar();music_volume=tk.StringVar(value="25");voice_volume=tk.StringVar(value="100")
+        keep_original=tk.BooleanVar(value=False);ambient_level=tk.IntVar(value=25)
         whisper=tk.StringVar();dialogue_text=tk.StringVar();voice_status=tk.StringVar(value="Chưa có lời thoại")
         dialogue={}
         def select_file(var,kinds):
@@ -515,6 +516,23 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             ttk.Button(row,text=label,command=lambda v=var,k=kinds:select_file(v,k)).pack(side="left")
             ttk.Label(row,textvariable=var,width=1).pack(side="left",fill="x",expand=True,padx=6)
             ttk.Button(row,text="Bỏ",command=lambda v=var:v.set("")).pack(side="left")
+        original_check=ttk.Checkbutton(body,text="Giữ tiếng gốc khi không có lời thoại",variable=keep_original)
+        original_check.pack(anchor="w",pady=(4,0))
+        ambient_row=ttk.Frame(body);ambient_row.pack(fill="x",pady=4)
+        ttk.Label(ambient_row,text="Nền gốc khi có thoại").pack(side="left")
+        ambient_readout=tk.StringVar(value="25%")
+        ambient_level.trace_add("write",lambda *_:ambient_readout.set(f"{ambient_level.get()}%"))
+        ttk.Label(ambient_row,textvariable=ambient_readout,width=5,anchor="e").pack(side="right")
+        ambient_slider=tk.Scale(ambient_row,from_=0,to=100,resolution=1,orient="horizontal",variable=ambient_level,
+            length=150,width=9,sliderlength=16,showvalue=False,takefocus=True,bg=palette["bg"],
+            fg=palette["text"],troughcolor=palette["field"],activebackground=palette["primary"],
+            highlightthickness=0,borderwidth=0)
+        ambient_slider.pack(side="right",fill="x",expand=True,padx=6)
+        def sync_sound_mode(*_):
+            has_voice=bool(sound.get() or dialogue)
+            original_check.configure(state="disabled" if has_voice else "normal")
+            ambient_slider.configure(state="normal" if has_voice else "disabled")
+        sound.trace_add("write",sync_sound_mode);sync_sound_mode()
         levels=ttk.Frame(body);levels.pack(fill="x",pady=6)
         ttk.Label(levels,text="Lời thoại %").pack(side="left")
         ttk.Spinbox(levels,from_=0,to=100,textvariable=voice_volume,width=5).pack(side="left",padx=(4,14))
@@ -554,7 +572,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         ttk.Button(row,text="Lồng tiếng Piper",command=edit_movie_dialogue).pack(side="left")
         ttk.Label(row,textvariable=voice_status).pack(side="left",padx=6)
         def clear_dialogue():
-            dialogue.clear();dialogue_text.set("");voice_status.set("Chưa có lời thoại")
+            dialogue.clear();dialogue_text.set("");voice_status.set("Chưa có lời thoại");sync_sound_mode()
         ttk.Button(row,text="Bỏ",command=clear_dialogue).pack(side="left")
         row=ttk.Frame(body);row.pack(fill="x",pady=8)
         ttk.Label(row,text="Chuyển cảnh:").pack(side="left")
@@ -569,8 +587,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if whisper.get() and (not sound.get() or captions.get()):
                 messagebox.showwarning("Chọn một kiểu phụ đề","Whisper cần âm thanh mới và không dùng cùng SRT.",parent=settings);return
             try:
-                voice_level=int(voice_volume.get());music_level=int(music_volume.get())
-                if not 0<=voice_level<=100 or not 0<=music_level<=100:raise ValueError
+                voice_level=int(voice_volume.get());music_level=int(music_volume.get());ambient=ambient_level.get()
+                if not all(0<=v<=100 for v in (voice_level,music_level,ambient)):raise ValueError
             except ValueError:
                 messagebox.showwarning("Âm lượng chưa hợp lệ","Nhập số nguyên từ 0 đến 100%.",parent=settings);return
             dest=filedialog.asksaveasfilename(parent=settings,defaultextension=".mp4",initialfile="Creative-Studio.mp4",filetypes=[("MP4","*.mp4")])
@@ -580,13 +598,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if review_text:confirmation+="\n"+review_text+"\nTiếp tục với trạng thái duyệt hiện tại? Không tự duyệt cảnh."
             if sound.get():confirmation+=f"\nÂm thanh chính: {Path(sound.get()).name} · {voice_level}%"
             if dialogue:confirmation+=f"\nPiper: {len(dialogue)} cảnh · {voice_level}%"
+            if sound.get() or dialogue:confirmation+=f"\nNền gốc dưới lời thoại: {ambient}%"
+            else:confirmation+="\nTiếng gốc: "+("giữ nguyên" if keep_original.get() else "tắt")
             if music.get():confirmation+=f"\nNhạc nền: {Path(music.get()).name} · {music_level}%"
             confirmation+="\nTự lưu kế hoạch và kiểm tra kỹ thuật trước/sau xuất. Tiếp tục?"
             if not messagebox.askyesno("Xác nhận tạo phim",confirmation,parent=settings):return
             options={"audio":sound.get() or None,"subtitles":captions.get() or None,
                 "transition_ms":300 if fade.get()!="Không" else 0,"dialogue":dict(dialogue),
                 "asr_model":whisper.get() or None,"music":music.get() or None,
-                "music_volume":music_level,"voice_volume":voice_level}
+                "music_volume":music_level,"voice_volume":voice_level,
+                "keep_original":keep_original.get(),"ambient_volume":ambient}
             if review_guard is not None:options["review_guard"]=review_guard
             dismiss();batch_cancel.clear()
             launch("movie",lambda:run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),**options))
@@ -596,6 +617,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         settings.protocol("WM_DELETE_WINDOW",dismiss)
         if check_layout:
             settings.geometry("560x350");settings.update_idletasks();settings.update()
+            if str(ambient_slider.cget("state"))!="disabled":
+                raise RuntimeError("Ambient control must wait for speech source")
+            sound.set("mock.wav");ambient_slider.set(37);settings.update_idletasks()
+            if ambient_level.get()!=37 or ambient_readout.get()!="37%" or not original_check.instate(["disabled"]):
+                raise RuntimeError("Ambient slider or source mode not synchronized")
+            sound.set("")
+            if original_check.instate(["disabled"]) or str(ambient_slider.cget("state"))!="disabled":
+                raise RuntimeError("Original soundtrack mode not restored")
             if not run_button.winfo_ismapped() or run_button.winfo_rooty()+run_button.winfo_height()>settings.winfo_rooty()+settings.winfo_height():
                 raise RuntimeError("Movie confirmation footer clipped")
             canvas.yview_moveto(0);settings.update_idletasks()

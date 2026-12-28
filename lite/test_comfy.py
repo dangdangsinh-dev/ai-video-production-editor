@@ -201,6 +201,55 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual(movie,dest)
             self.assertTrue(project.is_file())
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_automatic_movie_mixes_original_voice_and_music(self):
+        import array,math
+        from creative_studio_lite import load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);source=base/"source";source.mkdir()
+            clip=source/"shot-001.mp4";voice=base/"voice.wav";music=base/"music.wav"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=1",
+                "-f","lavfi","-i","sine=frequency=330:sample_rate=48000:duration=1",
+                "-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac","-shortest",str(clip)],check=True)
+            for path,freq in ((voice,660),(music,990)):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"sine=frequency={freq}:sample_rate=48000:duration=1",str(path)],check=True)
+            original=clip.read_bytes();plan={"ratio":"9:16","shots":[{"shot":1}]}
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("No generation for existing clips")):
+                movie,project=cb.assemble_existing_movie(plan,source,base/"film.mp4",True,progress=lambda _:None,
+                    audio=voice,music=music,ambient_volume=40,voice_volume=80,music_volume=25,keep_original=True)
+            saved=load_edit_project(project)
+            self.assertEqual((saved.mute,saved.ambient_volume,saved.voice_volume,saved.music_volume),(True,40,80,25))
+            raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(movie),"-map","0:a:0","-ac","1","-ar","48000","-f","s16le","-"])
+            samples=array.array("h");samples.frombytes(raw)
+            # Ignore AAC boundary padding, measure the middle of the mix.
+            window=samples[4800:24000]
+            def amplitude(freq):
+                a=sum(x*math.cos(2*math.pi*freq*i/48000) for i,x in enumerate(window))
+                b=sum(x*math.sin(2*math.pi*freq*i/48000) for i,x in enumerate(window))
+                return 2*math.hypot(a,b)/len(window)
+            values=[amplitude(f) for f in (330,660,990)]
+            self.assertTrue(all(v>100 for v in values),values)
+            self.assertGreater(values[1],values[0])
+            self.assertGreater(values[0],values[2])
+            self.assertEqual(clip.read_bytes(),original)
+
+    def test_automatic_movie_keep_original_and_invalid_levels(self):
+        from creative_studio_lite import load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);source=base/"source";source.mkdir()
+            (source/"shot-001.mp4").write_bytes(b"fixture")
+            plan={"ratio":"9:16","shots":[{"shot":1}]}
+            with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
+                    patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.render_edit_project",return_value=base/"movie.mp4"):
+                _,project=cb.assemble_existing_movie(plan,source,base/"movie.mp4",True,keep_original=True,ambient_volume=25,progress=lambda _:None)
+            saved=load_edit_project(project)
+            self.assertFalse(saved.mute);self.assertEqual(saved.ambient_volume,25)
+            with patch.object(cb,"generate_batch") as batch:
+                for options in ({"ambient_volume":-1},{"ambient_volume":101},{"ambient_volume":True},{"keep_original":1}):
+                    with self.subTest(options=options),self.assertRaises(ValueError):
+                        cb.generate_movie(PLAN,GRAPH,base/"invalid.mp4",True,**options)
+                batch.assert_not_called()
+
     def test_existing_movie_invalid_sources_no_project(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d);source=base/"source";source.mkdir()
