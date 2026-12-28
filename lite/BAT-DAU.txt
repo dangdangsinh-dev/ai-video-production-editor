@@ -211,3 +211,6 @@ XÁC NHẬN KẾ HOẠCH
 Kiểm tra độ phân giải, tên âm thanh/phụ đề, mức trộn, chuyển cảnh
 và thứ tự clip trong cửa sổ có thanh cuộn. Nút xuất/xem thử cố định
 phía dưới. Quay lại để sửa câu lệnh mà không phải nhập lại.
+Nút Kiểm tra nhanh trong kế hoạch dùng chính thiết lập câu lệnh
+(thay vì thiết lập gốc trên màn hình chính) để đọc thời lượng và
+cảnh báo trước khi dựng. Đóng báo cáo để quay lại xác nhận.

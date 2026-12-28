@@ -1121,7 +1121,15 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
     return mode,"\n".join(lines)
 
 
-def confirm_assembly_plan(parent,mode,description,*,smoke=False):
+def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
+    """The audit reads the exact command settings rather than the sliders."""
+    return EditProject(tuple(files),plan.ratio,plan.mute,plan.reverse,plan.transition_ms,
+        audio if plan.use_audio else None,subtitles if plan.use_subtitles else None,
+        music if plan.use_music else None,plan.music_volume,
+        asr_model if plan.use_asr else None,dict(dialogue or {}),plan.ambient_volume,plan.voice_volume,plan.preserve_order)
+
+
+def confirm_assembly_plan(parent,mode,description,*,check_task=None,smoke=False):
     """Scrollable review, with fixed actions even for 30 long file names."""
     import tkinter as tk
     from tkinter import ttk
@@ -1135,6 +1143,12 @@ def confirm_assembly_plan(parent,mode,description,*,smoke=False):
         result.append(True);window.destroy()
     go=ttk.Button(actions,text=mode,style="Primary.TButton",command=confirm);go.pack(side="right")
     cancel=ttk.Button(actions,text="Quay lại",command=window.destroy);cancel.pack(side="right",padx=(0,6))
+    if check_task is not None:
+        def check():
+            from quality_gui import open_quality
+            open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke)
+        check_button=ttk.Button(actions,text="Kiểm tra nhanh",command=check);check_button.pack(side="left")
+
     review=ttk.Frame(frame);review.pack(fill="both",expand=True)
     body=tk.Text(review,wrap="word",height=10,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],relief="solid",borderwidth=1)
     scrollbar=ttk.Scrollbar(review,orient="vertical",command=body.yview)
@@ -1142,9 +1156,17 @@ def confirm_assembly_plan(parent,mode,description,*,smoke=False):
     body.insert("1.0",description);body.configure(state="disabled")
     window.bind("<Escape>",lambda _e:window.destroy());window.update_idletasks();window.grab_set();cancel.focus_set()
     if smoke:
-        window.update_idletasks();body.yview_moveto(1);window.update_idletasks()
-        if not go.winfo_ismapped() or not cancel.winfo_ismapped() or not scrollbar.winfo_ismapped() or body.yview()[1]<.99:
-            raise RuntimeError("Scrollable plan or fixed actions unavailable")
+        # Mapping and wrapped-text line metrics are asynchronous on Windows.
+        window.update_idletasks();window.update()
+        body.see("end-1c");body.yview_moveto(1);window.update_idletasks();window.update()
+        mapped=tuple(bool(w.winfo_ismapped()) for w in (go,cancel,scrollbar))
+        if not all(mapped) or body.yview()[1]<.99:
+            raise RuntimeError(f"Scrollable plan or fixed actions unavailable: mapped={mapped}, scroll={body.yview()}")
+        if check_task is not None:
+            if not check_button.winfo_ismapped():raise RuntimeError("Plan check action missing")
+            check_button.invoke()
+            if window.grab_current()!=window:raise RuntimeError("Plan check did not restore parent modal")
+
         window.destroy();return False
     parent.wait_window(window)
     return bool(result)
@@ -2059,7 +2081,11 @@ def gui(smoke=False):
                 plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
                 mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
                     audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=dialogue)
-                if confirm_assembly_plan(root,mode,description):
+                snapshot=command_project_snapshot(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=dialogue)
+                def review_command(cancel_event):
+                    from quality_check import audit_project
+                    return audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel_event)
+                if confirm_assembly_plan(root,mode,description,check_task=review_command):
                     last_command=(tuple(files),command)
                     start(plan,preview=plan.preview_only)
                     return
@@ -2195,7 +2221,7 @@ def gui(smoke=False):
             choose_assembly_command(root,"Dựng 2 clip",Path(test_dir)/"commands.json",smoke=True)
             demo=parse_command("Dựng 30 clip; xem thử phim",30)
             mode,description=describe_assembly_plan(demo,[f"shot-{i:03d}-"+("long-name-"*10)+".mp4" for i in range(1,31)])
-            confirm_assembly_plan(root,mode,description,smoke=True)
+            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,smoke=True)
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync

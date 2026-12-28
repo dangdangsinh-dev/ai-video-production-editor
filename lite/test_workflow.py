@@ -378,6 +378,31 @@ with wave.open(a.f,'wb') as out:
         bad=parse_command("Dựng 2 clip; giữ tiếng gốc",2,dialogue=True)
         with self.assertRaises(ValueError):describe_assembly_plan(bad,clips[:2],dialogue={clips[0]:("voice.wav","Chào em")})
 
+    def test_command_audit_snapshot_uses_effective_command_settings(self):
+        from creative_studio_lite import command_project_snapshot
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a=base/"shot-001.mp4";b=base/"shot-002.mp4"
+            audio=base/"voice.wav";music=base/"music.wav";srt=base/"captions.srt"
+            for p in (a,b,audio,music):p.write_bytes(b"fixture")
+            srt.write_text("1\n00:00:00,000 --> 00:00:10,000\nXin chào\n",encoding="utf-8")
+            plan=parse_command("Dựng 2 clip theo thứ tự hiện tại; không chèn nhạc nền; lời thoại 0%; chuyển cảnh nhẹ",
+                               2,audio=True,subtitles=True,music=True)
+            snapshot=command_project_snapshot(plan,[b,a],audio=audio,subtitles=srt,music=music)
+            self.assertEqual(snapshot.clips,(b,a));self.assertTrue(snapshot.manual_order)
+            self.assertIsNone(snapshot.music);self.assertEqual(snapshot.voice_volume,0)
+            visited=[]
+            def inspect(path):
+                visited.append(path)
+                if path==audio:return {"streams":[{"codec_type":"audio","duration":"12"}]}
+                return {"streams":[{"codec_type":"video","duration":"4","width":720,"height":1280}]}
+            report=audit_project(snapshot,inspect=inspect)
+            self.assertEqual(visited,[b,a,audio])
+            self.assertIn("7.70",report.summary)
+            codes=[r[1] for r in report.issues]
+            self.assertIn("muted_voice",codes);self.assertIn("srt_end",codes)
+            self.assertIn("voice_trim",codes)
+
     def test_command_templates_persist_and_do_not_overwrite(self):
         from assembly_workflow import BUILTIN_COMMANDS,load_command_templates,save_command_template,remove_command_template
         for command in BUILTIN_COMMANDS.values():
