@@ -145,11 +145,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Tiến độ từng cảnh…",command=lambda:progress_dialog(),state="disabled")
     review_menu.add_command(label="Cập nhật phong cách vào cảnh…",command=lambda:attach_style(),state="disabled")
     review_menu.add_command(label="ComfyUI: tạo cảnh thiếu/làm lại…",command=lambda:start_comfy(pending=True),state="disabled")
+    review_menu.add_command(label="Kinh nghiệm phim vừa xuất…",command=lambda:review_last_movie(),state="disabled")
     review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
     status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-12)))
-    scene_progress=None;progress_folder=None
+    scene_progress=None;progress_folder=None;last_movie_receipt=None
     events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
@@ -163,6 +164,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         idea.configure(state="disabled" if value else "normal")
         for label in ("Tiến độ từng cảnh…","Cập nhật phong cách vào cảnh…","ComfyUI: tạo cảnh thiếu/làm lại…"):
             review_menu.entryconfigure(label,state="disabled" if value or plan is None else "normal")
+        review_menu.entryconfigure("Kinh nghiệm phim vừa xuất…",state="disabled" if value or last_movie_receipt is None else "normal")
         if not value and plan is None:
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
         update_movie_button()
@@ -480,6 +482,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             batch_cancel.clear()
             launch("review-existing",lambda:(movie_plan,state,review_existing_assembly(movie_plan,state,folder,batch_cancel)))
         else:setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=folder)
+    def review_last_movie():
+        if busy or last_movie_receipt is None:return
+        from production_memory_gui import open_movie_receipt
+        from creative_studio_lite import open_local_video
+        open_movie_receipt(window,palette,last_movie_receipt,on_play or open_local_video)
     def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
@@ -654,7 +661,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 "keep_original":keep_original.get(),"ambient_volume":ambient}
             if review_guard is not None:options["review_guard"]=review_guard
             dismiss();batch_cancel.clear()
-            launch("movie",lambda:run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),**options))
+            def run():
+                receipt=[]
+                movie,project=run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,
+                    batch_cancel,lambda v:events.put(("progress",v)),on_export=receipt.append,**options)
+                return movie,project,receipt[0] if receipt else None
+            launch("movie",run)
         ttk.Button(footer,text="Hủy",command=dismiss).pack(side="left")
         run_button=ttk.Button(footer,text="Chọn nơi lưu và tạo phim",style="Primary.TButton",command=execute)
         run_button.pack(side="right")
@@ -697,7 +709,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=start_movie);movie_button.pack(side="left")
     update_movie_button()
     def poll():
-        nonlocal plan,used_skill,poll_id,progress_folder
+        nonlocal plan,used_skill,poll_id,progress_folder,last_movie_receipt
         if not active:return
         try:
             while True:
@@ -734,9 +746,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         f"Bản clip mới: {value[0].parent}\nDùng Tiến độ từng cảnh → Nhập/thay clip đúng số cảnh. "
                         "Clip đang dùng và dấu duyệt không tự thay đổi.",parent=window)
                 elif kind=="movie":
-                    movie,project=value
+                    movie,project,last_movie_receipt=value
                     mark(f"Đã xuất MP4: {movie}","success")
-                    messagebox.showinfo("Đã tạo phim",f"Video: {movie}\nDự án để sửa lại: {project}\nBáo cáo kỹ thuật trước/sau xuất: {project.parent}\nXem lại phim để đánh giá nội dung và chất lượng.",parent=window)
+                    stop_comfy.configure(state="disabled");set_busy(False)
+                    detail=f"Video: {movie}\nDự án để sửa lại: {project}\nBáo cáo kỹ thuật trước/sau xuất: {project.parent}"
+                    if last_movie_receipt is not None:
+                        if messagebox.askyesno("Đã tạo phim",detail+"\nXem và đánh giá phim ngay?",parent=window):
+                            review_last_movie()
+                    else:messagebox.showinfo("Đã tạo phim",detail+"\nChưa có mục kinh nghiệm cho lần xuất này.",parent=window)
+                    continue
                 elif busy_kind=="review-existing":
                     mark("Chưa xác minh được bộ cảnh.","error")
                     messagebox.showwarning("Kiểm tra bộ cảnh",value,parent=window)
@@ -900,6 +918,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                              on_flag=mock_flag,on_edit=mock_edit,on_copy=mock_copy,smoke=True)
         if mock_progress["redo"]!=[2] or len(copied)!=1 or "shot-002.mp4" not in copied[0] or "shot-003.mp4" in copied[0]:
             raise RuntimeError("Boundary actions did not preserve the exact scene identity")
+        from production_memory import make_movie_receipt,snapshot
+        from production_memory_gui import open_movie_receipt
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as temp:
+            path=Path(temp)/"demo.mp4";path.write_bytes(b"fixture")
+            receipt=make_movie_receipt(path,snapshot("9:16",0,True,None,{},None,25,100,25))
+            played=[]
+            open_movie_receipt(window,palette,receipt,played.append,folder=Path(temp)/"memory",smoke=True)
+            if played!=[path.resolve()]:raise RuntimeError("Movie experience did not open the completed film")
         restore_workspace(draft)
         if not workspace_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")

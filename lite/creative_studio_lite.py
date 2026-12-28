@@ -1314,7 +1314,7 @@ class ProjectVerificationError(RuntimeError):
     """The requested technical quality gate could not be completed successfully."""
 
 
-def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None):
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None):
     """Render the saved settings unchanged; optionally repeat the technical quality gates."""
     project=load_edit_project(path)
     cancelled=cancelled or threading.Event()
@@ -1344,6 +1344,13 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
             raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất chưa hoàn tất: {error}") from error
         if report.counts()["error"]:
             raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất có lỗi.")
+        if on_export is not None and not cancelled.is_set():
+            try:
+                from production_memory import make_movie_receipt
+                on_export(make_movie_receipt(movie,settings))
+            except Exception as error:
+                progress("MP4 đã xuất; không tạo được mục đánh giá kinh nghiệm: "+str(error))
+
     return movie
 
 

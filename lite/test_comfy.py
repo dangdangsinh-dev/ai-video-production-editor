@@ -214,9 +214,15 @@ class ComfyTests(unittest.TestCase):
             for path,freq in ((voice,660),(music,990)):
                 subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"sine=frequency={freq}:sample_rate=48000:duration=1",str(path)],check=True)
             original=clip.read_bytes();plan={"ratio":"9:16","shots":[{"shot":1}]}
+            receipts=[]
             with patch.object(cb,"generate_batch",side_effect=AssertionError("No generation for existing clips")):
                 movie,project=cb.assemble_existing_movie(plan,source,base/"film.mp4",True,progress=lambda _:None,
-                    audio=voice,music=music,ambient_volume=40,voice_volume=80,music_volume=25,keep_original=True)
+                    audio=voice,music=music,ambient_volume=40,voice_volume=80,music_volume=25,keep_original=True,on_export=receipts.append)
+            self.assertEqual(len(receipts),1)
+            from production_memory import snapshot,verify_movie_receipt
+            self.assertEqual(verify_movie_receipt(receipts[0]),movie)
+            self.assertEqual(receipts[0].export["settings"],snapshot("9:16",0,True,voice,{},music,40,80,25))
+
             saved=load_edit_project(project)
             self.assertEqual((saved.mute,saved.ambient_volume,saved.voice_volume,saved.music_volume),(True,40,80,25))
             raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(movie),"-map","0:a:0","-ac","1","-ar","48000","-f","s16le","-"])
@@ -403,9 +409,12 @@ with wave.open(a.f,'wb') as w:
             clip=source/"shot-001.mp4";output=root/"film.mp4"
             subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
             report=Report("Kiểm tra sau xuất");report.add("error","test","Lỗi mô phỏng")
+            receipts=[]
             with patch("creative_studio_lite.command_output_review",return_value=report):
                 with self.assertRaisesRegex(RuntimeError,"MP4 đã lưu tại"):
-                    cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None)
+                    cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None,on_export=receipts.append)
+            self.assertEqual(receipts,[])
+
             [project]=load_recent_projects(self.history)
             self.assertTrue(output.is_file())
             self.assertTrue(project.is_file())

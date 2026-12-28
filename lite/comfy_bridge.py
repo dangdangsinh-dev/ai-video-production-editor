@@ -208,17 +208,17 @@ def parse_movie_dialogue(text,count,profiles):
     return result
 
 
-def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0):
+def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0,on_export=None):
     """Create clips with ComfyUI, then assemble a recoverable local movie."""
     return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume,on_export=on_export)
 
 
-def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,review_guard=None,keep_original=False,ambient_volume=0):
+def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,review_guard=None,keep_original=False,ambient_volume=0,on_export=None):
     """No AI video server needed: assemble numbered local clips from any source."""
     if folder is None:raise ValueError("Chọn thư mục clip có sẵn.")
     return _movie_pipeline(plan,None,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder,review_guard=review_guard,keep_original=keep_original,ambient_volume=ambient_volume)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder,review_guard=review_guard,keep_original=keep_original,ambient_volume=ambient_volume,on_export=on_export)
 
 
 def save_movie_quality_report(folder,stage,report):
@@ -234,7 +234,7 @@ def save_movie_quality_report(folder,stage,report):
     return dest
 
 
-def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None,keep_original=False,ambient_volume=0):
+def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None,keep_original=False,ambient_volume=0,on_export=None):
     """Common validation, project persistence and render for both source modes."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
         project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command,
@@ -343,7 +343,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
             label="Trước dựng" if stage=="before" else "Bước 4/4: kiểm tra sau xuất"
             progress(f"{label}: {counts['error']} lỗi · {counts['warning']} cảnh báo. Báo cáo: {report_path.name}")
         progress("Bước 3/4: kiểm tra, dựng và xuất MP4.")
-        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report)
+        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export)
         return movie,project
     except Exception as error:
         detail=(f"Mở lại dự án {project} để sửa và xuất lại." if project.is_file() else "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")

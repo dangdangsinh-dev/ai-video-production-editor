@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -51,6 +52,39 @@ def snapshot(ratio,transition_ms,mute,audio,dialogue,music,ambient,voice,music_v
 
 def export_snapshot(settings):
     return {"id":uuid.uuid4().hex,"settings":checked_settings(settings)}
+
+
+@dataclass(frozen=True)
+class MovieReceipt:
+    """Session-only link between a completed movie and its actual render settings."""
+    movie: Path
+    signature: tuple
+    export: dict
+
+
+def _movie_signature(movie):
+    if movie.is_symlink() or movie.suffix.lower()!=".mp4" or not movie.is_file():
+        raise ValueError("Không còn tệp MP4 hợp lệ để đánh giá.")
+    info=movie.stat()
+    if not info.st_size:raise ValueError("Tệp phim trống.")
+    return info.st_size,info.st_mtime_ns,info.st_ino,info.st_dev
+
+
+def make_movie_receipt(movie,settings):
+    path=Path(movie).expanduser().absolute()
+    signature=_movie_signature(path)
+    return MovieReceipt(path.resolve(strict=True),signature,export_snapshot(settings))
+
+
+def verify_movie_receipt(receipt):
+    if not isinstance(receipt,MovieReceipt) or _movie_signature(receipt.movie)!=receipt.signature:
+        raise ValueError("Phim đã thay đổi sau khi xuất. Không dùng đánh giá cho bản khác.")
+    return receipt.movie
+
+
+def approve_movie_receipt(folder,receipt,name):
+    verify_movie_receipt(receipt)
+    return approve_export(folder,receipt.export,name)
 
 
 def checked_record(value):

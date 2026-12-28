@@ -869,6 +869,25 @@ class ExperienceAdvisorTests(unittest.TestCase):
         from production_memory import snapshot
         return snapshot(ratio,fade,True,"private-audio.wav",{},None,27,voice,25)
 
+    def test_movie_receipt_one_vote_actual_settings_and_changed_movie(self):
+        from production_memory import make_movie_receipt,verify_movie_receipt,approve_movie_receipt,load_record
+        settings=self.make_settings()
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);movie=base/"private-film.mp4";movie.write_bytes(b"fixture")
+            folder=base/"memory"
+            receipt=make_movie_receipt(movie,settings)
+            self.assertEqual(verify_movie_receipt(receipt),movie.resolve())
+            self.assertFalse(folder.exists())
+            record=approve_movie_receipt(folder,receipt,"Bản đã xem")
+            path=folder/(record["id"]+".json")
+            self.assertEqual(load_record(path)["settings"],settings)
+            self.assertNotIn("private-film.mp4",path.read_text(encoding="utf-8"))
+            with self.assertRaises(FileExistsError):approve_movie_receipt(folder,receipt,"Duplicate")
+            another=make_movie_receipt(movie,settings)
+            movie.write_bytes(b"changed content")
+            with self.assertRaises(ValueError):approve_movie_receipt(folder,another,"Changed")
+            self.assertEqual(list(folder.iterdir()),[path])
+
     def test_planned_ratio_scene_count_and_context(self):
         from production_memory import recommend_for_plan,export_snapshot,audio_context
         p=self.make_settings();q=self.make_settings("16:9")
