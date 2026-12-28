@@ -311,3 +311,12 @@ Dựng tất cả clip; chỉ kiểm tra dự án.
 Chỉ báo cáo, không xuất phim.
 Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động.
 Chỉ dựng khi kiểm tra bắt buộc hoàn tất và không có lỗi.
+
+
+LƯU KẾ HOẠCH TỰ ĐỘNG
+Chọn mẫu Xuất MP4 và lưu kế hoạch, hoặc thêm "lưu kế hoạch tự động"
+vào lệnh xuất phim. Kế hoạch .cstudio.json nằm cạnh MP4 và được lưu
+trước khi dựng (sau kiểm tra trước nếu yêu cầu). Nếu dựng lỗi, mở
+kế hoạch bằng Mở dự án rồi dựng lại. Giữ các clip/âm thanh/SRT gốc;
+tệp kế hoạch chỉ chứa thiết lập và đường dẫn, không sao chép media.
+Không ghi đè kế hoạch hoặc MP4, kể cả khi lần trước chưa dựng xong.

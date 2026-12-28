@@ -89,6 +89,12 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Chỉ tạo thư mục exports sau xác nhận trên giao diện; nếu đường dẫn bị thay đổi hoặc tên đã bị chiếm thì dừng. Không dùng cho bản xem thử hoặc nhiều thư mục clip; bỏ cụm “lưu phim tự động” để chọn nơi xuất thủ công.
 - CLI: dùng `--clips-folder` và câu lệnh có “lưu phim tự động” thì không cần `--out`; nếu cung cấp `--out`, đường dẫn chỉ định được ưu tiên. Dự án lưu thiết lập dựng, không cố định nơi xuất tự động.
 
+## Lưu kế hoạch dựng tự động
+- Mẫu **Xuất MP4 và lưu kế hoạch** kiểm tra trước, lưu thiết lập, dựng phim và kiểm tra sau xuất. Có thể thêm cụm **lưu kế hoạch tự động** vào lệnh xuất MP4 bất kỳ.
+- Kế hoạch `Creative-Studio.cstudio.json` được lưu cạnh `Creative-Studio.mp4` trước khi mã hóa, sau kiểm tra bắt buộc (nếu có). Nếu mã hóa lỗi hoặc bị dừng sau khi lưu, kế hoạch vẫn còn; mở bằng **Mở dự án** rồi dựng lại.
+- Tệp lưu thứ tự clip, tỷ lệ, chuyển cảnh, âm lượng, nguồn âm thanh/nhạc, SRT, Whisper và lời thoại đã chọn, không sao chép media hay mô hình. Giữ các tệp nguồn tại vị trí cũ hoặc dùng chức năng tìm lại nguồn khi di chuyển.
+- Không ghi đè MP4 hoặc kế hoạch. Lưu phim tự động bỏ qua cả tên MP4 đã tồn tại và tên kế hoạch đã có dù chưa có MP4. Nếu chọn đích thủ công đang có kế hoạch, chọn tên khác. Không dùng lệnh này với chế độ chỉ kiểm tra/xem thử.
+
 ## Kiểm tra dự án bằng câu lệnh
 - **Dựng tất cả clip; chỉ kiểm tra dự án**: trả báo cáo kỹ thuật của các thiết lập hiện hành/lệnh, không render, không tạo thư mục xuất. Có thể thêm các lệnh tự tìm tệp hoặc lồng tiếng để kiểm tra đúng nguồn định sử dụng; thiếu nguồn sẽ báo lỗi.
 - **Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; kiểm tra sau xuất**: kiểm tra bắt buộc trước khi dựng, khóa nút xuất đến khi báo cáo hoàn tất và không có lỗi. CLI trả mã 2 khi báo cáo có lỗi. Cảnh báo vẫn cho phép tiếp tục; mốc thời gian rõ ràng không phù hợp sẽ được phân loại lỗi theo cùng dung sai của bộ dựng.

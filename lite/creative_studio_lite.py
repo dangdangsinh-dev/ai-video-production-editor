@@ -1410,6 +1410,10 @@ def command_export_folder(clips):
     return folder
 
 
+def paired_command_project(output):
+    return Path(output).with_suffix(".cstudio.json")
+
+
 def resolve_command_output(plan,clips,explicit=None):
     """Plan a free filename without writing files or creating directories."""
     if explicit:return explicit
@@ -1418,18 +1422,18 @@ def resolve_command_output(plan,clips,explicit=None):
     for index in range(1,10000):
         name="Creative-Studio.mp4" if index==1 else f"Creative-Studio-{index:03d}.mp4"
         dest=folder/name
-        if not os.path.lexists(dest):return dest
+        if not os.path.lexists(dest) and (not plan.save_plan or not os.path.lexists(paired_command_project(dest))):return dest
     raise ValueError("Đã hết tên tệp xuất tự động; hãy chọn tên thủ công.")
 
 
-def prepare_command_output(clips,dest):
+def prepare_command_output(clips,dest,*,save_plan=False):
     """Create the confirmed output directory only; do not silently change the filename."""
     folder=command_export_folder(clips)
     dest=Path(dest)
     if dest.parent!=folder or not re.fullmatch(r"Creative-Studio(?:-\d{3,4})?\.mp4",dest.name):
         raise ValueError("Đường dẫn xuất tự động không khớp kế hoạch.")
     folder.mkdir(exist_ok=True)
-    if command_export_folder(clips)!=folder or os.path.lexists(dest):
+    if command_export_folder(clips)!=folder or os.path.lexists(dest) or (save_plan and os.path.lexists(paired_command_project(dest))):
         raise FileExistsError("Nơi xuất đã thay đổi hoặc tên tệp đã tồn tại; hãy tạo lại kế hoạch.")
     return dest
 
@@ -1462,6 +1466,7 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
     else:lines.append("Chuyển cảnh: Không mờ chồng")
     if plan.check_only:lines.append("Chỉ kiểm tra kỹ thuật; không tạo phim hay thư mục xuất.")
     if plan.check_before:lines.append("Cần hoàn tất kiểm tra trước khi dựng; nếu có lỗi thì dừng.")
+    if plan.save_plan:lines.append("Lưu kế hoạch cạnh MP4 trước khi dựng; không ghi đè.")
     if plan.preview_only:lines.append("Bản xem thử tạm, không xuất phim chính thức.")
     if plan.audit_after:lines.append("Sau xuất: tự kiểm tra kỹ thuật, lấy mẫu tối đa 6 giây.")
     if plan.piper_manifest:lines.append("Tạo giọng Piper từ một danh sách TXT theo số cảnh và thư viện giọng; giữ các cảnh đã thiết lập. Không tải mô hình hoặc gọi API.")
@@ -1486,16 +1491,28 @@ def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,a
         asr_model if plan.use_asr else None,dict(dialogue or {}),plan.ambient_volume,plan.voice_volume,plan.preserve_order)
 
 
-def audit_command_plan(project,cancelled=None):
-    """Read-only media audit plus a tiny encoder capability test (no project render)."""
+def absolute_command_project(project):
     from dataclasses import replace
-    from quality_check import audit_project
-    cancelled=cancelled or threading.Event()
     def absolute(value):return Path(value).expanduser().absolute() if value else None
-    local=replace(project,clips=tuple(absolute(p) for p in project.clips),
+    return replace(project,clips=tuple(absolute(p) for p in project.clips),
                   audio=absolute(project.audio),subtitles=absolute(project.subtitles),
                   music=absolute(project.music),asr_model=absolute(project.asr_model))
-    report=audit_project(local,engine=sys.modules[__name__],cancelled=cancelled)
+
+
+def save_paired_command_project(output,project):
+    """Persist the approved render settings before encoding; never replace a file."""
+    dest=Path(output).expanduser().absolute()
+    if dest.suffix.lower()!=".mp4" or not dest.parent.is_dir():
+        raise ValueError("Chọn thư mục có sẵn và tên kết thúc bằng .mp4.")
+    if os.path.lexists(dest):raise FileExistsError("Tệp MP4 đã tồn tại; chọn tên mới.")
+    return save_edit_project(paired_command_project(dest),absolute_command_project(project))
+
+
+def audit_command_plan(project,cancelled=None):
+    """Read-only media audit plus a tiny encoder capability test (no project render)."""
+    from quality_check import audit_project
+    cancelled=cancelled or threading.Event()
+    report=audit_project(absolute_command_project(project),engine=sys.modules[__name__],cancelled=cancelled)
     if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
     if not report.counts()["error"]:
         try:verify_h264_engine(executable("ffmpeg"))
@@ -1917,7 +1934,7 @@ def gui(smoke=False):
                 sentence=sample.get()
                 dest=filedialog.asksaveasfilename(parent=window,defaultextension=".wav",filetypes=[("WAV","*.wav")],initialfile="giong-doc-thu.wav")
                 if not dest:return
-                if Path(dest).exists():raise FileExistsError("Chọn tên WAV mới.")
+                if os.path.lexists(dest):raise FileExistsError("Chọn tên WAV mới.")
             except Exception as error:messagebox.showerror("Không tạo được bản thử",str(error),parent=window);return
             preview_cancel.clear()
             for item in (picker,name_entry,model_button,speaker_box,save_button,delete_button,sample_entry,preview_button):item.configure(state="disabled")
@@ -2548,7 +2565,7 @@ def gui(smoke=False):
         dest = None
         if not preview:
             if output_override is not None:
-                try:dest=prepare_command_output(files,output_override)
+                try:dest=prepare_command_output(files,output_override,save_plan=bool(plan and plan.save_plan))
                 except (ValueError,OSError) as error:messagebox.showerror("Không chọn được nơi xuất",str(error),parent=root);return
             else:
                 dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
@@ -2593,7 +2610,13 @@ def gui(smoke=False):
         start_button.configure(state="disabled")
         stop_button.configure(state="normal")
         def task():
+            saved_plan=None
             try:
+                if plan and plan.save_plan:
+                    if cancel.is_set():raise RuntimeError("Đã dừng.")
+                    project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue)
+                    saved_plan=save_paired_command_project(values[1],project)
+                    events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"))
                 assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
                 baseline=None
                 if not preview:
@@ -2611,7 +2634,7 @@ def gui(smoke=False):
                         review_text="MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: "+str(error);review_warning=True
                 events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[]),review_text,review_warning)))
             except Exception as e:
-                events.put(("error", str(e)))
+                events.put(("error", str(e)+(f"\nKế hoạch đã lưu: {saved_plan}" if saved_plan else "")))
         worker = threading.Thread(target=task, daemon=True)
         worker.start()
     ttk.Separator(footer,orient="horizontal").pack(fill="x",pady=(0,8))
@@ -2648,7 +2671,9 @@ def gui(smoke=False):
                     **media,asr_model=asr_model.get(),dialogue=effective_dialogue)
                 if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
                 output=resolve_command_output(plan,files)
-                if output is not None:description=f"Nơi xuất: {output}\n"+description
+                if output is not None:
+                    description=f"Nơi xuất: {output}\n"+description
+                    if plan.save_plan:description=f"Kế hoạch: {paired_command_project(output)}\n"+description
                 snapshot=command_project_snapshot(plan,files,**media,asr_model=asr_model.get(),dialogue=effective_dialogue)
                 def review_command(cancel_event):
                     return audit_command_plan(snapshot,cancel_event)
@@ -2887,7 +2912,11 @@ if __name__ == "__main__":
                 if plan.check_only:raise SystemExit(0)
             output=resolve_command_output(plan,args.clips,args.out)
             if output is None:parser.error("Cần --out hoặc lệnh lưu phim tự động.")
-            if not args.out:output=prepare_command_output(args.clips,output)
+            if not args.out:output=prepare_command_output(args.clips,output,save_plan=plan.save_plan)
+            if plan.save_plan:
+                project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
+                saved_plan=save_paired_command_project(output,project)
+                print(f"Kế hoạch đã lưu: {saved_plan}",flush=True)
             review_info={}
             movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
             print(f"Phim đã lưu: {movie}")

@@ -123,6 +123,42 @@ class LiteTests(unittest.TestCase):
         self.assertEqual(clips_from_folder(self.root),[self.b.resolve(),self.a.resolve()])
         for path,content in before.items():self.assertEqual(path.read_bytes(),content)
 
+    def test_command_saves_reopenable_project_and_preserves_orphan(self):
+        import sys
+        from creative_studio_lite import load_edit_project,render_edit_project
+        script=str(Path(__file__).with_name("creative_studio_lite.py").resolve())
+        srt=self.root/"phu-de.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:00,600\nXin chào\n",encoding="utf-8")
+        cmd=[sys.executable,script,self.a.name,self.b.name,"--audio",self.audio.name,
+             "--command","Dựng 2 clip theo thứ tự hiện tại; ghép âm thanh mới; tự tìm phụ đề SRT; tỷ lệ 1:1; xuất MP4; lưu phim tự động; lưu kế hoạch tự động"]
+        result=subprocess.run(cmd,cwd=self.root,capture_output=True,timeout=90)
+        self.assertEqual(result.returncode,0,result.stderr.decode("utf-8",errors="replace"))
+        folder=self.root/"exports";movie=folder/"Creative-Studio.mp4"
+        plan=folder/"Creative-Studio.cstudio.json"
+        project=load_edit_project(plan)
+        self.assertEqual(project.clips,(self.a.resolve(),self.b.resolve()))
+        self.assertTrue(project.manual_order)
+        self.assertEqual((project.ratio,project.audio,project.subtitles),("1:1",self.audio.resolve(),srt.resolve()))
+        self.assertTrue(movie.is_file())
+        replay=render_edit_project(plan,self.root/"replay.mp4",progress=lambda _:None)
+        self.assertEqual(probe(movie,FFPROBE)["streams"][0]["width"],probe(replay,FFPROBE)["streams"][0]["width"])
+        movie.unlink();before=plan.read_bytes()
+        result=subprocess.run(cmd,cwd=self.root,capture_output=True,timeout=90)
+        self.assertEqual(result.returncode,0,result.stderr.decode("utf-8",errors="replace"))
+        self.assertFalse(movie.exists());self.assertEqual(plan.read_bytes(),before)
+        self.assertTrue((folder/"Creative-Studio-002.mp4").is_file())
+        self.assertTrue((folder/"Creative-Studio-002.cstudio.json").is_file())
+
+    def test_command_saved_plan_survives_failed_encode(self):
+        import sys
+        from creative_studio_lite import load_edit_project
+        self.a.write_bytes(b"broken video")
+        output=self.root/"failed.mp4"
+        result=subprocess.run([sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(self.a),"--out",str(output),"--command","Dựng 1 clip; xuất MP4; lưu kế hoạch tự động"],capture_output=True,timeout=60)
+        self.assertNotEqual(result.returncode,0)
+        self.assertFalse(output.exists())
+        self.assertEqual(load_edit_project(output.with_suffix(".cstudio.json")).clips,(self.a.resolve(),))
+
     def test_command_check_only_and_mandatory_preflight_gate(self):
         import sys
         script=str(Path(__file__).with_name("creative_studio_lite.py").resolve())

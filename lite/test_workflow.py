@@ -377,6 +377,30 @@ class WorkflowTests(unittest.TestCase):
             dest.unlink();dest.parent.rmdir();dest.parent.write_bytes(b"not a folder")
             with self.assertRaises(ValueError):resolve_command_output(plan,[a,b])
 
+    def test_command_paired_plan_names_and_conflicts(self):
+        from creative_studio_lite import resolve_command_output,prepare_command_output,paired_command_project,save_paired_command_project,command_project_snapshot,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"fixture")
+            plan=parse_command("Dựng 1 clip; xuất MP4; lưu phim tự động; lưu kế hoạch tự động",1)
+            self.assertTrue(plan.save_plan)
+            dest=resolve_command_output(plan,[clip])
+            self.assertFalse(dest.parent.exists())
+            prepare_command_output([clip],dest,save_plan=True)
+            sidecar=save_paired_command_project(dest,command_project_snapshot(plan,[clip]))
+            self.assertEqual(sidecar,paired_command_project(dest))
+            self.assertEqual(load_edit_project(sidecar).clips,(clip,))
+            before=sidecar.read_bytes()
+            self.assertEqual(resolve_command_output(plan,[clip]).name,"Creative-Studio-002.mp4")
+            with self.assertRaises(FileExistsError):prepare_command_output([clip],dest,save_plan=True)
+            with self.assertRaises(FileExistsError):save_paired_command_project(dest,command_project_snapshot(plan,[clip]))
+            self.assertEqual(sidecar.read_bytes(),before)
+            self.assertFalse(dest.exists())
+            other=root/"occupied.mp4";other.write_bytes(b"original")
+            with self.assertRaises(FileExistsError):save_paired_command_project(other,command_project_snapshot(plan,[clip]))
+            self.assertFalse(paired_command_project(other).exists())
+        for part in ("chỉ kiểm tra; lưu kế hoạch tự động","xem thử; lưu kế hoạch tự động","lưu kế hoạch tự động; lưu dự án tự động"):
+            with self.subTest(part=part),self.assertRaises(ValueError):parse_command("Dựng 1 clip; "+part,1)
+
     def test_command_preflight_modes_and_conflicts(self):
         plan=parse_command("Dựng 2 clip; chỉ kiểm tra dự án",2)
         self.assertTrue(plan.check_only);self.assertFalse(plan.check_before)

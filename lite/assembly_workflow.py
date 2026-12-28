@@ -35,6 +35,7 @@ class AssemblyPlan:
     auto_output:bool=False
     check_only:bool=False
     check_before:bool=False
+    save_plan:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
@@ -72,7 +73,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     choose_dialogue_script=False
     find_audio=find_subtitles=find_music=False
     auto_output=False
-    check_only=check_before=False
+    check_only=check_before=save_plan=False
     for part in command_parts(command):
         if not part:continue
         match=re.fullmatch(r"(?:dung|ghep noi|ghep|noi)(?: phim| video)?(?: (?:tat ca(?: \d{1,2})?|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so(?: thu tu)?)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
@@ -156,6 +157,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             once("kiểm tra sau xuất");audit_after=True
         elif part in ("luu phim tu dong","luu ket qua tu dong","luu vao thu muc ket qua"):
             once("nơi xuất");auto_output=True
+        elif part in ("luu ke hoach tu dong","luu du an tu dong"):
+            once("lưu kế hoạch");save_plan=True
         elif (export:=re.fullmatch(r"xuat (?:file |tep |video |phim )?mp4(?: (?:ty le )?(9:16|16:9|1:1)| (doc|ngang|vuong)(?: (9:16|16:9|1:1))?)?",part)):
             once("kiểu xuất");preview_only=False
             if any(export.groups()):
@@ -172,7 +175,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         if keep_explicit or ("âm thanh mới" in seen and audio) or "phụ đề" in seen:
             raise ValueError("Lời thoại tự động tự tạo phụ đề và thay âm thanh/SRT chung; không dùng lệnh phụ đề riêng hoặc giữ tiếng gốc.")
         mute=True;audio=False;subtitles=False;asr=False
-    if check_only and (auto_output or audit_after or check_before):raise ValueError("Chỉ kiểm tra không xuất phim; không dùng cùng lưu tự động, kiểm tra sau xuất hoặc kiểm tra rồi dựng.")
+    if check_only and (auto_output or audit_after or check_before or save_plan):raise ValueError("Chỉ kiểm tra không xuất phim; không dùng cùng lưu tự động, kiểm tra sau xuất hoặc kiểm tra rồi dựng.")
+    if save_plan and preview_only:raise ValueError("Lưu kế hoạch tự động chỉ dùng khi xuất MP4, không phải xem thử.")
     if auto_output and preview_only:raise ValueError("Lưu phim tự động chỉ dùng khi xuất MP4, không phải xem thử.")
     if audit_after and preview_only:raise ValueError("Kiểm tra phim sau xuất cần xuất MP4, không phải xem thử.")
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
@@ -181,11 +185,12 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
     if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue or auto_dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script,find_audio,find_subtitles,find_music,auto_output,check_only,check_before)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script,find_audio,find_subtitles,find_music,auto_output,check_only,check_before,save_plan)
 
 BUILTIN_COMMANDS={
     "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",
     "Chỉ kiểm tra dự án":"Dựng tất cả clip theo tên; chỉ kiểm tra dự án",
+    "Xuất MP4 và lưu kế hoạch":"Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất",
     "Xuất phim tự động — MP4":"Dựng tất cả clip theo tên; tỷ lệ 9:16; xuất MP4; lưu phim tự động; kiểm tra phim sau xuất",
     "Tự tìm âm thanh/SRT — MP4":"Dựng tất cả clip; tự tìm âm thanh mới; tự tìm phụ đề SRT; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất",
     "Phim dọc — xuất MP4":"Dựng tất cả clip; tỷ lệ 9:16; xuất MP4",
