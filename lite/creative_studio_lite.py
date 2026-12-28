@@ -1607,21 +1607,34 @@ def verify_command_inputs(project,expected):
         raise ProjectVerificationError("Nguồn đã thay đổi sau kiểm tra: "+", ".join(changed[:8])+("…" if len(changed)>8 else "")+". Hãy kiểm tra lại trước khi dựng.")
 
 
-def audit_guarded_command(project,cancelled=None):
-    """Only return a usable guard if the same inputs survived a successful preflight."""
+def audit_command_with_repair_guard(project,cancelled=None):
+    """Separate permission to render from permission to revise a timing setting."""
     before=None;capture_error=None
     try:before=command_input_manifest(project)
     except (OSError,ValueError) as error:capture_error=str(error)
     report=audit_command_plan(project,cancelled)
-    if report.counts()["error"]:return report,None
+    failed=bool(report.counts()["error"])
+    recommended=getattr(report,"suggested_transition_ms",None)
+    if recommended is not None and any(level=="error" and code not in ("dialogue_timing","srt_end")
+                                      for level,code,_ in report.issues):
+        report.suggested_transition_ms=recommended=None
+    if failed and recommended is None:return report,None,None
     if capture_error is not None:
+        report.suggested_transition_ms=None
         report.add("error","command_inputs","Không xác minh được nguồn trước kiểm tra: "+capture_error)
-        return report,None
+        return report,None,None
     try:verify_command_inputs(project,before)
     except ProjectVerificationError as error:
-        report.add("error","command_inputs",str(error));return report,None
+        report.suggested_transition_ms=None
+        report.add("error","command_inputs",str(error));return report,None,None
     report.add("info","command_inputs","Đã ghi nhận trạng thái tệp nguồn tại lúc kiểm tra; sẽ đối chiếu lại trước khi dựng.")
-    return report,before
+    return report,None if failed else before,before if recommended is not None else None
+
+
+def audit_guarded_command(project,cancelled=None):
+    """Only return a usable render guard after successful preflight."""
+    report,guard,_=audit_command_with_repair_guard(project,cancelled)
+    return report,guard
 
 
 def approved_transition_update(checked,current,guard,recommended):
@@ -1634,6 +1647,15 @@ def approved_transition_update(checked,current,guard,recommended):
         raise ProjectVerificationError("Chưa xác minh được nguồn; hãy kiểm tra lại.")
     verify_command_inputs(checked,guard)
     return recommended
+
+
+def revised_command_transition(plan,snapshot,guard,recommended):
+    """Revise only the approved command; force a new preflight before rendering."""
+    from dataclasses import replace
+    if plan.check_only or plan.transition_ms!=snapshot.transition_ms:
+        raise ProjectVerificationError("Kế hoạch không khớp kết quả kiểm tra.")
+    value=approved_transition_update(snapshot,snapshot,guard,recommended)
+    return replace(plan,transition_ms=value,check_before=True),replace(snapshot,transition_ms=value)
 
 
 def choose_recent_project(parent,history,*,smoke=False):
@@ -1709,7 +1731,7 @@ def save_command_project_dialog(parent,snapshot):
     return True
 
 
-def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng",require_check=False):
+def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng",require_check=False,revise_transition=None):
     """Scrollable review, with fixed actions even for 30 long file names."""
     import tkinter as tk
     from tkinter import ttk
@@ -1730,23 +1752,36 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
     if require_check and check_task is None:
         window.destroy();raise ValueError("Thiếu tác vụ kiểm tra bắt buộc.")
     if check_task is not None:
+        must_recheck=require_check
         if require_check:go.configure(state="disabled")
         check_status=tk.StringVar(value="Cần kiểm tra trước khi dựng" if require_check else "Chưa kiểm tra nhanh")
         status_label=ttk.Label(frame,textvariable=check_status,style="Muted.TLabel",wraplength=550)
         status_label.pack(side="bottom",fill="x",pady=(6,0))
         def checked(report):
             if report is None:
-                if require_check:go.configure(state="disabled")
+                if must_recheck:go.configure(state="disabled")
                 check_status.set("Kiểm tra chưa hoàn tất; có thể kiểm tra lại.")
                 return
             counts=report.counts()
             go.configure(state="disabled" if counts["error"] else "normal")
             check_status.set(f"{counts['error']} lỗi · {counts['warning']} cảnh báo. "+("Sửa lỗi và kiểm tra lại trước khi dựng." if counts["error"] else "Có thể tiếp tục; xem cảnh báo nếu có."))
+        def apply_revision(parent,report):
+            nonlocal must_recheck
+            if revise_transition is None:return False
+            new_description=revise_transition(parent,report)
+            if new_description is None:return False
+            must_recheck=True
+            go.configure(state="disabled")
+            check_status.set("Đã đổi kế hoạch; cần kiểm tra lại trước khi dựng.")
+            body.configure(state="normal");body.delete("1.0","end")
+            body.insert("1.0",new_description);body.configure(state="disabled");body.yview_moveto(0)
+            return True
         def check():
             from quality_gui import open_quality
-            if require_check:
+            if must_recheck:
                 go.configure(state="disabled");check_status.set("Chưa hoàn tất kiểm tra bắt buộc.")
-            open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke,on_report=checked)
+            open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke,on_report=checked,
+                         on_apply_transition=apply_revision if revise_transition is not None else None)
         check_button=ttk.Button(actions,text="Kiểm tra nhanh",command=check);check_button.pack(side="left")
 
     review=ttk.Frame(frame);review.pack(fill="both",expand=True)
@@ -1778,6 +1813,14 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
             report=Report("Kiểm tra");report.add("warning","test","Cảnh báo")
             checked(report)
             if str(go.cget("state"))!="normal":raise RuntimeError("Warnings blocked confirmed rendering")
+            if revise_transition is not None:
+                report.suggested_transition_ms=0
+                if not apply_revision(window,report) or str(go.cget("state"))!="disabled":
+                    raise RuntimeError("Revised command did not require a new check")
+                checked(None)
+                if str(go.cget("state"))!="disabled":raise RuntimeError("Incomplete recheck enabled revised command")
+                checked(Report("Kiểm tra lại"))
+                if str(go.cget("state"))!="normal":raise RuntimeError("Successful recheck did not enable revised command")
 
 
         window.destroy();return False
@@ -2824,34 +2867,59 @@ def gui(smoke=False):
                     if not folder:return
                 effective_dialogue=resolve_command_dialogue(plan,source_files,source_dialogue,folder,script=script)
                 media=resolve_command_media(plan,source_files,audio=source.audio,subtitles=source.subtitles,music=source.music)
-                mode,description=describe_assembly_plan(plan,ordered_inputs(source_files,plan.reverse,preserve_order=plan.preserve_order),
-                    **media,asr_model=source.asr_model,dialogue=effective_dialogue)
-                if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
                 output=resolve_command_output(plan,source_files)
-                if output is not None:
-                    description=f"Nơi xuất: {output}\n"+description
-                    if plan.save_plan:description=f"Kế hoạch: {paired_command_project(output)}\n"+description
-                if from_folder:
-                    description=f"Nguồn riêng: {source_files[0].parent}\nKhông thay đổi dự án đang mở.\n"+description
+                def describe_current_plan(candidate):
+                    mode,description=describe_assembly_plan(candidate,ordered_inputs(source_files,candidate.reverse,preserve_order=candidate.preserve_order),
+                        **media,asr_model=source.asr_model,dialogue=effective_dialogue)
+                    if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
+                    if output is not None:
+                        description=f"Nơi xuất: {output}\n"+description
+                        if candidate.save_plan:description=f"Kế hoạch: {paired_command_project(output)}\n"+description
+                    if from_folder:
+                        description=f"Nguồn riêng: {source_files[0].parent}\nKhông thay đổi dự án đang mở.\n"+description
+                    return mode,description
+                mode,description=describe_current_plan(plan)
                 snapshot=command_project_snapshot(plan,source_files,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
                 checked_inputs=None
+                repair_guard=None
+                revised=False
                 def review_command(cancel_event):
-                    nonlocal checked_inputs
-                    checked_inputs=None
-                    report,checked_inputs=audit_guarded_command(snapshot,cancel_event)
+                    nonlocal checked_inputs,repair_guard
+                    checked_snapshot=snapshot
+                    checked_inputs=repair_guard=None
+                    report,guard,can_repair=audit_command_with_repair_guard(checked_snapshot,cancel_event)
+                    if checked_snapshot is snapshot and not cancel_event.is_set():
+                        checked_inputs,repair_guard=guard,can_repair
                     return report
+                def revise(parent,report):
+                    nonlocal plan,snapshot,checked_inputs,repair_guard,revised
+                    try:
+                        new_plan,new_snapshot=revised_command_transition(plan,snapshot,repair_guard,report.suggested_transition_ms)
+                        label=next(k for k,v in TRANSITIONS.items() if v==new_plan.transition_ms)
+                        if not messagebox.askyesno("Đổi kế hoạch theo lệnh",
+                            f"Đổi chuyển cảnh thành: {label}?\nChỉ sửa kế hoạch này, không sửa câu lệnh đã lưu hoặc dự án đang mở. Cần kiểm tra lại trước khi dựng.",parent=parent):
+                            return None
+                        new_plan,new_snapshot=revised_command_transition(plan,snapshot,repair_guard,report.suggested_transition_ms)
+                        _,updated_description=describe_current_plan(new_plan)
+                        plan,snapshot=new_plan,new_snapshot
+                        checked_inputs=repair_guard=None
+                        revised=True
+                        return updated_description
+                    except (ProjectVerificationError,OSError,ValueError) as error:
+                        messagebox.showwarning("Chưa đổi kế hoạch",str(error),parent=parent)
+                        return None
                 if plan.check_only:
                     from quality_gui import open_quality
                     open_quality(root,UI_COLORS,review_command,title="Kiểm tra dự án theo lệnh (không dựng)")
                     return
-                if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before):
+                if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before,revise_transition=revise):
                     if plan.check_before and checked_inputs is None:
                         raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
                     if checked_inputs is not None:verify_command_inputs(snapshot,checked_inputs)
                     # Remember only the most recently confirmed command in each source mode.
                     for old_key in list(last_commands):
                         if old_key[0]==from_folder:del last_commands[old_key]
-                    last_commands[key]=command
+                    if not revised:last_commands[key]=command
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
@@ -2998,7 +3066,7 @@ def gui(smoke=False):
             demo=parse_command("Dựng 30 clip; xem thử phim",30)
             mode,description=describe_assembly_plan(demo,[f"shot-{i:03d}-"+("long-name-"*10)+".mp4" for i in range(1,31)])
             save_clicked=[]
-            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True,require_check=True)
+            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True,require_check=True,revise_transition=lambda _parent,_report:"Kế hoạch đã sửa")
             if save_clicked!=[True]:raise RuntimeError("Plan save callback did not run")
             # Exercise the actual menu callbacks, including cancellation and the
             # confirmed worker arguments, while an unrelated edit is unsaved.
@@ -3029,6 +3097,28 @@ def gui(smoke=False):
                     render.assert_called_once();open_movie.assert_called_once()
                     if (render.call_args.args[0]!=[a,b] or render.call_args.args[2:6]!=("9:16",True,None,False) or render.call_args.kwargs["voice_volume"]!=100 or not render.call_args.kwargs["preview"]):
                         raise RuntimeError("Folder command rendered unrelated editor settings")
+                # Exercise a revision through the actual command callback, then
+                # assert that only the freshly checked plan reaches the renderer.
+                from quality_check import Report
+                before_report=Report("Before",suggested_transition_ms=200)
+                before_report.add("error","dialogue_timing","Cảnh thử")
+                def revise_review(parent,mode,description,**kwargs):
+                    if "Mờ chồng 500ms" not in description:raise RuntimeError("Initial transition missing")
+                    report=kwargs["check_task"](threading.Event())
+                    updated=kwargs["revise_transition"](parent,report)
+                    if updated is None or "Mờ chồng 200ms" not in updated or "Cần hoàn tất kiểm tra" not in updated:
+                        raise RuntimeError("Revised command description missing")
+                    if kwargs["check_task"](threading.Event()).counts()["error"]:
+                        raise RuntimeError("Revised command recheck failed")
+                    return True
+                with patch.object(engine,"choose_assembly_command",return_value="Dựng tất cả clip theo tên; chuyển cảnh 500ms; xem thử phim"),patch.object(engine,"confirm_assembly_plan",side_effect=revise_review),patch.object(engine,"audit_command_plan",side_effect=[before_report,Report("After")]),patch.object(messagebox,"askyesno",return_value=True),patch.object(engine,"assemble",side_effect=lambda *args,**kwargs:args[1]) as render,patch.object(engine,"open_local_video"):
+                    command_menu.invoke(1)
+                    if worker is None:raise RuntimeError("Revised command did not start worker")
+                    worker.join(timeout=10)
+                    if worker.is_alive():raise RuntimeError("Revised command worker stalled")
+                    poll()
+                    render.assert_called_once()
+                    if render.call_args.kwargs["transition_ms"]!=200:raise RuntimeError("Renderer used old transition")
             if snapshot_project()!=editor_before:raise RuntimeError("Folder workflow modified open project")
             files.clear();ratio.set("9:16");audio.set("");voice_level.set(100);update_project_indicator()
             with patch.object(filedialog,"askdirectory",return_value=str(separate)),patch.object(engine,"choose_assembly_command",return_value=None) as chooser:

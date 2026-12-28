@@ -457,6 +457,59 @@ class WorkflowTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertEqual(project.read_bytes(),before)
 
+    def test_command_repair_guard_is_not_a_permission_to_render(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,audit_command_with_repair_guard,revised_command_transition,command_project_snapshot,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a=base/"shot-1.mp4";b=base/"shot-2.mp4"
+            for p in (a,b):p.write_bytes(b"fixture")
+            plan=parse_command("Dựng 2 clip; chuyển cảnh 500ms; xuất MP4",2)
+            snapshot=command_project_snapshot(plan,(a,b))
+            bad=Report("Before",suggested_transition_ms=200)
+            bad.add("error","dialogue_timing","Lời thoại vượt cảnh")
+            with patch("creative_studio_lite.audit_command_plan",return_value=bad):
+                report,render_guard,repair_guard=audit_command_with_repair_guard(snapshot)
+            self.assertIsNone(render_guard)
+            self.assertIsNotNone(repair_guard)
+            revised,new_snapshot=revised_command_transition(plan,snapshot,repair_guard,200)
+            self.assertEqual(revised.transition_ms,200)
+            self.assertTrue(revised.check_before)
+            self.assertEqual(new_snapshot.transition_ms,200)
+            self.assertEqual(new_snapshot.clips,snapshot.clips)
+            self.assertEqual(plan.transition_ms,500)
+            self.assertFalse(plan.check_before)
+            self.assertEqual(snapshot.transition_ms,500)
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("After")):
+                _,fresh_guard,no_repair=audit_command_with_repair_guard(new_snapshot)
+            self.assertIsNotNone(fresh_guard)
+            self.assertIsNone(no_repair)
+            a.write_bytes(b"changed")
+            with self.assertRaises(ProjectVerificationError):revised_command_transition(plan,snapshot,repair_guard,200)
+
+    def test_command_repair_guard_rejects_stale_or_unrelated_errors(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,audit_command_with_repair_guard
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";clip.write_bytes(b"fixture")
+            project=EditProject((clip,))
+            def changed(*args):
+                report=Report("Before",suggested_transition_ms=0)
+                report.add("error","dialogue_timing","Lời thoại vượt cảnh")
+                clip.write_bytes(b"changed")
+                return report
+            with patch("creative_studio_lite.audit_command_plan",side_effect=changed):
+                report,guard,repair=audit_command_with_repair_guard(project)
+            self.assertIsNone(guard);self.assertIsNone(repair)
+            self.assertIsNone(report.suggested_transition_ms)
+            self.assertIn("command_inputs",[code for _,code,_ in report.issues])
+            bad=Report("Before",suggested_transition_ms=0)
+            bad.add("error","ffmpeg","Không mã hóa được")
+            with patch("creative_studio_lite.audit_command_plan",return_value=bad):
+                report,guard,repair=audit_command_with_repair_guard(project)
+            self.assertIsNone(guard);self.assertIsNone(repair);self.assertIsNone(report.suggested_transition_ms)
+
     def test_command_recovery_history_failure_is_nonfatal(self):
         from unittest.mock import patch
         from creative_studio_lite import EditProject,save_command_recovery,load_recent_projects,load_edit_project
