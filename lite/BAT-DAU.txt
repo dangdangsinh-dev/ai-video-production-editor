@@ -165,6 +165,8 @@ THAY ĐỔI THỨ TỰ CẢNH
 Chọn một clip, dùng ↑ Lên / ↓ Xuống để đổi vị trí; "Theo tên"
 khôi phục thứ tự số cảnh. Xem thử và Dựng và xuất MP4 giữ thứ tự
 tùy chỉnh, cũng như lưu/mở dự án trên phiên bản này. Dựng theo lệnh
-vẫn sắp theo tên. Kiểm tra lại mốc nhạc và phụ đề sau khi đổi thứ tự.
+giữ thứ tự hiện tại nếu bạn không yêu cầu sắp lại. Dùng “theo tên”
+hoặc “đảo thứ tự hiện tại” để thay đổi trong lần dựng đó.
+Kiểm tra lại mốc nhạc và phụ đề sau khi đổi thứ tự.
 Dự án thứ tự tùy chỉnh dùng định dạng v2, không mở được bằng bản cũ.
 Các dự án theo tên vẫn dùng v1. Không đổi tên hay xóa video gốc.

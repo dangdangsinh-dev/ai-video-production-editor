@@ -1815,7 +1815,7 @@ def gui(smoke=False):
         selected_volume=music_volume.get()
         selected_ambient=ambient_level.get()
         selected_voice=voice_level.get()
-        selected_manual_order=manual_order.get() and plan is None
+        selected_manual_order=plan.preserve_order if plan else manual_order.get()
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
         if preview:
@@ -1860,14 +1860,14 @@ def gui(smoke=False):
         from tkinter import simpledialog
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
-            initialvalue=f"Dựng {len(files)} clip theo tên; tắt âm thanh gốc; tỷ lệ {ratio.get()}; xuất MP4",parent=root)
+        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo thứ tự hiện tại hoặc theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
+            initialvalue=f"Dựng {len(files)} clip; xuất MP4",parent=root)
         if command is None:return
         try:
-            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()))
-            names="\n".join(p.name for p in ordered_inputs(files,plan.reverse))
+            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get())
+            names="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),1))
             description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("Whisper tự động" if plan.use_asr else "SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
-            if manual_order.get():description+="\nLệnh dựng sắp theo tên; để giữ thứ tự tùy chỉnh hãy dùng nút Dựng và xuất MP4."
+            description+= "\nThứ tự: "+("Hiện tại" if plan.preserve_order else "Theo tên")+(" (đảo ngược)" if plan.reverse else "")
             if plan.use_asr:
                 description+="\nNhận dạng tiếng Việt cục bộ từ âm thanh chính trước khi ghép nhạc."
             if dialogue:
@@ -2070,7 +2070,7 @@ if __name__ == "__main__":
             parser.error("Cần --out.")
         if args.command:
             plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model))
-            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=args.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
+            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=args.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume,preserve_order=plan.preserve_order)
         else:
             assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
     else:

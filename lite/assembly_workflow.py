@@ -15,12 +15,13 @@ class AssemblyPlan:
     transition_ms:int=0
     use_music:bool=False
     use_asr:bool=False
+    preserve_order:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
-def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False):
+def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False, *, preserve_order=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
     if ratio not in ("9:16","16:9","1:1"):raise ValueError("Tỷ lệ không hợp lệ.")
@@ -32,15 +33,20 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     keep_explicit=False
     for part in re.split(r"\s*[,;]\s*|\s+va\s+",fold(command.replace("\n",";")).rstrip(".!?")):
         if not part:continue
-        match=re.fullmatch(r"(?:hay )?(?:dung|ghep|noi)(?: phim| video)?(?: (?:tat ca|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so)(?: (tang dan|giam dan))?| theo thu tu)?",part)
+        match=re.fullmatch(r"(?:hay )?(?:dung|ghep|noi)(?: phim| video)?(?: (?:tat ca|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
         if match:
             once("dựng")
             requested=re.search(r"\b(\d{1,2}) (?:clip|canh|video)\b",part)
             if requested and int(requested[1])!=count:raise ValueError("Số clip đã chọn không khớp câu lệnh; không tự bỏ clip.")
             if " theo " in part:
-                once("thứ tự");reverse=match[1]=="giam dan"
+                once("thứ tự")
+                if part.endswith("thu tu hien tai"):preserve_order=True
+                else:preserve_order=False;reverse=match[1]=="giam dan"
         elif part in ("ten tang dan","ten giam dan","theo ten tang dan","theo ten giam dan"):
-            once("thứ tự");reverse=part.endswith("giam dan")
+            once("thứ tự");preserve_order=False;reverse=part.endswith("giam dan")
+        elif part in ("theo thu tu hien tai","giu thu tu hien tai","dao thu tu hien tai"):
+            once("thứ tự");preserve_order=True
+            if part.startswith("dao"):reverse=not reverse
         elif re.fullmatch(r"(?:tat|bo|loai bo) (?:am thanh|tieng) goc",part):
             once("âm thanh gốc");mute=True
         elif re.fullmatch(r"giu(?: nguyen)? (?:am thanh|tieng) goc",part):
@@ -80,7 +86,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
     if transition_ms and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
     if asr and (subtitles or (mute and not audio)):raise ValueError("Phụ đề tự động cần âm thanh chính và không ghép đồng thời SRT.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order)
 
 STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")

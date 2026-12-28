@@ -49,6 +49,17 @@ class LiteTests(unittest.TestCase):
         frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
         self.assertGreater(frame[0],frame[2]) # manual order: red first
 
+    def test_command_cli_respects_explicit_input_order(self):
+        import sys
+        out=self.root/"command.mp4"
+        cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
+             str(self.a),str(self.b),"--out",str(out),"--command",
+             "Dựng 2 clip theo thứ tự hiện tại; tắt âm thanh gốc; xuất MP4"]
+        proc=subprocess.run(cmd,capture_output=True,timeout=60)
+        self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace"))
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(frame[0],frame[2])
+
     def test_preview_reads_small_png_without_modifying_input(self):
         import struct
         before=self.a.read_bytes()

@@ -166,6 +166,23 @@ class WorkflowTests(unittest.TestCase):
         for bad in ["Dựng 4 clip","Dựng 5 clip; tạo giọng nữ","Dựng 5 clip; chèn phụ đề","Dựng 5 clip; 9:16; 1:1","Dựng 5 clip; dùng AI trả phí"]:
             with self.assertRaises(ValueError):parse_command(bad,5)
         with self.assertRaises(ValueError):parse_command("Dựng 5 clip; giữ âm thanh gốc",5,audio=True)
+    def test_command_preserves_current_order_or_explicitly_sorts(self):
+        for command,manual,reverse,expect in [
+            ("Dựng 2 clip",True,False,(True,False)),
+            ("Dựng 2 clip",True,True,(True,True)),
+            ("Dựng 2 clip theo thứ tự hiện tại",False,True,(True,True)),
+            ("Dựng 2 clip; đảo thứ tự hiện tại",True,True,(True,False)),
+            ("Dựng 2 clip theo tên",True,True,(False,False)),
+            ("Dựng 2 clip theo tên giảm dần",True,False,(False,True)),
+            ("Dựng 2 clip theo thứ tự",True,True,(False,False)),
+            ("Dựng 2 clip",False,False,(False,False)),
+        ]:
+            with self.subTest(command=command,manual=manual,reverse=reverse):
+                p=parse_command(command,2,reverse=reverse,preserve_order=manual)
+                self.assertEqual((p.preserve_order,p.reverse),expect)
+        with self.assertRaises(ValueError):
+            parse_command("Dựng 2 clip theo tên; giữ thứ tự hiện tại",2,preserve_order=True)
+
     def test_transition_command(self):
         plan=parse_command("Dựng 3 clip; chuyển cảnh 300ms; xuất MP4",3)
         self.assertEqual(plan.transition_ms,300)
