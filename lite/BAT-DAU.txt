@@ -170,3 +170,11 @@ hoặc “đảo thứ tự hiện tại” để thay đổi trong lần dựng
 Kiểm tra lại mốc nhạc và phụ đề sau khi đổi thứ tự.
 Dự án thứ tự tùy chỉnh dùng định dạng v2, không mở được bằng bản cũ.
 Các dự án theo tên vẫn dùng v1. Không đổi tên hay xóa video gốc.
+
+
+DỰNG THEO LỆNH — ÂM LƯỢNG
+Dựng 7 clip; chèn nhạc nền; nhạc nền 20%; lời thoại 90%;
+tiếng nền gốc 10%; chuyển cảnh nhẹ; xuất MP4.
+Chọn đủ tệp và lời thoại trước khi dùng các lệnh tương ứng.
+Xác nhận kế hoạch trước khi dựng. Mức âm lượng 0–100% chỉ áp dụng
+cho lần dựng theo lệnh này, không thay đổi thiết lập dự án.

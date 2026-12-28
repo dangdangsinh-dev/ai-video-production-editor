@@ -59,6 +59,7 @@
 - Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
 - Bấm Dựng theo lệnh, kiểm tra kế hoạch rồi xác nhận. Mặc định giữ thiết lập và thứ tự hiện tại; “theo tên” sắp tăng dần, “theo tên giảm dần” sắp giảm dần, “đảo thứ tự hiện tại” đảo danh sách đang hiển thị. CLI có thể dùng “theo thứ tự hiện tại” để dựng theo thứ tự tham số clip. Đây là bộ lệnh cục bộ có giới hạn, không phải AI hiểu lệnh tự do.
 - Phụ đề được chèn trực tiếp vào hình ảnh; cần FFmpeg có bộ lọc subtitles/libass. Lưu tên MP4 mới; không ghi đè. Phần mềm từ chối SRT sai mốc hoặc dài hơn video.
+- Điều chỉnh âm lượng trong câu lệnh: “nhạc nền 20%; lời thoại 90%; tiếng nền gốc 10%”. Các mức 0–100%; nhạc nền cần tệp nhạc đã chọn, lời thoại/tiếng nền gốc cần tệp âm thanh mới hoặc lồng tiếng theo cảnh. Tác dụng chỉ trong lần dựng này, không sửa thanh âm lượng của dự án. Kiểm tra giá trị trong kế hoạch xác nhận.
 - CLI thêm `--subtitles captions.srt` hoặc `--command "Dựng 5 clip theo tên; chèn phụ đề; xuất MP4"`.
 
 ## Chuyển cảnh mờ chồng

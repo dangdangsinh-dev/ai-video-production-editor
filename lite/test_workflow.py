@@ -360,6 +360,21 @@ with wave.open(a.f,'wb') as out:
                     assemble(clips,target,mute=True,dialogue={clips[0]:(LocalVoice(model,0),"Chúc mừng năm mới!")},progress=lambda _:None)
             self.assertFalse(target.exists())
 
+    def test_command_audio_levels(self):
+        plan=parse_command("Dựng 2 clip; nhạc nền 23%; lời thoại 90%; tiếng nền gốc 10%",2,music=True,audio=True)
+        self.assertEqual((plan.music_volume,plan.voice_volume,plan.ambient_volume),(23,90,10))
+        plan=parse_command("Dựng 2 clip; giọng đọc 0%",2,dialogue=True,music_volume=73,ambient_volume=17)
+        self.assertEqual((plan.music_volume,plan.voice_volume,plan.ambient_volume),(73,0,17))
+        plan=parse_command("Dựng 2 clip",2,music_volume=31,ambient_volume=12,voice_volume=78)
+        self.assertEqual((plan.music_volume,plan.voice_volume,plan.ambient_volume),(31,78,12))
+        for command in ("nhạc nền 101%","nhạc nền -10%","nhạc nền 20%; nhạc nền 25%",
+                        "lời thoại 20%; giọng đọc 25%","nhạc nền 20%; không chèn nhạc nền"):
+            with self.subTest(command=command),self.assertRaises(ValueError):
+                parse_command("Dựng 2 clip; "+command,2,music=True,audio=True)
+        for command in ("nhạc nền 20%","lời thoại 80%","tiếng nền gốc 10%"):
+            with self.assertRaises(ValueError):parse_command("Dựng 2 clip; "+command,2)
+        with self.assertRaises(ValueError):parse_command("Dựng 2 clip",2,voice_volume=True)
+
     def test_music_command(self):
         self.assertTrue(parse_command("Dựng 2 clip; chèn nhạc nền",2,music=True).use_music)
         self.assertFalse(parse_command("Dựng 2 clip; không chèn nhạc nền",2,music=True).use_music)

@@ -16,16 +16,21 @@ class AssemblyPlan:
     use_music:bool=False
     use_asr:bool=False
     preserve_order:bool=False
+    music_volume:int=25
+    ambient_volume:int=0
+    voice_volume:int=100
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
     return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
 
-def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False, *, preserve_order=False):
+def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False, *, preserve_order=False, music_volume=25, ambient_volume=0, voice_volume=100, dialogue=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
     if ratio not in ("9:16","16:9","1:1"):raise ValueError("Tỷ lệ không hợp lệ.")
     if transition_ms not in (0,200,300,500):raise ValueError("Chuyển cảnh không hợp lệ.")
+    if any(type(x) is not int or not 0<=x<=100 for x in (music_volume,ambient_volume,voice_volume)):
+        raise ValueError("Âm lượng phải từ 0 đến 100%.")
     seen=set()
     def once(key):
         if key in seen:raise ValueError("Lệnh mâu thuẫn hoặc bị lặp: "+key)
@@ -77,6 +82,12 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             music=True
         elif part in ("khong chen nhac nen","khong ghep nhac nen"):
             once("nhạc nền");music=False
+        elif (level:=re.fullmatch(r"(?:am luong )?(nhac nen|tieng nen goc|loi thoai|giong doc) (\d{1,3})\s*%",part)):
+            kind=level[1];amount=int(level[2])
+            if amount>100:raise ValueError("Âm lượng phải từ 0 đến 100%.")
+            if kind=="nhac nen":once("âm lượng nhạc nền");music_volume=amount
+            elif kind=="tieng nen goc":once("âm lượng tiếng nền gốc");ambient_volume=amount
+            else:once("âm lượng lời thoại");voice_volume=amount
         elif part in ("chuyen canh nhe","chuyen canh 200ms","chuyen canh 300ms","chuyen canh 500ms","khong chuyen canh"):
             once("chuyển cảnh")
             transition_ms=0 if part.startswith("khong") else 300 if part.endswith("nhe") else int(part.split()[-1][:-2])
@@ -86,7 +97,10 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
     if transition_ms and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
     if asr and (subtitles or (mute and not audio)):raise ValueError("Phụ đề tự động cần âm thanh chính và không ghép đồng thời SRT.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order)
+    if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
+    if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue):
+        raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume)
 
 STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")

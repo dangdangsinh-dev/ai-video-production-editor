@@ -1812,9 +1812,9 @@ def gui(smoke=False):
         if selected_asr and (captions or selected_dialogue or (values[3] and not values[4])):
             messagebox.showwarning("Phụ đề tự động","Cần giữ âm thanh gốc hoặc chọn âm thanh mới; không dùng đồng thời SRT/lời thoại theo cảnh.");return
         selected_music=(music_path.get() or None) if not plan or plan.use_music else None
-        selected_volume=music_volume.get()
-        selected_ambient=ambient_level.get()
-        selected_voice=voice_level.get()
+        selected_volume=plan.music_volume if plan else music_volume.get()
+        selected_ambient=plan.ambient_volume if plan else ambient_level.get()
+        selected_voice=plan.voice_volume if plan else voice_level.get()
         selected_manual_order=plan.preserve_order if plan else manual_order.get()
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
@@ -1860,11 +1860,11 @@ def gui(smoke=False):
         from tkinter import simpledialog
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo thứ tự hiện tại hoặc theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
+        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo thứ tự hiện tại hoặc theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; nhạc nền 20%; lời thoại 90%; tiếng nền gốc 10%; chuyển cảnh 300ms; xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
             initialvalue=f"Dựng {len(files)} clip; xuất MP4",parent=root)
         if command is None:return
         try:
-            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get())
+            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
             names="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),1))
             description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("Whisper tự động" if plan.use_asr else "SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
             description+= "\nThứ tự: "+("Hiện tại" if plan.preserve_order else "Theo tên")+(" (đảo ngược)" if plan.reverse else "")
@@ -1872,9 +1872,9 @@ def gui(smoke=False):
                 description+="\nNhận dạng tiếng Việt cục bộ từ âm thanh chính trước khi ghép nhạc."
             if dialogue:
                 description+="\nLồng tiếng và phụ đề theo cảnh đã thiết lập."
-            if plan.use_audio or dialogue:description+=f"\nTiếng nền gốc khi có thoại: {ambient_level.get()}% · Lời thoại: {voice_level.get()}%"
+            if plan.use_audio or dialogue:description+=f"\nTiếng nền gốc khi có thoại: {plan.ambient_volume}% · Lời thoại: {plan.voice_volume}%"
             if plan.use_music:
-                description+=f"\nNhạc nền: {music_name.get()} · {music_volume.get()}% · lặp nếu ngắn; tự giảm tại lời thoại theo cảnh."
+                description+=f"\nNhạc nền: {music_name.get()} · {plan.music_volume}% · lặp nếu ngắn; tự giảm tại lời thoại theo cảnh."
             if plan.transition_ms:
                 description+=f"\n\nMờ chồng {plan.transition_ms}ms: phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây. Âm thanh mới và SRT phải khớp thời gian mới."
             else:
@@ -2069,8 +2069,8 @@ if __name__ == "__main__":
         if not args.out:
             parser.error("Cần --out.")
         if args.command:
-            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model))
-            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=args.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume,preserve_order=plan.preserve_order)
+            plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model),music_volume=args.music_volume,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
+            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order)
         else:
             assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
     else:

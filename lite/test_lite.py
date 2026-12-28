@@ -60,6 +60,20 @@ class LiteTests(unittest.TestCase):
         frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
         self.assertGreater(frame[0],frame[2])
 
+    def test_command_cli_voice_volume_mutes_real_audio(self):
+        import sys,struct
+        tone=self.root/"tone.wav"
+        subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=450:duration=1",str(tone)],check=True,timeout=30)
+        out=self.root/"quiet.mp4"
+        cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
+             str(self.a),str(self.b),"--out",str(out),"--audio",str(tone),"--command",
+             "Dựng 2 clip; tắt âm thanh gốc; lời thoại 0%; xuất MP4"]
+        proc=subprocess.run(cmd,capture_output=True,timeout=60)
+        self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace"))
+        raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-vn","-ac","1","-ar","16000","-f","s16le","-"],timeout=30)
+        self.assertGreater(len(raw),1000)
+        self.assertLessEqual(max(abs(x[0]) for x in struct.iter_unpack("<h",raw)),4)
+
     def test_preview_reads_small_png_without_modifying_input(self):
         import struct
         before=self.a.read_bytes()
