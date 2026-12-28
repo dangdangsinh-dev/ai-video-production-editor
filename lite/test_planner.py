@@ -884,6 +884,39 @@ class ExperienceAdvisorTests(unittest.TestCase):
         self.assertEqual(recommend_for_plan(records,"9:16",1,context),(nofade,2,2))
         self.assertIsNone(recommend_for_plan(records,"9:16",2,context))
 
+    def test_movie_experience_controls_only_active_scalars(self):
+        from production_memory import movie_experience_controls,snapshot,audio_context
+        context=audio_context(True,"voice.wav",{},"music.wav")
+        settings=snapshot("9:16",500,True,"private-voice.wav",{},"private-music.wav",40,80,30)
+        self.assertEqual(movie_experience_controls(settings,"9:16",2,context),
+                         {"transition_ms":500,"ambient_volume":40,"voice_volume":80,"music_volume":30})
+        for ratio,count,actual in (("16:9",2,context),("9:16",1,context),
+                ("9:16",2,audio_context(True,"voice.wav",{},None)),
+                ("9:16",2,audio_context(False,None,{},"music.wav"))):
+            with self.assertRaises(ValueError):movie_experience_controls(settings,ratio,count,actual)
+        silent=snapshot("9:16",0,True,None,{},None,25,100,25)
+        self.assertEqual(movie_experience_controls(silent,"9:16",1,audio_context(True,None,{},None)),{"transition_ms":0})
+        original=snapshot("9:16",200,False,None,{},"music.wav",25,100,35)
+        self.assertEqual(movie_experience_controls(original,"9:16",2,audio_context(False,None,{},"music.wav")),
+                         {"transition_ms":200,"music_volume":35})
+
+    def test_movie_experience_approved_priority_and_local_majority_fallback(self):
+        from production_memory import choose_movie_experience,export_snapshot,audio_context
+        context=audio_context(True,"voice.wav",{},None)
+        approved=self.make_settings(fade=200,voice=63);historical=self.make_settings(fade=500,voice=81)
+        records=[{"schemaVersion":1,"name":"Tên riêng",**export_snapshot(historical)} for _ in range(2)]
+        before=copy.deepcopy(records)
+        result=choose_movie_experience(approved,records,"9:16",2,context)
+        self.assertEqual(result["source"],"approved")
+        self.assertEqual(result["controls"],{"transition_ms":200,"ambient_volume":27,"voice_volume":63})
+        result=choose_movie_experience({**approved,"ratio":"16:9"},records,"9:16",2,context)
+        self.assertEqual((result["source"],result["support"]),("library",(2,2)))
+        self.assertEqual(result["controls"]["transition_ms"],500)
+        self.assertIsNone(choose_movie_experience(None,records[:1],"9:16",2,context))
+        self.assertIsNone(choose_movie_experience(approved,records,"9:16",1,context))
+        self.assertIsNone(choose_movie_experience(approved,records,"9:16",2,audio_context(True,None,{},None)))
+        self.assertEqual(records,before)
+
     def test_manual_prompt_opt_in_and_schema_preserved(self):
         from production_assistant import prepare_brief,import_manual_reply
         skill=next(x for x in load_skills() if x["id"]=="romance")

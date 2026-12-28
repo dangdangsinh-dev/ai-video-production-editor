@@ -18,7 +18,7 @@ from quality_check import audit_planning
 from quality_gui import open_quality
 from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
-from production_memory import experience_context,settings_text
+from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None):
@@ -563,7 +563,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 try:checked=parse_movie_dialogue(editor.get("1.0","end-1c"),len(movie_plan["shots"]),profiles)
                 except Exception as error:messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=w);return
                 dialogue.clear();dialogue.update(checked);dialogue_text.set(editor.get("1.0","end-1c"))
-                voice_status.set(f"{len(dialogue)} cảnh có lời thoại" if dialogue else "Chưa có lời thoại")
+                voice_status.set(f"{len(dialogue)} cảnh có lời thoại" if dialogue else "Chưa có lời thoại");sync_sound_mode();refresh_movie_experience()
                 close_dialogue()
             def close_dialogue():w.destroy();settings.grab_set()
             ttk.Button(area,text="Áp dụng lời thoại",style="Primary.TButton",command=done_dialogue).pack(anchor="e")
@@ -572,11 +572,54 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         ttk.Button(row,text="Lồng tiếng Piper",command=edit_movie_dialogue).pack(side="left")
         ttk.Label(row,textvariable=voice_status).pack(side="left",padx=6)
         def clear_dialogue():
-            dialogue.clear();dialogue_text.set("");voice_status.set("Chưa có lời thoại");sync_sound_mode()
+            dialogue.clear();dialogue_text.set("");voice_status.set("Chưa có lời thoại");sync_sound_mode();refresh_movie_experience()
         ttk.Button(row,text="Bỏ",command=clear_dialogue).pack(side="left")
         row=ttk.Frame(body);row.pack(fill="x",pady=8)
         ttk.Label(row,text="Chuyển cảnh:").pack(side="left")
-        ttk.Combobox(row,textvariable=fade,values=["Không","Mờ chồng 0,3 giây"] if len(movie_plan["shots"])>1 else ["Không"],state="readonly",width=22).pack(side="left",padx=8)
+        from creative_studio_lite import TRANSITIONS
+        fades={label:ms for label,ms in TRANSITIONS.items() if not ms or len(movie_plan["shots"])>1}
+        ttk.Combobox(row,textvariable=fade,values=list(fades),state="readonly",width=22).pack(side="left",padx=8)
+        # Reuse only compatible, explicitly stored production preferences.
+        record_error="";records=[]
+        try:
+            if check_layout:
+                from production_memory import snapshot,export_snapshot
+                sample=snapshot(movie_plan["ratio"],500 if len(movie_plan["shots"])>1 else 0,
+                                True,"mock.wav",{},None,42,76,25)
+                records=[{"schemaVersion":1,"name":"Kiểm thử",**export_snapshot(sample)} for _ in range(2)]
+            else:stored,invalid=list_records(memory_folder());records=list(stored.values())
+        except (ValueError,OSError) as error:record_error=str(error)
+        experience_status=tk.StringVar()
+        row=ttk.Frame(body);row.pack(fill="x",pady=(2,4))
+        experience_button=ttk.Button(row,text="Dùng kinh nghiệm",command=lambda:apply_movie_experience())
+        experience_button.pack(side="left")
+        ttk.Label(row,textvariable=experience_status,style="Muted.TLabel",wraplength=280).pack(side="left",fill="x",expand=True,padx=6)
+        def movie_choice():
+            context=audio_context(not keep_original.get(),sound.get(),dialogue,music.get())
+            return choose_movie_experience(experience_profile,records,movie_plan["ratio"],len(movie_plan["shots"]),context)
+        def refresh_movie_experience(*_):
+            try:choice=movie_choice()
+            except ValueError as error:
+                choice=None;experience_status.set(str(error))
+            else:
+                experience_status.set(("Đã duyệt cho phim" if choice["source"]=="approved" else
+                    f"{choice['support'][0]}/{choice['support'][1]} phim cùng kiểu đồng thuận") if choice else
+                    ("Không đọc được bộ nhớ" if record_error else "Chưa có kinh nghiệm phù hợp"))
+            experience_button.configure(state="normal" if choice else "disabled")
+        def apply_movie_experience():
+            try:choice=movie_choice()
+            except ValueError as error:messagebox.showwarning("Kinh nghiệm",str(error),parent=settings);return
+            if choice is None:return
+            if not messagebox.askyesno("Dùng kinh nghiệm hậu kỳ",settings_text(choice["settings"])+
+                  "\nChỉ thay chuyển cảnh và âm lượng của nguồn đang chọn, không đổi tệp hoặc tỷ lệ. Áp dụng?",parent=settings):return
+            controls=choice["controls"]
+            fade.set(next(label for label,ms in fades.items() if ms==controls["transition_ms"]))
+            for key,var in (("ambient_volume",ambient_level),("voice_volume",voice_volume),("music_volume",music_volume)):
+                if key in controls:var.set(controls[key])
+            experience_status.set("Đã nạp thiết lập; có thể chỉnh lại.")
+        for var in (sound,music,keep_original):var.trace_add("write",refresh_movie_experience)
+        refresh_movie_experience()
+
         final_hint=ttk.Label(body,text="Mờ chồng làm phim ngắn hơn. Tự lưu dự án, kiểm tra trước và sau khi xuất; giữ nguồn gốc. "+("Không cần AI tạo clip." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=450,style="Muted.TLabel")
         final_hint.pack(anchor="w",pady=6)
         def dismiss():
@@ -595,6 +638,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if not dest:return
             confirmation=(f"Dựng {len(movie_plan['shots'])} clip có sẵn và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn." if existing_folder else
                 f"Tạo {len(movie_plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí.")
+            confirmation+="\nChuyển cảnh: "+fade.get()
             if review_text:confirmation+="\n"+review_text+"\nTiếp tục với trạng thái duyệt hiện tại? Không tự duyệt cảnh."
             if sound.get():confirmation+=f"\nÂm thanh chính: {Path(sound.get()).name} · {voice_level}%"
             if dialogue:confirmation+=f"\nPiper: {len(dialogue)} cảnh · {voice_level}%"
@@ -604,7 +648,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             confirmation+="\nTự lưu kế hoạch và kiểm tra kỹ thuật trước/sau xuất. Tiếp tục?"
             if not messagebox.askyesno("Xác nhận tạo phim",confirmation,parent=settings):return
             options={"audio":sound.get() or None,"subtitles":captions.get() or None,
-                "transition_ms":300 if fade.get()!="Không" else 0,"dialogue":dict(dialogue),
+                "transition_ms":fades[fade.get()],"dialogue":dict(dialogue),
                 "asr_model":whisper.get() or None,"music":music.get() or None,
                 "music_volume":music_level,"voice_volume":voice_level,
                 "keep_original":keep_original.get(),"ambient_volume":ambient}
@@ -622,7 +666,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             sound.set("mock.wav");ambient_slider.set(37);settings.update_idletasks()
             if ambient_level.get()!=37 or ambient_readout.get()!="37%" or not original_check.instate(["disabled"]):
                 raise RuntimeError("Ambient slider or source mode not synchronized")
+            if experience_button.instate(["disabled"]):
+                raise RuntimeError("Matching production experience unavailable")
+            from unittest.mock import patch
+            with patch.object(messagebox,"askyesno",return_value=False):experience_button.invoke()
+            if ambient_level.get()!=37:raise RuntimeError("Rejected experience changed levels")
+            with patch.object(messagebox,"askyesno",return_value=True):experience_button.invoke()
+            if ambient_level.get()!=42 or voice_volume.get()!="76" or fades[fade.get()]!=(500 if len(movie_plan["shots"])>1 else 0) or sound.get()!="mock.wav":
+                raise RuntimeError("Compatible production experience not applied to movie controls")
             sound.set("")
+            if not experience_button.instate(["disabled"]):raise RuntimeError("Incompatible experience remained available")
             if original_check.instate(["disabled"]) or str(ambient_slider.cget("state"))!="disabled":
                 raise RuntimeError("Original soundtrack mode not restored")
             if not run_button.winfo_ismapped() or run_button.winfo_rooty()+run_button.winfo_height()>settings.winfo_rooty()+settings.winfo_height():

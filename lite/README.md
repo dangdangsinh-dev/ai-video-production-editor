@@ -283,6 +283,8 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 
 - Dòng lệnh xuất tiến trình/lỗi bằng UTF-8 kể cả khi chạy qua cửa sổ hoặc chương trình Windows dùng mã hóa ANSI.
 
+- **Dùng kinh nghiệm** trong hộp thoại tạo phim: sau khi chọn nguồn âm thanh/nhạc, phần mềm ưu tiên gợi ý hậu kỳ đã duyệt trong hồ sơ phim nếu cùng tỷ lệ, số cảnh phù hợp và cùng kiểu âm thanh/nhạc. Nếu không có, tìm gợi ý đồng thuận từ ít nhất hai phim đã ghi nhớ đúng ngữ cảnh. Chỉ khi bấm nút và xác nhận mới thay chuyển cảnh (0, 200, 300, 500 ms nếu đủ số cảnh) và mức âm lượng của nguồn đang dùng. Không đổi tỷ lệ, clip, giọng, tệp nhạc hoặc kiểu âm thanh; có thể chỉnh lại trước khi xuất. Không tự ghi nhớ phim mới hoặc gọi AI.
+
 ## Lồng tiếng và nhận dạng phụ đề trong quy trình tự động
 - Trong hộp thoại **Tạo phim MP4 tự động**, chọn **Lồng tiếng Piper** để dán lời thoại đã duyệt, mỗi dòng: `1 | Tên giọng đã lưu | Chúc mừng năm mới!`. Mỗi cảnh tối đa một câu (160 ký tự); chọn đúng tên profile từ Thư viện giọng, có thể đổi giọng nam/nữ từng cảnh. Cảnh không có lời thoại vẫn có thể có nền gốc/nhạc nền nếu đã chọn. Phần mềm không tự sửa lời hay đại từ xưng hô, không tự viết thoại.
 - Sau khi tạo clip, dự án tự gắn từng câu với clip tương ứng. Piper tạo WAV, phần dựng đặt lời thoại vào cảnh và sinh phụ đề theo chính nội dung/thời lượng giọng đọc. Không dùng đồng thời âm thanh mới, SRT hoặc Whisper. Nếu lời thoại dài hơn cảnh, giữ dự án để sửa; không cắt lời.

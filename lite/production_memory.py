@@ -166,6 +166,36 @@ def recommend_for_plan(records,ratio,count,context):
     return recommendation(eligible,context)
 
 
+def movie_experience_controls(settings,ratio,count,context):
+    """Return only applicable scalar render options, never media or aspect ratio."""
+    s=checked_settings(settings)
+    experience_context(s,count,ratio)
+    if (not isinstance(context,dict) or set(context)!={"audioMode","hasMusic"} or
+            context["audioMode"] not in MODES or type(context["hasMusic"]) is not bool):
+        raise ValueError("Ngữ cảnh âm thanh không hợp lệ.")
+    if any(s[k]!=v for k,v in context.items()):
+        raise ValueError("Kinh nghiệm khác kiểu âm thanh hoặc chọn nhạc nền hiện tại.")
+    result={"transition_ms":s["transitionMs"]}
+    for source,dest in (("ambientVolume","ambient_volume"),("voiceVolume","voice_volume"),("musicVolume","music_volume")):
+        if s[source] is not None:result[dest]=s[source]
+    return result
+
+
+def choose_movie_experience(approved,records,ratio,count,context):
+    """Prioritize explicitly approved compatible settings; otherwise offer a local majority."""
+    if approved is not None:
+        s=checked_settings(approved)
+        try:controls=movie_experience_controls(s,ratio,count,context)
+        except ValueError:pass
+        else:return {"settings":s,"controls":controls,"source":"approved","support":None}
+    result=recommend_for_plan(records,ratio,count,context)
+    if result is None:return None
+    s,votes,total=result
+    return {"settings":s,"controls":movie_experience_controls(s,ratio,count,context),
+            "source":"library","support":(votes,total)}
+
+
+
 def experience_context(settings,count,ratio):
     """Post-production guidance only: never alter the storyboard schema or select media."""
     if settings is None:return ""
