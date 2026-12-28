@@ -627,6 +627,49 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         for var in (sound,music,keep_original):var.trace_add("write",refresh_movie_experience)
         refresh_movie_experience()
 
+        def movie_command_context():
+            return {"keep_original":keep_original.get(),"audio":bool(sound.get()),"dialogue":bool(dialogue),
+                    "music":bool(music.get()),"transition_ms":fades[fade.get()],
+                    "ambient_volume":ambient_level.get(),"voice_volume":int(voice_volume.get()),
+                    "music_volume":int(music_volume.get())}
+        def apply_movie_command(command,owner):
+            from assembly_workflow import parse_movie_settings_command
+            try:
+                context=movie_command_context()
+                controls=parse_movie_settings_command(command,len(movie_plan["shots"]),movie_plan["ratio"],
+                    subtitles=bool(captions.get()),asr=bool(whisper.get()),**context)
+            except ValueError as error:
+                messagebox.showwarning("Câu lệnh",str(error),parent=owner);return False
+            transition_label=next(label for label,ms in fades.items() if ms==controls["transition_ms"])
+            details=[transition_label]
+            if context["audio"] or context["dialogue"]:
+                details.extend((f"Nền gốc: {controls['ambient_volume']}%",f"Lời thoại: {controls['voice_volume']}%"))
+            else:details.append("Giữ tiếng gốc" if controls["keep_original"] else "Tắt tiếng gốc")
+            if context["music"]:details.append(f"Nhạc nền: {controls['music_volume']}%")
+            if not messagebox.askyesno("Nạp thiết lập bằng lệnh"," · ".join(details)+
+                    "\nGiữ nguyên số cảnh, tỷ lệ và nguồn đã chọn. Chưa tạo hoặc xuất phim. Áp dụng?",parent=owner):return False
+            fade.set(transition_label);keep_original.set(controls["keep_original"])
+            ambient_level.set(controls["ambient_volume"]);voice_volume.set(str(controls["voice_volume"]));music_volume.set(str(controls["music_volume"]))
+            return True
+        def movie_command_dialog():
+            from assembly_workflow import movie_settings_command_text
+            try:initial=movie_settings_command_text(len(movie_plan["shots"]),movie_plan["ratio"],**movie_command_context())
+            except ValueError as error:messagebox.showwarning("Câu lệnh",str(error),parent=settings);return
+            dialog=tk.Toplevel(settings);dialog.title("Thiết lập phim bằng câu lệnh");dialog.geometry("600x300")
+            dialog.minsize(440,240);dialog.transient(settings);dialog.grab_set()
+            area=ttk.Frame(dialog,padding=12);area.pack(fill="both",expand=True)
+            ttk.Label(area,text="Sửa lệnh để nạp chuyển cảnh và âm lượng. Nguồn video/tiếng chọn ở cửa sổ trước.",
+                      wraplength=480).pack(anchor="w",pady=(0,6))
+            editor=tk.Text(area,height=5,width=1,wrap="word",padx=8,pady=5,bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
+            editor.pack(fill="both",expand=True);editor.insert("1.0",initial)
+            footer=ttk.Frame(area);footer.pack(fill="x",pady=(8,0))
+            def close_dialog():
+                dialog.destroy();settings.grab_set()
+            def apply():
+                if apply_movie_command(editor.get("1.0","end-1c"),dialog):close_dialog()
+            ttk.Button(footer,text="Hủy",command=close_dialog).pack(side="left")
+            ttk.Button(footer,text="Kiểm tra và nạp",style="Primary.TButton",command=apply).pack(side="right")
+            dialog.protocol("WM_DELETE_WINDOW",close_dialog)
         final_hint=ttk.Label(body,text="Mờ chồng làm phim ngắn hơn. Tự lưu dự án, kiểm tra trước và sau khi xuất; giữ nguồn gốc. "+("Không cần AI tạo clip." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=450,style="Muted.TLabel")
         final_hint.pack(anchor="w",pady=6)
         def dismiss():
@@ -668,6 +711,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 return movie,project,receipt[0] if receipt else None
             launch("movie",run)
         ttk.Button(footer,text="Hủy",command=dismiss).pack(side="left")
+        command_button=ttk.Button(footer,text="Thiết lập bằng lệnh",command=movie_command_dialog)
+        command_button.pack(side="left",padx=5)
         run_button=ttk.Button(footer,text="Chọn nơi lưu và tạo phim",style="Primary.TButton",command=execute)
         run_button.pack(side="right")
         settings.protocol("WM_DELETE_WINDOW",dismiss)
@@ -686,6 +731,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             with patch.object(messagebox,"askyesno",return_value=True):experience_button.invoke()
             if ambient_level.get()!=42 or voice_volume.get()!="76" or fades[fade.get()]!=(500 if len(movie_plan["shots"])>1 else 0) or sound.get()!="mock.wav":
                 raise RuntimeError("Compatible production experience not applied to movie controls")
+            if not command_button.winfo_ismapped():raise RuntimeError("Movie command control clipped")
+            with patch.object(messagebox,"askyesno",return_value=False):
+                if apply_movie_command("Dựng tất cả cảnh; tiếng nền gốc 31%; lời thoại 72%; xuất MP4",settings):
+                    raise RuntimeError("Rejected movie command was applied")
+            if ambient_level.get()!=42:raise RuntimeError("Rejected command changed ambient")
+            with patch.object(messagebox,"askyesno",return_value=True):
+                if not apply_movie_command("Dựng tất cả cảnh; tiếng nền gốc 31%; lời thoại 72%; xuất MP4",settings):
+                    raise RuntimeError("Valid movie command was rejected")
+            if ambient_level.get()!=31 or voice_volume.get()!="72" or sound.get()!="mock.wav":
+                raise RuntimeError("Movie command changed wrong settings or source")
             sound.set("")
             if not experience_button.instate(["disabled"]):raise RuntimeError("Incompatible experience remained available")
             if original_check.instate(["disabled"]) or str(ambient_slider.cget("state"))!="disabled":

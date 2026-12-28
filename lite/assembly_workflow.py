@@ -187,6 +187,47 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
     return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script,find_audio,find_subtitles,find_music,auto_output,check_only,check_before,save_plan)
 
+def parse_movie_settings_command(command,count,ratio,*,keep_original=False,audio=False,subtitles=False,
+                                 music=False,asr=False,dialogue=False,transition_ms=0,music_volume=25,
+                                 ambient_volume=25,voice_volume=100):
+    """Reuse the local command parser without changing the existing storyboard or selected media."""
+    if type(count) is not int or any(type(v) is not bool for v in (keep_original,audio,subtitles,music,asr,dialogue)):
+        raise ValueError("Thiết lập nguồn phim không hợp lệ.")
+    if dialogue and (audio or subtitles or asr):
+        raise ValueError("Chọn một kiểu lời thoại/phụ đề trước khi dùng câu lệnh.")
+    if asr and (not audio or subtitles):
+        raise ValueError("Whisper cần âm thanh mới và không dùng cùng SRT.")
+    voice=audio or dialogue
+    parsed=parse_command(command,count,ratio,mute=voice or not keep_original,audio=audio,
+        subtitles=subtitles,transition_ms=transition_ms,music=music,asr=asr,
+        preserve_order=True,music_volume=music_volume,ambient_volume=ambient_volume,
+        voice_volume=voice_volume,dialogue=dialogue)
+    if parsed.ratio!=ratio or parsed.reverse:
+        raise ValueError("Câu lệnh tạo phim không đổi tỷ lệ hoặc đảo thứ tự cảnh đã lập.")
+    if (parsed.find_audio or parsed.find_subtitles or parsed.find_music or parsed.auto_dialogue or
+            parsed.preview_only or parsed.check_only or parsed.auto_output):
+        raise ValueError("Chọn nguồn, chế độ xem thử hoặc tự tìm tệp trong màn hình dựng chính; câu lệnh này chỉ nạp thiết lập.")
+    if (parsed.use_audio,parsed.use_subtitles,parsed.use_music,parsed.use_asr)!=(audio,subtitles,music,asr):
+        raise ValueError("Chọn hoặc bỏ tệp âm thanh/phụ đề trên giao diện trước; câu lệnh không thay nguồn.")
+    if voice and not parsed.mute:
+        raise ValueError("Khi có lời thoại, dùng ‘tiếng nền gốc …%’ để giữ tiếng môi trường.")
+    return {"keep_original":keep_original if voice else not parsed.mute,
+            "transition_ms":parsed.transition_ms,"ambient_volume":parsed.ambient_volume,
+            "voice_volume":parsed.voice_volume,"music_volume":parsed.music_volume}
+
+
+def movie_settings_command_text(count,ratio,*,keep_original=False,audio=False,dialogue=False,
+                                music=False,transition_ms=0,ambient_volume=25,voice_volume=100,music_volume=25):
+    """Editable example reflecting the current render settings, without file paths."""
+    parts=["Dựng tất cả cảnh",f"tỷ lệ {ratio}"]
+    if audio or dialogue:parts.extend((f"tiếng nền gốc {ambient_volume}%",f"lời thoại {voice_volume}%"))
+    else:parts.append("giữ tiếng gốc" if keep_original else "tắt tiếng gốc")
+    if music:parts.append(f"nhạc nền {music_volume}%")
+    parts.append(f"chuyển cảnh {transition_ms}ms" if transition_ms else "không chuyển cảnh")
+    parts.append("xuất MP4")
+    return "; ".join(parts)
+
+
 BUILTIN_COMMANDS={
     "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",
     "Chỉ kiểm tra dự án":"Dựng tất cả clip theo tên; chỉ kiểm tra dự án",

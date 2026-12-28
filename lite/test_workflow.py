@@ -7,6 +7,32 @@ from assembly_workflow import parse_command,read_subtitles
 from creative_studio_lite import assemble,probe
 
 class WorkflowTests(unittest.TestCase):
+    def test_movie_settings_commands_reuse_parser_without_changing_media(self):
+        from assembly_workflow import parse_movie_settings_command,movie_settings_command_text
+        context={"audio":True,"music":True,"subtitles":True,"keep_original":False,
+                 "transition_ms":0,"ambient_volume":25,"voice_volume":100,"music_volume":25}
+        command="Dựng tất cả 3 cảnh; tỷ lệ 9:16; chuyển cảnh 0,5 giây; tiếng nền gốc 40%; lời thoại 80%; nhạc nền 20%; xuất MP4; kiểm tra sau xuất"
+        self.assertEqual(parse_movie_settings_command(command,3,"9:16",**context),
+            {"keep_original":False,"transition_ms":500,"ambient_volume":40,"voice_volume":80,"music_volume":20})
+        text=movie_settings_command_text(3,"9:16",**{k:v for k,v in context.items() if k!="subtitles"})
+        self.assertEqual(parse_movie_settings_command(text,3,"9:16",**context),
+            {"keep_original":False,"transition_ms":0,"ambient_volume":25,"voice_volume":100,"music_volume":25})
+        self.assertEqual(parse_movie_settings_command("Dựng tất cả cảnh; giữ tiếng gốc; xuất MP4",1,"9:16")["keep_original"],True)
+        self.assertEqual(parse_movie_settings_command("Dựng tất cả cảnh; tắt tiếng gốc; xuất MP4",1,"9:16",keep_original=True)["keep_original"],False)
+        self.assertEqual(parse_movie_settings_command("Dựng tất cả cảnh; tiếng nền gốc 35%; lời thoại 90%",2,"9:16",dialogue=True)["ambient_volume"],35)
+
+    def test_movie_settings_commands_reject_partial_or_unsupported_changes(self):
+        from assembly_workflow import parse_movie_settings_command
+        context={"audio":True,"music":True,"subtitles":True}
+        for suffix in ("tỷ lệ 16:9","theo tên giảm dần","tự tìm nhạc nền","không ghép âm thanh mới",
+                       "không chèn phụ đề","không ghép nhạc nền","lưu phim tự động","xem thử phim","chỉ kiểm tra",
+                       "tạo giọng Piper theo kịch bản","nhạc nền 101%","giữ tiếng gốc","lệnh không hỗ trợ"):
+            with self.subTest(suffix=suffix),self.assertRaises(ValueError):
+                parse_movie_settings_command("Dựng tất cả cảnh; "+suffix,2,"9:16",**context)
+        with self.assertRaises(ValueError):parse_movie_settings_command("Dựng 3 cảnh; xuất MP4",2,"9:16",**context)
+        with self.assertRaises(ValueError):parse_movie_settings_command("Dựng tất cả cảnh; chuyển cảnh 500ms",1,"9:16")
+        with self.assertRaises(ValueError):parse_movie_settings_command("Dựng tất cả cảnh; giữ tiếng gốc",2,"9:16",dialogue=True)
+
     def test_unsaved_project_guard_and_save_failure(self):
         from dataclasses import replace
         from unittest.mock import Mock
