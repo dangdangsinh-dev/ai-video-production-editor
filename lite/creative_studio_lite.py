@@ -1237,7 +1237,10 @@ class MissingProjectMedia(FileNotFoundError):
     """Project exists but a referenced source no longer exists."""
 
 
-def load_edit_project(path,*,recovery_folder=None,recovered=None):
+MAX_RECOVERY_FOLDERS=8
+
+
+def load_edit_project(path,*,recovery_folder=None,recovery_folders=None,recovered=None):
     path=project_path(Path(path).expanduser().absolute())
     if not path.is_file() or not path.name.lower().endswith(".cstudio.json"):
         raise ValueError("Chọn tệp dự án .cstudio.json.")
@@ -1252,8 +1255,16 @@ def load_edit_project(path,*,recovery_folder=None,recovered=None):
         or not isinstance(data["clips"],list) or not 1<=len(data["clips"])<=30
         or not isinstance(data["dialogue"],list) or len(data["dialogue"])>30):
         raise ValueError("Định dạng dự án Creative Studio Lite v1/v2 không hợp lệ.")
-    folder=project_path(Path(recovery_folder).expanduser().absolute()) if recovery_folder is not None else None
-    if folder is not None and not folder.is_dir():raise ValueError("Chọn thư mục nguồn mới.")
+    if recovery_folder is not None and recovery_folders is not None:
+        raise ValueError("Chỉ dùng một cách chọn thư mục phục hồi.")
+    if recovery_folders is None:recovery_folders=() if recovery_folder is None else (recovery_folder,)
+    if not isinstance(recovery_folders,(list,tuple)) or len(recovery_folders)>MAX_RECOVERY_FOLDERS:
+        raise ValueError(f"Chọn tối đa {MAX_RECOVERY_FOLDERS} thư mục nguồn.")
+    folders=[]
+    for choice in recovery_folders:
+        folder=project_path(Path(choice).expanduser().absolute())
+        if not folder.is_dir():raise ValueError("Chọn thư mục nguồn mới.")
+        if folder not in folders:folders.append(folder)
     found={};resolved_refs={};claimed={}
     def ref(value,optional=False):
         if optional and value is None:return None
@@ -1262,9 +1273,17 @@ def load_edit_project(path,*,recovery_folder=None,recovered=None):
         try:resolved=project_path(value,path.parent)
         except FileNotFoundError as error:
             name=Path(value).name
-            if folder is None:raise MissingProjectMedia(f"Không tìm thấy nguồn: {name}") from error
-            try:resolved=project_path(name,folder)
-            except FileNotFoundError as missing:raise MissingProjectMedia(f"Không tìm thấy {name} trong thư mục mới.") from missing
+            if not folders:raise MissingProjectMedia(f"Không tìm thấy nguồn: {name}") from error
+            candidates=[]
+            for folder in folders:
+                try:candidate=project_path(name,folder)
+                except FileNotFoundError:continue
+                if candidate not in candidates:candidates.append(candidate)
+            if not candidates:
+                raise MissingProjectMedia(f"Không tìm thấy {name} trong {len(folders)} thư mục mới.") from error
+            if len(candidates)>1:
+                raise ValueError(f"Có nhiều tệp cùng tên {name} trong các thư mục đã chọn; không tự đoán nguồn. Hãy mở lại và chọn thư mục không trùng tên.")
+            resolved=candidates[0]
             found[value]=resolved
         # Do not silently map different references to a single replacement.
         previous=claimed.get(resolved)
@@ -1571,10 +1590,34 @@ def audit_command_plan(project,cancelled=None):
     return report
 
 
-def command_input_manifest(project):
-    """In-memory file identity/metadata for the exact effective command inputs.
+INPUT_SAMPLE_BYTES=32*1024
 
-    No media content reads, uploads, new files or persistent path records.
+
+def input_stat_signature(st):
+    return st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino
+
+
+def sample_input_digest(path,size):
+    """Read at most 96 KiB: whole small files, head/middle/tail of larger ones."""
+    import hashlib
+    digest=hashlib.sha256()
+    block=INPUT_SAMPLE_BYTES
+    offsets=(0,) if size<=3*block else (0,(size-block)//2,size-block)
+    with path.open("rb") as stream:
+        for offset in offsets:
+            stream.seek(offset)
+            length=size if len(offsets)==1 else block
+            data=stream.read(length)
+            if len(data)!=length:raise ValueError(f"Nguồn đổi kích thước khi kiểm tra: {path.name}")
+            digest.update(data)
+    return digest.hexdigest()
+
+
+def command_input_manifest(project):
+    """In-memory metadata and bounded content samples of effective inputs.
+
+    Detect common same-size replacements on coarse-timestamp filesystems.
+    No upload, new file, persistent path record or full hash of large media.
     """
     sources=list(project.clips)
     sources.extend(p for p in (project.audio,project.subtitles,project.music) if p)
@@ -1593,7 +1636,11 @@ def command_input_manifest(project):
         resolved=project_path(raw)
         if not resolved.is_file():raise ValueError(f"Nguồn không phải tệp cục bộ: {raw.name}")
         st=resolved.stat()
-        result[raw]=(resolved,st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino)
+        identity=input_stat_signature(st)
+        digest=sample_input_digest(resolved,st.st_size)
+        if input_stat_signature(resolved.stat())!=identity:
+            raise ValueError(f"Nguồn thay đổi trong lúc kiểm tra: {raw.name}")
+        result[raw]=(resolved,*identity,digest)
     return result
 
 
@@ -2290,20 +2337,31 @@ def gui(smoke=False):
         if not path:return
         if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=root):return
         recovered={}
-        try:p=load_edit_project(path)
-        except MissingProjectMedia as error:
-            if not messagebox.askyesno("Thiếu tệp nguồn",str(error)+"\nChọn thư mục mới chứa đúng tên tệp? Chỉ tìm trực tiếp trong thư mục đã chọn.",parent=root):return
-            folder=filedialog.askdirectory(parent=root,title="Chọn thư mục nguồn mới")
-            if not folder:return
-            try:p=load_edit_project(path,recovery_folder=folder,recovered=recovered)
-            except Exception as recovery_error:
-                messagebox.showerror("Không phục hồi được (giữ nguyên dự án cũ)",str(recovery_error),parent=root);return
-            if recovered:
-                description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh nội dung.\nDự án gốc không bị thay đổi; lưu bản mới sau khi mở.\n\n"
-                description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
-                if not confirm_assembly_plan(root,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn"):return
-        except Exception as error:
-            messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
+        recovery_folders=[]
+        while True:
+            try:
+                p=load_edit_project(path,recovery_folders=recovery_folders,recovered=recovered)
+                break
+            except MissingProjectMedia as error:
+                if len(recovery_folders)>=MAX_RECOVERY_FOLDERS:
+                    messagebox.showerror("Không phục hồi được",str(error)+"\nĐã chọn tối đa thư mục nguồn. Giữ nguyên dự án đang mở.",parent=root);return
+                if not messagebox.askyesno("Thiếu tệp nguồn",str(error)+
+                    f"\nChọn thêm thư mục chứa đúng tên tệp? ({len(recovery_folders)}/{MAX_RECOVERY_FOLDERS} thư mục đã chọn) Chỉ tìm trực tiếp trong thư mục đã chọn.",parent=root):return
+                folder=filedialog.askdirectory(parent=root,title="Chọn thêm thư mục nguồn mới")
+                if not folder:return
+                try:canonical=project_path(Path(folder).expanduser().absolute())
+                except (ValueError,OSError) as invalid:
+                    messagebox.showerror("Không đọc được thư mục",str(invalid),parent=root);return
+                if canonical in recovery_folders:
+                    messagebox.showwarning("Đã chọn thư mục","Thư mục này đã được tìm. Hãy chọn thư mục khác chứa tệp còn thiếu.",parent=root)
+                    continue
+                recovery_folders.append(canonical)
+            except Exception as error:
+                messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
+        if recovered:
+            description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh nội dung.\nDự án gốc không bị thay đổi; lưu bản mới sau khi mở.\n\n"
+            description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
+            if not confirm_assembly_plan(root,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn"):return
         if not confirm_unsaved():return
         files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse);manual_order.set(p.manual_order)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
@@ -3124,6 +3182,30 @@ def gui(smoke=False):
             with patch.object(filedialog,"askdirectory",return_value=str(separate)),patch.object(engine,"choose_assembly_command",return_value=None) as chooser:
                 command_menu.invoke(0);chooser.assert_called_once()
             if files or (separate/"exports").exists():raise RuntimeError("Empty editor folder fallback mutated state")
+            # Recover a project with sources split across two moved directories.
+            before_recovery=snapshot_project()
+            old_video=Path(test_dir).resolve()/"recovery-video";old_voice=Path(test_dir).resolve()/"recovery-voice"
+            old_video.mkdir();old_voice.mkdir()
+            moved_clip=old_video/"recovery.mp4";moved_voice=old_voice/"voice.wav"
+            moved_clip.write_bytes(b"fixture");moved_voice.write_bytes(b"fixture")
+            recovery_file=Path(test_dir).resolve()/"recover.cstudio.json"
+            save_edit_project(recovery_file,EditProject((moved_clip,),audio=moved_voice))
+            saved_bytes=recovery_file.read_bytes()
+            new_video=old_video.rename(old_video.with_name("new-video"))
+            new_voice=old_voice.rename(old_voice.with_name("new-voice"))
+            with patch.object(engine,"choose_recent_project",return_value=str(recovery_file)),patch.object(messagebox,"askyesno",return_value=True),patch.object(filedialog,"askdirectory",side_effect=[str(new_video),""]),patch.object(engine,"confirm_assembly_plan") as confirm:
+                open_project_ui();confirm.assert_not_called()
+            if snapshot_project()!=before_recovery:raise RuntimeError("Cancelled recovery changed open project")
+            with patch.object(engine,"choose_recent_project",return_value=str(recovery_file)),patch.object(messagebox,"askyesno",return_value=True),patch.object(filedialog,"askdirectory",side_effect=[str(new_video),str(new_voice)]),patch.object(engine,"confirm_assembly_plan",return_value=True) as confirm:
+                open_project_ui()
+                confirm.assert_called_once()
+                if "new-video" not in confirm.call_args.args[2] or "new-voice" not in confirm.call_args.args[2]:
+                    raise RuntimeError("Recovery confirmation did not list both source folders")
+            if files!=[new_video/moved_clip.name] or Path(audio.get())!=new_voice/moved_voice.name or recovery_file.read_bytes()!=saved_bytes:
+                raise RuntimeError("Multi-folder recovery did not restore expected sources")
+            files.clear();audio.set("");ambient_level.set(before_recovery.ambient_volume)
+            project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator();refresh()
+
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync

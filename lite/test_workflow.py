@@ -267,6 +267,89 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(recovered,{})
             self.assertEqual(a.read_bytes(),b"fixture")
 
+    def test_project_recovers_sources_from_multiple_selected_folders(self):
+        from creative_studio_lite import EditProject,LocalVoice,save_edit_project,load_edit_project,MissingProjectMedia
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            vids=old/"video";voices=old/"voice";models=old/"models"
+            for folder in (vids,voices,models):folder.mkdir()
+            a,b=vids/"shot-1.mp4",vids/"shot-2.mp4"
+            take=voices/"take.wav";model=models/"voice.onnx"
+            unchanged=root/"music.mp3"
+            for file in (a,b,take,model,unchanged):file.write_bytes(b"fixture")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":1}),encoding="utf-8")
+            path=root/"film.cstudio.json"
+            save_edit_project(path,EditProject((b,a),manual_order=True,transition_ms=300,music=unchanged,
+                              dialogue={a:(take,"Xin chào"),b:(LocalVoice(model),"Chào anh")}))
+            before=path.read_bytes()
+            new_video=vids.rename(root/"video-new")
+            new_voice=voices.rename(root/"voice-new")
+            new_models=models.rename(root/"models-new")
+            recovered={}
+            with self.assertRaises(MissingProjectMedia):
+                load_edit_project(path,recovery_folders=[new_video,new_voice],recovered=recovered)
+            self.assertEqual(recovered,{})
+            project=load_edit_project(path,recovery_folders=[new_video,new_voice,new_models,new_video],recovered=recovered)
+            self.assertEqual(project.clips,(new_video/b.name,new_video/a.name))
+            self.assertEqual(project.dialogue[new_video/a.name],(new_voice/take.name,"Xin chào"))
+            self.assertEqual(project.dialogue[new_video/b.name],(LocalVoice(new_models/model.name),"Chào anh"))
+            self.assertEqual(project.music,unchanged)
+            self.assertEqual(len(recovered),4)
+            self.assertEqual(path.read_bytes(),before)
+            result=save_edit_project(root/"recovered.cstudio.json",project)
+            self.assertEqual(load_edit_project(result),project)
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_project_multi_folder_recovery_rejects_ambiguity_and_does_not_scan_subfolders(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,MissingProjectMedia,MAX_RECOVERY_FOLDERS
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            original=old/"shot-1.mp4";original.write_bytes(b"original")
+            project=root/"film.cstudio.json";save_edit_project(project,EditProject((original,)))
+            before=project.read_bytes()
+            first=root/"first";second=root/"second";nested=second/"nested"
+            first.mkdir();second.mkdir();nested.mkdir()
+            (first/original.name).write_bytes(b"first")
+            (nested/original.name).write_bytes(b"nested")
+            # Existing valid references win; do not silently relink them.
+            self.assertEqual(load_edit_project(project,recovery_folders=[first,second]).clips,(original,))
+            original.unlink()
+            recovered={}
+            with self.assertRaises(MissingProjectMedia):
+                load_edit_project(project,recovery_folders=[second],recovered=recovered)
+            self.assertEqual(recovered,{})
+            self.assertEqual(load_edit_project(project,recovery_folders=[first,second]).clips,(first/original.name,))
+            (second/original.name).write_bytes(b"second")
+            with self.assertRaisesRegex(ValueError,"nhiều tệp cùng tên"):
+                load_edit_project(project,recovery_folders=[first,second],recovered=recovered)
+            self.assertEqual(recovered,{})
+            with self.assertRaises(ValueError):load_edit_project(project,recovery_folders=[first]*(MAX_RECOVERY_FOLDERS+1))
+            with self.assertRaises(ValueError):load_edit_project(project,recovery_folder=first,recovery_folders=[second])
+            self.assertEqual(project.read_bytes(),before)
+            self.assertEqual((first/original.name).read_bytes(),b"first")
+            self.assertEqual((second/original.name).read_bytes(),b"second")
+
+    def test_project_recovers_subtitle_and_whisper_folder_separately(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a=root/"shot-1.mp4";a.write_bytes(b"fixture")
+            old_sub=root/"captions";old_sub.mkdir()
+            srt=old_sub/"text.srt";srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nXin chào\n",encoding="utf-8")
+            old_models=root/"old-models";old_models.mkdir()
+            whisper=old_models/"whisper";whisper.mkdir()
+            for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(whisper/name).write_bytes(b"fixture")
+            path=root/"draft.cstudio.json"
+            save_edit_project(path,EditProject((a,),subtitles=srt,asr_model=whisper))
+            new_sub=old_sub.rename(root/"new-captions")
+            new_models=old_models.rename(root/"new-models")
+            recovered={}
+            project=load_edit_project(path,recovery_folders=[new_sub,new_models],recovered=recovered)
+            self.assertEqual(project.subtitles,new_sub/srt.name)
+            self.assertEqual(project.asr_model,new_models/whisper.name)
+            self.assertEqual(project.clips,(a,))
+            self.assertEqual(len(recovered),2)
+
     def test_project_other_assets_and_external_reference(self):
         from creative_studio_lite import EditProject,save_edit_project,load_edit_project
         import json
@@ -415,6 +498,33 @@ class WorkflowTests(unittest.TestCase):
             guard=command_input_manifest(project)
             first.unlink()
             with self.assertRaises(ProjectVerificationError):verify_command_inputs(project,guard)
+
+    def test_command_guard_detects_same_size_edit_with_identical_metadata(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,command_input_manifest,verify_command_inputs,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";clip.write_bytes(b"fixture")
+            project=EditProject((clip,))
+            # Windows may expose identical timestamps for a very rapid rewrite.
+            with patch("creative_studio_lite.input_stat_signature",return_value=(7,1,1,1,1)):
+                guard=command_input_manifest(project)
+                verify_command_inputs(project,guard)
+                clip.write_bytes(b"changed")
+                self.assertEqual(len(b"fixture"),len(b"changed"))
+                with self.assertRaises(ProjectVerificationError):verify_command_inputs(project,guard)
+
+    def test_large_source_guard_samples_head_middle_and_tail(self):
+        from creative_studio_lite import sample_input_digest,INPUT_SAMPLE_BYTES
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4"
+            size=INPUT_SAMPLE_BYTES*8
+            original=b"a"*size
+            for offset in (0,(size-INPUT_SAMPLE_BYTES)//2,size-1):
+                clip.write_bytes(original)
+                before=sample_input_digest(clip,size)
+                with clip.open("r+b") as f:f.seek(offset);f.write(b"b")
+                self.assertNotEqual(sample_input_digest(clip,size),before)
+            self.assertEqual(clip.stat().st_size,size)
 
     def test_command_guard_rejects_changes_during_preflight(self):
         from unittest.mock import patch
