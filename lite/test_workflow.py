@@ -1323,6 +1323,80 @@ class QualityTests(unittest.TestCase):
         self.assertIn("Chưa đủ thời lượng",Report("Kiểm tra",timeline=()).text())
         self.assertNotIn("Timeline",Report("Báo cáo khác").text())
 
+    def test_timeline_shows_srt_coverage_and_main_audio_length(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,voice=(base/name for name in ("shot-1.mp4","shot-2.mp4","voice.wav"))
+            for p in (a,b,voice):p.write_bytes(b"fixture")
+            srt=base/"sub.srt"
+            times=[("00:00:00,000","00:00:01,000"),("00:00:07,000","00:00:07,700"),
+                   ("00:00:07,800","00:00:08,100"),("00:00:08,000","00:00:09,000"),
+                   ("00:00:15,700","00:00:16,000")]
+            srt.write_text("\n\n".join(f"{i}\n{start} --> {end}\nNội dung thử" for i,(start,end) in enumerate(times,1)),encoding="utf-8")
+            before=srt.read_bytes()
+            normalized,end,cues=read_subtitles(srt,include_intervals=True)
+            self.assertEqual(read_subtitles(srt),(normalized,end))
+            self.assertEqual(cues[2],(7.8,8.1))
+            self.assertEqual(len(cues),5)
+            probes=[]
+            def inspect(path):
+                probes.append(path)
+                if path==voice:return {"streams":[{"codec_type":"audio","duration":"14"}]}
+                return {"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            report=audit_project(EditProject((a,b),transition_ms=300,audio=voice,subtitles=srt),inspect=inspect)
+            self.assertEqual([e.subtitle_count for e in report.timeline],[3,2])
+            self.assertEqual(probes,[a,b,voice])
+            timeline=report.text("timeline")
+            self.assertIn("Âm thanh chính: 14.00s · còn dư khoảng 1.70s",timeline)
+            self.assertIn("SRT: 5 mục · 1 mục kết thúc ngoài phim",timeline)
+            self.assertNotIn("Nội dung thử",timeline)
+            self.assertEqual(srt.read_bytes(),before)
+            self.assertIn("srt_end",[code for _,code,_ in report.issues])
+
+    def test_timeline_records_dialogue_fit_without_generating_audio(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,short,long=(base/name for name in ("shot-1.mp4","shot-2.mp4","short.wav","long.wav"))
+            for p in (a,b,short,long):p.write_bytes(b"fixture")
+            def inspect(path):
+                if path in (short,long):return {"streams":[{"codec_type":"audio","duration":"6" if path==short else "9.5"}]}
+                return {"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            report=audit_project(EditProject((a,b),transition_ms=300,dialogue={a:(short,"Chào em"),b:(long,"Chào anh")}),inspect=inspect)
+            self.assertIn("còn dư khoảng 1.70s",report.timeline[0].voice_note)
+            self.assertIn("vượt khoảng 1.80s",report.timeline[1].voice_note)
+            self.assertEqual([code for _,code,_ in report.issues].count("dialogue_timing"),1)
+            self.assertIn("Lời thoại: 9.50s",report.text("timeline"))
+            self.assertNotIn("Chào anh",report.text("timeline"))
+            self.assertIsNone(report.timeline[0].subtitle_count)
+
+    def test_timeline_does_not_invent_uncreated_voice_or_subtitles(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,LocalVoice
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-1.mp4";clip.write_bytes(b"fixture")
+            voice=LocalVoice(base/"model.onnx")
+            inspect=lambda _:{"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            with patch("creative_studio_lite.checked_voice",return_value=voice),patch("creative_studio_lite.piper_command",return_value=["piper"]),patch("creative_studio_lite.synthesize_piper") as synth:
+                report=audit_project(EditProject((clip,),dialogue={clip:(voice,"Chào em")}),inspect=inspect)
+                synth.assert_not_called()
+            self.assertIn("Piper: chưa tạo âm thanh",report.text("timeline"))
+            self.assertIsNone(report.timeline[0].subtitle_count)
+            model=base/"whisper";model.mkdir()
+            with patch("creative_studio_lite.checked_asr_model",return_value=model),patch("creative_studio_lite.asr_worker_command",return_value=["python"]),patch("creative_studio_lite.recognize_captions") as recognize:
+                report=audit_project(EditProject((clip,),mute=False,asr_model=model),inspect=inspect)
+                recognize.assert_not_called()
+            self.assertIn("Whisper: chưa nhận dạng",report.text("timeline"))
+            srt=base/"bad.srt";srt.write_text("invalid",encoding="utf-8")
+            report=audit_project(EditProject((clip,),subtitles=srt),inspect=inspect)
+            self.assertIn("srt",[code for _,code,_ in report.issues])
+            self.assertIsNone(report.timeline[0].subtitle_count)
+            self.assertNotIn("SRT xuất hiện",report.text("timeline"))
+
     def test_project_review(self):
         from creative_studio_lite import EditProject
         from quality_check import audit_project

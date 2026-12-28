@@ -262,14 +262,14 @@ def _seconds(parts):
     if m>59 or s>59:raise ValueError("Mốc phụ đề không hợp lệ.")
     return ((h*60+m)*60+s)+ms/1000
 
-def read_subtitles(path):
+def read_subtitles(path, *, include_intervals=False):
     path=Path(path).expanduser().resolve(strict=True)
     if path.suffix.lower()!=".srt" or not path.is_file() or path.stat().st_size>1_000_000:
         raise ValueError("Chỉ nhận SRT UTF-8, tối đa 1 MB.")
     raw=path.read_text(encoding="utf-8-sig")
     blocks=re.split(r"\n[ \t]*\n",raw.strip())
     if not raw.strip() or len(blocks)>10000:raise ValueError("Phụ đề trống hoặc quá nhiều dòng.")
-    normalized=[];last_start=-1;max_end=0
+    normalized=[];intervals=[];last_start=-1;max_end=0
     for index,block in enumerate(blocks,1):
         lines=block.splitlines()
         if len(lines)<3 or not lines[0].strip().isdigit():raise ValueError(f"SRT mục {index}: thiếu số thứ tự hoặc nội dung.")
@@ -281,5 +281,7 @@ def read_subtitles(path):
         if not text or len(text)>500 or any(ord(c)<32 and c not in "\n\t" for c in text):
             raise ValueError(f"SRT mục {index}: nội dung trống hoặc quá dài.")
         normalized.append(f"{index}\n{lines[1].strip()}\n"+text)
+        if include_intervals:intervals.append((start,end))
         last_start=start;max_end=max(max_end,end)
-    return "\n\n".join(normalized)+"\n",max_end
+    result=("\n\n".join(normalized)+"\n",max_end)
+    return (*result,tuple(intervals)) if include_intervals else result

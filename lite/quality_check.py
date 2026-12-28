@@ -1,5 +1,5 @@
 """Read-only, deterministic preflight. Timing is estimated before frame normalization."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import math
 from pathlib import Path
@@ -14,6 +14,8 @@ class TimelineEntry:
     end: float
     speech_start: float
     speech_end: float
+    voice_note: str = ""
+    subtitle_count: int | None = None
 
 
 def estimate_timeline(clips, durations, transition_ms):
@@ -43,7 +45,7 @@ def estimate_timeline(clips, durations, transition_ms):
     return tuple(entries)
 
 
-def timeline_text(entries):
+def timeline_text(entries, notes=()):
     lines=["Timeline ước tính · thứ tự dựng thực tế"]
     if not entries:
         return "\n".join(lines+["Chưa đủ thời lượng hợp lệ để lập Timeline."])
@@ -56,9 +58,26 @@ def timeline_text(entries):
         lines.append(f"  {clock(entry.start)} – {clock(entry.end)}  ({entry.end-entry.start:.2f}s)")
         lines.append(f"  Khoảng không chồng: {clock(entry.speech_start)} – {clock(entry.speech_end)}"
                      f"  ({entry.speech_end-entry.speech_start:.2f}s)")
+        if entry.voice_note:lines.append("  "+entry.voice_note)
+        if entry.subtitle_count is not None:lines.append(f"  SRT xuất hiện: {entry.subtitle_count} mục")
     lines.append(f"Tổng phim ước tính: {clock(entries[-1].end)}")
+    lines.extend(notes)
     lines.append("Mốc tính từ metadata nguồn, có thể lệch khi chuẩn hóa 30 FPS. Khoảng không chồng là cửa sổ đặt lời thoại theo cảnh; chưa đo giọng Piper hoặc đồng bộ khẩu hình.")
     return "\n".join(lines)
+
+
+def voice_timing_note(length, available, label="Lời thoại"):
+    """Read-only estimate. Do not prescribe cutting or time stretching."""
+    if length is None:return f"{label}: chưa xác định thời lượng."
+    gap=available-length
+    if abs(gap)<.005:return f"{label}: {length:.2f}s · vừa khung ước tính."
+    if gap>0:return f"{label}: {length:.2f}s · còn dư khoảng {gap:.2f}s."
+    return f"{label}: {length:.2f}s · vượt khoảng {-gap:.2f}s; cần xem lại."
+
+
+def count_subtitles_in_scene(entry, intervals):
+    """Count positive intersections; exact touching edges are not overlaps."""
+    return sum(start<entry.end-1e-8 and end>entry.start+1e-8 for start,end in intervals)
 
 
 @dataclass
@@ -66,13 +85,14 @@ class Report:
     summary: str
     issues: list = field(default_factory=list)
     timeline: tuple | None = None
+    timeline_notes: tuple = ()
     def add(self, level, code, message):
         self.issues.append((level, code, message))
     def counts(self):
         return {level:sum(item[0]==level for item in self.issues) for level in ("error","warning","info")}
     def text(self,level=None):
         names={"error":"Lỗi","warning":"Cảnh báo","info":"Thông tin"}
-        if level=="timeline":return timeline_text(self.timeline)
+        if level=="timeline":return timeline_text(self.timeline,self.timeline_notes)
         if level is not None and level not in names:raise ValueError("Bộ lọc báo cáo không hợp lệ.")
         counts=self.counts()
         lines=[self.summary, f"{counts['error']} lỗi · {counts['warning']} cảnh báo · {counts['info']} thông tin", ""]
@@ -82,7 +102,7 @@ class Report:
             lines.append("Không có mục thuộc loại đã chọn.")
         for kind in (names if level is None else (level,)):
             lines.extend(f"[{names[kind]}] {message}" for current,_,message in self.issues if current==kind)
-        if level is None and self.timeline is not None:lines.extend(("",timeline_text(self.timeline)))
+        if level is None and self.timeline is not None:lines.extend(("",timeline_text(self.timeline,self.timeline_notes)))
         return "\n".join(lines)+"\n\nKhông thay đổi dữ liệu. Kiểm tra kỹ thuật không thay thế việc xem thử phim."
 
 
@@ -460,6 +480,11 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
     report.timeline=estimate_timeline(clips,durations,project.transition_ms)
     report.summary=f"{len(clips)} clip · {project.ratio}"+(f" · khoảng {total:.2f} giây sau chuyển cảnh" if total is not None and total>0 else " · chưa xác định thời lượng")
     audio=read(project.audio,"audio","Âm thanh chính",engine.AUDIO_EXTENSIONS) if project.audio else None
+    voice_notes={}
+    subtitle_intervals=None
+    timeline_notes=[]
+    if audio and report.timeline:
+        timeline_notes.append(voice_timing_note(audio[3],report.timeline[-1].end,"Âm thanh chính"))
     if audio and audio[3] is not None and total is not None and audio[3]>total+.15:
         add("warning","voice_trim",f"Âm thanh chính dài {audio[3]:.2f}s, phim khoảng {total:.2f}s; phần cuối có thể bị cắt.")
     if project.music:
@@ -467,7 +492,11 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         if audio and music and audio[0]==music[0]:add("error","same_audio","Âm thanh chính và nhạc nền phải là hai tệp khác nhau.")
     if project.subtitles:
         try:
-            _,end=engine.read_subtitles(engine.project_path(project.subtitles))
+            _,end,subtitle_intervals=engine.read_subtitles(engine.project_path(project.subtitles),include_intervals=True)
+            if report.timeline:
+                outside=sum(cue_end>report.timeline[-1].end+1e-8 for _,cue_end in subtitle_intervals)
+                timeline_notes.append(f"SRT: {len(subtitle_intervals)} mục · {outside} mục kết thúc ngoài phim ước tính. Mục qua vùng chuyển cảnh có thể được đếm ở hai cảnh.")
+
             if total is not None and end>total+.15:
                 exact_total=sum(exact_durations.values())-(len(clips)-1)*fade if len(exact_durations)==len(clips) and all(v is not None for v in exact_durations.values()) else None
                 level="error" if exact_total is not None and end>exact_total+.15+len(clips)*2/30 else "warning"
@@ -491,9 +520,12 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
             try:engine.piper_command()
             except Exception as err:add("error","piper",str(err))
             add("info","piper_timing",f"Cảnh {i+1}: chưa biết thời lượng giọng Piper trước khi tạo.")
+            voice_notes[clip]="Lời thoại Piper: chưa tạo âm thanh, chưa biết độ dài."
             continue
         take=read(source,"audio",f"Lời thoại cảnh {i+1}",engine.AUDIO_EXTENSIONS)
         d=durations.get(clip)
+        if d is not None:
+            voice_notes[clip]=voice_timing_note(take[3] if take else None,d-fade*((i>0)+(i<len(clips)-1)))
         if take and take[3] is not None and d is not None:
             available=d-fade*((i>0)+(i<len(clips)-1))
             if take[3]>available+1/30:
@@ -502,6 +534,13 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
                 exact_available=None if clip_duration is None else clip_duration-fade*((i>0)+(i<len(clips)-1))
                 level="error" if source_duration is not None and exact_available is not None and source_duration>exact_available+2/30 else "warning"
                 add(level,"dialogue_timing",f"Cảnh {i+1}: lời thoại {take[3]:.2f}s vượt phần cảnh không chuyển tiếp khoảng {available:.2f}s.")
+    if report.timeline:
+        if project.asr_model:
+            timeline_notes.append("Phụ đề Whisper: chưa nhận dạng, chưa thể xác định các mốc.")
+        report.timeline=tuple(replace(entry,voice_note=voice_notes.get(entry.clip,""),
+            subtitle_count=count_subtitles_in_scene(entry,subtitle_intervals) if subtitle_intervals is not None else None)
+            for entry in report.timeline)
+        report.timeline_notes=tuple(timeline_notes)
     if missing_ambient and ((not project.mute and not project.audio) or (project.ambient_volume and (project.audio or dialogue))):
         add("info","silent_clips",f"{missing_ambient} clip không có âm thanh gốc để giữ/trộn.")
     if (project.audio or dialogue) and not project.voice_volume:add("warning","muted_voice","Âm lượng lời thoại đang ở 0%.")
