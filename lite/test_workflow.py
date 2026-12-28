@@ -7,6 +7,31 @@ from assembly_workflow import parse_command,read_subtitles
 from creative_studio_lite import assemble,probe
 
 class WorkflowTests(unittest.TestCase):
+    def test_unsaved_project_guard_and_save_failure(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from creative_studio_lite import EditProject,project_has_unsaved_changes,allow_project_replacement
+        initial=EditProject(())
+        saved=EditProject((Path("clip.mp4"),),dialogue={})
+        changed=replace(saved,voice_volume=75)
+        ask=Mock(return_value=None);save=Mock(return_value=False)
+        self.assertFalse(project_has_unsaved_changes(initial,None))
+        self.assertTrue(project_has_unsaved_changes(saved,None))
+        self.assertFalse(project_has_unsaved_changes(saved,saved))
+        self.assertTrue(project_has_unsaved_changes(changed,saved))
+        self.assertTrue(allow_project_replacement(saved,saved,ask,save))
+        ask.assert_not_called();save.assert_not_called()
+        self.assertFalse(allow_project_replacement(changed,saved,ask,save))
+        save.assert_not_called()
+        ask.return_value=False
+        self.assertTrue(allow_project_replacement(changed,saved,ask,save))
+        save.assert_not_called()
+        ask.return_value=True
+        self.assertFalse(allow_project_replacement(changed,saved,ask,save))
+        save.assert_called_once()
+        save.return_value=True
+        self.assertTrue(allow_project_replacement(changed,saved,ask,save))
+
     def test_project_round_trip_and_movable_folder(self):
         import json
         from creative_studio_lite import EditProject,LocalVoice,save_edit_project,load_edit_project

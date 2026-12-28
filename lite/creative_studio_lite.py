@@ -846,6 +846,21 @@ class EditProject:
     voice_volume: int = 100
 
 
+
+def project_has_unsaved_changes(current, baseline):
+    """Compare in-memory edit settings, without opening files or touching disk."""
+    return bool(current.clips) and current!=baseline
+
+
+def allow_project_replacement(current, baseline, ask, save):
+    """Yes saves a new copy, No discards, Cancel keeps the current project."""
+    if not project_has_unsaved_changes(current,baseline):return True
+    decision=ask()
+    if decision is None:return False
+    if decision is False:return True
+    return bool(save())
+
+
 def project_path(value, folder=None):
     """Only native local path syntax, no URI, UNC, device paths or relative traversal."""
     raw=os.fspath(value)
@@ -1305,26 +1320,47 @@ def gui(smoke=False):
     experience_button=ttk.Button(ai_row,text="Kinh nghiệm",command=experience_dialog)
     experience_button.pack(side="left",padx=(6,0));controls.append(experience_button)
     project_name=tk.StringVar(value="Chưa lưu dự án")
+    project_baseline=None
+    project_display="Chưa lưu dự án"
     project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
+    def snapshot_project():
+        def opt(value):return Path(value.get()) if value.get() else None
+        return EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
+            opt(audio),opt(subtitle_path),opt(music_path),music_volume.get(),opt(asr_model),dict(dialogue),ambient_level.get(),voice_level.get())
+    def update_project_indicator():
+        label=("• Chưa lưu thay đổi" if project_has_unsaved_changes(snapshot_project(),project_baseline)
+               else project_display)
+        if project_name.get()!=label:project_name.set(label)
     def save_project_ui():
+        nonlocal project_baseline,project_display
         if not files:
-            messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=root);return
+            messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=root);return False
         path=filedialog.asksaveasfilename(parent=root,defaultextension=".cstudio.json",initialfile="Creative-Studio.cstudio.json",
             filetypes=[("Dự án Creative Studio","*.cstudio.json")])
-        if not path:return
+        if not path:return False
         try:
-            def opt(value):return Path(value.get()) if value.get() else None
-            saved=save_edit_project(path,EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
-                opt(audio),opt(subtitle_path),opt(music_path),music_volume.get(),opt(asr_model),dict(dialogue),ambient_level.get(),voice_level.get()))
-            project_name.set("Bản lưu: "+saved.name);set_status("Đã lưu thiết lập dự án: "+str(saved),"success")
-        except Exception as error:messagebox.showerror("Không lưu được dự án",str(error),parent=root)
+            snapshot=snapshot_project()
+            saved=save_edit_project(path,snapshot)
+            project_baseline=snapshot;project_display="Bản lưu: "+saved.name
+            update_project_indicator();set_status("Đã lưu thiết lập dự án: "+str(saved),"success")
+            return True
+        except Exception as error:
+            messagebox.showerror("Không lưu được dự án",str(error),parent=root);return False
+    def confirm_unsaved():
+        return allow_project_replacement(snapshot_project(),project_baseline,
+            lambda:messagebox.askyesnocancel("Dự án chưa lưu",
+                "Thiết lập dựng phim đã thay đổi. Lưu một bản dự án mới trước khi tiếp tục?\n"
+                "Có: lưu bản mới. Không: bỏ thay đổi chưa lưu. Hủy: giữ dự án đang mở.",parent=root),
+            save_project_ui)
     def open_project_ui():
+        nonlocal project_baseline,project_display
         path=filedialog.askopenfilename(parent=root,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
         if not path:return
         if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=root):return
         try:p=load_edit_project(path)
         except Exception as error:
             messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
+        if not confirm_unsaved():return
         files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
         audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
@@ -1334,7 +1370,8 @@ def gui(smoke=False):
         voice_level.set(p.voice_volume)
         asr_model.set(str(p.asr_model or ""));asr_name.set(p.asr_model.name if p.asr_model else "Chưa chọn")
         dialogue.clear();dialogue.update(p.dialogue);dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại")
-        project_name.set("Đã mở: "+Path(path).name);refresh()
+        project_baseline=snapshot_project();project_display="Đã mở: "+Path(path).name
+        update_project_indicator();refresh()
         set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4.","success")
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
     save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
@@ -1781,6 +1818,7 @@ def gui(smoke=False):
     def poll():
         nonlocal last_movie,last_experience,last_review
         poll_preview()
+        update_project_indicator()
         try:
             while True:
                 kind, value = events.get_nowait()
@@ -1815,12 +1853,12 @@ def gui(smoke=False):
             cancel.set()
             set_status("Đang dừng…", "warning")
             root.after(200, close_when_stopped)
-        else:
+        elif confirm_unsaved():
             destroy_window()
     def close_when_stopped():
         if worker and worker.is_alive():
             root.after(200, close_when_stopped)
-        else:
+        elif confirm_unsaved():
             destroy_window()
     root.protocol("WM_DELETE_WINDOW", close)
     root.after(100, poll)
@@ -1840,6 +1878,17 @@ def gui(smoke=False):
             if canvas.winfo_height()<100:
                 raise RuntimeError("Settings viewport too small")
         verify_layout()
+        files.append(Path("smoke-test.mp4"))
+        update_project_indicator()
+        if "Chưa lưu thay đổi" not in project_name.get():raise RuntimeError("Unsaved project indicator missing")
+        project_baseline=snapshot_project();project_display="Đã lưu kiểm thử"
+        update_project_indicator()
+        if project_name.get()!=project_display:raise RuntimeError("Saved indicator missing")
+        voice_level.set(77);update_project_indicator()
+        if "Chưa lưu thay đổi" not in project_name.get():raise RuntimeError("Changed volume not detected")
+        voice_level.set(100);update_project_indicator()
+        if project_name.get()!=project_display:raise RuntimeError("Reverted edit should be clean")
+        files.clear();project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator()
         if not postflight_button.winfo_ismapped() or postflight_button.winfo_rootx()+postflight_button.winfo_width()>panel.winfo_rootx()+panel.winfo_width():
             raise RuntimeError("Postflight action clipped")
         ambient_slider.set(37);music_slider.set(63);voice_slider.set(82);root.update_idletasks()

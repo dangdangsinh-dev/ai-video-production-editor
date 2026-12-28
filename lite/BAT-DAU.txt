@@ -146,3 +146,10 @@ video mẫu trước để gợi ý nhịp và màu. Chỉnh từng lựa chọn
 Lưu JSON mới hoặc Áp dụng phong cách. Không sửa Skill gốc.
 Chỉ dẫn đã duyệt được gắn vào prompt từng cảnh. Đây là gợi ý
 theo quy tắc, chưa xác minh chất lượng hình ảnh model thật.
+
+GIỮ DỰ ÁN ĐANG LÀM
+Khi có clip và thay đổi chưa lưu, dòng trạng thái dự án hiển thị
+"Chưa lưu thay đổi". Khi đóng ứng dụng hoặc mở dự án khác, chọn
+Có để lưu một bản .cstudio.json mới, Không để bỏ các thay đổi chưa
+lưu, hoặc Hủy để tiếp tục chỉnh sửa. Nếu lưu bị lỗi/hủy, phần mềm
+giữ dự án hiện tại. Không tự ghi đè hay thay đổi video nguồn.
