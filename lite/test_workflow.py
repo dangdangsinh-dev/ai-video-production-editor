@@ -350,6 +350,66 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(project.clips,(a,))
             self.assertEqual(len(recovered),2)
 
+    def test_recovery_review_rejects_changed_source_or_mapping(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,command_input_manifest,verify_recovered_project,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            clip=old/"shot-1.mp4";clip.write_bytes(b"fixture")
+            saved=root/"film.cstudio.json";save_edit_project(saved,EditProject((clip,)))
+            moved=old.rename(root/"new")
+            found={};p=load_edit_project(saved,recovery_folders=[moved],recovered=found)
+            guard=command_input_manifest(p)
+            verify_recovered_project(saved,[moved],p,found,guard)
+            with self.assertRaises(ProjectVerificationError):verify_recovered_project(saved,[moved],p,found,None)
+            (moved/clip.name).write_bytes(b"changed")
+            with self.assertRaises(ProjectVerificationError):verify_recovered_project(saved,[moved],p,found,guard)
+            (moved/clip.name).write_bytes(b"fixture")
+            guard=command_input_manifest(p)
+            # Original source returns: reviewed replacement is no longer the effective source.
+            old.mkdir();clip.write_bytes(b"fixture")
+            with self.assertRaisesRegex(ProjectVerificationError,"đường dẫn phục hồi"):
+                verify_recovered_project(saved,[moved],p,found,guard)
+
+    def test_recovery_review_rejects_changed_project_settings(self):
+        import json
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,command_input_manifest,verify_recovered_project,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            clip=old/"shot-1.mp4";clip.write_bytes(b"fixture")
+            saved=root/"film.cstudio.json";save_edit_project(saved,EditProject((clip,)))
+            moved=old.rename(root/"new");found={}
+            p=load_edit_project(saved,recovery_folders=[moved],recovered=found)
+            guard=command_input_manifest(p)
+            data=json.loads(saved.read_text(encoding="utf-8"));data["ratio"]="16:9"
+            saved.write_text(json.dumps(data),encoding="utf-8")
+            with self.assertRaisesRegex(ProjectVerificationError,"Dự án hoặc đường dẫn"):
+                verify_recovered_project(saved,[moved],p,found,guard)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_recovery_technical_review_reads_relinked_video_without_rendering(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,command_input_manifest,audit_recovered_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            clip=old/"shot-1.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=90x160:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            saved=root/"film.cstudio.json";save_edit_project(saved,EditProject((clip,)))
+            moved=old.rename(root/"new")
+            found={};p=load_edit_project(saved,recovery_folders=[moved],recovered=found)
+            guard=command_input_manifest(p);before=saved.read_bytes()
+            report=audit_recovered_project(saved,[moved],p,found,guard)
+            self.assertEqual(report.counts()["error"],0,report.text())
+            self.assertIn("recovery_decode_ok",[code for _,code,_ in report.issues])
+            self.assertIn("recovery_limit",[code for _,code,_ in report.issues])
+            self.assertEqual(saved.read_bytes(),before)
+            self.assertEqual(command_input_manifest(p),guard)
+            self.assertEqual(list(moved.iterdir()),[moved/clip.name])
+            # Broken same-name replacement is technically rejected, not called valid.
+            (moved/clip.name).write_bytes(b"not video")
+            p=load_edit_project(saved,recovery_folders=[moved],recovered={})
+            report=audit_recovered_project(saved,[moved],p,found,command_input_manifest(p))
+            self.assertGreater(report.counts()["error"],0)
+            self.assertIn("recovery_decode",[code for _,code,_ in report.issues])
+
     def test_project_other_assets_and_external_reference(self):
         from creative_studio_lite import EditProject,save_edit_project,load_edit_project
         import json

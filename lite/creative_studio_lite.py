@@ -1705,6 +1705,46 @@ def revised_command_transition(plan,snapshot,guard,recommended):
     return replace(plan,transition_ms=value,check_before=True),replace(snapshot,transition_ms=value)
 
 
+def verify_recovered_project(path,folders,checked,recovered,guard):
+    """Ensure the reviewed mappings and source samples are still the same."""
+    if guard is None:raise ProjectVerificationError("Chưa ghi nhận trạng thái nguồn phục hồi.")
+    fresh={}
+    try:project=load_edit_project(path,recovery_folders=folders,recovered=fresh)
+    except (OSError,ValueError) as error:
+        raise ProjectVerificationError("Không còn xác minh được bản phục hồi: "+str(error)) from error
+    if project!=checked or fresh!=recovered:
+        raise ProjectVerificationError("Dự án hoặc đường dẫn phục hồi đã thay đổi; hãy mở và kiểm tra lại.")
+    verify_command_inputs(checked,guard)
+
+
+def audit_recovered_project(path,folders,project,recovered,guard,cancelled=None):
+    """Optional technical review of a draft; it does not render or prove identity."""
+    from quality_check import audit_project,local_scene_sample
+    cancelled=cancelled or threading.Event()
+    def stop():
+        if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
+    stop()
+    verify_recovered_project(path,folders,project,recovered,guard)
+    report=audit_project(project,engine=sys.modules[__name__],cancelled=cancelled)
+    replacement_paths=set(recovered.values())
+    clips=[clip for clip in project.clips if clip in replacement_paths]
+    if clips:
+        try:ffmpeg=executable("ffmpeg")
+        except (OSError,RuntimeError,ValueError) as error:
+            report.add("error","recovery_decode",str(error))
+        else:
+            for clip in clips:
+                stop()
+                try:local_scene_sample(clip,ffmpeg)
+                except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired) as error:
+                    report.add("error","recovery_decode",f"{clip.name}: {error}")
+                else:report.add("info","recovery_decode_ok",f"{clip.name}: đã đọc một khung đầu của clip nối lại.")
+    stop()
+    verify_recovered_project(path,folders,project,recovered,guard)
+    report.add("info","recovery_limit","Kiểm tra kỹ thuật không chứng minh đây là đúng nội dung nguồn cũ. Có thể mở bản nháp để sửa lỗi; hãy xem thử trước khi dựng.")
+    return report
+
+
 def choose_recent_project(parent,history,*,smoke=False):
     """Return a path, an empty string for browse, or None for cancel."""
     import tkinter as tk
@@ -1778,7 +1818,7 @@ def save_command_project_dialog(parent,snapshot):
     return True
 
 
-def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng",require_check=False,revise_transition=None):
+def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng",require_check=False,revise_transition=None,allow_draft_open=False,check_title="Kiểm tra kế hoạch theo lệnh"):
     """Scrollable review, with fixed actions even for 30 long file names."""
     import tkinter as tk
     from tkinter import ttk
@@ -1798,6 +1838,8 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
     cancel=ttk.Button(actions,text="Quay lại",command=window.destroy);cancel.pack(side="right",padx=(0,6))
     if require_check and check_task is None:
         window.destroy();raise ValueError("Thiếu tác vụ kiểm tra bắt buộc.")
+    if allow_draft_open and (require_check or revise_transition is not None):
+        window.destroy();raise ValueError("Không dùng chế độ mở bản nháp cho lệnh dựng bắt buộc kiểm tra.")
     if check_task is not None:
         must_recheck=require_check
         if require_check:go.configure(state="disabled")
@@ -1810,8 +1852,9 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
                 check_status.set("Kiểm tra chưa hoàn tất; có thể kiểm tra lại.")
                 return
             counts=report.counts()
-            go.configure(state="disabled" if counts["error"] else "normal")
-            check_status.set(f"{counts['error']} lỗi · {counts['warning']} cảnh báo. "+("Sửa lỗi và kiểm tra lại trước khi dựng." if counts["error"] else "Có thể tiếp tục; xem cảnh báo nếu có."))
+            go.configure(state="disabled" if counts["error"] and not allow_draft_open else "normal")
+            advice=("Có thể mở bản nháp để sửa lỗi; chưa nên dựng." if allow_draft_open else "Sửa lỗi và kiểm tra lại trước khi dựng.") if counts["error"] else "Có thể tiếp tục; xem cảnh báo nếu có."
+            check_status.set(f"{counts['error']} lỗi · {counts['warning']} cảnh báo. "+advice)
         def apply_revision(parent,report):
             nonlocal must_recheck
             if revise_transition is None:return False
@@ -1827,7 +1870,7 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
             from quality_gui import open_quality
             if must_recheck:
                 go.configure(state="disabled");check_status.set("Chưa hoàn tất kiểm tra bắt buộc.")
-            open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke,on_report=checked,
+            open_quality(window,UI_COLORS,check_task,title=check_title,smoke=smoke,on_report=checked,
                          on_apply_transition=apply_revision if revise_transition is not None else None)
         check_button=ttk.Button(actions,text="Kiểm tra nhanh",command=check);check_button.pack(side="left")
 
@@ -1856,7 +1899,8 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
             from quality_check import Report
             report=Report("Kiểm tra");report.add("error","test","Tệp lỗi")
             checked(report)
-            if str(go.cget("state"))!="disabled":raise RuntimeError("Detected errors did not block confirmed rendering")
+            expected_state="normal" if allow_draft_open else "disabled"
+            if str(go.cget("state"))!=expected_state:raise RuntimeError("Report error handling did not match render/draft mode")
             report=Report("Kiểm tra");report.add("warning","test","Cảnh báo")
             checked(report)
             if str(go.cget("state"))!="normal":raise RuntimeError("Warnings blocked confirmed rendering")
@@ -2359,10 +2403,20 @@ def gui(smoke=False):
             except Exception as error:
                 messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
         if recovered:
-            description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh nội dung.\nDự án gốc không bị thay đổi; lưu bản mới sau khi mở.\n\n"
+            try:recovery_guard=command_input_manifest(p)
+            except (OSError,ValueError) as error:
+                messagebox.showerror("Không xác minh được nguồn phục hồi",str(error),parent=root);return
+            description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh đúng nội dung nguồn cũ.\nCó thể kiểm tra kỹ thuật trước khi mở bản nháp; dữ liệu gốc không đổi. Lưu bản mới sau khi mở.\n\n"
             description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
-            if not confirm_assembly_plan(root,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn"):return
+            def review_recovery(cancel):
+                return audit_recovered_project(path,recovery_folders,p,recovered,recovery_guard,cancel)
+            if not confirm_assembly_plan(root,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn",
+                check_task=review_recovery,check_title="Kiểm tra nguồn phục hồi",allow_draft_open=True):return
         if not confirm_unsaved():return
+        if recovered:
+            try:verify_recovered_project(path,recovery_folders,p,recovered,recovery_guard)
+            except ProjectVerificationError as error:
+                messagebox.showerror("Nguồn phục hồi đã thay đổi",str(error),parent=root);return
         files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse);manual_order.set(p.manual_order)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
         audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
@@ -3126,6 +3180,8 @@ def gui(smoke=False):
             save_clicked=[]
             confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True,require_check=True,revise_transition=lambda _parent,_report:"Kế hoạch đã sửa")
             if save_clicked!=[True]:raise RuntimeError("Plan save callback did not run")
+            confirm_assembly_plan(root,"Mở bản phục hồi",description,check_task=lambda _:None,
+                                  smoke=True,allow_draft_open=True,check_title="Kiểm tra nguồn phục hồi")
             # Exercise the actual menu callbacks, including cancellation and the
             # confirmed worker arguments, while an unrelated edit is unsaved.
             from unittest.mock import patch
