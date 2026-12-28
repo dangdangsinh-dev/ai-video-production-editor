@@ -264,3 +264,11 @@ Dùng ‘nhập lời thoại từ thư mục’ nếu bản thu nằm riêng.
 Xác nhận kế hoạch và chọn nơi xuất. Dừng nếu thiếu bản thu/TXT.
 Không đổi thiết lập đang mở. Kiểm tra kỹ thuật lấy mẫu tối đa
 6 giây sau xuất, không thay thế xem phim. Không tự tạo giọng.
+
+MỘT LỆNH TẠO GIỌNG PIPER
+Lưu trước tên giọng (ví dụ Đinh/Ninh) trong Thư viện giọng.
+Cài Piper và mô hình tiếng Việt cục bộ. Mỗi TXT cùng tên clip
+gồm hai dòng: tên giọng đã lưu, rồi lời thoại tối đa 160 ký tự.
+Dựng tất cả clip; tạo giọng Piper theo kịch bản; xuất MP4; kiểm tra phim sau xuất
+Nếu TXT nằm riêng: tạo giọng Piper từ thư mục.
+Không gọi API, không tự tải mô hình hoặc tự rút ngắn lời thoại.

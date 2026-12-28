@@ -575,6 +575,43 @@ def match_dialogue_folder(clips, folder, existing):
     return validate_dialogue(clips,added),missing
 
 
+def match_piper_script_folder(clips,folder,existing,profiles):
+    """Read per-clip UTF-8 scripts: saved voice name on line one, speech on line two."""
+    clips=ordered_inputs(clips,preserve_order=True)
+    folder=project_path(Path(folder).expanduser().absolute())
+    if not folder.is_dir():raise ValueError("Chọn thư mục kịch bản TXT.")
+    existing=validate_dialogue(clips,existing)
+    by_name={}
+    for name,voice in profiles.items():
+        key=clean_profile_name(name).casefold()
+        if key in by_name:raise ValueError("Tên giọng trong thư viện bị trùng.")
+        by_name[key]=voice
+    by_stem={}
+    for clip in clips:by_stem.setdefault(clip.stem.casefold(),[]).append(clip)
+    candidates={}
+    for i,path in enumerate(folder.iterdir(),1):
+        if i>5000:raise ValueError("Thư mục quá nhiều mục; chọn thư mục kịch bản riêng.")
+        stem=path.stem.casefold()
+        if path.suffix.lower()!=".txt" or stem not in by_stem or path.name.startswith(".") or path.is_symlink() or not path.is_file():continue
+        candidates.setdefault(stem,[]).append(project_path(path.name,folder))
+    added={};missing=[]
+    for clip in clips:
+        if clip in existing:continue
+        stem=clip.stem.casefold();texts=candidates.get(stem,[])
+        if texts and (len(by_stem[stem])>1 or len(texts)>1):
+            raise ValueError(f"Tên kịch bản trùng cho {clip.name}.")
+        if not texts:missing.append(clip);continue
+        with texts[0].open("rb") as handle:raw=handle.read(4097)
+        if len(raw)>4096:raise ValueError(f"Tệp kịch bản quá lớn: {texts[0].name}")
+        try:rows=raw.decode("utf-8-sig").strip().splitlines()
+        except UnicodeError as error:raise ValueError(f"TXT phải dùng UTF-8: {texts[0].name}") from error
+        if len(rows)!=2:raise ValueError(f"{texts[0].name}: cần đúng hai dòng, tên giọng đã lưu và lời thoại.")
+        name=clean_profile_name(rows[0]);voice=by_name.get(name.casefold())
+        if not isinstance(voice,LocalVoice):raise ValueError(f"Chưa có giọng Piper '{name}' trong thư viện ({clip.name}).")
+        added[clip]=(LocalVoice(project_path(voice.model),voice.speaker),rows[1])
+    return validate_dialogue(clips,added),missing
+
+
 def checked_asr_model(model):
     model=Path(model).expanduser().resolve(strict=True)
     if not model.is_dir():raise ValueError("Chọn thư mục mô hình Whisper CTranslate2 trên máy.")
@@ -1234,8 +1271,9 @@ def render_edit_project(path,output,progress=print,cancelled=None):
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
 
 
-def resolve_command_dialogue(plan,clips,existing=None,folder=None):
-    """Use complete, exact-name pairs; never silently produce a missing voice."""
+def resolve_command_dialogue(plan,clips,existing=None,folder=None,*,voice_profiles=None):
+    """Resolve complete local dialogue before confirmation, without running synthesis."""
+    if voice_profiles is not None and not plan.piper_script:raise ValueError("Chỉ dùng thư viện giọng với lệnh Piper theo kịch bản.")
     if not plan.auto_dialogue:
         if folder is not None:raise ValueError("Chỉ dùng thư mục lời thoại với lệnh nhập lời thoại tự động.")
         return dict(existing or {})
@@ -1247,8 +1285,13 @@ def resolve_command_dialogue(plan,clips,existing=None,folder=None):
         parents={clip.parent for clip in clips}
         if len(parents)!=1:raise ValueError("Clip nằm ở nhiều thư mục; cần chọn thư mục lời thoại riêng.")
         folder=next(iter(parents))
-    added,missing=match_dialogue_folder(clips,folder,existing)
-    if missing:raise ValueError("Thiếu bản thu hoặc TXT cho: "+", ".join(p.name for p in missing)+". Không dựng thiếu lời thoại.")
+    if plan.piper_script:
+        profiles=load_voice_library(voice_library_path()) if voice_profiles is None else voice_profiles
+        added,missing=match_piper_script_folder(clips,folder,existing,profiles)
+        if missing:raise ValueError("Thiếu kịch bản TXT cho: "+", ".join(p.name for p in missing)+". Không dựng thiếu lời thoại.")
+    else:
+        added,missing=match_dialogue_folder(clips,folder,existing)
+        if missing:raise ValueError("Thiếu bản thu hoặc TXT cho: "+", ".join(p.name for p in missing)+". Không dựng thiếu lời thoại.")
     return {**existing,**added}
 
 
@@ -1287,13 +1330,15 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
     else:lines.append("Chuyển cảnh: Không mờ chồng")
     if plan.preview_only:lines.append("Bản xem thử tạm, không xuất phim chính thức.")
     if plan.audit_after:lines.append("Sau xuất: tự kiểm tra kỹ thuật, lấy mẫu tối đa 6 giây.")
-    if plan.auto_dialogue:lines.append("Tự ghép bản thu/TXT theo tên; giữ lời thoại đã lưu. Không nhận dạng nội dung.")
+    if plan.piper_script:lines.append("Tạo giọng Piper cục bộ từ kịch bản TXT và thư viện giọng; giữ các cảnh đã thiết lập. Không tải mô hình hoặc gọi API.")
+    elif plan.auto_dialogue:lines.append("Tự ghép bản thu/TXT theo tên; giữ lời thoại đã lưu. Không nhận dạng nội dung.")
     lines.append("");lines.append("DANH SÁCH CẢNH")
     lines.extend(f"{i:02}. {Path(p).name}" for i,p in enumerate(clips,1))
     if plan.auto_dialogue:
         for clip in clips:
             voice,line=dialogue[clip]
-            lines.append(f"{Path(clip).name} → {voice.model.name if isinstance(voice,LocalVoice) else Path(voice).name}: {line}")
+            source=f"{voice.model.name} (mã giọng {voice.speaker})" if isinstance(voice,LocalVoice) else Path(voice).name
+            lines.append(f"{Path(clip).name} → {source}: {line}")
 
     return mode,"\n".join(lines)
 
@@ -2628,6 +2673,7 @@ if __name__ == "__main__":
     parser.add_argument("--command")
     parser.add_argument("--clips-folder")
     parser.add_argument("--dialogue-folder")
+    parser.add_argument("--voice-library",help="Tệp thư viện Piper đã lưu, chỉ dùng với lệnh tạo giọng theo kịch bản.")
     parser.add_argument("--transition-ms",type=int,choices=list(TRANSITIONS.values()),default=0)
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
@@ -2637,6 +2683,7 @@ if __name__ == "__main__":
         try:args.clips=clips_from_folder(args.clips_folder)
         except (ValueError,OSError) as error:parser.error(str(error))
     if args.dialogue_folder and (not args.command or not args.clips):parser.error("--dialogue-folder cần clip và --command.")
+    if args.voice_library and (not args.command or not args.clips):parser.error("--voice-library cần clip và --command.")
     if args.asr_worker:
         asr_worker(*args.asr_worker)
     elif args.clips:
@@ -2644,7 +2691,9 @@ if __name__ == "__main__":
             parser.error("Cần --out.")
         if args.command:
             plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model),music_volume=args.music_volume,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
-            effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder)
+            if args.voice_library and not plan.piper_script:parser.error("--voice-library chỉ dùng với lệnh Piper theo kịch bản.")
+            profiles=load_voice_library(project_path(Path(args.voice_library).expanduser().absolute())) if args.voice_library else None
+            effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles)
             review_info={}
             movie=assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
             if plan.audit_after:

@@ -338,6 +338,36 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"nhiều thư mục"):resolve_command_dialogue(plan,[b,c],{})
             with self.assertRaises(ValueError):resolve_command_dialogue(parse_command("Dựng 2 clip",2),[b,a],folder=root)
 
+    def test_command_piper_scripts_resolve_profiles_and_reject_missing_or_invalid(self):
+        import json
+        from creative_studio_lite import LocalVoice,resolve_command_dialogue,describe_assembly_plan
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a=root/"shot-1.mp4";b=root/"shot-2.mp4"
+            model=root/"vi.onnx"
+            for p in (a,b,model):p.write_bytes(b"fixture")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            profiles={"Đinh":LocalVoice(model,0),"Ninh":LocalVoice(model,1)}
+            plan=parse_command("Dựng 2 clip; tạo giọng Piper theo kịch bản; xuất MP4; kiểm tra phim sau xuất",2,audio=True)
+            self.assertTrue(plan.piper_script and plan.auto_dialogue and plan.mute and plan.audit_after)
+            self.assertFalse(plan.use_audio)
+            for conflict in ("nhập lời thoại tự động","giữ tiếng gốc","chèn phụ đề SRT"):
+                with self.assertRaises(ValueError):parse_command("Dựng 2 clip; tạo giọng Piper theo kịch bản; "+conflict,2,subtitles=True)
+            script=root/"shot-2.txt";script.write_text("NINH\nChào anh!\n",encoding="utf-8-sig")
+            existing={a:(profiles["Đinh"],"Chào em!")}
+            effective=resolve_command_dialogue(plan,[b,a],existing,voice_profiles=profiles)
+            self.assertEqual(effective,{**existing,b:(profiles["Ninh"],"Chào anh!")})
+            self.assertEqual(existing,{a:(profiles["Đinh"],"Chào em!")})
+            _,description=describe_assembly_plan(plan,[b,a],dialogue=effective)
+            self.assertIn("vi.onnx (mã giọng 1): Chào anh!",description)
+            self.assertIn("Tạo giọng Piper cục bộ",description)
+            for invalid in ("Giọng lạ\nChào anh","Ninh","Ninh\nA\nB","Ninh\n"+"x"*161):
+                script.write_text(invalid,encoding="utf-8")
+                with self.subTest(invalid=invalid[:15]),self.assertRaises(ValueError):
+                    resolve_command_dialogue(plan,[b,a],existing,voice_profiles=profiles)
+            script.unlink()
+            with self.assertRaisesRegex(ValueError,"Thiếu kịch bản"):resolve_command_dialogue(plan,[b,a],existing,voice_profiles=profiles)
+            self.assertEqual(model.read_bytes(),b"fixture")
+
     def test_command_preserves_current_order_or_explicitly_sorts(self):
         for command,manual,reverse,expect in [
             ("Dựng 2 clip",True,False,(True,False)),
@@ -512,8 +542,18 @@ with wave.open(a.f,'wb') as out:
                 video=base/f"shot-{i+1}.mp4"
                 subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i","color=black:s=160x90:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(video)],check=True)
                 clips.append(video)
+            from creative_studio_lite import resolve_command_dialogue,command_project_snapshot,save_edit_project,load_edit_project,render_edit_project,save_voice_profile,load_voice_library
+            library=base/"voices.json"
+            save_voice_profile(library,"Đinh",LocalVoice(model,0))
+            save_voice_profile(library,"Ninh",LocalVoice(model,1))
+            (base/"shot-1.txt").write_text("Đinh\nChúc mừng năm mới!",encoding="utf-8")
+            (base/"shot-2.txt").write_text("Ninh\nEm chúc anh hạnh phúc!",encoding="utf-8")
+            plan=parse_command("Dựng 2 clip; tạo giọng Piper theo kịch bản; xuất MP4",2)
+            effective=resolve_command_dialogue(plan,clips,voice_profiles=load_voice_library(library))
+            path=save_edit_project(base/"Piper.cstudio.json",command_project_snapshot(plan,clips,dialogue=effective))
+            self.assertEqual(load_edit_project(path).dialogue,effective)
             with patch("creative_studio_lite.piper_command",return_value=[sys.executable,str(script)]):
-                out=assemble(clips,base/"tts.mp4",mute=True,dialogue={clips[0]:(LocalVoice(model,0),"Chúc mừng năm mới!"),clips[1]:(LocalVoice(model,1),"Em chúc anh hạnh phúc!")},progress=lambda _:None)
+                out=render_edit_project(path,base/"tts.mp4",progress=lambda _:None)
             self.assertAlmostEqual(float(probe(out,shutil.which("ffprobe"))["format"]["duration"]),2,delta=.1)
             raw=subprocess.check_output(["ffmpeg","-v","error","-i",str(out),"-map","0:a","-ar","48000","-ac","1","-f","s16le","-"])
             samples=array.array("h",raw)

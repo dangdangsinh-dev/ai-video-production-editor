@@ -203,6 +203,13 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Báo cụ thể những số cảnh thiếu, trùng hay ngoài danh sách; nhập cả bộ đúng thứ tự hoặc không nhập gì. Không đổi tên, di chuyển, xóa hoặc ghi đè nguồn. Bước này kiểm tra tên và tệp không rỗng; FFprobe/FFmpeg kiểm tra nội dung video thực tế khi dựng.
 - Sau khi xác nhận nhập thành công, cửa sổ lập cảnh đóng và màn hình dựng hiển thị toàn bộ clip, tỷ lệ đã chọn và thứ tự tăng dần. Khi thay bộ clip, lời thoại theo cảnh cũ bị bỏ sau xác nhận; kiểm tra lại âm thanh chung, nhạc nền và phụ đề trước khi xuất MP4.
 
+## Một lệnh: tạo giọng Piper từ kịch bản
+- Lưu trước các giọng Piper tiếng Việt cục bộ, ví dụ Đinh/Ninh, trong Thư viện giọng. Cần cài Piper và mô hình .onnx/.onnx.json hợp lệ. Không tự tải mô hình.
+- Mỗi clip chưa có lời thoại cần một TXT UTF-8 cùng tên gốc, gồm hai dòng: tên giọng đã lưu (dòng 1), câu thoại tối đa 160 ký tự (dòng 2). Ví dụ shot-2.txt: dòng 1 Ninh, dòng 2 Chào anh! Tên giọng khớp không phân biệt hoa thường, không tự đoán giọng vùng miền.
+- Chọn clip, dùng lệnh **Dựng tất cả clip; tạo giọng Piper theo kịch bản; xuất MP4; kiểm tra phim sau xuất**. Với TXT nằm ở thư mục riêng, dùng “tạo giọng Piper từ thư mục”; CLI có thể dùng --dialogue-folder và --voice-library trỏ đến thư viện đã lưu.
+- Kế hoạch hiển thị tên mô hình, mã giọng và lời thoại. Xác nhận trước khi tổng hợp giọng. Giữ cảnh đã thiết lập; thiếu TXT, tên giọng, mô hình hoặc Piper thì dừng; không gọi API, không chuyển provider. Phụ đề căn theo thời lượng bản thu thực tế, nếu giọng dài hơn khoảng cảnh có thể dùng thì dừng và yêu cầu rút ngắn câu hoặc giảm chuyển cảnh.
+- Kiểm thử tự động dùng mô hình/engine Piper mô phỏng, tạo WAV thử phân biệt mã giọng và MP4 thật; chưa xác nhận chất lượng giọng Việt của mô hình trên máy người dùng.
+
 ## Một lệnh: nhập lời thoại, dựng, kiểm tra sau xuất
 - Chọn các clip. Đặt bản thu (WAV/MP3...) và TXT cùng tên gốc với clip trong thư mục clip; cảnh đã có lời thoại thì giữ nguyên. Ví dụ: **Dựng tất cả clip theo tên; nhập lời thoại tự động; lời thoại 90%; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất**.
 - Lệnh tự tạo phụ đề từ TXT, thay âm thanh/SRT/Whisper chung trong lần dựng này (không đổi thiết lập đang mở), giữ nhạc nền nếu đã chọn. Không chấp nhận lệnh giữ âm thanh gốc hay thiết lập phụ đề riêng cùng lúc. Nếu thiếu bất kỳ cặp nào, dừng trước khi dựng. Nếu clip nằm nhiều thư mục và chưa đủ lời thoại, chọn thư mục lời thoại chung. Nếu bản thu nằm riêng, thay cụm lệnh bằng “nhập lời thoại từ thư mục” rồi chọn thư mục một lần (CLI cung cấp --dialogue-folder).
