@@ -297,3 +297,10 @@ Ghép tất cả clip theo tên, tự tìm âm thanh mới, tự tìm phụ đ�
 tự tìm nhạc nền, nhạc nền 20% rồi xuất video MP4 dọc.
 Có thể dùng WAV/M4A/AAC/FLAC/OGG thay MP3.
 Tệp đã chọn thủ công được ưu tiên. Thiếu hoặc trùng thì báo lỗi.
+
+
+TỰ LƯU PHIM
+Ghép tất cả clip theo tên rồi xuất MP4 dọc và lưu phim tự động.
+Phim nằm trong thư mục exports cạnh clip, tên Creative-Studio.mp4,
+lần sau Creative-Studio-002.mp4... Không ghi đè.
+Xác nhận kế hoạch trước khi tạo thư mục. Bỏ cụm lệnh tự lưu để chọn nơi xuất.

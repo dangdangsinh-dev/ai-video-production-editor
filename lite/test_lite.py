@@ -102,6 +102,27 @@ class LiteTests(unittest.TestCase):
         proc=subprocess.run(cmd,capture_output=True,timeout=30)
         self.assertNotEqual(proc.returncode,0);self.assertFalse(output.exists())
 
+    def test_one_command_auto_output_survives_repeat_without_overwrite(self):
+        import sys
+        from creative_studio_lite import clips_from_folder
+        cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
+             "--clips-folder",str(self.root),
+             "--command","Ghép tất cả clip theo tên rồi xuất video MP4 dọc và lưu phim tự động"]
+        before={p:p.read_bytes() for p in (self.a,self.b)}
+        out=self.root/"exports"
+        self.assertFalse(out.exists())
+        for name in ("Creative-Studio.mp4","Creative-Studio-002.mp4"):
+            proc=subprocess.run(cmd,capture_output=True,timeout=90)
+            self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace")+proc.stdout.decode("utf-8",errors="replace"))
+            movie=out/name
+            self.assertTrue(movie.is_file())
+            self.assertIn(name,proc.stdout.decode("utf-8",errors="replace"))
+            self.assertAlmostEqual(float(probe(movie,FFPROBE)["format"]["duration"]),.8,delta=.1)
+            if name=="Creative-Studio.mp4":first=movie.read_bytes()
+        self.assertEqual((out/"Creative-Studio.mp4").read_bytes(),first)
+        self.assertEqual(clips_from_folder(self.root),[self.b.resolve(),self.a.resolve()])
+        for path,content in before.items():self.assertEqual(path.read_bytes(),content)
+
     def test_mp4_and_order(self):
         self.assertEqual(ordered_inputs([self.a,self.b]),[self.b.resolve(),self.a.resolve()])
         out=assemble([self.a,self.b],self.root/"vertical.mp4",mute=True,progress=lambda _:None)

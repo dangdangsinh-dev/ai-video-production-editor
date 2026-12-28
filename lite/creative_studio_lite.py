@@ -1399,6 +1399,41 @@ def resolve_command_media(plan,clips,*,audio=None,subtitles=None,music=None):
             "music":resolve(plan.use_music,plan.find_music,music,"nhac-nen",AUDIO_EXTENSIONS)}
 
 
+def command_export_folder(clips):
+    """Fixed local output subfolder; never include rendered movies in source scans."""
+    parents={clip.parent for clip in ordered_inputs(clips,preserve_order=True)}
+    if len(parents)!=1:raise ValueError("Lưu phim tự động cần clip cùng thư mục; hãy chọn nơi xuất thủ công.")
+    parent=project_path(next(iter(parents)))
+    folder=parent/"exports"
+    if os.path.lexists(folder) and (folder.is_symlink() or not folder.is_dir() or folder.resolve()!=folder):
+        raise ValueError("Thư mục exports không phải thư mục cục bộ hợp lệ.")
+    return folder
+
+
+def resolve_command_output(plan,clips,explicit=None):
+    """Plan a free filename without writing files or creating directories."""
+    if explicit:return explicit
+    if not plan.auto_output:return None
+    folder=command_export_folder(clips)
+    for index in range(1,10000):
+        name="Creative-Studio.mp4" if index==1 else f"Creative-Studio-{index:03d}.mp4"
+        dest=folder/name
+        if not os.path.lexists(dest):return dest
+    raise ValueError("Đã hết tên tệp xuất tự động; hãy chọn tên thủ công.")
+
+
+def prepare_command_output(clips,dest):
+    """Create the confirmed output directory only; do not silently change the filename."""
+    folder=command_export_folder(clips)
+    dest=Path(dest)
+    if dest.parent!=folder or not re.fullmatch(r"Creative-Studio(?:-\d{3,4})?\.mp4",dest.name):
+        raise ValueError("Đường dẫn xuất tự động không khớp kế hoạch.")
+    folder.mkdir(exist_ok=True)
+    if command_export_folder(clips)!=folder or os.path.lexists(dest):
+        raise FileExistsError("Nơi xuất đã thay đổi hoặc tên tệp đã tồn tại; hãy tạo lại kế hoạch.")
+    return dest
+
+
 def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
     """Describe only the settings that the confirmed render will actually use."""
     clips=list(clips);dialogue=dialogue or {}
@@ -2471,7 +2506,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None):
         nonlocal worker
         if not files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
@@ -2483,7 +2518,11 @@ def gui(smoke=False):
             return
         dest = None
         if not preview:
-            dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
+            if output_override is not None:
+                try:dest=prepare_command_output(files,output_override)
+                except (ValueError,OSError) as error:messagebox.showerror("Không chọn được nơi xuất",str(error),parent=root);return
+            else:
+                dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
             if not dest:
                 return
             if Path(dest).exists():
@@ -2579,13 +2618,15 @@ def gui(smoke=False):
                 mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
                     **media,asr_model=asr_model.get(),dialogue=effective_dialogue)
                 if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
+                output=resolve_command_output(plan,files)
+                if output is not None:description=f"Nơi xuất: {output}\n"+description
                 snapshot=command_project_snapshot(plan,files,**media,asr_model=asr_model.get(),dialogue=effective_dialogue)
                 def review_command(cancel_event):
                     from quality_check import audit_project
                     return audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel_event)
                 if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot)):
                     last_command=(tuple(files),command)
-                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media)
+                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
@@ -2797,7 +2838,7 @@ if __name__ == "__main__":
     if args.asr_worker:
         asr_worker(*args.asr_worker)
     elif args.clips:
-        if not args.out:
+        if not args.out and not args.command:
             parser.error("Cần --out.")
         if args.command:
             plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model),music_volume=args.music_volume,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
@@ -2805,8 +2846,12 @@ if __name__ == "__main__":
             profiles=load_voice_library(project_path(Path(args.voice_library).expanduser().absolute())) if args.voice_library else None
             effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles,script=args.dialogue_script)
             media=resolve_command_media(plan,args.clips,audio=args.audio,subtitles=args.subtitles,music=args.music)
+            output=resolve_command_output(plan,args.clips,args.out)
+            if output is None:parser.error("Cần --out hoặc lệnh lưu phim tự động.")
+            if not args.out:output=prepare_command_output(args.clips,output)
             review_info={}
-            movie=assemble(args.clips,args.out,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
+            movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
+            print(f"Phim đã lưu: {movie}")
             if plan.audit_after:
                 from production_memory import snapshot
                 settings=snapshot(plan.ratio,plan.transition_ms,plan.mute,media["audio"],effective_dialogue,media["music"],plan.ambient_volume,plan.voice_volume,plan.music_volume)

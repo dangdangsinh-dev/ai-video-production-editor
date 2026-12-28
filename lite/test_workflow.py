@@ -350,6 +350,33 @@ class WorkflowTests(unittest.TestCase):
             for bad in ("tự tìm âm thanh mới và giữ âm thanh gốc","tự tìm âm thanh mới và tạo giọng Piper từ danh sách cảnh","tự tìm phụ đề SRT và tạo phụ đề tự động","tự tìm nhạc nền và không chèn nhạc nền"):
                 with self.subTest(bad=bad),self.assertRaises(ValueError):parse_command("Dựng 2 clip; "+bad,2,asr=True)
 
+    def test_command_output_plan_is_read_only_until_confirmed(self):
+        from creative_studio_lite import resolve_command_output,prepare_command_output
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();other=root/"other";other.mkdir()
+            a=root/"shot-1.mp4";b=root/"shot-2.mp4";c=other/"shot-2.mp4"
+            for p in (a,b,c):p.write_bytes(b"fixture")
+            plan=parse_command("Dựng 2 clip; xuất MP4; lưu phim tự động",2)
+            self.assertTrue(plan.auto_output)
+            dest=resolve_command_output(plan,[a,b])
+            self.assertEqual(dest,root/"exports"/"Creative-Studio.mp4")
+            self.assertFalse(dest.parent.exists())
+            self.assertIsNone(resolve_command_output(parse_command("Dựng 2 clip; xuất MP4",2),[a,b]))
+            self.assertEqual(resolve_command_output(plan,[a,c],root/"custom.mp4"),root/"custom.mp4")
+            with self.assertRaisesRegex(ValueError,"cùng thư mục"):resolve_command_output(plan,[a,c])
+            with self.assertRaises(ValueError):parse_command("Dựng 2 clip; xem thử; lưu phim tự động",2)
+            with self.assertRaises(ValueError):parse_command("Dựng 2 clip; lưu phim tự động; lưu kết quả tự động",2)
+            self.assertEqual(prepare_command_output([a,b],dest),dest)
+            self.assertTrue(dest.parent.is_dir());self.assertFalse(dest.exists())
+            dest.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):prepare_command_output([a,b],dest)
+            next_path=resolve_command_output(plan,[a,b])
+            self.assertEqual(next_path.name,"Creative-Studio-002.mp4")
+            self.assertEqual(dest.read_bytes(),b"existing")
+            with self.assertRaises(ValueError):prepare_command_output([a,b],root/"wrong.mp4")
+            dest.unlink();dest.parent.rmdir();dest.parent.write_bytes(b"not a folder")
+            with self.assertRaises(ValueError):resolve_command_output(plan,[a,b])
+
     def test_polite_suffix_preserves_transition_nhe(self):
         self.assertEqual(parse_command("Dựng 2 clip; chuyển cảnh nhẹ",2).transition_ms,300)
         self.assertEqual(parse_command("Dựng 2 clip rồi chuyển cảnh nhẹ nhé.",2).transition_ms,300)

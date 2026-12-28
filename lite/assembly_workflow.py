@@ -32,6 +32,7 @@ class AssemblyPlan:
     find_audio:bool=False
     find_subtitles:bool=False
     find_music:bool=False
+    auto_output:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
@@ -68,6 +69,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     piper_manifest=False
     choose_dialogue_script=False
     find_audio=find_subtitles=find_music=False
+    auto_output=False
     for part in command_parts(command):
         if not part:continue
         match=re.fullmatch(r"(?:dung|ghep noi|ghep|noi)(?: phim| video)?(?: (?:tat ca(?: \d{1,2})?|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so(?: thu tu)?)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
@@ -145,6 +147,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             once("lời thoại tự động");auto_dialogue=True;piper_script=True;piper_manifest=True;choose_dialogue_script="tu tep" in part
         elif part in ("kiem tra phim sau xuat","kiem tra sau xuat","kiem tra phim sau khi xuat","kiem tra sau khi xuat"):
             once("kiểm tra sau xuất");audit_after=True
+        elif part in ("luu phim tu dong","luu ket qua tu dong","luu vao thu muc ket qua"):
+            once("nơi xuất");auto_output=True
         elif (export:=re.fullmatch(r"xuat (?:file |tep |video |phim )?mp4(?: (?:ty le )?(9:16|16:9|1:1)| (doc|ngang|vuong)(?: (9:16|16:9|1:1))?)?",part)):
             once("kiểu xuất");preview_only=False
             if any(export.groups()):
@@ -161,6 +165,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         if keep_explicit or ("âm thanh mới" in seen and audio) or "phụ đề" in seen:
             raise ValueError("Lời thoại tự động tự tạo phụ đề và thay âm thanh/SRT chung; không dùng lệnh phụ đề riêng hoặc giữ tiếng gốc.")
         mute=True;audio=False;subtitles=False;asr=False
+    if auto_output and preview_only:raise ValueError("Lưu phim tự động chỉ dùng khi xuất MP4, không phải xem thử.")
     if audit_after and preview_only:raise ValueError("Kiểm tra phim sau xuất cần xuất MP4, không phải xem thử.")
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
     if transition_ms and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
@@ -168,10 +173,11 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
     if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue or auto_dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script,find_audio,find_subtitles,find_music)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script,find_audio,find_subtitles,find_music,auto_output)
 
 BUILTIN_COMMANDS={
     "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",
+    "Xuất phim tự động — MP4":"Dựng tất cả clip theo tên; tỷ lệ 9:16; xuất MP4; lưu phim tự động; kiểm tra phim sau xuất",
     "Tự tìm âm thanh/SRT — MP4":"Dựng tất cả clip; tự tìm âm thanh mới; tự tìm phụ đề SRT; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất",
     "Phim dọc — xuất MP4":"Dựng tất cả clip; tỷ lệ 9:16; xuất MP4",
     "Phim ngang — xuất MP4":"Dựng tất cả clip; tỷ lệ 16:9; xuất MP4",

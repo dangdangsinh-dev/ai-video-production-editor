@@ -83,6 +83,12 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Chỉ tìm khi câu lệnh yêu cầu đúng vai trò, chỉ trong một thư mục chung của clip; không chọn ngẫu nhiên tệp khác. Nếu bạn đã chọn tệp trên giao diện hoặc bằng tùy chọn CLI, tệp đó được ưu tiên. Thiếu tệp, trùng tên gốc ở nhiều định dạng hoặc clip ở nhiều thư mục thì báo lỗi; không render một phần.
 - Kế hoạch xác nhận/lưu dự án/kiểm tra và dựng dùng cùng bộ tệp đã xác định; không đổi các thiết lập đang mở. Tắt yêu cầu tự tìm nếu muốn bỏ vai trò đó. Không gọi API, không tạo nhạc mới.
 
+## Lưu phim tự động bằng câu lệnh
+- Thêm **lưu phim tự động** vào lệnh xuất MP4. Ví dụ: **Ghép tất cả clip theo tên, tự tìm âm thanh mới, tự tìm phụ đề SRT rồi xuất MP4 dọc và lưu phim tự động.**
+- Nếu clip cùng thư mục, kế hoạch hiển thị đích chính xác `exports/Creative-Studio.mp4` trước khi xác nhận. Lần sau dùng `Creative-Studio-002.mp4`, `Creative-Studio-003.mp4`... Không ghi đè tên đã tồn tại và không nhập lại phim xuất vào bộ clip gốc.
+- Chỉ tạo thư mục exports sau xác nhận trên giao diện; nếu đường dẫn bị thay đổi hoặc tên đã bị chiếm thì dừng. Không dùng cho bản xem thử hoặc nhiều thư mục clip; bỏ cụm “lưu phim tự động” để chọn nơi xuất thủ công.
+- CLI: dùng `--clips-folder` và câu lệnh có “lưu phim tự động” thì không cần `--out`; nếu cung cấp `--out`, đường dẫn chỉ định được ưu tiên. Dự án lưu thiết lập dựng, không cố định nơi xuất tự động.
+
 ## Chuyển cảnh mờ chồng
 - Chọn Không (mặc định), 0,2 / 0,3 / 0,5 giây; tự áp dụng vào mọi điểm nối. Khi giữ tiếng gốc, phần âm thanh cũng mờ chồng đồng thời.
 - Mỗi điểm nối rút ngắn phim đúng thời lượng chồng. Ví dụ 5 clip × 8 giây, chuyển cảnh 300ms → 38,8 giây. Tệp âm thanh mới và phụ đề phải khớp thời gian mới; không tự dịch mốc lời thoại. Nếu phải giữ nguyên 40 giây, chọn Không.
