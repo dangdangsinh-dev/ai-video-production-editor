@@ -1144,9 +1144,19 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,smoke=False)
     go=ttk.Button(actions,text=mode,style="Primary.TButton",command=confirm);go.pack(side="right")
     cancel=ttk.Button(actions,text="Quay lại",command=window.destroy);cancel.pack(side="right",padx=(0,6))
     if check_task is not None:
+        check_status=tk.StringVar(value="Chưa kiểm tra nhanh")
+        status_label=ttk.Label(frame,textvariable=check_status,style="Muted.TLabel",wraplength=550)
+        status_label.pack(side="bottom",fill="x",pady=(6,0))
+        def checked(report):
+            if report is None:
+                check_status.set("Kiểm tra chưa hoàn tất; có thể kiểm tra lại.")
+                return
+            counts=report.counts()
+            go.configure(state="disabled" if counts["error"] else "normal")
+            check_status.set(f"{counts['error']} lỗi · {counts['warning']} cảnh báo. "+("Sửa lỗi và kiểm tra lại trước khi dựng." if counts["error"] else "Có thể tiếp tục; xem cảnh báo nếu có."))
         def check():
             from quality_gui import open_quality
-            open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke)
+            open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke,on_report=checked)
         check_button=ttk.Button(actions,text="Kiểm tra nhanh",command=check);check_button.pack(side="left")
 
     review=ttk.Frame(frame);review.pack(fill="both",expand=True)
@@ -1166,6 +1176,14 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,smoke=False)
             if not check_button.winfo_ismapped():raise RuntimeError("Plan check action missing")
             check_button.invoke()
             if window.grab_current()!=window:raise RuntimeError("Plan check did not restore parent modal")
+            from quality_check import Report
+            report=Report("Kiểm tra");report.add("error","test","Tệp lỗi")
+            checked(report)
+            if str(go.cget("state"))!="disabled":raise RuntimeError("Detected errors did not block confirmed rendering")
+            report=Report("Kiểm tra");report.add("warning","test","Cảnh báo")
+            checked(report)
+            if str(go.cget("state"))!="normal":raise RuntimeError("Warnings blocked confirmed rendering")
+
 
         window.destroy();return False
     parent.wait_window(window)

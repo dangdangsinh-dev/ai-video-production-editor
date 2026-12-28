@@ -13,15 +13,21 @@ class Report:
     issues: list = field(default_factory=list)
     def add(self, level, code, message):
         self.issues.append((level, code, message))
-    def text(self):
+    def counts(self):
+        return {level:sum(item[0]==level for item in self.issues) for level in ("error","warning","info")}
+    def text(self,level=None):
         names={"error":"Lỗi","warning":"Cảnh báo","info":"Thông tin"}
-        counts={k:sum(i[0]==k for i in self.issues) for k in names}
+        if level is not None and level not in names:raise ValueError("Bộ lọc báo cáo không hợp lệ.")
+        counts=self.counts()
         lines=[self.summary, f"{counts['error']} lỗi · {counts['warning']} cảnh báo · {counts['info']} thông tin", ""]
         if not self.issues:
             lines.append("Không phát hiện vấn đề trong phạm vi kiểm tra.")
-        for level in names:
-            lines.extend(f"[{names[level]}] {message}" for kind,_,message in self.issues if kind==level)
+        elif level is not None and not counts[level]:
+            lines.append("Không có mục thuộc loại đã chọn.")
+        for kind in (names if level is None else (level,)):
+            lines.extend(f"[{names[kind]}] {message}" for current,_,message in self.issues if current==kind)
         return "\n".join(lines)+"\n\nKhông thay đổi dữ liệu. Kiểm tra kỹ thuật không thay thế việc xem thử phim."
+
 
 
 def audit_storyboard(plan, selected_count, selected_ratio):

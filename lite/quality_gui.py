@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 
-def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng"):
+def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng",on_report=None):
     window=tk.Toplevel(parent);window.title(title)
     window.geometry("620x420");window.minsize(410,250);window.configure(bg=palette["bg"])
     window.transient(parent)
@@ -14,12 +14,31 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     # Reserve the action bar before giving the remaining space to the report.
     actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
+    filters=ttk.Frame(body);filters.pack(fill="x",pady=(0,6))
+    ttk.Label(filters,text="Hiển thị:").pack(side="left")
+    selected=tk.StringVar(value="Tất cả")
+    options={"Tất cả":None,"Lỗi":"error","Cảnh báo":"warning","Thông tin":"info"}
+    selector=ttk.Combobox(filters,textvariable=selected,values=list(options),state="disabled",width=13)
+    selector.pack(side="left",padx=(6,0))
     area=ttk.Frame(body);area.pack(fill="both",expand=True)
+
     text=tk.Text(area,wrap="word",bg=palette["field"],fg=palette["text"],font=("Segoe UI",11),borderwidth=0,padx=8,pady=8)
     scrollbar=ttk.Scrollbar(area,command=text.yview);scrollbar.pack(side="right",fill="y")
     text.configure(yscrollcommand=scrollbar.set);text.pack(fill="both",expand=True)
     text.insert("1.0","Đang kiểm tra…");text.configure(state="disabled")
+    for tag,color in (("error",palette.get("error","#FCA5A5")),("warning",palette.get("warning","#FDE68A")),("info",palette.get("muted","#B9C9DD"))):
+        text.tag_configure(tag,foreground=color)
     cancel=threading.Event();events=queue.Queue();timer=None;completed_report=None
+    def display(value):
+        text.configure(state="normal");text.delete("1.0","end")
+        for line in value.splitlines(keepends=True):
+            tag=next((key for prefix,key in (("[Lỗi]","error"),("[Cảnh báo]","warning"),("[Thông tin]","info")) if line.startswith(prefix)),None)
+            text.insert("end",line,tag or ())
+        text.configure(state="disabled");text.yview_moveto(0)
+    def apply_filter(*_):
+        if completed_report is not None:display(completed_report.text(options.get(selected.get())))
+    selector.bind("<<ComboboxSelected>>",apply_filter)
+
     def close():
         cancel.set()
         if timer is not None:window.after_cancel(timer)
@@ -28,8 +47,8 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         if previous is not None and previous.winfo_exists():previous.grab_set()
     button=ttk.Button(actions,text="Dừng / Đóng",command=close);button.pack(side="right")
     def copy_report():
-        window.clipboard_clear();window.clipboard_append(text.get("1.0","end-1c"))
-    copy_button=ttk.Button(actions,text="Sao chép báo cáo",command=copy_report,state="disabled");copy_button.pack(side="left")
+        window.clipboard_clear();window.clipboard_append(completed_report.text() if completed_report is not None else text.get("1.0","end-1c"))
+    copy_button=ttk.Button(actions,text="Sao chép đầy đủ",command=copy_report,state="disabled");copy_button.pack(side="left")
     def remember_lessons():
         from quality_lessons import report_candidates
         from quality_lessons_gui import open_quality_lessons
@@ -48,7 +67,9 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         try:completed_report,value=events.get_nowait()
         except queue.Empty:
             timer=window.after(100,poll);return
-        text.configure(state="normal");text.delete("1.0","end");text.insert("1.0",value);text.configure(state="disabled")
+        display(value)
+        selector.configure(state="readonly" if completed_report is not None else "disabled")
+        if on_report is not None:on_report(completed_report)
         button.configure(text="Đóng");copy_button.configure(state="normal")
         lessons_button.configure(state="normal" if completed_report is not None else "disabled")
     window.protocol("WM_DELETE_WINDOW",close)
@@ -56,6 +77,13 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         from quality_lessons_gui import open_quality_lessons
         window.update_idletasks();window.update()
         if not lessons_button.winfo_ismapped() or lessons_button.winfo_height()<2:raise RuntimeError("Quality lesson action missing")
+        from quality_check import Report
+        completed_report=Report("Kiểm thử giao diện")
+        completed_report.add("error","test","Lỗi mẫu")
+        completed_report.add("warning","test","Cảnh báo mẫu")
+        selected.set("Lỗi");apply_filter()
+        if "Lỗi mẫu" not in text.get("1.0","end-1c") or "Cảnh báo mẫu" in text.get("1.0","end-1c") or not text.tag_ranges("error"):
+            raise RuntimeError("Report filter or severity color unavailable")
         open_quality_lessons(window,palette,("dark_frames",),smoke=True)
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()

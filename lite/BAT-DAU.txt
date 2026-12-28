@@ -214,3 +214,8 @@ phía dưới. Quay lại để sửa câu lệnh mà không phải nhập lại
 Nút Kiểm tra nhanh trong kế hoạch dùng chính thiết lập câu lệnh
 (thay vì thiết lập gốc trên màn hình chính) để đọc thời lượng và
 cảnh báo trước khi dựng. Đóng báo cáo để quay lại xác nhận.
+Báo cáo có bộ lọc Tất cả / Lỗi / Cảnh báo / Thông tin, màu tương
+phản và các nhãn chữ. Sao chép đầy đủ luôn sao chép toàn bộ báo cáo.
+Nếu Kiểm tra nhanh trong kế hoạch theo lệnh phát hiện lỗi, nút dựng
+tạm bị khóa; sửa lỗi và kiểm tra lại hoặc Quay lại. Cảnh báo không
+tự động chặn dựng. Không thay thế kiểm tra chính xác khi render.

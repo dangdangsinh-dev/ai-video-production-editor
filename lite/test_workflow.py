@@ -683,6 +683,26 @@ class QualityTests(unittest.TestCase):
         self.assertIn("settings",codes)
         self.assertEqual(plan,original)
 
+    def test_quality_report_filters_keep_full_counts(self):
+        from quality_check import Report
+        report=Report("Dự án thử")
+        report.add("warning","timing","Cảnh báo âm thanh")
+        report.add("error","media","Tệp không đọc được")
+        report.add("info","silent","Không tiếng")
+        self.assertEqual(report.counts(),{"error":1,"warning":1,"info":1})
+        full=report.text()
+        self.assertLess(full.index("Tệp không đọc được"),full.index("Cảnh báo âm thanh"))
+        for level,expected,excluded in (("error","Tệp không đọc được","Cảnh báo âm thanh"),
+                                        ("warning","Cảnh báo âm thanh","Tệp không đọc được"),
+                                        ("info","Không tiếng","Tệp không đọc được")):
+            with self.subTest(level=level):
+                filtered=report.text(level);self.assertIn(expected,filtered);self.assertNotIn(excluded,filtered)
+                self.assertIn("1 lỗi · 1 cảnh báo · 1 thông tin",filtered)
+        self.assertEqual(report.text(),full)
+        with self.assertRaises(ValueError):report.text("unknown")
+        report=Report("Chỉ cảnh báo");report.add("warning","timing","Cảnh báo")
+        self.assertIn("Không có mục thuộc loại đã chọn",report.text("error"))
+
     def test_project_review(self):
         from creative_studio_lite import EditProject
         from quality_check import audit_project
