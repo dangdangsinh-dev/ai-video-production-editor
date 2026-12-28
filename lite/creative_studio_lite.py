@@ -540,6 +540,41 @@ def validate_dialogue(clips, dialogue):
     return result
 
 
+def match_dialogue_folder(clips, folder, existing):
+    """Match exact case-insensitive stems, never overwrite existing scene dialogue."""
+    clips=ordered_inputs(clips,preserve_order=True)
+    folder=project_path(Path(folder).expanduser().absolute())
+    if not folder.is_dir():raise ValueError("Chọn thư mục bản thu và lời thoại TXT.")
+    existing=validate_dialogue(clips,existing)
+    by_stem={}
+    for clip in clips:by_stem.setdefault(clip.stem.casefold(),[]).append(clip)
+    candidates={}
+    for i,path in enumerate(folder.iterdir(),1):
+        if i>5000:raise ValueError("Thư mục quá nhiều mục; chọn thư mục riêng.")
+        kind="text" if path.suffix.lower()==".txt" else "audio" if path.suffix.lower() in AUDIO_EXTENSIONS else None
+        stem=path.stem.casefold()
+        if not kind or stem not in by_stem or path.name.startswith(".") or path.is_symlink() or not path.is_file():continue
+        candidates.setdefault(stem,{}).setdefault(kind,[]).append(project_path(path.name,folder))
+    added={};missing=[]
+    for clip in clips:
+        if clip in existing:continue
+        stem=clip.stem.casefold();group=candidates.get(stem,{})
+        if len(by_stem[stem])>1 and group:
+            raise ValueError(f"Nhiều clip có cùng tên gốc {clip.stem}; không tự ghép.")
+        audio=group.get("audio",[]);texts=group.get("text",[])
+        if len(audio)>1 or len(texts)>1:
+            raise ValueError(f"Trùng bản thu/TXT cho {clip.name}; giữ một cặp duy nhất.")
+        if not audio or not texts:
+            missing.append(clip);continue
+        if not audio[0].stat().st_size:raise ValueError(f"Bản thu rỗng: {audio[0].name}")
+        with texts[0].open("rb") as handle: raw=handle.read(4097)
+        if len(raw)>4096:raise ValueError(f"Tệp lời thoại quá lớn: {texts[0].name}")
+        try:line=raw.decode("utf-8-sig").strip()
+        except UnicodeError as error:raise ValueError(f"TXT phải dùng UTF-8: {texts[0].name}") from error
+        added[clip]=(audio[0],line)
+    return validate_dialogue(clips,added),missing
+
+
 def checked_asr_model(model):
     model=Path(model).expanduser().resolve(strict=True)
     if not model.is_dir():raise ValueError("Chọn thư mục mô hình Whisper CTranslate2 trên máy.")
@@ -2199,6 +2234,25 @@ def gui(smoke=False):
             try:
                 working.update(validate_dialogue(paths,{current():draft()}));load_scene()
             except Exception as error:messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=window)
+        def batch_dialogue():
+            if draft()!=comparable(*working.get(current(),("",""))):
+                messagebox.showwarning("Chưa lưu cảnh","Bấm Lưu cảnh này trước khi nhập hàng loạt.",parent=window);return
+            folder=filedialog.askdirectory(parent=window,title="Chọn thư mục bản thu và TXT cùng tên clip")
+            if not folder:return
+            try:new,missing=match_dialogue_folder(paths,folder,working)
+            except (OSError,ValueError) as error:
+                messagebox.showerror("Không nhập được lời thoại",str(error),parent=window);return
+            if not new:
+                messagebox.showinfo("Không có cặp mới","Không tìm thấy cặp âm thanh + TXT cùng tên clip chưa có lời thoại.",parent=window);return
+            description=(f"Thêm {len(new)} cảnh; giữ nguyên {len(working)} cảnh đã thiết lập; "
+                f"bỏ qua {len(missing)} cảnh thiếu cặp.\nKiểm tra nội dung bản thu và TXT: phần mềm chỉ đối chiếu tên, chưa nhận dạng tiếng nói.\n\n"
+                +"\n\n".join(f"{clip.name} → {voice.name}\n{line}" for clip,(voice,line) in new.items()))
+            if missing:description+="\n\nThiếu cặp:\n"+"\n".join(clip.name for clip in missing)
+            try:confirmed=confirm_assembly_plan(window,"Nhập lời thoại",description,title="Xác nhận lời thoại hàng loạt")
+            finally:window.grab_set()
+            if confirmed:
+                working.update(new);load_scene()
+
         def remove_scene():
             working.pop(current(),None);load_scene()
         def apply_dialogue():
@@ -2218,6 +2272,7 @@ def gui(smoke=False):
         actions=ttk.Frame(body);actions.pack(fill="x",pady=8)
         ttk.Button(actions,text="Lưu cảnh này",command=store_scene).pack(side="left")
         ttk.Button(actions,text="Bỏ lời thoại cảnh",command=remove_scene).pack(side="left",padx=6)
+        ttk.Button(actions,text="Nhập thư mục",command=batch_dialogue).pack(side="left")
         ttk.Label(body,textvariable=count).pack(anchor="w")
         ttk.Button(body,text="Áp dụng",command=apply_dialogue,style="Primary.TButton").pack(anchor="e",pady=6)
         load_scene()

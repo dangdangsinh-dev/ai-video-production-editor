@@ -248,3 +248,10 @@ Tự sắp theo số trong tên, tôn trọng tùy chọn đảo ngược.
 Chỉ lấy MP4/WebM/MOV/MKV trực tiếp, tối đa 30 clip; không
 tìm thư mục con. Kiểm tra tránh nhập nhầm MP4 đã xuất trước đó.
 Không sửa tệp nguồn, không dựng phim ngay khi nhập.
+
+NHẬP LỜI THOẠI HÀNG LOẠT
+Trong Lồng tiếng theo cảnh, bấm Nhập thư mục. Ví dụ clip
+shot-2.mp4 cần shot-2.wav (hoặc MP3) và shot-2.txt (UTF-8,
+một dòng, tối đa 160 ký tự). Giữ nguyên cảnh đã thiết lập.
+Kiểm tra danh sách, xác nhận và bấm Áp dụng. Tự ghép theo tên,
+không tự nhận dạng nội dung hay tạo giọng; không gọi API.

@@ -203,6 +203,11 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Báo cụ thể những số cảnh thiếu, trùng hay ngoài danh sách; nhập cả bộ đúng thứ tự hoặc không nhập gì. Không đổi tên, di chuyển, xóa hoặc ghi đè nguồn. Bước này kiểm tra tên và tệp không rỗng; FFprobe/FFmpeg kiểm tra nội dung video thực tế khi dựng.
 - Sau khi xác nhận nhập thành công, cửa sổ lập cảnh đóng và màn hình dựng hiển thị toàn bộ clip, tỷ lệ đã chọn và thứ tự tăng dần. Khi thay bộ clip, lời thoại theo cảnh cũ bị bỏ sau xác nhận; kiểm tra lại âm thanh chung, nhạc nền và phụ đề trước khi xuất MP4.
 
+## Nhập lời thoại hàng loạt
+- Trong **Lồng tiếng theo cảnh**, chọn **Nhập thư mục** chứa bản thu MP3/WAV/M4A/AAC/FLAC/OGG và TXT UTF-8 một dòng (tối đa 160 ký tự) cùng tên gốc với clip. Ví dụ: shot-2.mp4 → shot-2.wav + shot-2.txt.
+- So khớp tên gốc không phân biệt hoa thường; không dựa vào vị trí trong danh sách. Chỉ bổ sung cảnh chưa có lời thoại, giữ nguyên cảnh đã lưu và liệt kê cảnh thiếu cặp. Từ chối cặp trùng, TXT lỗi, âm thanh rỗng; chỉ tìm trực tiếp trong thư mục, không lấy liên kết tượng trưng.
+- Kiểm tra danh sách và xác nhận trước khi nhập. Nếu đang sửa cảnh, lưu cảnh đó trước. Sau đó bấm **Áp dụng** để đưa vào dự án; có thể nghe/kiểm tra bản thu theo cách thông thường. Không tự nhận dạng nội dung lời nói, không tạo giọng AI hoặc gọi mạng. Kiểm tra thời lượng và định dạng âm thanh thực tế khi dựng; phụ đề lấy từ TXT.
+
 ## Nhập nhanh các clip từ thư mục
 - Bấm **Thư mục**, chọn thư mục chứa clip, xem đúng thứ tự dự kiến và xác nhận thay danh sách hiện tại. Tự sắp theo số trong tên (shot-2 trước shot-10); nếu đang bật đảo ngược, danh sách xác nhận cũng đảo ngược.
 - Chỉ lấy video MP4/WebM/MOV/MKV trực tiếp trong thư mục, bỏ liên kết tượng trưng và tên bắt đầu bằng dấu chấm. Không tìm thư mục con, không phân tích nội dung. Nếu thư mục có phim đã xuất trước đó, hãy chọn clip riêng để tránh nhập nhầm.

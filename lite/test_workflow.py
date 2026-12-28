@@ -62,6 +62,44 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(len(list(root.iterdir())),31)
             with self.assertRaises(ValueError):clips_from_folder(root/"shot-0.mp4")
 
+    def test_batch_dialogue_exact_stem_preserves_existing_and_reports_missing(self):
+        from creative_studio_lite import match_dialogue_folder
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();folder=root/"Bản thu";folder.mkdir()
+            a=root/"shot-2.mp4";b=root/"shot-10.mp4";c=root/"shot-3.mp4"
+            for p in (a,b,c):p.write_bytes(b"fixture")
+            voice=folder/"SHOT-2.WAV";voice.write_bytes(b"audio")
+            (folder/"shot-2.txt").write_text("Xin chào!\n",encoding="utf-8-sig")
+            saved=root/"existing.wav";saved.write_bytes(b"audio")
+            (folder/"shot-10.wav").write_bytes(b"other")
+            (folder/"shot-10.txt").write_text("Không thay.",encoding="utf-8")
+            (folder/"shot-3.wav").write_bytes(b"audio")
+            (folder/"song.mp3").write_bytes(b"unrelated")
+            existing={b:(saved,"Đã lưu")}
+            added,missing=match_dialogue_folder([b,c,a],folder,existing)
+            self.assertEqual(added,{a:(voice,"Xin chào!")})
+            self.assertEqual(missing,[c])
+            self.assertEqual(existing,{b:(saved,"Đã lưu")})
+            self.assertEqual(voice.read_bytes(),b"audio")
+
+    def test_batch_dialogue_refuses_ambiguous_invalid_or_empty_pairs(self):
+        from creative_studio_lite import match_dialogue_folder
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a=root/"shot-1.mp4";b=root/"shot-1.mov"
+            a.write_bytes(b"fixture");b.write_bytes(b"fixture")
+            audio=root/"shot-1.wav";audio.write_bytes(b"audio")
+            txt=root/"shot-1.txt";txt.write_text("Chào bạn",encoding="utf-8")
+            duplicate=root/"shot-1.mp3";duplicate.write_bytes(b"audio")
+            with self.assertRaisesRegex(ValueError,"Trùng"):match_dialogue_folder([a],root,{})
+            duplicate.unlink()
+            with self.assertRaisesRegex(ValueError,"cùng tên"):match_dialogue_folder([a,b],root,{})
+            for bad in (b"\xff",b"",b"x"*161,b"a\nb",b"x"*4097):
+                txt.write_bytes(bad)
+                with self.subTest(bad=bad[:20]),self.assertRaises(ValueError):match_dialogue_folder([a],root,{})
+            txt.write_text("Chào bạn",encoding="utf-8");audio.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError,"rỗng"):match_dialogue_folder([a],root,{})
+            self.assertEqual(a.read_bytes(),b"fixture")
+
     def test_append_remove_clips_preserves_remaining_dialogue(self):
         from creative_studio_lite import update_clip_selection
         with tempfile.TemporaryDirectory() as d:

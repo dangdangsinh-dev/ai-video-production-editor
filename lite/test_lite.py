@@ -34,6 +34,27 @@ class LiteTests(unittest.TestCase):
         self.assertGreater(frame[2],frame[0])
         self.assertAlmostEqual(float(probe(result,FFPROBE)["format"]["duration"]),0.8,delta=0.1)
 
+    def test_batch_dialogue_saved_and_rendered_under_manual_order(self):
+        import array,math
+        from creative_studio_lite import match_dialogue_folder,EditProject,save_edit_project,load_edit_project,render_edit_project
+        folder=self.root/"voices";folder.mkdir()
+        for clip,frequency,line in ((self.a,440,"Chào em"),(self.b,880,"Chào anh")):
+            voice=folder/(clip.stem+".wav")
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i",f"sine=frequency={frequency}:duration=0.2",str(voice)],check=True,timeout=30)
+            (folder/(clip.stem+".txt")).write_text(line,encoding="utf-8")
+        new,missing=match_dialogue_folder([self.a,self.b],folder,{})
+        self.assertEqual(missing,[]);self.assertEqual(len(new),2)
+        path=save_edit_project(self.root/"dialogue.cstudio.json",EditProject((self.a,self.b),mute=True,manual_order=True,dialogue=new))
+        self.assertEqual(load_edit_project(path).dialogue,new)
+        movie=render_edit_project(path,self.root/"dialogue.mp4",progress=lambda _:None)
+        samples=array.array("h",subprocess.check_output([FFMPEG,"-v","error","-i",str(movie),"-map","0:a:0","-ar","48000","-ac","1","-f","s16le","-"],timeout=30))
+        def signal(freq,start,end):
+            chunk=samples[int(start*48000):int(end*48000)]
+            return abs(sum(v*complex(math.cos(i*freq*2*math.pi/48000),math.sin(i*freq*2*math.pi/48000)) for i,v in enumerate(chunk)))
+        self.assertGreater(signal(440,.05,.15),3*signal(880,.05,.15))
+        self.assertGreater(signal(880,.45,.55),3*signal(440,.45,.55))
+        self.assertAlmostEqual(float(probe(movie,FFPROBE)["format"]["duration"]),.8,delta=.1)
+
     def test_mp4_and_order(self):
         self.assertEqual(ordered_inputs([self.a,self.b]),[self.b.resolve(),self.a.resolve()])
         out=assemble([self.a,self.b],self.root/"vertical.mp4",mute=True,progress=lambda _:None)
