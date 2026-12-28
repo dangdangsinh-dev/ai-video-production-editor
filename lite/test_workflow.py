@@ -360,6 +360,24 @@ with wave.open(a.f,'wb') as out:
                     assemble(clips,target,mute=True,dialogue={clips[0]:(LocalVoice(model,0),"Chúc mừng năm mới!")},progress=lambda _:None)
             self.assertFalse(target.exists())
 
+    def test_command_plan_description_is_complete_and_matches_render(self):
+        from creative_studio_lite import describe_assembly_plan
+        clips=[Path(f"shot-{i:03d}.mp4") for i in range(30,0,-1)]
+        plan=parse_command("Dựng 30 clip theo thứ tự hiện tại; chuyển cảnh nhẹ; nhạc nền 23%; lời thoại 90%; xem thử phim",
+                           30,audio=True,subtitles=True,music=True)
+        mode,desc=describe_assembly_plan(plan,clips,audio="voice.wav",subtitles="captions.srt",music="music.mp3")
+        self.assertEqual(mode,"Xem thử phim")
+        for value in ("360 × 640","voice.wav","captions.srt","music.mp3 · 23%","Lời thoại: 90%","8.7 giây","01. shot-030.mp4","30. shot-001.mp4"):
+            self.assertIn(value,desc)
+        self.assertLess(desc.index("01. shot-030.mp4"),desc.index("30. shot-001.mp4"))
+        with self.assertRaises(ValueError):describe_assembly_plan(plan,clips)
+        with self.assertRaises(ValueError):describe_assembly_plan(plan,clips[:-1],audio="voice.wav",subtitles="captions.srt",music="music.mp3")
+        p=parse_command("Dựng 2 clip; lời thoại 90%; xuất MP4",2,dialogue=True)
+        mode,desc=describe_assembly_plan(p,clips[:2],dialogue={clips[0]:("voice.wav","Chào em")})
+        self.assertEqual(mode,"Xuất MP4");self.assertIn("720 × 1280",desc);self.assertIn("Tạo từ lời thoại theo cảnh",desc)
+        bad=parse_command("Dựng 2 clip; giữ tiếng gốc",2,dialogue=True)
+        with self.assertRaises(ValueError):describe_assembly_plan(bad,clips[:2],dialogue={clips[0]:("voice.wav","Chào em")})
+
     def test_command_templates_persist_and_do_not_overwrite(self):
         from assembly_workflow import BUILTIN_COMMANDS,load_command_templates,save_command_template,remove_command_template
         for command in BUILTIN_COMMANDS.values():

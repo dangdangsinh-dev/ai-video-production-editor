@@ -1090,6 +1090,66 @@ def render_edit_project(path,output,progress=print,cancelled=None):
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
 
 
+def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
+    """Describe only the settings that the confirmed render will actually use."""
+    clips=list(clips);dialogue=dialogue or {}
+    if len(clips)!=plan.count:raise ValueError("Số clip không khớp kế hoạch.")
+    for enabled,path,label in ((plan.use_audio,audio,"âm thanh mới"),(plan.use_subtitles,subtitles,"SRT"),(plan.use_music,music,"nhạc nền"),(plan.use_asr,asr_model,"Whisper")):
+        if enabled and not path:raise ValueError("Chưa chọn "+label+".")
+    if dialogue and (plan.use_audio or plan.use_subtitles or plan.use_asr or not plan.mute):
+        raise ValueError("Lồng tiếng theo cảnh cần tắt âm thanh gốc và bỏ MP3/SRT chung, phụ đề Whisper.")
+    w,h=RATIOS[plan.ratio]
+    if plan.preview_only:w,h=w//2,h//2
+    mode="Xem thử phim" if plan.preview_only else "Xuất MP4"
+    lines=[f"{len(clips)} clip · {plan.ratio} · {w} × {h}",
+           "Thứ tự: "+("Hiện tại" if plan.preserve_order else "Theo tên")+(" (đảo ngược)" if plan.reverse else "")]
+    if dialogue:
+        lines.append(f"Âm thanh: Lồng tiếng theo {len(dialogue)} cảnh")
+        lines.append("Phụ đề: Tạo từ lời thoại theo cảnh")
+    else:
+        lines.append("Âm thanh: "+(f"Tệp mới — {Path(audio).name}" if plan.use_audio and audio else "Tắt tiếng gốc" if plan.mute else "Giữ tiếng gốc"))
+        lines.append("Phụ đề: "+(f"Whisper cục bộ — {Path(asr_model).name}" if plan.use_asr and asr_model else f"SRT — {Path(subtitles).name}" if plan.use_subtitles and subtitles else "Không"))
+    if plan.use_audio or dialogue:lines.append(f"Lời thoại: {plan.voice_volume}% · Tiếng nền gốc: {plan.ambient_volume}%")
+    lines.append(f"Nhạc nền: {Path(music).name} · {plan.music_volume}%" if plan.use_music and music else "Nhạc nền: Không")
+    if plan.transition_ms:
+        lines.append(f"Mờ chồng {plan.transition_ms}ms · phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây.")
+        lines.append("Kiểm tra mốc âm thanh và SRT theo thời lượng mới.")
+    else:lines.append("Chuyển cảnh: Không mờ chồng")
+    if plan.preview_only:lines.append("Bản xem thử tạm, không xuất phim chính thức.")
+    lines.append("");lines.append("DANH SÁCH CẢNH")
+    lines.extend(f"{i:02}. {Path(p).name}" for i,p in enumerate(clips,1))
+    return mode,"\n".join(lines)
+
+
+def confirm_assembly_plan(parent,mode,description,*,smoke=False):
+    """Scrollable review, with fixed actions even for 30 long file names."""
+    import tkinter as tk
+    from tkinter import ttk
+    window=tk.Toplevel(parent);window.title("Xác nhận kế hoạch dựng");window.transient(parent)
+    window.geometry("640x450");window.minsize(480,330);window.configure(bg=UI_COLORS["bg"])
+    frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text=mode,style="Section.TLabel").pack(anchor="w",pady=(0,8))
+    actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
+    result=[]
+    def confirm():
+        result.append(True);window.destroy()
+    go=ttk.Button(actions,text=mode,style="Primary.TButton",command=confirm);go.pack(side="right")
+    cancel=ttk.Button(actions,text="Quay lại",command=window.destroy);cancel.pack(side="right",padx=(0,6))
+    review=ttk.Frame(frame);review.pack(fill="both",expand=True)
+    body=tk.Text(review,wrap="word",height=10,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],relief="solid",borderwidth=1)
+    scrollbar=ttk.Scrollbar(review,orient="vertical",command=body.yview)
+    body.configure(yscrollcommand=scrollbar.set);scrollbar.pack(side="right",fill="y");body.pack(side="left",fill="both",expand=True)
+    body.insert("1.0",description);body.configure(state="disabled")
+    window.bind("<Escape>",lambda _e:window.destroy());window.update_idletasks();window.grab_set();cancel.focus_set()
+    if smoke:
+        window.update_idletasks();body.yview_moveto(1);window.update_idletasks()
+        if not go.winfo_ismapped() or not cancel.winfo_ismapped() or not scrollbar.winfo_ismapped() or body.yview()[1]<.99:
+            raise RuntimeError("Scrollable plan or fixed actions unavailable")
+        window.destroy();return False
+    parent.wait_window(window)
+    return bool(result)
+
+
 def choose_assembly_command(parent,initial,library_path,*,smoke=False):
     """Reusable, local-only command editor. Saving a template never executes it."""
     import tkinter as tk
@@ -1991,29 +2051,19 @@ def gui(smoke=False):
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
         initial=last_command[1] if last_command and last_command[0]==tuple(files) else f"Dựng {len(files)} clip; xuất MP4"
-        command=choose_assembly_command(root,initial,voice_library_path().with_name("commands.json"))
-        if command is None:return
-        try:
-            plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
-            names="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),1))
-            mode="Xem thử · độ phân giải một nửa · không lưu phim chính thức" if plan.preview_only else "Xuất MP4 · chất lượng đầy đủ"
-            description=f"{mode}\n{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("Whisper tự động" if plan.use_asr else "SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
-            description+= "\nThứ tự: "+("Hiện tại" if plan.preserve_order else "Theo tên")+(" (đảo ngược)" if plan.reverse else "")
-            if plan.use_asr:
-                description+="\nNhận dạng tiếng Việt cục bộ từ âm thanh chính trước khi ghép nhạc."
-            if dialogue:
-                description+="\nLồng tiếng và phụ đề theo cảnh đã thiết lập."
-            if plan.use_audio or dialogue:description+=f"\nTiếng nền gốc khi có thoại: {plan.ambient_volume}% · Lời thoại: {plan.voice_volume}%"
-            if plan.use_music:
-                description+=f"\nNhạc nền: {music_name.get()} · {plan.music_volume}% · lặp nếu ngắn; tự giảm tại lời thoại theo cảnh."
-            if plan.transition_ms:
-                description+=f"\n\nMờ chồng {plan.transition_ms}ms: phim ngắn hơn {(plan.count-1)*plan.transition_ms/1000:g} giây. Âm thanh mới và SRT phải khớp thời gian mới."
-            else:
-                description+="\n\nKhông mờ chồng."
-            if messagebox.askyesno("Xác nhận kế hoạch dựng",description,parent=root):
-                last_command=(tuple(files),command)
-                start(plan,preview=plan.preview_only)
-        except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
+        while True:
+            command=choose_assembly_command(root,initial,voice_library_path().with_name("commands.json"))
+            if command is None:return
+            initial=command
+            try:
+                plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
+                mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
+                    audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=dialogue)
+                if confirm_assembly_plan(root,mode,description):
+                    last_command=(tuple(files),command)
+                    start(plan,preview=plan.preview_only)
+                    return
+            except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
@@ -2143,6 +2193,9 @@ def gui(smoke=False):
         toggle_tools();root.update_idletasks();verify_layout()
         with tempfile.TemporaryDirectory() as test_dir:
             choose_assembly_command(root,"Dựng 2 clip",Path(test_dir)/"commands.json",smoke=True)
+            demo=parse_command("Dựng 30 clip; xem thử phim",30)
+            mode,description=describe_assembly_plan(demo,[f"shot-{i:03d}-"+("long-name-"*10)+".mp4" for i in range(1,31)])
+            confirm_assembly_plan(root,mode,description,smoke=True)
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync
