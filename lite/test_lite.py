@@ -49,6 +49,21 @@ class LiteTests(unittest.TestCase):
         frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
         self.assertGreater(frame[0],frame[2]) # manual order: red first
 
+    def test_recovered_project_preserves_actual_render_order(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,render_edit_project
+        path=self.root/"original.cstudio.json"
+        save_edit_project(path,EditProject((self.a,self.b),manual_order=True,mute=True))
+        before=path.read_bytes();moved=self.root/"moved";moved.mkdir()
+        for source in (self.a,self.b):source.rename(moved/source.name)
+        recovered={};project=load_edit_project(path,recovery_folder=moved,recovered=recovered)
+        self.assertEqual(len(recovered),2)
+        saved=save_edit_project(self.root/"recovered.cstudio.json",project)
+        out=render_edit_project(saved,self.root/"recovered.mp4",progress=lambda _:None)
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(frame[0],frame[2])
+        self.assertEqual(path.read_bytes(),before)
+        self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),0.8,delta=0.1)
+
     def test_command_plan_saved_reopened_and_rendered(self):
         from assembly_workflow import parse_command
         from creative_studio_lite import command_project_snapshot,save_edit_project,load_edit_project,render_edit_project

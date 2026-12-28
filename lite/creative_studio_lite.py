@@ -1116,7 +1116,11 @@ def save_edit_project(path,project):
     return dest
 
 
-def load_edit_project(path):
+class MissingProjectMedia(FileNotFoundError):
+    """Project exists but a referenced source no longer exists."""
+
+
+def load_edit_project(path,*,recovery_folder=None,recovered=None):
     path=project_path(Path(path).expanduser().absolute())
     if not path.is_file() or not path.name.lower().endswith(".cstudio.json"):
         raise ValueError("Chọn tệp dự án .cstudio.json.")
@@ -1131,10 +1135,26 @@ def load_edit_project(path):
         or not isinstance(data["clips"],list) or not 1<=len(data["clips"])<=30
         or not isinstance(data["dialogue"],list) or len(data["dialogue"])>30):
         raise ValueError("Định dạng dự án Creative Studio Lite v1/v2 không hợp lệ.")
+    folder=project_path(Path(recovery_folder).expanduser().absolute()) if recovery_folder is not None else None
+    if folder is not None and not folder.is_dir():raise ValueError("Chọn thư mục nguồn mới.")
+    found={};resolved_refs={};claimed={}
     def ref(value,optional=False):
         if optional and value is None:return None
         if not isinstance(value,str):raise ValueError("Tham chiếu tệp dự án không hợp lệ.")
-        return project_path(value,path.parent)
+        if value in resolved_refs:return resolved_refs[value]
+        try:resolved=project_path(value,path.parent)
+        except FileNotFoundError as error:
+            name=Path(value).name
+            if folder is None:raise MissingProjectMedia(f"Không tìm thấy nguồn: {name}") from error
+            try:resolved=project_path(name,folder)
+            except FileNotFoundError as missing:raise MissingProjectMedia(f"Không tìm thấy {name} trong thư mục mới.") from missing
+            found[value]=resolved
+        # Do not silently map different references to a single replacement.
+        previous=claimed.get(resolved)
+        if previous is not None and previous!=value and (previous in found or value in found):
+            raise ValueError(f"Nhiều tham chiếu trùng tệp {resolved.name}; không tự phục hồi.")
+        claimed[resolved]=value;resolved_refs[value]=resolved
+        return resolved
     clips=tuple(ref(x) for x in data["clips"])
     dialogue={}
     for row in data["dialogue"]:
@@ -1148,8 +1168,10 @@ def load_edit_project(path):
             source=ref(voice["path"])
         else:raise ValueError("Loại giọng không hợp lệ.")
         dialogue[clip]=(source,row["text"])
-    return checked_project(EditProject(clips,data["ratio"],data["mute"],data["reverse"],data["transitionMs"],
+    project=checked_project(EditProject(clips,data["ratio"],data["mute"],data["reverse"],data["transitionMs"],
         ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue,data.get("ambientVolume",0),data.get("voiceVolume",100),data.get("manualOrder",False)))
+    if recovered is not None:recovered.update(found)
+    return project
 
 
 def render_edit_project(path,output,progress=print,cancelled=None):
@@ -1271,11 +1293,11 @@ def save_command_project_dialog(parent,snapshot):
     return True
 
 
-def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False):
+def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng"):
     """Scrollable review, with fixed actions even for 30 long file names."""
     import tkinter as tk
     from tkinter import ttk
-    window=tk.Toplevel(parent);window.title("Xác nhận kế hoạch dựng");window.transient(parent)
+    window=tk.Toplevel(parent);window.title(title);window.transient(parent)
     window.geometry("640x450");window.minsize(480,330);window.configure(bg=UI_COLORS["bg"])
     frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
     heading=ttk.Frame(frame);heading.pack(fill="x",pady=(0,8))
@@ -1775,7 +1797,19 @@ def gui(smoke=False):
             path=filedialog.askopenfilename(parent=root,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
         if not path:return
         if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=root):return
+        recovered={}
         try:p=load_edit_project(path)
+        except MissingProjectMedia as error:
+            if not messagebox.askyesno("Thiếu tệp nguồn",str(error)+"\nChọn thư mục mới chứa đúng tên tệp? Chỉ tìm trực tiếp trong thư mục đã chọn.",parent=root):return
+            folder=filedialog.askdirectory(parent=root,title="Chọn thư mục nguồn mới")
+            if not folder:return
+            try:p=load_edit_project(path,recovery_folder=folder,recovered=recovered)
+            except Exception as recovery_error:
+                messagebox.showerror("Không phục hồi được (giữ nguyên dự án cũ)",str(recovery_error),parent=root);return
+            if recovered:
+                description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh nội dung.\nDự án gốc không bị thay đổi; lưu bản mới sau khi mở.\n\n"
+                description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
+                if not confirm_assembly_plan(root,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn"):return
         except Exception as error:
             messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
         if not confirm_unsaved():return
@@ -1788,9 +1822,11 @@ def gui(smoke=False):
         voice_level.set(p.voice_volume)
         asr_model.set(str(p.asr_model or ""));asr_name.set(p.asr_model.name if p.asr_model else "Chưa chọn")
         dialogue.clear();dialogue.update(p.dialogue);dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại")
-        project_baseline=snapshot_project();project_display="Đã mở: "+Path(path).name
+        project_baseline=None if recovered else snapshot_project()
+        project_display="Đã mở: "+Path(path).name
         update_project_indicator();refresh()
-        set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4."+record_recent_project(path),"success")
+        if recovered:set_status(f"Đã nối lại {len(recovered)} nguồn. Kiểm tra nội dung và lưu dự án mới trước khi đóng.","success")
+        else:set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4."+record_recent_project(path),"success")
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
     save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
     project_label=ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=1)

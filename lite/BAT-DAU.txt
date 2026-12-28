@@ -234,3 +234,10 @@ Mở dự án hiển thị tối đa 15 dự án đã mở/lưu trên máy, kể
 kế hoạch dựng. Chọn tên để mở, hoặc Chọn tệp khác. Chọn
 Bỏ khỏi lịch sử chỉ xóa mục trong danh sách, không xóa dự án.
 Không tự mở dự án hay quét tệp media khi khởi động.
+
+PHỤC HỒI TỆP NGUỒN ĐÃ DI CHUYỂN
+Khi mở dự án mà thiếu clip/âm thanh/phụ đề, chọn thư mục mới
+chứa tất cả nguồn thiếu đúng tên cũ. Chỉ tìm trực tiếp trong
+thư mục đã chọn, không tìm trong thư mục con. Kiểm tra danh sách
+đường dẫn mới và nội dung clip trước khi lưu dự án mới.
+Không tự xác minh nội dung theo tên, không sửa dự án gốc.

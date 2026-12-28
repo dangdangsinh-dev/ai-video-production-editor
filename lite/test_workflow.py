@@ -126,6 +126,49 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(reopened.dialogue[(moved/a.name).resolve()][1],"Chúc mừng năm mới!")
             self.assertEqual(reopened.music,(moved/music.name).resolve())
 
+    def test_project_recovers_missing_media_without_modifying_original(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,MissingProjectMedia
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"Nguồn cũ";old.mkdir()
+            a=old/"shot-001.mp4";b=old/"shot-002.mp4";voice=old/"đinh.wav";music=root/"music.mp3"
+            for p in (a,b,voice,music):p.write_bytes(b"fixture")
+            path=root/"film.cstudio.json"
+            save_edit_project(path,EditProject((b,a),manual_order=True,dialogue={a:(voice,"Xin chào!")},music=music))
+            original=path.read_bytes();moved=old.rename(root/"Nguồn mới")
+            with self.assertRaises(MissingProjectMedia):load_edit_project(path)
+            recovered={}
+            with self.assertRaises(MissingProjectMedia):load_edit_project(path,recovery_folder=root,recovered=recovered)
+            self.assertEqual(recovered,{})
+            project=load_edit_project(path,recovery_folder=moved,recovered=recovered)
+            self.assertEqual(project.clips,(moved/b.name,moved/a.name))
+            self.assertEqual(project.dialogue,{moved/a.name:(moved/voice.name,"Xin chào!")})
+            self.assertEqual(project.music,music);self.assertEqual(len(recovered),3)
+            self.assertEqual(path.read_bytes(),original)
+            saved=save_edit_project(root/"recovered.cstudio.json",project)
+            self.assertEqual(load_edit_project(saved),project)
+            self.assertEqual(path.read_bytes(),original)
+
+    def test_project_recovery_rejects_collisions_and_invalid_paths(self):
+        import json
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a=root/"shot-001.mp4";a.write_bytes(b"fixture")
+            old1=root/"old1";old2=root/"old2";new=root/"new"
+            for folder in (old1,old2,new):folder.mkdir()
+            audio=old1/"same.wav";music=old2/"same.wav"
+            for p in (audio,music,new/"same.wav"):p.write_bytes(b"fixture")
+            path=root/"film.cstudio.json"
+            save_edit_project(path,EditProject((a,),audio=audio,music=music))
+            audio.unlink();music.unlink();recovered={}
+            with self.assertRaises(ValueError):load_edit_project(path,recovery_folder=new,recovered=recovered)
+            self.assertEqual(recovered,{})
+            data=json.loads(path.read_text(encoding="utf-8"));data["clips"]=["../shot-001.mp4"]
+            (new/a.name).write_bytes(b"fixture")
+            invalid=root/"invalid.cstudio.json";invalid.write_text(json.dumps(data),encoding="utf-8")
+            with self.assertRaises(ValueError):load_edit_project(invalid,recovery_folder=new,recovered=recovered)
+            self.assertEqual(recovered,{})
+            self.assertEqual(a.read_bytes(),b"fixture")
+
     def test_project_other_assets_and_external_reference(self):
         from creative_studio_lite import EditProject,save_edit_project,load_edit_project
         import json

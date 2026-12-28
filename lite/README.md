@@ -205,9 +205,10 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 
 ## Lưu và mở lại dự án dựng phim
 - Chọn **Lưu dự án mới** để tạo tệp `.cstudio.json` chứa danh sách clip, tỷ lệ, thứ tự, tắt tiếng gốc, chuyển cảnh, âm thanh thay thế, phụ đề SRT, nhạc nền/âm lượng, tham chiếu mô hình Whisper và từng lời thoại/giọng theo cảnh. Sau đó **Mở dự án** để khôi phục cùng thiết lập; không cần chạy lại AI.
-- Tệp dự án chỉ chứa thiết lập và đường dẫn, không nhúng media/mô hình, không lưu khóa API. Tệp nằm trong thư mục dự án được lưu bằng đường dẫn tương đối; nguồn ngoài thư mục giữ đường dẫn tuyệt đối. Có thể di chuyển cả thư mục cùng nguồn bên trong; nguồn bên ngoài vẫn cần ở đường dẫn cũ.
-- Mở tệp dự án tin cậy; định dạng không hợp lệ hoặc thiếu nguồn sẽ báo lỗi và giữ nguyên trạng thái đang mở. Không chạy AI hoặc render khi mở dự án. Chỉ kiểm tra tham chiếu/định dạng; các điều kiện tương thích âm thanh/phụ đề, thời lượng, khả năng đọc video và cài đặt thư viện được kiểm tra khi dựng. Không nhận URL/UNC, nhưng không thể xác định mọi ổ đĩa được ánh xạ từ mạng.
-- Lưu phiên bản mới bằng tên mới (không tự lưu nền, không ghi đè). Đây là dự án dựng phim, tách biệt với JSON danh sách cảnh. Chưa có chức năng tự tìm lại tệp nguồn bị di chuyển hoặc cập nhật tự động file dự án cũ.
+- Tệp dự án chỉ chứa thiết lập và đường dẫn, không nhúng media/mô hình, không lưu khóa API. Tệp nằm trong thư mục dự án được lưu bằng đường dẫn tương đối; nguồn ngoài thư mục giữ đường dẫn tuyệt đối. Có thể di chuyển cả thư mục cùng nguồn bên trong; nguồn bên ngoài cần ở đường dẫn cũ hoặc được nối lại thủ công như bên dưới.
+- Mở tệp dự án tin cậy; định dạng không hợp lệ sẽ báo lỗi và giữ nguyên trạng thái đang mở. Không chạy AI hoặc render khi mở dự án. Chỉ kiểm tra tham chiếu/định dạng; các điều kiện tương thích âm thanh/phụ đề, thời lượng, khả năng đọc video và cài đặt thư viện được kiểm tra khi dựng. Không nhận URL/UNC, nhưng không thể xác định mọi ổ đĩa được ánh xạ từ mạng.
+- Lưu phiên bản mới bằng tên mới (không tự lưu nền, không ghi đè). Đây là dự án dựng phim, tách biệt với JSON danh sách cảnh. Không tự cập nhật tệp dự án cũ.
+- Khi thiếu nguồn, chọn thư mục mới chứa các nguồn thiếu. Chỉ khớp tên tệp trực tiếp trong thư mục đã chọn, không quét thư mục con hay xác minh nội dung. Xem và xác nhận danh sách thay thế; nếu thiếu tệp hoặc trùng đích, không mở dự án phục hồi. Nguồn còn hợp lệ giữ nguyên. Sau khi kiểm tra, lưu bản dự án mới; bản gốc không bị thay đổi.
 - Có thể tự động render từ dự án đã lưu bằng lệnh `python creative_studio_lite.py render-project "D:/video/phim.cstudio.json" --out "D:/video/phim.mp4"`. Lệnh dùng toàn bộ thiết lập đã lưu, không ghi đè đầu ra, không chuyển sang AI trả phí.
 
 ## Tạo phim MP4 tự động từ danh sách cảnh (thử nghiệm)
