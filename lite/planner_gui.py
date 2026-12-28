@@ -424,30 +424,49 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         try:find_scene_clips(folder,len(movie_plan["shots"]))
         except Exception as error:messagebox.showerror("Kiểm tra thư mục cảnh",str(error),parent=window);return
         setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=folder)
-    def setup_movie(graph,run_movie,movie_plan,existing_folder=None):
+    def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
-        settings.minsize(600,460);settings.transient(window);settings.grab_set()
-        body=ttk.Frame(settings,padding=16);body.pack(fill="both",expand=True)
+        settings.minsize(500,350);settings.transient(window);settings.grab_set()
+        settings.configure(bg=palette["bg"])
+        footer=ttk.Frame(settings,padding=(16,8));footer.pack(side="bottom",fill="x")
+        host=ttk.Frame(settings);host.pack(fill="both",expand=True)
+        scroll=ttk.Scrollbar(host,orient="vertical");scroll.pack(side="right",fill="y")
+        canvas=tk.Canvas(host,bg=palette["bg"],highlightthickness=0,yscrollcommand=scroll.set)
+        canvas.pack(side="left",fill="both",expand=True);scroll.configure(command=canvas.yview)
+        body=ttk.Frame(canvas,padding=16)
+        body_id=canvas.create_window(0,0,anchor="nw",window=body)
+        body.bind("<Configure>",lambda _:canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>",lambda event:canvas.itemconfigure(body_id,width=event.width))
+        settings.bind("<MouseWheel>",lambda event:canvas.yview_scroll(-int(event.delta/120),"units"))
+        settings.bind("<Button-4>",lambda _:canvas.yview_scroll(-1,"units"))
+        settings.bind("<Button-5>",lambda _:canvas.yview_scroll(1,"units"))
         ttk.Label(body,text=f"{len(movie_plan['shots'])} cảnh · {movie_plan['ratio']} · "+("Clip có sẵn" if existing_folder else "ComfyUI cục bộ"),style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(body,text="Tắt tiếng gốc. Chọn lồng tiếng Piper theo cảnh hoặc âm thanh có sẵn; có thể tạo phụ đề cục bộ. Nếu không chọn tiếng, phim sẽ im lặng.",wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=8)
+        ttk.Label(body,text="Tắt tiếng gốc. Chọn lời thoại hoặc âm thanh chính, nhạc nền và phụ đề nếu cần. Không chọn nguồn tiếng thì phim im lặng.",wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=8)
         sound=tk.StringVar();captions=tk.StringVar();fade=tk.StringVar(value="Không")
+        music=tk.StringVar();music_volume=tk.StringVar(value="25");voice_volume=tk.StringVar(value="100")
         whisper=tk.StringVar();dialogue_text=tk.StringVar();voice_status=tk.StringVar(value="Chưa có lời thoại")
         dialogue={}
         def select_file(var,kinds):
             path=filedialog.askopenfilename(parent=settings,filetypes=kinds)
             if path:var.set(path)
         for label,var,kinds in (("Âm thanh mới",sound,[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")]),
+                                ("Nhạc nền",music,[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")]),
                                 ("Phụ đề SRT",captions,[("SRT","*.srt")])):
             row=ttk.Frame(body);row.pack(fill="x",pady=6)
             ttk.Button(row,text=label,command=lambda v=var,k=kinds:select_file(v,k)).pack(side="left")
-            ttk.Label(row,textvariable=var,width=34).pack(side="left",padx=6)
+            ttk.Label(row,textvariable=var,width=1).pack(side="left",fill="x",expand=True,padx=6)
             ttk.Button(row,text="Bỏ",command=lambda v=var:v.set("")).pack(side="left")
+        levels=ttk.Frame(body);levels.pack(fill="x",pady=6)
+        ttk.Label(levels,text="Lời thoại %").pack(side="left")
+        ttk.Spinbox(levels,from_=0,to=100,textvariable=voice_volume,width=5).pack(side="left",padx=(4,14))
+        ttk.Label(levels,text="Nhạc nền %").pack(side="left")
+        ttk.Spinbox(levels,from_=0,to=100,textvariable=music_volume,width=5).pack(side="left",padx=4)
         row=ttk.Frame(body);row.pack(fill="x",pady=6)
         def select_whisper():
             path=filedialog.askdirectory(parent=settings,title="Chọn mô hình Whisper cục bộ")
             if path:whisper.set(path)
         ttk.Button(row,text="Phụ đề Whisper",command=select_whisper).pack(side="left")
-        ttk.Label(row,textvariable=whisper,width=34).pack(side="left",padx=6)
+        ttk.Label(row,textvariable=whisper,width=1).pack(side="left",fill="x",expand=True,padx=6)
         ttk.Button(row,text="Bỏ",command=lambda:whisper.set("")).pack(side="left")
         def edit_movie_dialogue():
             from creative_studio_lite import load_voice_library,voice_library_path
@@ -481,7 +500,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         row=ttk.Frame(body);row.pack(fill="x",pady=8)
         ttk.Label(row,text="Chuyển cảnh:").pack(side="left")
         ttk.Combobox(row,textvariable=fade,values=["Không","Mờ chồng 0,3 giây"] if len(movie_plan["shots"])>1 else ["Không"],state="readonly",width=22).pack(side="left",padx=8)
-        ttk.Label(body,text="Mờ chồng làm phim ngắn hơn; âm thanh và SRT phải phù hợp thời lượng cuối. "+("Không cần AI tạo clip; giữ nguyên file nguồn." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=6)
+        final_hint=ttk.Label(body,text="Mờ chồng làm phim ngắn hơn. Tự lưu dự án, kiểm tra trước và sau khi xuất; giữ nguồn gốc. "+("Không cần AI tạo clip." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=450,style="Muted.TLabel")
+        final_hint.pack(anchor="w",pady=6)
         def dismiss():
             settings.destroy();window.grab_set()
         def execute():
@@ -489,16 +509,40 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng Piper tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
             if whisper.get() and (not sound.get() or captions.get()):
                 messagebox.showwarning("Chọn một kiểu phụ đề","Whisper cần âm thanh mới và không dùng cùng SRT.",parent=settings);return
+            try:
+                voice_level=int(voice_volume.get());music_level=int(music_volume.get())
+                if not 0<=voice_level<=100 or not 0<=music_level<=100:raise ValueError
+            except ValueError:
+                messagebox.showwarning("Âm lượng chưa hợp lệ","Nhập số nguyên từ 0 đến 100%.",parent=settings);return
             dest=filedialog.asksaveasfilename(parent=settings,defaultextension=".mp4",initialfile="Creative-Studio.mp4",filetypes=[("MP4","*.mp4")])
             if not dest:return
-            confirmation=(f"Dựng {len(movie_plan['shots'])} clip có sẵn và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn. Tiếp tục?" if existing_folder else
-                f"Tạo {len(movie_plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí. Tiếp tục?")
+            confirmation=(f"Dựng {len(movie_plan['shots'])} clip có sẵn và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn." if existing_folder else
+                f"Tạo {len(movie_plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí.")
+            if sound.get():confirmation+=f"\nÂm thanh chính: {Path(sound.get()).name} · {voice_level}%"
+            if dialogue:confirmation+=f"\nPiper: {len(dialogue)} cảnh · {voice_level}%"
+            if music.get():confirmation+=f"\nNhạc nền: {Path(music.get()).name} · {music_level}%"
+            confirmation+="\nTự lưu kế hoạch và kiểm tra kỹ thuật trước/sau xuất. Tiếp tục?"
             if not messagebox.askyesno("Xác nhận tạo phim",confirmation,parent=settings):return
-            args=(sound.get() or None,captions.get() or None,300 if fade.get()!="Không" else 0,dict(dialogue),whisper.get() or None)
+            options={"audio":sound.get() or None,"subtitles":captions.get() or None,
+                "transition_ms":300 if fade.get()!="Không" else 0,"dialogue":dict(dialogue),
+                "asr_model":whisper.get() or None,"music":music.get() or None,
+                "music_volume":music_level,"voice_volume":voice_level}
             dismiss();batch_cancel.clear()
-            launch("movie",lambda:run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),audio=args[0],subtitles=args[1],transition_ms=args[2],dialogue=args[3],asr_model=args[4]))
-        ttk.Button(body,text="Chọn nơi lưu và tạo phim",style="Primary.TButton",command=execute).pack(anchor="e",pady=8)
+            launch("movie",lambda:run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),**options))
+        ttk.Button(footer,text="Hủy",command=dismiss).pack(side="left")
+        run_button=ttk.Button(footer,text="Chọn nơi lưu và tạo phim",style="Primary.TButton",command=execute)
+        run_button.pack(side="right")
         settings.protocol("WM_DELETE_WINDOW",dismiss)
+        if check_layout:
+            settings.geometry("560x350");settings.update_idletasks();settings.update()
+            if not run_button.winfo_ismapped() or run_button.winfo_rooty()+run_button.winfo_height()>settings.winfo_rooty()+settings.winfo_height():
+                raise RuntimeError("Movie confirmation footer clipped")
+            canvas.yview_moveto(0);settings.update_idletasks()
+            canvas.yview_moveto(1);settings.update_idletasks()
+            hint_y=final_hint.winfo_rooty()-canvas.winfo_rooty()
+            if (canvas.yview()[1]<.99 or hint_y<0 or hint_y+final_hint.winfo_height()>canvas.winfo_height()+1):
+                raise RuntimeError("Movie options cannot scroll to final settings")
+            dismiss()
     comfy_button=ttk.Button(video_actions,text="Tạo clip ComfyUI cục bộ",command=start_comfy,state="disabled");comfy_button.pack(side="left")
     stop_comfy=ttk.Button(video_actions,text="Dừng chờ",command=batch_cancel.set,state="disabled");stop_comfy.pack(side="left",padx=8)
     folder_button=ttk.Button(video_actions,text="Nhập clip từ thư mục",command=import_folder,state="disabled");folder_button.pack(side="left",padx=8)
@@ -535,7 +579,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 elif kind=="movie":
                     movie,project=value
                     mark(f"Đã xuất MP4: {movie}","success")
-                    messagebox.showinfo("Đã tạo phim",f"Video: {movie}\nDự án để sửa lại: {project}",parent=window)
+                    messagebox.showinfo("Đã tạo phim",f"Video: {movie}\nDự án để sửa lại: {project}\nBáo cáo kỹ thuật trước/sau xuất: {project.parent}\nXem lại phim để đánh giá nội dung và chất lượng.",parent=window)
+                elif busy_kind=="movie":
+                    mark("Quy trình phim chưa hoàn tất. Xem thông báo để phục hồi.","error")
+                    messagebox.showerror("Quy trình phim chưa hoàn tất",value,parent=window)
                 else:mark("Lỗi: "+value,"error")
                 stop_comfy.configure(state="disabled")
                 set_busy(False)
@@ -607,6 +654,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             start_movie()
             if confirm.call_count!=1:raise RuntimeError("Mismatched plan was not confirmed before assembly")
         count.set("1");ratio.set("9:16");skill.set(used_skill["title"])
+        setup_movie(None,lambda *_,**__:None,plan,existing_folder=Path.cwd(),check_layout=True)
         with patch.object(messagebox,"askyesno",side_effect=AssertionError("Matching plan does not need confirmation")):
             if not confirm_saved_plan():raise RuntimeError("Matching plan rejected")
         import tempfile

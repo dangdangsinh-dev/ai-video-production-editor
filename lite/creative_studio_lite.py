@@ -1295,15 +1295,18 @@ class ProjectVerificationError(RuntimeError):
     """The requested technical quality gate could not be completed successfully."""
 
 
-def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False):
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None):
     """Render the saved settings unchanged; optionally repeat the technical quality gates."""
     project=load_edit_project(path)
     cancelled=cancelled or threading.Event()
     review_info={} if verify else None
+    def report_result(stage,report):
+        if on_report is None:progress(report.text())
+        else:on_report(stage,report)
     if verify:
         progress("Kiểm tra kỹ thuật trước khi dựng")
         report=audit_command_plan(project,cancelled)
-        progress(report.text())
+        report_result("before",report)
         if report.counts()["error"]:
             raise ProjectVerificationError("Kiểm tra trước khi dựng có lỗi; chưa xuất MP4.")
     movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
@@ -1316,9 +1319,9 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
             project.dialogue,project.music,project.ambient_volume,project.voice_volume,project.music_volume)
         try:
             report=command_output_review(movie,settings,review_info,cancelled)
+            report_result("after",report)
         except Exception as error:
             raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất chưa hoàn tất: {error}") from error
-        progress(report.text())
         if report.counts()["error"]:
             raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất có lỗi.")
     return movie

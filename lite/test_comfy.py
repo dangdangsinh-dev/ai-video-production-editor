@@ -21,6 +21,14 @@ PLAN={"ratio":"9:16","shots":[{"shot":1,"prompt":"Original scene one","motionPro
                {"shot":2,"prompt":"Original scene two","motionPrompt":"Pan"}]}
 
 class ComfyTests(unittest.TestCase):
+    def setUp(self):
+        # Never put temporary test projects into a user's real recent-project list.
+        profile=tempfile.TemporaryDirectory()
+        self.addCleanup(profile.cleanup)
+        self.history=Path(profile.name)/"recent.json"
+        history_patch=patch("creative_studio_lite.recent_projects_path",return_value=self.history)
+        history_patch.start();self.addCleanup(history_patch.stop)
+
     def test_graph_policy(self):
         cb.validate_workflow(GRAPH)
         for cls in ("UnknownCustom","PaidAPINode","SaveImage"):
@@ -72,17 +80,22 @@ class ComfyTests(unittest.TestCase):
                 self.assertEqual(GRAPH["1"]["inputs"]["text"],"{{PROMPT}}")
                 self.assertTrue(all(x["type"]==["output"] for x in downloads))
                 # Full pipeline: real loopback transport, mock AI frames, real MP4/SRT/audio render.
-                voice=base/"voice.wav";captions=base/"caption.srt";output=base/"movie.mp4"
+                voice=base/"voice.wav";music=base/"background.wav";captions=base/"caption.srt";output=base/"movie.mp4"
                 subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=450:duration=1",str(voice)],check=True)
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=210:duration=1",str(music)],check=True)
                 captions.write_text("1\n00:00:00,000 --> 00:00:00,600\nXin chào!\n",encoding="utf-8")
                 with patch.object(cb,"PORT",server.server_port):
-                    movie,project=cb.generate_movie(PLAN,GRAPH,output,True,progress=lambda _:None,audio=voice,subtitles=captions,transition_ms=200)
+                    movie,project=cb.generate_movie(PLAN,GRAPH,output,True,progress=lambda _:None,audio=voice,subtitles=captions,transition_ms=200,music=music,music_volume=30,voice_volume=85)
                 self.assertEqual(movie,output.resolve())
                 self.assertTrue(project.is_file())
-                from creative_studio_lite import load_edit_project
+                from creative_studio_lite import load_edit_project,load_recent_projects
                 saved=load_edit_project(project)
                 self.assertEqual((saved.ratio,saved.mute,saved.transition_ms),("9:16",True,200))
                 self.assertEqual(saved.audio,voice.resolve());self.assertEqual(saved.subtitles,captions.resolve())
+                self.assertEqual((saved.music,saved.music_volume,saved.voice_volume),(music.resolve(),30,85))
+                self.assertEqual(load_recent_projects(self.history),[project.resolve()])
+                self.assertIn("0 lỗi",(project.parent/"quality-before.txt").read_text(encoding="utf-8"))
+                self.assertIn("0 lỗi",(project.parent/"quality-after.txt").read_text(encoding="utf-8"))
                 self.assertEqual([x.name for x in saved.clips],["shot-001.mp4","shot-002.mp4"])
                 info=cb.probe(movie,cb.executable("ffprobe"))
                 video=next(x for x in info["streams"] if x["codec_type"]=="video")
@@ -95,7 +108,7 @@ class ComfyTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_existing_movie_does_not_contact_comfyui(self):
-        from creative_studio_lite import load_edit_project
+        from creative_studio_lite import load_edit_project,load_recent_projects
         with tempfile.TemporaryDirectory() as d:
             base=Path(d);source=base/"source";source.mkdir();outdir=base/"exports";outdir.mkdir()
             clips=[source/"shot-001.mp4.mp4",source/"shot-002.mp4"]
@@ -111,6 +124,9 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual(project.parent.parent,outdir.resolve())
             p=load_edit_project(project)
             self.assertEqual(p.clips,tuple(x.resolve() for x in clips))
+            self.assertEqual(load_recent_projects(self.history),[project.resolve()])
+            self.assertTrue((project.parent/"quality-before.txt").is_file())
+            self.assertTrue((project.parent/"quality-after.txt").is_file())
             self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
             info=cb.probe(movie,cb.executable("ffprobe"))
             self.assertAlmostEqual(float(info["format"]["duration"]),1,delta=.1)
@@ -223,6 +239,80 @@ with wave.open(a.f,'wb') as w:
             self.assertEqual(existing.read_bytes(),b"keep")
             self.assertFalse((base/"new.mp4").exists())
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_existing_movie_music_only_and_corrupt_history(self):
+        from creative_studio_lite import load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();source=root/"source";source.mkdir()
+            clip=source/"shot-001.mp4";music=root/"music.wav";output=root/"film.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=210:duration=1",str(music)],check=True)
+            before=(clip.read_bytes(),music.read_bytes())
+            self.history.write_bytes(b"corrupt history")
+            notices=[]
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("must not generate")),patch.object(cb.http.client,"HTTPConnection",side_effect=AssertionError("must not connect")):
+                movie,project=cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=notices.append,music=music,music_volume=34)
+            saved=load_edit_project(project)
+            self.assertEqual((saved.music,saved.music_volume,saved.audio),(music,34,None))
+            self.assertTrue(any(x["codec_type"]=="audio" for x in cb.probe(movie,cb.executable("ffprobe"))["streams"]))
+            self.assertIn("0 lỗi",(project.parent/"quality-after.txt").read_text(encoding="utf-8"))
+            self.assertTrue(any("Không cập nhật lịch sử" in n for n in notices))
+            self.assertEqual(self.history.read_bytes(),b"corrupt history")
+            self.assertEqual((clip.read_bytes(),music.read_bytes()),before)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_movie_preflight_error_preserves_project_and_report(self):
+        from creative_studio_lite import load_recent_projects,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();source=root/"source";source.mkdir()
+            clip=source/"shot-001.mp4";srt=root/"captions.srt";output=root/"film.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            srt.write_text("1\n00:00:00,000 --> 00:00:10,000\nXin chào!\n",encoding="utf-8")
+            before=clip.read_bytes()
+            with self.assertRaisesRegex(RuntimeError,"Kiểm tra trước khi dựng có lỗi"):
+                cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None,subtitles=srt)
+            [project]=load_recent_projects(self.history)
+            self.assertEqual(load_edit_project(project).subtitles,srt)
+            self.assertIn("SRT kết thúc",(project.parent/"quality-before.txt").read_text(encoding="utf-8"))
+            self.assertFalse((project.parent/"quality-after.txt").exists())
+            self.assertFalse(output.exists())
+            self.assertEqual(clip.read_bytes(),before)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_movie_postflight_error_preserves_mp4_and_report(self):
+        from creative_studio_lite import load_recent_projects
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();source=root/"source";source.mkdir()
+            clip=source/"shot-001.mp4";output=root/"film.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            report=Report("Kiểm tra sau xuất");report.add("error","test","Lỗi mô phỏng")
+            with patch("creative_studio_lite.command_output_review",return_value=report):
+                with self.assertRaisesRegex(RuntimeError,"MP4 đã lưu tại"):
+                    cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None)
+            [project]=load_recent_projects(self.history)
+            self.assertTrue(output.is_file())
+            self.assertTrue(project.is_file())
+            after=project.parent/"quality-after.txt";before=after.read_bytes()
+            self.assertIn("Lỗi mô phỏng",before.decode("utf-8"))
+            with self.assertRaises(FileExistsError):cb.save_movie_quality_report(project.parent,"after",report)
+            self.assertEqual(after.read_bytes(),before)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_movie_audio_and_encoder_validation_before_ai(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();sound=root/"sound.wav";bad=root/"bad.wav";bad.write_bytes(b"not audio")
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=210:duration=1",str(sound)],check=True)
+            with patch.object(cb,"generate_batch") as batch:
+                for options in ({"music_volume":101},{"voice_volume":True},{"music":bad},{"audio":sound,"music":sound}):
+                    with self.subTest(options=options),self.assertRaises((ValueError,RuntimeError)):
+                        cb.generate_movie(PLAN,GRAPH,root/"movie.mp4",True,progress=lambda _:None,**options)
+                with patch("creative_studio_lite.verify_h264_engine",side_effect=RuntimeError("Mã hóa chưa sẵn sàng")):
+                    with self.assertRaisesRegex(RuntimeError,"Mã hóa chưa sẵn sàng"):
+                        cb.generate_movie(PLAN,GRAPH,root/"movie.mp4",True,progress=lambda _:None)
+                batch.assert_not_called()
+            self.assertFalse((root/"movie.mp4").exists())
+
     def test_movie_cancel_after_generation_keeps_clips(self):
         cancel=threading.Event()
         with tempfile.TemporaryDirectory() as d:
@@ -246,6 +336,8 @@ with wave.open(a.f,'wb') as w:
                 with self.assertRaisesRegex(RuntimeError,"Mở lại dự án"):
                     cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,progress=lambda _:None)
             self.assertTrue((folder/"film.cstudio.json").is_file())
+            from creative_studio_lite import load_recent_projects
+            self.assertEqual(load_recent_projects(self.history),[(folder/"film.cstudio.json").resolve()])
             self.assertTrue(all(x.exists() for x in clips))
             self.assertFalse((base/"movie.mp4").exists())
 

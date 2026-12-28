@@ -201,23 +201,37 @@ def parse_movie_dialogue(text,count,profiles):
     return result
 
 
-def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None):
+def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100):
     """Create clips with ComfyUI, then assemble a recoverable local movie."""
     return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume)
 
 
-def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None):
+def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100):
     """No AI video server needed: assemble numbered local clips from any source."""
     if folder is None:raise ValueError("Chọn thư mục clip có sẵn.")
     return _movie_pipeline(plan,None,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,existing_folder=folder)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder)
 
 
-def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,existing_folder=None):
+def save_movie_quality_report(folder,stage,report):
+    """Publish technical evidence beside the saved project without replacing files."""
+    names={"before":"quality-before.txt","after":"quality-after.txt"}
+    if stage not in names:raise ValueError("Giai đoạn kiểm tra không hợp lệ.")
+    folder=Path(folder)
+    dest=folder/names[stage]
+    with tempfile.TemporaryDirectory(prefix=".quality-",dir=folder) as temp:
+        draft=Path(temp)/"report.txt"
+        draft.write_text(report.text()+"\n",encoding="utf-8")
+        publish_exclusive(draft,dest)
+    return dest
+
+
+def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None):
     """Common validation, project persistence and render for both source modes."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
-        project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command)
+        project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command,
+        VOLUME_LEVELS,record_recent_project,verify_h264_engine)
     from assembly_workflow import read_subtitles
     if confirmed is not True:raise ValueError("Cần xác nhận nguồn clip/workflow cục bộ tin cậy.")
     cancelled=cancelled or threading.Event()
@@ -227,18 +241,26 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         raise ValueError("Danh sách cảnh hoặc tỷ lệ không hợp lệ.")
     if type(transition_ms) is not int or transition_ms not in TRANSITIONS.values() or (transition_ms and len(shots)<2):
         raise ValueError("Chuyển cảnh cần giá trị hợp lệ và ít nhất hai cảnh.")
+    if any(type(value) is not int or value not in VOLUME_LEVELS for value in (music_volume,voice_volume)):
+        raise ValueError("Âm lượng lời thoại và nhạc nền cần số nguyên từ 0 đến 100%.")
     out=Path(output).expanduser().absolute()
     parent=project_path(out.parent)
     dest=parent/out.name
     if not parent.is_dir() or dest.suffix.lower()!=".mp4" or dest.exists() or dest.is_symlink():
         raise ValueError("Chọn tên MP4 mới trong thư mục có sẵn; không ghi đè.")
     if cancelled.is_set():raise RuntimeError("Đã dừng.")
-    executable("ffmpeg");ffprobe=executable("ffprobe")
-    sound=None;captions=None
-    if audio:
-        sound=project_path(Path(audio).expanduser().absolute())
-        if not sound.is_file() or sound.suffix.lower() not in AUDIO_EXTENSIONS or not any(s.get("codec_type")=="audio" for s in probe(sound,ffprobe)["streams"]):
-            raise ValueError("Tệp âm thanh không hợp lệ.")
+    ffmpeg=executable("ffmpeg");ffprobe=executable("ffprobe")
+    def checked_audio(value,label):
+        if not value:return None
+        path=project_path(Path(value).expanduser().absolute())
+        if not path.is_file() or path.suffix.lower() not in AUDIO_EXTENSIONS or not any(s.get("codec_type")=="audio" for s in probe(path,ffprobe)["streams"]):
+            raise ValueError(f"Tệp {label} không hợp lệ.")
+        return path
+    sound=checked_audio(audio,"âm thanh chính")
+    background=checked_audio(music,"nhạc nền")
+    if sound is not None and sound==background:
+        raise ValueError("Âm thanh chính và nhạc nền phải là hai tệp khác nhau.")
+    captions=None
     if subtitles:
         captions=project_path(Path(subtitles).expanduser().absolute())
         read_subtitles(captions)
@@ -260,9 +282,12 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
             raise ValueError("Whisper cần âm thanh mới và không dùng cùng SRT/lời thoại theo cảnh.")
         asr=checked_asr_model(project_path(Path(asr_model).expanduser().absolute()))
         asr_worker_command()
+    # Check the encoder before any potentially expensive AI generation.
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    verify_h264_engine(ffmpeg)
     if existing_folder is None:
         validate_workflow(workflow)
-        progress("Bước 1/3: tạo clip cục bộ bằng ComfyUI.")
+        progress("Bước 1/4: tạo clip cục bộ bằng ComfyUI.")
         clips=generate_batch(plan,workflow,parent,True,cancelled,progress)
         # generate_batch returns only once all verified output clips are published.
         if len(clips)!=len(shots):raise RuntimeError("Chưa đủ clip; không dựng phim.")
@@ -271,7 +296,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
     else:
         from production_planner import find_scene_clips
         source_folder=project_path(Path(existing_folder).expanduser().absolute())
-        progress("Bước 1/3: kiểm tra clip có sẵn (không gọi ComfyUI).")
+        progress("Bước 1/4: kiểm tra clip có sẵn (không gọi ComfyUI).")
         clips=find_scene_clips(source_folder,len(shots))
         # Verify media before creating the project or rendering.
         for clip in clips:
@@ -286,12 +311,22 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
     project=project_folder/"film.cstudio.json"
     try:
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
-        progress("Bước 2/3: lưu dự án dựng phim.")
+        progress("Bước 2/4: lưu dự án dựng phim.")
         save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=True,transition_ms=transition_ms,
-            audio=sound,subtitles=captions,asr_model=asr,dialogue={clips[i-1]:entry for i,entry in lines.items()}))
+            audio=sound,subtitles=captions,asr_model=asr,dialogue={clips[i-1]:entry for i,entry in lines.items()},
+            music=background,music_volume=music_volume,voice_volume=voice_volume))
+        history_notice=record_recent_project(project)
+        if history_notice:progress(history_notice.strip())
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
-        progress("Bước 3/3: dựng và xuất MP4.")
-        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled)
+        def store_report(stage,report):
+            report_path=save_movie_quality_report(project_folder,stage,report)
+            counts=report.counts()
+            label="Trước dựng" if stage=="before" else "Bước 4/4: kiểm tra sau xuất"
+            progress(f"{label}: {counts['error']} lỗi · {counts['warning']} cảnh báo. Báo cáo: {report_path.name}")
+        progress("Bước 3/4: kiểm tra, dựng và xuất MP4.")
+        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report)
         return movie,project
     except Exception as error:
-        raise RuntimeError(f"{error}\nCác clip đã tạo vẫn ở {source_folder}. "+(f"Mở lại dự án {project} để sửa và xuất lại." if project.is_file() else "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")) from error
+        detail=(f"Mở lại dự án {project} để sửa và xuất lại." if project.is_file() else "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")
+        if project.is_file():detail+=f" Báo cáo kiểm tra (nếu đã hoàn tất): {project_folder}."
+        raise RuntimeError(f"{error}\nCác clip đã tạo vẫn ở {source_folder}. {detail}") from error

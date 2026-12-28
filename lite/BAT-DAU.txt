@@ -325,3 +325,14 @@ Không ghi đè kế hoạch hoặc MP4, kể cả khi lần trước chưa dự
 Khi dùng dòng lệnh render-project, thêm --verify để kiểm tra kỹ thuật
 trước và sau khi xuất lại. Lỗi trước khi dựng chặn xuất; lỗi kiểm tra
 sau xuất giữ MP4 đã tạo. Không tự chuyển sang AI trả phí.
+
+TẠO PHIM MP4 TỰ ĐỘNG
+Trong AI lập cảnh, chọn nguồn Clip có sẵn (Flow/Muse) hoặc ComfyUI
+cục bộ. Chọn Tạo phim MP4 tự động. Có thể chọn âm thanh chính hoặc
+Piper, chọn nhạc nền có sẵn và điều chỉnh âm lượng độc lập 0–100%.
+Cuộn xuống để chọn chuyển cảnh và phụ đề; nút tạo phim luôn ở dưới.
+Sau xác nhận, lưu film.cstudio.json vào lịch sử Mở dự án, kiểm tra
+trước khi dựng rồi xuất MP4 và kiểm tra sau xuất. Nếu có lỗi, giữ
+clip, dự án và MP4 đã tạo. Báo cáo quality-before.txt và
+quality-after.txt cạnh dự án chỉ có khi từng lần kiểm tra hoàn tất.
+Kiểm tra kỹ thuật lấy mẫu, cần xem lại phim để đánh giá nội dung.
