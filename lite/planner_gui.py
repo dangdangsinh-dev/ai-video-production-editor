@@ -16,7 +16,7 @@ from reference_gui import open_reference
 from style_gui import open_style_editor
 from quality_check import audit_planning
 from quality_gui import open_quality
-from scene_progress import sync_progress,update_continuity
+from scene_progress import sync_progress,update_continuity,update_style
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
@@ -143,6 +143,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Kiểm tra kế hoạch",command=review)
     review_menu.add_command(label="Kiểm tra nguồn video…",command=lambda:review(True))
     review_menu.add_command(label="Tiến độ từng cảnh…",command=lambda:progress_dialog(),state="disabled")
+    review_menu.add_command(label="Cập nhật phong cách vào cảnh…",command=lambda:attach_style(),state="disabled")
     review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
@@ -159,7 +160,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
         idea.configure(state="disabled" if value else "normal")
-        review_menu.entryconfigure("Tiến độ từng cảnh…",state="disabled" if value or plan is None else "normal")
+        for label in ("Tiến độ từng cảnh…","Cập nhật phong cách vào cảnh…"):
+            review_menu.entryconfigure(label,state="disabled" if value or plan is None else "normal")
         if not value and plan is None:
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
         update_movie_button()
@@ -266,6 +268,23 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                                       on_style=approve_assistant_style)
         except ValueError as error:
             messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
+    def attach_style():
+        nonlocal plan,scene_progress
+        if plan is None or busy:return
+        try:new_plan,new_progress,changed=update_style(plan,sync_progress(scene_progress,plan),style_profile)
+        except ValueError as error:
+            messagebox.showwarning("Cập nhật phong cách",str(error),parent=window);return
+        if not changed:
+            mark("Prompt cảnh đã khớp lựa chọn phong cách; không đổi tiến độ.","success");return
+        warning=(" Phong cách được lưu từ Skill khác với danh sách." if style_profile is not None and
+                 style_skill not in (None,"general",plan["skillId"]) else "")
+        action="Gắn phong cách "+style_profile["name"] if style_profile is not None else "Bỏ dòng phong cách đã gắn"
+        if not messagebox.askyesno("Cập nhật phong cách",action+" vào prompt cảnh "+", ".join(map(str,changed))+
+                                   "?"+warning+" Các cảnh thay đổi sẽ được đánh dấu làm lại và mất dấu duyệt cũ. "
+                                   "Không xóa clip, đổi âm thanh hay gọi AI.",parent=window):return
+        plan,scene_progress=new_plan,new_progress
+        show_plan()
+        mark(f"Đã cập nhật {len(changed)} cảnh. Lưu hồ sơ phim để giữ prompt và cờ làm lại.","success")
     def sync_scene_progress():
         nonlocal scene_progress,progress_folder
         updated=sync_progress(scene_progress,plan)
@@ -674,6 +693,26 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             after=capture_workspace()
             if "Chiếc xe đỏ" not in after["plan"]["shots"][0]["prompt"] or after["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp):
                 raise RuntimeError("Continuity attachment did not preserve progress, folder or prompt")
+            apply_style(suggest_style(used_skill["id"]))
+            remember_style_evidence([],used_skill["id"])
+            set_busy(False)
+            if review_menu.entrycget("Cập nhật phong cách vào cảnh…","state")!="normal":
+                raise RuntimeError("Style attachment not available")
+            with patch.object(messagebox,"askyesno",return_value=False):
+                review_menu.invoke("Cập nhật phong cách vào cảnh…")
+            if capture_workspace()["plan"]!=after["plan"]:raise RuntimeError("Rejected style attachment changed plan")
+            with patch.object(messagebox,"askyesno",return_value=True):
+                review_menu.invoke("Cập nhật phong cách vào cảnh…")
+            attached=capture_workspace()
+            if ("Approved visual direction" not in attached["plan"]["shots"][0]["prompt"] or
+                    "Chiếc xe đỏ" not in attached["plan"]["shots"][0]["prompt"] or
+                    attached["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp)):
+                raise RuntimeError("Style attachment failed")
+            apply_style(None)
+            with patch.object(messagebox,"askyesno",return_value=True):
+                review_menu.invoke("Cập nhật phong cách vào cảnh…")
+            if capture_workspace()["plan"]!=after["plan"]:raise RuntimeError("Style removal changed other prompt content")
+
 
         from scene_progress_gui import open_boundary_review
         import struct,zlib

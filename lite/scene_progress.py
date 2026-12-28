@@ -140,6 +140,16 @@ def update_continuity(plan,progress,memory):
     if not changed:return plan,state,[]
     return revised,revise_progress(revised,state,changed),changed
 
+def update_style(plan,progress,profile):
+    """Only changed prompt scenes lose prior approval and acquire a redo flag."""
+    from style_profiles import revise_style_in_plan
+    state=validate_progress(progress,plan)
+    revised=revise_style_in_plan(plan,profile)
+    changed=[old["shot"] for old,new in zip(plan["shots"],revised["shots"]) if old!=new]
+    if not changed:return plan,state,[]
+    return revised,revise_progress(revised,state,changed),changed
+
+
 def scene_review_digest(folder,count,number,cancelled=None):
     """Hash the exact unique clip; abort on replacement or cancellation."""
     cancel=cancelled or threading.Event()

@@ -565,6 +565,56 @@ class StyleProfileTests(unittest.TestCase):
         too_long=validate_plan({"shots":[{**SHOT,"prompt":"a"*12000}]},1,"9:16","romance")
         with self.assertRaises(ValueError):apply_style_to_plan(too_long,style)
 
+    def test_explicit_style_revision_keeps_continuity_and_unaffected_approval(self):
+        from style_profiles import suggest_style,apply_style_to_plan,revise_style_in_plan,STYLE_PREFIX
+        from production_planner import apply_continuity
+        from character_memory import parse_editor
+        from scene_progress import update_style,progress_value,approval_map
+        base=validate_plan({"shots":[SHOT, {**SHOT,"prompt":"Another scene"}]},2,"9:16","romance")
+        memory=parse_editor("Đinh | Tóc đen | Áo đen | ","Chiếc xe đỏ")
+        original=apply_continuity(base,memory)
+        a=suggest_style("romance")
+        b={**a,"palette":"cool"}
+        styled=apply_style_to_plan(original,a)
+        self.assertEqual(styled,apply_style_to_plan(styled,a))
+        self.assertEqual(revise_style_in_plan(styled,None),original)
+        mixed={**styled,"shots":[styled["shots"][0],revise_style_in_plan(styled,b)["shots"][1]]}
+        state=progress_value(mixed,[],{1:"a"*64,2:"b"*64})
+        revised,progress,changed=update_style(mixed,state,b)
+        self.assertEqual(changed,[1]);self.assertEqual(progress["redo"],[1])
+        self.assertEqual(approval_map(progress),{2:"b"*64})
+        self.assertEqual(revised,revise_style_in_plan(original,b))
+        self.assertEqual(update_style(revised,progress,b),(revised,progress,[]))
+        for shot in revised["shots"]:
+            self.assertEqual(shot["prompt"].count(STYLE_PREFIX),1)
+            self.assertIn("Chiếc xe đỏ",shot["prompt"])
+        self.assertEqual(revise_style_in_plan(revised,None),original)
+
+    def test_explicit_style_revision_fails_atomically_on_edited_or_long_prompt(self):
+        from style_profiles import suggest_style,STYLE_PREFIX,revise_style_in_plan
+        from scene_progress import new_progress,update_style
+        style=suggest_style("romance")
+        for prompt in ("Original\n"+STYLE_PREFIX+"hand-edited", "x"*12000):
+            plan=validate_plan({"shots":[SHOT,{**SHOT,"prompt":prompt}]},2,"9:16","romance")
+            before=copy.deepcopy(plan);state=new_progress(plan)
+            with self.assertRaises(ValueError):update_style(plan,state,style)
+            self.assertEqual(plan,before);self.assertEqual(state,new_progress(before))
+        # Unmanaged prose is not mistaken for a managed instruction.
+        plan=validate_plan({"shots":[{**SHOT,"prompt":"Original with a warm palette"}]},1,"9:16","romance")
+        self.assertEqual(revise_style_in_plan(plan,None),plan)
+
+    def test_planning_checks_style_mismatch_and_embedded_direction(self):
+        from style_profiles import suggest_style,apply_style_to_plan
+        from quality_check import audit_planning
+        plan=validate_plan({"shots":[SHOT]},1,"9:16","romance")
+        style=suggest_style("romance")
+        draft=PlanningReadinessTests().draft(plan=plan,style=style,styleSkill="romance")
+        def codes(value):return {code for _,code,_ in audit_planning(value).issues}
+        self.assertIn("style_stale",codes(draft))
+        draft["plan"]=apply_style_to_plan(plan,style)
+        self.assertIn("style_current",codes(draft));self.assertNotIn("style_stale",codes(draft))
+        self.assertIn("style_stale",codes({**draft,"style":None,"styleSkill":None,"styleReferences":None}))
+
 class StyleLibraryTests(unittest.TestCase):
     def reference(self,bright=.2,segment=1.5,seconds=8,version=2):
         data={"schemaVersion":version,"analyzedSeconds":seconds,"changeCount":1,"medianSegmentSeconds":segment}

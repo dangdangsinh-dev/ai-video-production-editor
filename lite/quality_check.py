@@ -261,6 +261,18 @@ def audit_planning(workspace,*,model_selected=False,local_confirmed=False,source
         add("info","style_ready","Đã duyệt phong cách; không tự sửa danh sách cảnh đã lưu.")
         if state["styleSkill"] not in (None,target_skill,"general"):
             add("warning","style_skill","Phong cách có nguồn Skill khác; xem lại trước khi tạo cảnh mới.")
+    from style_profiles import STYLE_PREFIX,revise_style_in_plan
+    if plan and (state["style"] is not None or any(STYLE_PREFIX.rstrip() in shot["prompt"] for shot in plan["shots"])):
+        try:
+            revised=revise_style_in_plan(plan,state["style"])
+            changed=[str(a["shot"]) for a,b in zip(plan["shots"],revised["shots"]) if a!=b]
+            if changed:
+                add("warning","style_stale","Prompt phong cách chưa khớp lựa chọn ở cảnh "+", ".join(changed)+
+                    ". Dùng Kiểm tra phim → Cập nhật phong cách vào cảnh nếu muốn thay đổi.")
+            elif state["style"] is not None:
+                add("info","style_current","Dòng phong cách trong prompt đã khớp hồ sơ; không xác nhận clip thực tế.")
+        except ValueError as error:
+            add("warning","style_invalid",str(error))
     if state["experience"] is not None:
         try:experience_context(state["experience"],count,ratio)
         except ValueError as error:add("warning","experience_mismatch",str(error))
