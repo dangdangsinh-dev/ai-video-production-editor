@@ -317,6 +317,11 @@ LƯU KẾ HOẠCH TỰ ĐỘNG
 Chọn mẫu Xuất MP4 và lưu kế hoạch, hoặc thêm "lưu kế hoạch tự động"
 vào lệnh xuất phim. Kế hoạch .cstudio.json nằm cạnh MP4 và được lưu
 trước khi dựng (sau kiểm tra trước nếu yêu cầu). Nếu dựng lỗi, mở
-kế hoạch bằng Mở dự án rồi dựng lại. Giữ các clip/âm thanh/SRT gốc;
+kế hoạch từ lịch sử Mở dự án rồi dựng lại (nếu lịch sử lỗi, mở trực
+tiếp tệp kế hoạch). Giữ các clip/âm thanh/SRT gốc;
 tệp kế hoạch chỉ chứa thiết lập và đường dẫn, không sao chép media.
 Không ghi đè kế hoạch hoặc MP4, kể cả khi lần trước chưa dựng xong.
+
+Khi dùng dòng lệnh render-project, thêm --verify để kiểm tra kỹ thuật
+trước và sau khi xuất lại. Lỗi trước khi dựng chặn xuất; lỗi kiểm tra
+sau xuất giữ MP4 đã tạo. Không tự chuyển sang AI trả phí.

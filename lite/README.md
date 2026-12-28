@@ -91,7 +91,7 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 
 ## Lưu kế hoạch dựng tự động
 - Mẫu **Xuất MP4 và lưu kế hoạch** kiểm tra trước, lưu thiết lập, dựng phim và kiểm tra sau xuất. Có thể thêm cụm **lưu kế hoạch tự động** vào lệnh xuất MP4 bất kỳ.
-- Kế hoạch `Creative-Studio.cstudio.json` được lưu cạnh `Creative-Studio.mp4` trước khi mã hóa, sau kiểm tra bắt buộc (nếu có). Nếu mã hóa lỗi hoặc bị dừng sau khi lưu, kế hoạch vẫn còn; mở bằng **Mở dự án** rồi dựng lại.
+- Kế hoạch `Creative-Studio.cstudio.json` được lưu cạnh `Creative-Studio.mp4` trước khi mã hóa, sau kiểm tra bắt buộc (nếu có). Kế hoạch lưu thành công được thêm vào lịch sử **Mở dự án** trước khi dựng. Nếu mã hóa lỗi hoặc bị dừng sau khi lưu, chọn lại kế hoạch trong lịch sử hoặc mở trực tiếp tệp rồi dựng lại. Nếu lịch sử bị lỗi, phần mềm báo lưu ý và giữ nguyên kế hoạch; không ghi đè lịch sử lỗi.
 - Tệp lưu thứ tự clip, tỷ lệ, chuyển cảnh, âm lượng, nguồn âm thanh/nhạc, SRT, Whisper và lời thoại đã chọn, không sao chép media hay mô hình. Giữ các tệp nguồn tại vị trí cũ hoặc dùng chức năng tìm lại nguồn khi di chuyển.
 - Không ghi đè MP4 hoặc kế hoạch. Lưu phim tự động bỏ qua cả tên MP4 đã tồn tại và tên kế hoạch đã có dù chưa có MP4. Nếu chọn đích thủ công đang có kế hoạch, chọn tên khác. Không dùng lệnh này với chế độ chỉ kiểm tra/xem thử.
 
@@ -264,7 +264,7 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Mở tệp dự án tin cậy; định dạng không hợp lệ sẽ báo lỗi và giữ nguyên trạng thái đang mở. Không chạy AI hoặc render khi mở dự án. Chỉ kiểm tra tham chiếu/định dạng; các điều kiện tương thích âm thanh/phụ đề, thời lượng, khả năng đọc video và cài đặt thư viện được kiểm tra khi dựng. Không nhận URL/UNC, nhưng không thể xác định mọi ổ đĩa được ánh xạ từ mạng.
 - Lưu phiên bản mới bằng tên mới (không tự lưu nền, không ghi đè). Đây là dự án dựng phim, tách biệt với JSON danh sách cảnh. Không tự cập nhật tệp dự án cũ.
 - Khi thiếu nguồn, chọn thư mục mới chứa các nguồn thiếu. Chỉ khớp tên tệp trực tiếp trong thư mục đã chọn, không quét thư mục con hay xác minh nội dung. Xem và xác nhận danh sách thay thế; nếu thiếu tệp hoặc trùng đích, không mở dự án phục hồi. Nguồn còn hợp lệ giữ nguyên. Sau khi kiểm tra, lưu bản dự án mới; bản gốc không bị thay đổi.
-- Có thể tự động render từ dự án đã lưu bằng lệnh `python creative_studio_lite.py render-project "D:/video/phim.cstudio.json" --out "D:/video/phim.mp4"`. Lệnh dùng toàn bộ thiết lập đã lưu, không ghi đè đầu ra, không chuyển sang AI trả phí.
+- Có thể tự động render từ dự án đã lưu bằng lệnh `python creative_studio_lite.py render-project "D:/video/phim.cstudio.json" --out "D:/video/phim.mp4"`. Lệnh dùng toàn bộ thiết lập đã lưu, không ghi đè đầu ra, không chuyển sang AI trả phí. Thêm `--verify` để kiểm tra kỹ thuật trước và sau khi dựng lại: lỗi trước xuất chặn MP4; lỗi sau xuất trả mã 2 nhưng giữ MP4 đã tạo và in đường dẫn. Cảnh báo không chặn xuất. Việc kiểm tra chỉ đọc metadata và lấy mẫu tối đa 6 giây sau xuất, không thay thế xem thử phim. Không có `--verify` thì giữ hành vi cũ.
 
 ## Tạo phim MP4 tự động từ danh sách cảnh (thử nghiệm)
 - Mở hoặc tạo danh sách cảnh, chọn **Tạo phim MP4 tự động**, chọn workflow API JSON ComfyUI cục bộ như phần trên. Có thể chọn một tệp âm thanh mới và phụ đề SRT có sẵn; chọn chuyển cảnh hoặc không. Chọn nơi lưu MP4 và xác nhận một lần.

@@ -1291,11 +1291,37 @@ def load_edit_project(path,*,recovery_folder=None,recovered=None):
     return project
 
 
-def render_edit_project(path,output,progress=print,cancelled=None):
+class ProjectVerificationError(RuntimeError):
+    """The requested technical quality gate could not be completed successfully."""
+
+
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False):
+    """Render the saved settings unchanged; optionally repeat the technical quality gates."""
     project=load_edit_project(path)
-    return assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
+    cancelled=cancelled or threading.Event()
+    review_info={} if verify else None
+    if verify:
+        progress("Kiểm tra kỹ thuật trước khi dựng")
+        report=audit_command_plan(project,cancelled)
+        progress(report.text())
+        if report.counts()["error"]:
+            raise ProjectVerificationError("Kiểm tra trước khi dựng có lỗi; chưa xuất MP4.")
+    movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
-        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
+        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order,review_info=review_info)
+    if verify:
+        progress("Kiểm tra kỹ thuật sau khi xuất")
+        from production_memory import snapshot
+        settings=snapshot(project.ratio,project.transition_ms,project.mute,project.audio,
+            project.dialogue,project.music,project.ambient_volume,project.voice_volume,project.music_volume)
+        try:
+            report=command_output_review(movie,settings,review_info,cancelled)
+        except Exception as error:
+            raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất chưa hoàn tất: {error}") from error
+        progress(report.text())
+        if report.counts()["error"]:
+            raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất có lỗi.")
+    return movie
 
 
 def default_piper_manifest(clips):
@@ -1506,6 +1532,12 @@ def save_paired_command_project(output,project):
         raise ValueError("Chọn thư mục có sẵn và tên kết thúc bằng .mp4.")
     if os.path.lexists(dest):raise FileExistsError("Tệp MP4 đã tồn tại; chọn tên mới.")
     return save_edit_project(paired_command_project(dest),absolute_command_project(project))
+
+
+def save_command_recovery(output,project):
+    """Make a saved command discoverable before rendering; history is best effort."""
+    saved=save_paired_command_project(output,project)
+    return saved,record_recent_project(saved)
 
 
 def audit_command_plan(project,cancelled=None):
@@ -2611,12 +2643,13 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             saved_plan=None
+            history_warning=""
             try:
                 if plan and plan.save_plan:
                     if cancel.is_set():raise RuntimeError("Đã dừng.")
                     project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue)
-                    saved_plan=save_paired_command_project(values[1],project)
-                    events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"))
+                    saved_plan,history_warning=save_command_recovery(values[1],project)
+                    events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
                 assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
                 baseline=None
                 if not preview:
@@ -2632,9 +2665,9 @@ def gui(smoke=False):
                         review_text=report.text();review_warning=bool(report.counts()["error"] or report.counts()["warning"])
                     except Exception as error:
                         review_text="MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: "+str(error);review_warning=True
-                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[]),review_text,review_warning)))
+                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[])+([history_warning.strip()] if history_warning else []),review_text,review_warning)))
             except Exception as e:
-                events.put(("error", str(e)+(f"\nKế hoạch đã lưu: {saved_plan}" if saved_plan else "")))
+                events.put(("error", str(e)+(f"\nKế hoạch đã lưu: {saved_plan}" if saved_plan else "")+history_warning))
         worker = threading.Thread(target=task, daemon=True)
         worker.start()
     ttk.Separator(footer,orient="horizontal").pack(fill="x",pady=(0,8))
@@ -2860,8 +2893,10 @@ if __name__ == "__main__":
     if len(sys.argv)>1 and sys.argv[1]=="render-project":
         project_parser=argparse.ArgumentParser(description="Dựng MP4 từ dự án Creative Studio Lite đã lưu.")
         project_parser.add_argument("project");project_parser.add_argument("--out",required=True)
+        project_parser.add_argument("--verify",action="store_true",help="Kiểm tra kỹ thuật trước và sau khi dựng.")
         project_args=project_parser.parse_args(sys.argv[2:])
-        try:render_edit_project(project_args.project,project_args.out)
+        try:render_edit_project(project_args.project,project_args.out,verify=project_args.verify)
+        except ProjectVerificationError as error:project_parser.exit(2,f"Lỗi kiểm tra dự án: {error}\n")
         except Exception as error:project_parser.exit(1,f"Lỗi dựng dự án: {error}\n")
         raise SystemExit(0)
     parser = argparse.ArgumentParser(description="Creative Studio Lite: dựng MP4 cục bộ")
@@ -2915,8 +2950,8 @@ if __name__ == "__main__":
             if not args.out:output=prepare_command_output(args.clips,output,save_plan=plan.save_plan)
             if plan.save_plan:
                 project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
-                saved_plan=save_paired_command_project(output,project)
-                print(f"Kế hoạch đã lưu: {saved_plan}",flush=True)
+                saved_plan,history_warning=save_command_recovery(output,project)
+                print(f"Kế hoạch đã lưu: {saved_plan}"+history_warning,flush=True)
             review_info={}
             movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
             print(f"Phim đã lưu: {movie}")

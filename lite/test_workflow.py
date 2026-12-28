@@ -297,6 +297,108 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotEqual(subprocess.run(cmd,capture_output=True,timeout=60).returncode,0)
             self.assertEqual(result.read_bytes(),before)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_verified_project_cli_success_and_preflight_failure(self):
+        import sys
+        from creative_studio_lite import EditProject,save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-001.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            plan=base/"saved.cstudio.json";output=base/"verified.mp4"
+            save_edit_project(plan,EditProject((clip,),ratio="9:16",mute=True))
+            before=plan.read_bytes();source_before=clip.read_bytes()
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),"render-project",str(plan),"--out",str(output),"--verify"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8")
+            self.assertEqual(result.returncode,0,result.stderr+result.stdout)
+            self.assertIn("Kiểm tra kỹ thuật sau khi xuất",result.stdout)
+            self.assertIn("0 lỗi",result.stdout)
+            video=next(x for x in probe(output,shutil.which("ffprobe"))["streams"] if x["codec_type"]=="video")
+            self.assertEqual((video["width"],video["height"]),(720,1280))
+            movie_before=output.read_bytes()
+            duplicate=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8")
+            self.assertNotEqual(duplicate.returncode,0)
+            self.assertEqual(output.read_bytes(),movie_before)
+            self.assertEqual(plan.read_bytes(),before)
+            self.assertEqual(clip.read_bytes(),source_before)
+            bad=base/"broken.mp4";bad.write_bytes(b"not video")
+            bad_plan=base/"bad.cstudio.json";bad_output=base/"bad-output.mp4"
+            save_edit_project(bad_plan,EditProject((bad,),mute=True))
+            bad_before=bad_plan.read_bytes()
+            cmd[3]=str(bad_plan);cmd[5]=str(bad_output)
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8")
+            self.assertEqual(result.returncode,2,result.stderr+result.stdout)
+            self.assertIn("chưa xuất MP4",result.stderr)
+            self.assertFalse(bad_output.exists())
+            self.assertEqual(bad_plan.read_bytes(),bad_before)
+            self.assertEqual(bad.read_bytes(),b"not video")
+
+    def test_verified_project_review_failure_preserves_completed_output(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            project=root/"saved.cstudio.json";output=root/"finished.mp4"
+            save_edit_project(project,EditProject((clip,),mute=True))
+            before=project.read_bytes()
+            def publish(*args,**kwargs):
+                kwargs["review_info"]["joinedDuration"]=1
+                output.write_bytes(b"completed movie")
+                return output
+            failed=Report("Kiểm tra sau xuất");failed.add("error","test","Lỗi kiểm thử")
+            for failure in (failed,RuntimeError("đã dừng kiểm tra")):
+                with self.subTest(failure=failure),patch("creative_studio_lite.audit_command_plan",return_value=Report("Kiểm tra trước")),patch("creative_studio_lite.assemble",side_effect=publish),patch("creative_studio_lite.command_output_review") as review:
+                    if isinstance(failure,Exception):review.side_effect=failure
+                    else:review.return_value=failure
+                    with self.assertRaisesRegex(ProjectVerificationError,"MP4 đã lưu"):
+                        render_edit_project(project,output,progress=lambda _:None,verify=True)
+                    self.assertEqual(review.call_args.args[2]["joinedDuration"],1)
+                    self.assertEqual(output.read_bytes(),b"completed movie")
+                    self.assertEqual(project.read_bytes(),before)
+                    self.assertEqual(clip.read_bytes(),b"source")
+                    output.unlink()
+
+    def test_command_recovery_history_failure_is_nonfatal(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_command_recovery,load_recent_projects,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            history=root/"recent.json";project=EditProject((clip,),mute=True)
+            with patch("creative_studio_lite.recent_projects_path",return_value=history):
+                saved,warning=save_command_recovery(root/"film.mp4",project)
+                self.assertEqual(warning,"")
+                self.assertEqual(load_recent_projects(history),[saved])
+                self.assertEqual(load_edit_project(saved).clips,(clip,))
+                with self.assertRaises(FileExistsError):save_command_recovery(root/"film.mp4",project)
+                self.assertEqual(load_recent_projects(history),[saved])
+                history.write_bytes(b"broken history")
+                second,warning=save_command_recovery(root/"film2.mp4",project)
+                self.assertIn("Không cập nhật lịch sử",warning)
+                self.assertEqual(history.read_bytes(),b"broken history")
+                self.assertEqual(load_edit_project(second).clips,(clip,))
+                self.assertFalse((root/"film2.mp4").exists())
+                self.assertEqual(clip.read_bytes(),b"source")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_command_failed_render_keeps_recoverable_plan_in_history(self):
+        import os,sys
+        from creative_studio_lite import load_recent_projects,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();source=root/"shot-1.mp4";source.write_bytes(b"invalid video")
+            home=root/"profile";home.mkdir()
+            env={**os.environ,"HOME":str(home),"USERPROFILE":str(home),"LOCALAPPDATA":str(home)}
+            history=(home/"CreativeStudioLite" if os.name=="nt" else home/".creative-studio-lite"/"data")/"recent-projects.json"
+            output=root/"film.mp4"
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(source),"--out",str(output),"--command","Dựng 1 clip; tắt âm thanh gốc; xuất MP4; lưu kế hoạch tự động"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertNotEqual(result.returncode,0)
+            saved=root/"film.cstudio.json"
+            self.assertIn("Kế hoạch đã lưu",result.stdout)
+            self.assertEqual(load_recent_projects(history),[saved])
+            self.assertEqual(load_edit_project(saved).clips,(source,))
+            self.assertFalse(output.exists())
+            self.assertEqual(source.read_bytes(),b"invalid video")
+
     def test_command(self):
         plan=parse_command("Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4",5,audio=True,subtitles=True)
         self.assertEqual((plan.count,plan.mute,plan.ratio,plan.use_subtitles,plan.use_audio),(5,True,"9:16",True,True))
