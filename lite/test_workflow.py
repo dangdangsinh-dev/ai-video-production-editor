@@ -32,6 +32,25 @@ class WorkflowTests(unittest.TestCase):
         save.return_value=True
         self.assertTrue(allow_project_replacement(changed,saved,ask,save))
 
+    def test_append_remove_clips_preserves_remaining_dialogue(self):
+        from creative_studio_lite import update_clip_selection
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a=root/"shot-001.mp4";b=root/"shot-002.mp4";c=root/"shot-003.mp4"
+            for p in (a,b,c):p.write_bytes(b"fixture")
+            dialogue={a:("voice-a","Chào em"),b:("voice-b","Chào anh")}
+            selected,kept,lost=update_clip_selection([a,b],[c,b],dialogue,"add")
+            self.assertEqual(selected,[a,b,c]);self.assertEqual(kept,dialogue);self.assertEqual(lost,0)
+            selected,kept,lost=update_clip_selection(selected,[b],kept,"remove")
+            self.assertEqual(selected,[a,c]);self.assertEqual(kept,{a:dialogue[a]});self.assertEqual(lost,1)
+            selected,kept,lost=update_clip_selection(selected,[c,a],kept,"replace")
+            self.assertEqual(selected,[a,c]);self.assertEqual(kept,{a:dialogue[a]});self.assertEqual(lost,0)
+            selected,kept,lost=update_clip_selection(selected,[a,c],kept,"remove")
+            self.assertEqual((selected,kept,lost),([],{},1))
+            self.assertTrue(all(p.read_bytes()==b"fixture" for p in (a,b,c)))
+            other=root/"other";other.mkdir();duplicate=other/a.name;duplicate.write_bytes(b"fixture")
+            with self.assertRaises(ValueError):
+                update_clip_selection([a],[duplicate],dialogue,"add")
+
     def test_project_round_trip_and_movable_folder(self):
         import json
         from creative_studio_lite import EditProject,LocalVoice,save_edit_project,load_edit_project

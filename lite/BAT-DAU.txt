@@ -153,3 +153,9 @@ Khi có clip và thay đổi chưa lưu, dòng trạng thái dự án hiển th�
 Có để lưu một bản .cstudio.json mới, Không để bỏ các thay đổi chưa
 lưu, hoặc Hủy để tiếp tục chỉnh sửa. Nếu lưu bị lỗi/hủy, phần mềm
 giữ dự án hiện tại. Không tự ghi đè hay thay đổi video nguồn.
+
+THAY ĐỔI DANH SÁCH CLIP
+Chọn toàn bộ clip: thay danh sách. Thêm clip: giữ clip cũ và bổ sung
+clip mới. Bỏ clip: mở danh sách, chọn clip cần bỏ, xác nhận. Không xóa
+hay đổi tên tệp nguồn. Lời thoại của các clip còn lại được giữ nguyên;
+nếu clip bị bỏ có lời thoại, chương trình hỏi trước khi bỏ thiết lập.

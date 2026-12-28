@@ -46,6 +46,25 @@ def ordered_inputs(files, reverse=False) -> list[Path]:
     return sorted(paths, key=natural_key, reverse=reverse)
 
 
+
+def update_clip_selection(current, incoming, dialogue, mode):
+    """Edit a list of source references; preserve dialogue for unchanged clips."""
+    if mode not in ("replace","add","remove"):
+        raise ValueError("Thao tác danh sách clip không hợp lệ.")
+    current=list(current)
+    incoming=[Path(p).expanduser().resolve() for p in incoming]
+    if mode=="replace":
+        candidates=incoming
+    elif mode=="add":
+        candidates=list(dict.fromkeys([*current,*incoming]))
+    else:
+        removed=set(incoming)
+        candidates=[p for p in current if p not in removed]
+    selected=ordered_inputs(candidates) if candidates else []
+    kept={p:value for p,value in dialogue.items() if p in selected}
+    return selected,kept,len(dialogue)-len(kept)
+
+
 def winget_ffmpeg_pair(local_appdata):
     """Recognize the installed Gyan FFmpeg package, never search arbitrary folders."""
     if not local_appdata:return None
@@ -1475,27 +1494,43 @@ def gui(smoke=False):
         update_list_label()
         if display_paths:listbox.selection_set(0);listbox.see(0)
         request_preview()
-    def choose():
-        picked = filedialog.askopenfilenames(filetypes=[("Video", "*.mp4 *.webm *.mov *.mkv")])
-        if picked:
-            try:
-                selected=ordered_inputs(picked)
-                if dialogue and set(selected)!=set(files):
-                    if not messagebox.askyesno("Thay clip","Thay danh sách clip sẽ bỏ thiết lập lời thoại hiện tại. Tiếp tục?"):
-                        return
-                    dialogue.clear()
-                    dialogue_label.set("Chưa có lời thoại")
-                files[:] = selected
-                refresh()
-                set_status(f"Đã chọn {len(files)} clip.", "success")
-            except (OSError, ValueError) as e:
-                messagebox.showerror("Không thể nhập", str(e))
+    def update_selection(incoming,mode):
+        try:
+            selected,kept,lost=update_clip_selection(files,incoming,dialogue,mode)
+            if lost and not messagebox.askyesno("Bỏ lời thoại",
+                f"{lost} cảnh bị bỏ khỏi danh sách sẽ mất thiết lập lời thoại. Các cảnh còn lại giữ nguyên. Tiếp tục?",parent=root):
+                return
+            files[:]=selected
+            dialogue.clear();dialogue.update(kept)
+            dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại")
+            refresh()
+            set_status(f"Đã chọn {len(files)} clip. Không thay đổi tệp nguồn.", "success")
+        except (OSError,ValueError) as error:
+            messagebox.showerror("Không thể cập nhật clip",str(error),parent=root)
+    def choose(mode="replace"):
+        picked=filedialog.askopenfilenames(parent=root,filetypes=[("Video","*.mp4 *.webm *.mov *.mkv")])
+        if picked:update_selection(picked,mode)
+    def remove_selected():
+        if not list_open.get():
+            toggle_list()
+            set_status("Chọn clip cần bỏ khỏi dự án, rồi bấm Bỏ clip.")
+            return
+        path=selected_clip()
+        if path is None:
+            messagebox.showwarning("Chưa chọn cảnh","Chọn một clip trong danh sách.",parent=root);return
+        if messagebox.askyesno("Bỏ clip khỏi dự án",
+            f"Bỏ {path.name} khỏi danh sách dựng? Tệp gốc không bị xóa.",parent=root):
+            update_selection([path],"remove")
     clip_actions=ttk.Frame(panel);clip_actions.pack(fill="x")
-    add = ttk.Button(clip_actions, text="Chọn toàn bộ clip", command=choose)
+    add=ttk.Button(clip_actions,text="Chọn toàn bộ clip",command=choose)
     add.pack(side="left")
-    play_button=ttk.Button(clip_actions,text="Phát clip đã chọn",command=play_selected)
-    play_button.pack(side="left",padx=8)
-    controls.extend([add,play_button])
+    append_button=ttk.Button(clip_actions,text="Thêm clip",command=lambda:choose("add"))
+    append_button.pack(side="left",padx=(4,0))
+    remove_button=ttk.Button(clip_actions,text="Bỏ clip",command=remove_selected)
+    remove_button.pack(side="left",padx=(4,0))
+    play_button=ttk.Button(clip_actions,text="Phát clip",command=play_selected)
+    play_button.pack(side="left",padx=(4,0))
+    controls.extend([add,append_button,remove_button,play_button])
     opts = ttk.Frame(panel)
     opts.pack(fill="x", pady=4)
     ttk.Label(opts, text="Tỷ lệ:").pack(side="left")
@@ -1889,6 +1924,8 @@ def gui(smoke=False):
         voice_level.set(100);update_project_indicator()
         if project_name.get()!=project_display:raise RuntimeError("Reverted edit should be clean")
         files.clear();project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator()
+        if not remove_button.winfo_ismapped() or play_button.winfo_rootx()+play_button.winfo_width()>panel.winfo_rootx()+panel.winfo_width():
+            raise RuntimeError("Clip list actions clipped")
         if not postflight_button.winfo_ismapped() or postflight_button.winfo_rootx()+postflight_button.winfo_width()>panel.winfo_rootx()+panel.winfo_width():
             raise RuntimeError("Postflight action clipped")
         ambient_slider.set(37);music_slider.set(63);voice_slider.set(82);root.update_idletasks()
