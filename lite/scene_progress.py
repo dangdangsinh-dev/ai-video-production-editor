@@ -198,6 +198,40 @@ def verify_approvals(folder,count,approvals,cancelled=None):
     return verified
 
 
+def review_existing_assembly(plan,progress,folder,cancelled=None):
+    """Review exact numbered inputs, verify saved approvals, and capture a session guard."""
+    from production_planner import find_scene_clips
+    state=validate_progress(progress,plan)
+    if state is None:raise ValueError("Chưa có danh sách cảnh.")
+    cancel=cancelled or threading.Event()
+    count=len(plan["shots"]);folder=Path(folder).expanduser().resolve(strict=True)
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra bộ cảnh.")
+    def snapshot():
+        stop()
+        return tuple((path,_clip_signature(path)) for path in find_scene_clips(folder,count))
+    before=snapshot()
+    saved=approval_map(state);verified=[];stale=[];hashes=[]
+    for number,digest in sorted(saved.items()):
+        stop()
+        path,actual=scene_review_digest(folder,count,number,cancel)
+        if path!=before[number-1][0]:raise ValueError("Bộ cảnh đã thay đổi. Hãy kiểm tra lại.")
+        hashes.append((number,actual))
+        (verified if actual==digest else stale).append(number)
+    if snapshot()!=before:raise ValueError("Bộ cảnh đã thay đổi trong lúc kiểm tra. Hãy kiểm tra lại.")
+    redo=tuple(state["redo"])
+    return {"folder":folder,"files":before,"hashes":tuple(hashes),"approved":tuple(verified),
+            "stale":tuple(stale),"redo":redo,
+            "unreviewed":tuple(n for n in range(1,count+1) if n not in saved and n not in redo)}
+
+
+def assembly_review_summary(review):
+    lines=[f"Đã xác minh dấu duyệt: {len(review['approved'])}/{len(review['files'])} cảnh."]
+    for key,label in (("redo","Cần làm lại"),("stale","Dấu duyệt không còn khớp"),("unreviewed","Chưa có dấu duyệt")):
+        if review[key]:lines.append(label+": "+", ".join(map(str,review[key]))+".")
+    return "\n".join(lines)
+
+
 # Import/replace a numbered local clip only after explicit user selection.
 @dataclass(frozen=True)
 class ClipImport:

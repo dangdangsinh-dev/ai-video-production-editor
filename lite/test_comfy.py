@@ -170,6 +170,37 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual((video["width"],video["height"]),(720,1280))
             self.assertFalse(any(x["codec_type"]=="audio" for x in info["streams"]))
 
+    def test_review_guard_rejects_changed_approved_clip_before_project_creation(self):
+        import hashlib,os
+        from production_planner import validate_plan
+        from scene_progress import progress_value,review_existing_assembly
+        shot={"description":"Cảnh thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
+        plan=validate_plan({"shots":[shot]},1,"9:16","romance")
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);source=base/"source";source.mkdir();outdir=base/"exports";outdir.mkdir()
+            clip=source/"shot-001.mp4";clip.write_bytes(b"approved")
+            state=progress_value(plan,[],{1:hashlib.sha256(b"approved").hexdigest()})
+            reviewed=review_existing_assembly(plan,state,source)
+            stat=clip.stat();clip.write_bytes(b"changed!")
+            os.utime(clip,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+            with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
+                    patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.render_edit_project") as render:
+                with self.assertRaisesRegex(ValueError,"đã thay đổi sau xác nhận"):
+                    cb.assemble_existing_movie(plan,source,outdir/"film.mp4",True,
+                        progress=lambda _:None,review_guard=(state,reviewed))
+                render.assert_not_called()
+            self.assertEqual(list(outdir.iterdir()),[])
+            clip.write_bytes(b"approved")
+            reviewed=review_existing_assembly(plan,state,source)
+            dest=outdir/"film.mp4"
+            with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
+                    patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.render_edit_project",return_value=dest) as render:
+                movie,project=cb.assemble_existing_movie(plan,source,dest,True,
+                    progress=lambda _:None,review_guard=(state,reviewed))
+                render.assert_called_once()
+            self.assertEqual(movie,dest)
+            self.assertTrue(project.is_file())
+
     def test_existing_movie_invalid_sources_no_project(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d);source=base/"source";source.mkdir()

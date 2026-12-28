@@ -1137,6 +1137,40 @@ class SceneProgressTests(unittest.TestCase):
             self.assertEqual(result["completed"],[]);self.assertEqual(result["failure"]["number"],2)
             self.assertEqual(result["remaining"],[1,2]);self.assertEqual(list(dest.iterdir()),[])
 
+    def test_assembly_review_distinguishes_saved_approval_stale_redo_unreviewed(self):
+        import hashlib,os
+        from scene_progress import review_existing_assembly,assembly_review_summary,progress_value
+        plan=self.plan()
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for i in range(1,6):(folder/f"shot-{i:03}.mp4").write_bytes(f"clip{i}".encode())
+            state=progress_value(plan,[3],{1:hashlib.sha256(b"clip1").hexdigest(),2:"a"*64})
+            before=copy.deepcopy(state)
+            review=review_existing_assembly(plan,state,folder)
+            self.assertEqual(review["approved"],(1,));self.assertEqual(review["stale"],(2,))
+            self.assertEqual(review["redo"],(3,));self.assertEqual(review["unreviewed"],(4,5))
+            self.assertEqual(state,before);self.assertEqual(len(review["files"]),5)
+            self.assertIn("Dấu duyệt không còn khớp: 2",assembly_review_summary(review))
+            clip=folder/"shot-001.mp4";stat=clip.stat();clip.write_bytes(b"clipX")
+            os.utime(clip,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+            changed=review_existing_assembly(plan,state,folder)
+            self.assertEqual(changed["approved"],());self.assertEqual(changed["stale"],(1,2))
+            self.assertNotEqual(review,changed)
+            (folder/"shot-004.mp4").unlink()
+            with self.assertRaises(ValueError):review_existing_assembly(plan,state,folder)
+
+    def test_assembly_review_cancellation_or_duplicate_never_reports_ready(self):
+        import threading
+        from scene_progress import review_existing_assembly,new_progress
+        plan=self.plan()
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for i in range(1,6):(folder/f"shot-{i:03}.mp4").write_bytes(b"fixture")
+            cancel=threading.Event();cancel.set()
+            with self.assertRaises(RuntimeError):review_existing_assembly(plan,new_progress(plan),folder,cancel)
+            (folder/"shot-002.mov").write_bytes(b"duplicate")
+            with self.assertRaises(ValueError):review_existing_assembly(plan,new_progress(plan),folder)
+
     def test_explicit_redo_targets_only_selected_scene_and_never_restores_approval(self):
         from scene_progress import set_redo,progress_value,approval_map
         plan=self.plan()

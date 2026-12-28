@@ -16,7 +16,7 @@ from reference_gui import open_reference
 from style_gui import open_style_editor
 from quality_check import audit_planning
 from quality_gui import open_quality
-from scene_progress import sync_progress,update_continuity,update_style,generation_selection
+from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
@@ -172,8 +172,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         nonlocal busy_kind
         if busy:return
         busy_kind=kind
-        set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang chuẩn bị phim…" if kind=="movie" else "Đang kiểm tra workflow ComfyUI…","warning")
-        stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","comfy-pending","movie") else "disabled")
+        set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang chuẩn bị phim…" if kind=="movie" else "Đang xác minh dấu duyệt clip…" if kind=="review-existing" else "Đang kiểm tra workflow ComfyUI…","warning")
+        stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","comfy-pending","movie","review-existing") else "disabled")
         def task():
             try:events.put((kind,fn()))
             except Exception as error:events.put(("error",str(error)))
@@ -470,12 +470,17 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if not confirm_saved_plan() or not confirm_redo():return
         from comfy_bridge import assemble_existing_movie
         movie_plan=plan if plan is not None else {"ratio":ratio.get(),"shots":[{"shot":i} for i in range(1,int(count.get())+1)]}
-        folder=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)")
+        folder=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)",
+                                       initialdir=str(progress_folder) if progress_folder else None)
         if not folder:return
         try:find_scene_clips(folder,len(movie_plan["shots"]))
         except Exception as error:messagebox.showerror("Kiểm tra thư mục cảnh",str(error),parent=window);return
-        setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=folder)
-    def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False):
+        if plan is not None:
+            state=sync_progress(scene_progress,plan)
+            batch_cancel.clear()
+            launch("review-existing",lambda:(movie_plan,state,review_existing_assembly(movie_plan,state,folder,batch_cancel)))
+        else:setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=folder)
+    def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
         settings.configure(bg=palette["bg"])
@@ -493,6 +498,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         settings.bind("<Button-5>",lambda _:canvas.yview_scroll(1,"units"))
         ttk.Label(body,text=f"{len(movie_plan['shots'])} cảnh · {movie_plan['ratio']} · "+("Clip có sẵn" if existing_folder else "ComfyUI cục bộ"),style="Heading.TLabel").pack(anchor="w")
         ttk.Label(body,text="Tắt tiếng gốc. Chọn lời thoại hoặc âm thanh chính, nhạc nền và phụ đề nếu cần. Không chọn nguồn tiếng thì phim im lặng.",wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=8)
+        review_text=assembly_review_summary(review_guard[1]) if review_guard is not None else ""
+        if review_text:
+            ttk.Label(body,text=review_text,wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=(0,5))
         sound=tk.StringVar();captions=tk.StringVar();fade=tk.StringVar(value="Không")
         music=tk.StringVar();music_volume=tk.StringVar(value="25");voice_volume=tk.StringVar(value="100")
         whisper=tk.StringVar();dialogue_text=tk.StringVar();voice_status=tk.StringVar(value="Chưa có lời thoại")
@@ -569,6 +577,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if not dest:return
             confirmation=(f"Dựng {len(movie_plan['shots'])} clip có sẵn và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn." if existing_folder else
                 f"Tạo {len(movie_plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí.")
+            if review_text:confirmation+="\n"+review_text+"\nTiếp tục với trạng thái duyệt hiện tại? Không tự duyệt cảnh."
             if sound.get():confirmation+=f"\nÂm thanh chính: {Path(sound.get()).name} · {voice_level}%"
             if dialogue:confirmation+=f"\nPiper: {len(dialogue)} cảnh · {voice_level}%"
             if music.get():confirmation+=f"\nNhạc nền: {Path(music.get()).name} · {music_level}%"
@@ -578,6 +587,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 "transition_ms":300 if fade.get()!="Không" else 0,"dialogue":dict(dialogue),
                 "asr_model":whisper.get() or None,"music":music.get() or None,
                 "music_volume":music_level,"voice_volume":voice_level}
+            if review_guard is not None:options["review_guard"]=review_guard
             dismiss();batch_cancel.clear()
             launch("movie",lambda:run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),**options))
         ttk.Button(footer,text="Hủy",command=dismiss).pack(side="left")
@@ -619,6 +629,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 elif kind=="plan":
                     plan=value;used_skill=pending_skill
                     show_plan()
+                elif kind=="review-existing":
+                    movie_plan,state,reviewed=value
+                    stop_comfy.configure(state="disabled");set_busy(False)
+                    if batch_cancel.is_set():mark("Đã dừng kiểm tra bộ cảnh.","warning");continue
+                    from comfy_bridge import assemble_existing_movie
+                    progress_folder=reviewed["folder"]
+                    mark("Đã kiểm tra bộ cảnh. Dấu duyệt được đối chiếu theo nội dung tệp.","success")
+                    setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=progress_folder,review_guard=(state,reviewed))
+                    continue
                 elif kind=="comfy":
                     progress_folder=value[0].parent
                     mark(f"Đã lưu {len(value)} clip tại {value[0].parent}","success")
@@ -636,6 +655,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     movie,project=value
                     mark(f"Đã xuất MP4: {movie}","success")
                     messagebox.showinfo("Đã tạo phim",f"Video: {movie}\nDự án để sửa lại: {project}\nBáo cáo kỹ thuật trước/sau xuất: {project.parent}\nXem lại phim để đánh giá nội dung và chất lượng.",parent=window)
+                elif busy_kind=="review-existing":
+                    mark("Chưa xác minh được bộ cảnh.","error")
+                    messagebox.showwarning("Kiểm tra bộ cảnh",value,parent=window)
                 elif busy_kind=="comfy-pending":
                     mark("Tạo cảnh chưa hoàn tất; giữ các bản đã tải.","error")
                     messagebox.showerror("Tạo cảnh chưa hoàn tất",value,parent=window)
@@ -654,7 +676,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 batch_cancel.set();mark("Đang dừng quy trình…","warning")
             return
         if busy and not messagebox.askyesno("AI đang xử lý","Đóng cửa sổ? Tác vụ hiện tại trên máy chủ có thể vẫn chạy.",parent=window):return
-        if busy_kind in ("comfy","comfy-pending","movie"):batch_cancel.set()
+        if busy_kind in ("comfy","comfy-pending","movie","review-existing"):batch_cancel.set()
         active=False
         if poll_id is not None:window.after_cancel(poll_id)
         window.destroy()
@@ -760,6 +782,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     raise RuntimeError("Pending generation confirmation missing original scene number")
             if capture_workspace()["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp):
                 raise RuntimeError("Rejected pending generation changed progress")
+            review_state=sync_progress(scene_progress,plan)
+            reviewed=review_existing_assembly(plan,review_state,progress_folder)
+            if reviewed["redo"]!=(1,) or reviewed["approved"]:
+                raise RuntimeError("Assembly review did not use current scene states")
+            setup_movie(None,lambda *_,**__:None,plan,existing_folder=progress_folder,
+                        review_guard=(review_state,reviewed),check_layout=True)
+
 
 
 

@@ -289,6 +289,12 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Nếu có tệp âm thanh mới, có thể chọn **Phụ đề Whisper** và thư mục mô hình cục bộ để tự nhận dạng tiếng Việt. Không chọn đồng thời SRT hoặc Piper. Cần cài mô hình và thư viện trước; kiểm tra các điều kiện này trước khi gửi tác vụ tạo clip.
 - Không tự tải giọng/mô hình, không gọi AI trả phí. Kiểm thử dùng bộ giọng/nhận dạng mô phỏng và video thử, không xác nhận chất lượng phát âm thật hay GPU.
 
+## Kiểm tra dấu duyệt trước khi dựng clip có sẵn
+
+- Trong **AI lập cảnh → Tạo phim MP4 tự động** với nguồn clip có sẵn và danh sách cảnh đã lập, sau khi chọn thư mục, Creative Studio kiểm tra đủ số cảnh và đối chiếu SHA-256 của những clip có dấu duyệt. Hiển thị các cảnh cần làm lại, dấu duyệt không còn khớp, cảnh chưa có dấu duyệt và số cảnh đã xác minh. Thiếu/trùng/tệp lỗi thì chưa mở bước xuất phim.
+- Có thể tiếp tục với cảnh chưa duyệt sau khi xác nhận trạng thái; không tự duyệt hoặc thay cờ, không bắt buộc dùng bộ nhớ khi chỉ ghép clip. Trước khi lưu dự án mới, kiểm tra lại đường dẫn, kích thước, dấu thời gian và mã SHA-256 của các clip có dấu duyệt so với lần xác nhận. Nếu bộ cảnh thay đổi, dừng và yêu cầu kiểm tra lại.
+- Chỉ xác minh nội dung byte của clip có dấu duyệt, không phân tích ngữ nghĩa hay khóa clip trong lúc dựng. Clip chưa duyệt chỉ có kiểm tra dấu tệp và kiểm tra kỹ thuật sẵn có. Không thay âm thanh, Skill, thư viện giọng hoặc tệp nguồn.
+
 ## Chọn nguồn video: nhẹ trên máy cũ hoặc ComfyUI
 - Mặc định **Nguồn video: Clip có sẵn (Flow/Muse)** trong cửa sổ AI lập cảnh. Chọn số cảnh, tỷ lệ (hoặc mở danh sách cảnh đã lưu), chọn **Tạo phim MP4 tự động** và thư mục clip được đánh số shot-001.mp4, shot-002.mp4… Không cần kịch bản AI, Ollama, ComfyUI hay GPU để chạy chế độ này.
 - Dùng chung tùy chỉnh âm thanh, nhạc nền, mức âm lượng, Piper, Whisper, phụ đề SRT và mờ chồng; thực hiện cùng quy trình lưu dự án và kiểm tra trước/sau xuất. Clip nguồn giữ nguyên; bản dựng, dự án và báo cáo được lưu cạnh nơi xuất, không cần ghi vào thư mục nguồn. Nếu có danh sách cảnh đang mở, số cảnh và tỷ lệ của danh sách được dùng; nếu không có thì dùng lựa chọn trên cửa sổ.

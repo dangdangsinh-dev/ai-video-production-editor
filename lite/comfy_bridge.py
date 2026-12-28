@@ -214,11 +214,11 @@ def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,
         transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume)
 
 
-def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100):
+def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,review_guard=None):
     """No AI video server needed: assemble numbered local clips from any source."""
     if folder is None:raise ValueError("Chọn thư mục clip có sẵn.")
     return _movie_pipeline(plan,None,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder,review_guard=review_guard)
 
 
 def save_movie_quality_report(folder,stage,report):
@@ -234,7 +234,7 @@ def save_movie_quality_report(folder,stage,report):
     return dest
 
 
-def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None):
+def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None):
     """Common validation, project persistence and render for both source modes."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
         project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command,
@@ -312,6 +312,13 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
             if not any(s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic") for s in info["streams"]):
                 raise ValueError(f"Tệp không có video: {clip.name}")
         if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        if review_guard is not None:
+            from scene_progress import review_existing_assembly
+            state,expected=review_guard
+            progress("Kiểm tra lại dấu duyệt và bộ cảnh đã xác nhận.")
+            actual=review_existing_assembly(plan,state,source_folder,cancelled)
+            if actual!=expected or tuple(clips)!=tuple(path for path,_ in actual["files"]):
+                raise ValueError("Bộ cảnh hoặc dấu duyệt đã thay đổi sau xác nhận. Mở lại bước tạo phim để kiểm tra.")
         # Do not place new files in the user's source folder.
         project_folder=parent/("CreativeStudio-"+uuid.uuid4().hex[:10])
         project_folder.mkdir()
