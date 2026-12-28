@@ -98,6 +98,51 @@ def validate_entry(value):
             "references":normalize_references(value["references"])}
 
 
+def learned_reference_style(entries,target_skill,reference=None,current=None):
+    """Offer measured agreement from distinct saved profiles of this exact Skill.
+
+    Keep at most MAX_REFERENCES profiles, prioritizing the current reference
+    and then longer historical samples. Never pool source media or other Skills.
+    """
+    if not isinstance(target_skill,str) or target_skill not in DEFAULTS:
+        raise ValueError("Skill đích không hợp lệ.")
+    base=suggest_style(target_skill,reference)
+    draft=validate_style(current) if current is not None else base
+    if not isinstance(entries,dict) or len(entries)>MAX_ENTRIES:
+        raise ValueError("Thư viện không hợp lệ.")
+
+    def useful(p):
+        return p["analyzedSeconds"]>=2 and (p["schemaVersion"]==2 or p["changeCount"]>0)
+
+    def identity(p):
+        # Numeric equality also deduplicates equivalent JSON integer/float values.
+        return (p["schemaVersion"],p["analyzedSeconds"],p["changeCount"],p["medianSegmentSeconds"],
+                tuple(sorted(p.get("visual",{}).items())))
+
+    historical={}
+    for raw in entries.values():
+        entry=validate_entry(raw)
+        if entry["skillId"]==target_skill:
+            for p in entry["references"]:
+                if useful(p):historical.setdefault(identity(p),p)
+    if not historical:return None
+    active=validate_profile(reference) if reference is not None else None
+    selected=[]
+    pooled=dict(historical)
+    if active is not None and useful(active):
+        selected.append(active)
+        pooled[identity(active)]=active
+    current_included=bool(selected)
+    others=sorted((p for key,p in pooled.items() if not selected or key!=identity(selected[0])),
+                  key=lambda p:(-p["analyzedSeconds"],repr(identity(p))))
+    selected.extend(others[:MAX_REFERENCES-len(selected)])
+    if len(selected)<2:return None
+    result=reference_agreement(target_skill,selected,current=draft,name="Học từ video "+target_skill)
+    if not any(field["reason"]=="majority" for field in result["fields"].values()):return None
+    return {"style":result["style"],"references":selected,"total":len(pooled),"used":len(selected),
+            "historical":len(historical),"fields":result["fields"],"current_included":current_included}
+
+
 def rank_styles(entries,target_skill,reference=None):
     """Rank existing approved recipes, not source videos; no mutation or AI calls.
 

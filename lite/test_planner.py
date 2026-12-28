@@ -712,6 +712,58 @@ class StyleRecommendationTests(unittest.TestCase):
         with self.assertRaises(ValueError):rank_styles(entries,"unknown")
         with self.assertRaises(ValueError):rank_styles({"bad":{}},"romance")
 
+    def test_learned_reference_same_skill_dedup_and_preserve_draft(self):
+        from style_library import learned_reference_style
+        from style_profiles import suggest_style
+        a=self.profile()
+        b=self.profile(seconds=9);b["visual"]["brightness"]=.85
+        active=self.profile(seconds=3)
+        active["visual"]["brightness"]=.5
+        draft={**suggest_style("romance"),"light":"bright","motion":"dynamic"}
+        # Equivalent numeric encodings must not produce extra votes.
+        duplicate={**a,"analyzedSeconds":8.0}
+        entries={"a":self.entry("romance",references=[a,b]),
+                 "b":self.entry("romance",references=[duplicate,self.profile(seconds=1)]),
+                 "other":self.entry("education",references=[self.profile(seconds=7)]),
+                 "general":self.entry("general",references=[self.profile(seconds=6)])}
+        before=copy.deepcopy(entries)
+        with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+            result=learned_reference_style(entries,"romance",active,draft)
+        self.assertEqual((result["historical"],result["total"],result["used"]),(2,3,3))
+        self.assertTrue(result["current_included"])
+        self.assertEqual(result["references"][0],active)
+        self.assertEqual(result["fields"]["light"]["reason"],"mixed")
+        self.assertEqual(result["style"]["light"],draft["light"])
+        self.assertEqual(result["style"]["motion"],draft["motion"])
+        self.assertEqual(result["style"]["palette"],"cool")
+        self.assertEqual(result["fields"]["pace"]["votes"],{"energetic":3})
+        self.assertEqual(entries,before)
+
+    def test_learned_reference_bounded_current_first_and_independent_order(self):
+        from style_library import learned_reference_style
+        profiles=[self.profile(seconds=8+i) for i in range(20)]
+        active=self.profile(seconds=3)
+        entries={"a":self.entry("romance",references=profiles[:10]),
+                 "b":self.entry("romance",references=profiles[10:])}
+        result=learned_reference_style(entries,"romance",active)
+        self.assertEqual((result["total"],result["used"]),(21,12))
+        self.assertEqual(result["references"],[active]+list(reversed(profiles[-11:])))
+        self.assertEqual(result,learned_reference_style(dict(reversed(list(entries.items()))),"romance",active))
+        duplicate=learned_reference_style(entries,"romance",profiles[0])
+        self.assertEqual(duplicate["total"],20)
+        self.assertEqual(duplicate["references"][0],profiles[0])
+
+    def test_learned_reference_requires_history_and_majority(self):
+        from style_library import learned_reference_style
+        a=self.profile(version=1)
+        b={**a,"analyzedSeconds":10,"medianSegmentSeconds":6}
+        entry=self.entry("romance",references=[a])
+        self.assertIsNone(learned_reference_style({"a":entry},"romance"))
+        self.assertIsNone(learned_reference_style({"a":entry},"romance",a))
+        self.assertIsNone(learned_reference_style({"a":entry},"education",a))
+        self.assertIsNone(learned_reference_style({"a":entry},"romance",b))
+        self.assertIsNone(learned_reference_style({"a":self.entry("romance",references=[self.profile(version=1,changes=0)])},"romance",a))
+
 class StyleConsensusTests(unittest.TestCase):
     def entry(self,skill="romance",**changes):
         from style_profiles import suggest_style

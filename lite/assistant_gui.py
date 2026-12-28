@@ -4,7 +4,7 @@ from production_memory import (memory_folder,list_records,recommend_for_plan,set
                                snapshot,export_snapshot)
 from quality_lessons import lesson_path,load_lessons,applicable_lessons
 from quality_lessons_gui import open_quality_lessons
-from style_library import library_folder,list_entries,rank_styles,consensus_style
+from style_library import library_folder,list_entries,rank_styles,consensus_style,learned_reference_style
 from style_profiles import OPTIONS,validate_style,suggest_style
 
 
@@ -110,8 +110,9 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         if smoke:
             base=suggest_style(skill["id"])
             other={**base,"name":"Mẫu thứ hai","pace":next(k for k in OPTIONS["pace"] if k!=base["pace"])}
-            entries={"a"*32:{"schemaVersion":1,"skillId":skill["id"],"style":base,"references":[]},
-                     "b"*32:{"schemaVersion":1,"skillId":skill["id"],"style":other,"references":[]}}
+            sample={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":1}
+            entries={"a"*32:{"schemaVersion":1,"skillId":skill["id"],"style":base,"references":[sample]},
+                     "b"*32:{"schemaVersion":1,"skillId":skill["id"],"style":other,"references":[{**sample,"analyzedSeconds":9}]}}
             invalid_styles=0
         else:entries,invalid_styles=list_entries(library_folder())
         summary=consensus_style(entries,skill["id"],reference)
@@ -119,6 +120,15 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
             candidates["Tổng hợp cùng Skill"]=(summary["style"],[],skill["id"],
                 f"{len(summary['agreed'])}/{len(OPTIONS)} lựa chọn đồng thuận trong {summary['distinct']} công thức khác nhau. Khác biệt dùng gợi ý Skill/mẫu hiện tại.",
                 summary["agreed"])
+        learned=learned_reference_style(entries,skill["id"],reference,current_style)
+        if learned:
+            agreed={k:f"{v['votes'][v['selected']]}/{v['total']} hồ sơ đồng thuận"
+                    for k,v in learned["fields"].items() if v["reason"]=="majority"}
+            candidates["Học từ video cùng Skill"]=(learned["style"],learned["references"],skill["id"],
+                f"Dùng {learned['used']}/{learned['total']} hồ sơ khác biệt đủ mẫu cùng Skill (tối đa 12). "
+                +("Có mẫu hiện tại. " if learned["current_included"] else "")
+                +"Chỉ đổi đặc điểm có đa số; phần chưa đủ bằng chứng giữ phong cách hiện tại/gợi ý.",
+                agreed)
         for match in rank_styles(entries,skill["id"],reference):
             if not match["recommended"]:continue
             k=match["id"];entry=entries[k]
@@ -165,7 +175,12 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
             profile,_,_,reason,agreed=candidate
             lines=[reason,""]
             for key,options in OPTIONS.items():
-                suffix=("" if agreed is None else f" · {agreed[key]} công thức đồng thuận" if key in agreed else " · gợi ý mặc định/mẫu hiện tại")
+                suffix=""
+                if agreed is not None:
+                    if key not in agreed:suffix=" · giữ phong cách/gợi ý"
+                    else:
+                        value=agreed[key]
+                        suffix=" · "+(value if isinstance(value,str) else f"{value} công thức đồng thuận")
                 lines.append(f"{style_labels[key]}: {options[profile[key]][0]}"+suffix)
             lines.extend(("","Không tự áp dụng hoặc gửi AI. Sau khi duyệt, chọn riêng mục đưa phong cách vào prompt nếu muốn."))
             content="\n".join(lines)
@@ -245,6 +260,10 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         tabs.select(style_tab);window.update_idletasks();window.update()
         if not approve_style_button.winfo_ismapped() or choice.get()!="Tổng hợp cùng Skill" or "đồng thuận" not in style_preview.get("1.0","end-1c"):
             raise RuntimeError("Style recommendation tab not ready")
+        choice.set("Học từ video cùng Skill");display_style()
+        if choice.get() not in candidates or len(candidates[choice.get()][1])<2 or "hồ sơ đồng thuận" not in style_preview.get("1.0","end-1c"):
+            raise RuntimeError("Learned reference recommendation not ready")
+        choice.set("Tổng hợp cùng Skill");display_style()
         if on_style:
             approve_style_button.invoke()
             if current_style is None or include_style.get() or "Phong cách đã được người dùng duyệt" in brief.prompt:
