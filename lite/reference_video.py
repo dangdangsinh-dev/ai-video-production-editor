@@ -11,7 +11,7 @@ import threading
 import time
 import tempfile
 
-# Analyze a low-resolution 5 fps sample, at most the first 90 seconds.
+# Analyze low-resolution 5 fps samples across the video, at most 90 seconds total.
 SAMPLE_FPS=5
 MAX_SECONDS=90
 FRAME_WIDTH=96
@@ -29,6 +29,7 @@ class VisualStats:
     chroma: float
     red_blue: float
     within_change: float | None
+    within_samples: int = 0
 
     def profile(self):
         return {"brightness":round(self.brightness,4),"contrast":round(self.contrast,4),
@@ -47,6 +48,7 @@ class ReferenceReport:
     changes: tuple[float,...]
     median_segment: float
     visual: VisualStats | None = None
+    sample_ranges: tuple[tuple[float,float],...] = ()
 
     @property
     def profile(self):
@@ -132,8 +134,27 @@ def analyze_rgb_samples(raw,cancel=None):
             else:within.append(difference)
         previous=y
     visual=VisualStats(brightness/count,contrast/count,chroma/count,red_blue/count,
-                       statistics.mean(within) if within else None)
+                       statistics.mean(within) if within else None,len(within))
     return tuple(changes),visual
+
+def sample_windows(duration):
+    """Cover beginning, middle, and end without exceeding the existing CPU budget."""
+    if not math.isfinite(duration) or duration<=0:raise ValueError("Thời lượng video không hợp lệ.")
+    if duration<=MAX_SECONDS:return ((0.,duration),)
+    length=MAX_SECONDS/3
+    return ((0.,length),((duration-length)/2,length),(duration-length,length))
+
+
+def combine_window_stats(samples):
+    """Each sample: (frame count, visual statistics); weight by observed samples."""
+    frames=sum(count for count,_ in samples)
+    within_count=sum(visual.within_samples for _,visual in samples)
+    weighted=lambda key:sum(count*getattr(visual,key) for count,visual in samples)/frames
+    within=sum(visual.within_samples*visual.within_change for _,visual in samples
+               if visual.within_change is not None)
+    return VisualStats(weighted("brightness"),weighted("contrast"),weighted("chroma"),
+                       weighted("red_blue"),within/within_count if within_count else None,within_count)
+
 
 def analyze_reference(path,cancelled=None):
     from creative_studio_lite import VIDEO_EXTENSIONS,executable
@@ -160,19 +181,34 @@ def analyze_reference(path,cancelled=None):
         numerator,denominator=stream.get("avg_frame_rate","0/0").split("/")
         fps=_positive_number(float(numerator)/float(denominator))
     except (ValueError,TypeError,ZeroDivisionError):fps=None
-    duration_limit=min(duration,MAX_SECONDS)
-    frames=_capture([ffmpeg,"-nostdin","-v","error","-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm",
-        "-threads","1","-i",str(path),"-map","0:V:0","-an","-sn","-dn","-filter_threads","1",
-        "-t",str(duration_limit),"-vf",f"fps={SAMPLE_FPS},scale={FRAME_WIDTH}:{FRAME_HEIGHT},format=rgb24",
-        "-frames:v",str(SAMPLE_FPS*MAX_SECONDS),"-c:v","rawvideo","-threads","1","-f","rawvideo","-"],cancel,180,
-        RGB_FRAME_SIZE*SAMPLE_FPS*MAX_SECONDS)
-    changes,visual=analyze_rgb_samples(frames,cancel)
-    analyzed=min(duration_limit,len(frames)/RGB_FRAME_SIZE/SAMPLE_FPS)
-    if analyzed<.2:raise ValueError("Video quá ngắn hoặc không đủ khung mẫu.")
-    changes=tuple(x for x in changes if x<analyzed)
-    points=(0.,*changes,analyzed)
-    median=statistics.median(b-a for a,b in zip(points,points[1:]))
-    return ReferenceReport(duration,analyzed,width,height,fps,any(s.get("codec_type")=="audio" for s in streams),changes,median,visual)
+    changes=[];segments=[];visual_samples=[];ranges=[]
+    deadline=time.monotonic()+180
+    for start,length in sample_windows(duration):
+        remaining=deadline-time.monotonic()
+        if remaining<=0:raise RuntimeError("Phân tích đã quá thời gian chờ.")
+        frame_limit=math.ceil(length*SAMPLE_FPS)
+        args=[ffmpeg,"-nostdin","-v","error","-protocol_whitelist","file,pipe","-format_whitelist","mov,matroska,webm","-threads","1"]
+        if start:args+=["-ss",f"{start:.6f}"]
+        args+=["-i",str(path),"-map","0:V:0","-an","-sn","-dn","-filter_threads","1",
+               "-t",f"{length:.6f}","-vf",f"fps={SAMPLE_FPS},scale={FRAME_WIDTH}:{FRAME_HEIGHT},format=rgb24",
+               "-frames:v",str(frame_limit),"-c:v","rawvideo","-threads","1","-f","rawvideo","-"]
+        frames=_capture(args,cancel,remaining,RGB_FRAME_SIZE*frame_limit)
+        local_changes,visual=analyze_rgb_samples(frames,cancel)
+        count=len(frames)//RGB_FRAME_SIZE
+        analyzed=min(length,count/SAMPLE_FPS)
+        if analyzed<.2:raise ValueError("Video quá ngắn hoặc không đủ khung mẫu.")
+        local_changes=tuple(x for x in local_changes if x<analyzed)
+        # Never compare frames across a skipped region or count that gap as a scene.
+        points=(0.,*local_changes,analyzed)
+        segments.extend(b-a for a,b in zip(points,points[1:]))
+        changes.extend(start+x for x in local_changes)
+        ranges.append((start,analyzed))
+        visual_samples.append((count,visual))
+        del frames
+    if cancel.is_set():raise RuntimeError("Đã dừng phân tích.")
+    analyzed=sum(length for _,length in ranges)
+    return ReferenceReport(duration,analyzed,width,height,fps,any(s.get("codec_type")=="audio" for s in streams),
+                           tuple(changes),statistics.median(segments),combine_window_stats(visual_samples),tuple(ranges))
 
 
 def validate_profile(profile):
@@ -231,9 +267,14 @@ def report_text(report):
     fps=f"{report.fps:.2f} fps" if report.fps is not None else "fps chưa rõ"
     times=", ".join(f"{p:.1f}s" for p in report.changes[:40]) or "Không thấy đổi hình mạnh"
     if len(report.changes)>40:times+="…"
+    coverage=""
+    if report.sample_ranges:
+        coverage="Vùng lấy mẫu: "+", ".join(f"{start:.1f}–{start+length:.1f}s" for start,length in report.sample_ranges)+"\n"
+        if len(report.sample_ranges)>1:coverage+="Không tính khoảng bị bỏ qua là chuyển cảnh hoặc thời lượng cảnh.\n"
     return (f"Video: {report.width} × {report.height} · {fps} · {report.duration:.1f} giây\n"
             f"Có luồng âm thanh: {'Có' if report.audio else 'Không'} (không đọc nội dung âm thanh)\n"
-            f"Đã lấy mẫu {report.analyzed:.1f}/{report.duration:.1f} giây ở {SAMPLE_FPS} fps\n\n"
+            f"Đã lấy mẫu {report.analyzed:.1f}/{report.duration:.1f} giây ở {SAMPLE_FPS} fps\n"
+            f"{coverage}\n"
             f"Điểm đổi hình mạnh (ước tính): {len(report.changes)}\n"
             f"Trung vị đoạn giữa các điểm: {report.median_segment:.1f} giây\n"
             f"Vị trí gần đúng: {times}\n\n"

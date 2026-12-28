@@ -394,6 +394,84 @@ class ReferenceVideoTests(unittest.TestCase):
         self.assertIn("NHỊP DỰNG",brief.prompt)
         self.assertIn("2 điểm đổi hình mạnh",brief.prompt)
 
+    def test_reference_windows_stay_within_cpu_budget(self):
+        from reference_video import sample_windows,MAX_SECONDS
+        self.assertEqual(sample_windows(8),((0.,8),))
+        self.assertEqual(sample_windows(90),((0.,90),))
+        self.assertEqual(sample_windows(120),((0.,30.),(45.,30.),(90.,30.)))
+        for length in (90.001,91,120,3600):
+            windows=sample_windows(length)
+            self.assertEqual(sum(seconds for _,seconds in windows),MAX_SECONDS)
+            self.assertEqual(windows[-1][0]+windows[-1][1],length)
+            self.assertTrue(all(a+width<=b for (a,width),(b,_) in zip(windows,windows[1:])))
+        for invalid in (0,-1,float("inf"),float("nan")):
+            with self.assertRaises(ValueError):sample_windows(invalid)
+
+    def test_reference_window_aggregation_weights_observed_samples(self):
+        from reference_video import VisualStats,combine_window_stats
+        a=VisualStats(.2,.1,.4,.5,.1,2)
+        b=VisualStats(.8,.3,.2,-.5,.04,8)
+        c=VisualStats(.5,.2,.3,0,None,0)
+        combined=combine_window_stats([(3,a),(9,b),(1,c)])
+        self.assertAlmostEqual(combined.brightness,(3*.2+9*.8+.5)/13)
+        self.assertAlmostEqual(combined.contrast,(3*.1+9*.3+.2)/13)
+        self.assertAlmostEqual(combined.red_blue,(3*.5-9*.5)/13)
+        self.assertAlmostEqual(combined.within_change,(2*.1+8*.04)/10)
+        self.assertEqual(combined.within_samples,10)
+
+    def test_reference_offsets_changes_without_reporting_window_jumps(self):
+        from unittest.mock import patch
+        from reference_video import analyze_reference,FRAME_SIZE
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d)/"sample.mp4";clip.write_bytes(b"fixture")
+            info={"streams":[{"codec_type":"video","duration":"120","width":96,"height":54,"avg_frame_rate":"5/1"}]}
+            black=bytes(FRAME_SIZE*3);white=bytes([255])*FRAME_SIZE*3
+            results=iter((json.dumps(info).encode(),black*5,white*5+black*5,white*5))
+            calls=[]
+            def capture(args,cancel,timeout,max_bytes):
+                calls.append(args)
+                return next(results)
+            with patch("creative_studio_lite.executable",side_effect=lambda name:name),patch("reference_video._capture",side_effect=capture):
+                report=analyze_reference(clip)
+            self.assertEqual(report.changes,(46.,))
+            self.assertEqual(report.sample_ranges,((0.,1.),(45.,2.),(90.,1.)))
+            self.assertEqual(report.analyzed,4.)
+            self.assertEqual(report.median_segment,1.)
+            self.assertEqual(len(calls),4)
+            self.assertNotIn("-ss",calls[1])
+            self.assertEqual(calls[2][calls[2].index("-ss")+1],"45.000000")
+            self.assertEqual(calls[3][calls[3].index("-ss")+1],"90.000000")
+            self.assertTrue(all("-an" in args for args in calls[1:]))
+            self.assertEqual(sum(int(args[args.index("-frames:v")+1]) for args in calls[1:]),450)
+
+    def test_long_reference_real_video_has_no_false_cuts_between_windows(self):
+        import shutil,subprocess
+        from reference_video import analyze_reference,report_text,validate_profile
+        if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+            self.skipTest("FFmpeg required")
+        with tempfile.TemporaryDirectory() as d:
+            video=Path(d)/"Mẫu dài.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=black:s=96x54:r=5:d=40",
+                "-f","lavfi","-i","color=white:s=96x54:r=5:d=40","-f","lavfi","-i","color=black:s=96x54:r=5:d=40",
+                "-filter_complex","[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]","-map","[v]","-c:v","libx264",
+                "-pix_fmt","yuv420p",str(video)],check=True,timeout=45)
+            before=video.read_bytes()
+            report=analyze_reference(video)
+            self.assertAlmostEqual(report.duration,120,delta=.21)
+            self.assertAlmostEqual(report.analyzed,90,delta=.21)
+            self.assertEqual(len(report.sample_ranges),3)
+            self.assertEqual(report.changes,())
+            self.assertAlmostEqual(report.median_segment,30,delta=.21)
+            self.assertAlmostEqual(report.visual.brightness,1/3,delta=.03)
+            self.assertIn("45.0–75.0s",report_text(report))
+            self.assertIn("Không tính khoảng bị bỏ qua",report_text(report))
+            self.assertEqual(report.profile["schemaVersion"],2)
+            self.assertEqual(validate_profile(report.profile),report.profile)
+            self.assertNotIn("sample_ranges",report.profile)
+            self.assertEqual(video.read_bytes(),before)
+            self.assertEqual(list(Path(d).iterdir()),[video])
+
     def test_real_synthetic_video_and_cancel(self):
         import shutil,subprocess,threading
         from reference_video import analyze_reference

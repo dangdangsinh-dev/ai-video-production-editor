@@ -22,7 +22,7 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
         selected=filedialog.askopenfilename(parent=window,filetypes=[("Video","*.mp4 *.mov *.mkv *.webm")])
         if selected:path.set(selected)
     choose=ttk.Button(row,text="Chọn video",command=pick);choose.pack(side="left",padx=5)
-    ttk.Label(body,text="Lấy mẫu hình ảnh 90 giây đầu, 5 fps, CPU. Không sao chép hoặc đọc lời thoại/nhạc.",wraplength=500).pack(anchor="w",pady=(0,6))
+    ttk.Label(body,text="Lấy mẫu tối đa 90 giây, 5 fps, CPU; video dài lấy mẫu đầu, giữa và cuối. Không sao chép hoặc đọc lời thoại/nhạc.",wraplength=500).pack(anchor="w",pady=(0,6))
     result_area=ttk.Frame(body);result_area.pack(fill="both",expand=True)
     result=tk.Text(result_area,width=1,height=6,wrap="word",padx=12,pady=6,font=("Segoe UI",11),
                    bg=palette["field"],fg=palette["text"],insertbackground=palette["text"])
@@ -55,7 +55,7 @@ def open_reference(parent,palette,initial,on_apply,*,smoke=False):
         video=path.get().strip()
         if not video:
             messagebox.showwarning("Phân tích video","Chọn một tệp video.",parent=window);return
-        if not messagebox.askyesno("Phân tích CPU","Đọc video cục bộ, lấy mẫu hình ảnh thô trong tối đa 90 giây đầu. Tiếp tục?",parent=window):return
+        if not messagebox.askyesno("Phân tích CPU","Đọc video cục bộ, lấy mẫu hình ảnh thô tối đa 90 giây; video dài lấy mẫu đầu, giữa và cuối. Tiếp tục?",parent=window):return
         profile=None;cancel.clear();set_busy(True);show("Đang phân tích…")
         status.set("Đang lấy mẫu hình ảnh thô…")
         def task():

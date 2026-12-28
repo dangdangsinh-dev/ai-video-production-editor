@@ -133,7 +133,7 @@ Không tự kết nối hoặc phát sinh phí.
 
 PHÂN TÍCH VIDEO MẪU — NHỊP DỰNG (THỬ NGHIỆM)
 AI lập cảnh > Phân tích video mẫu > Chọn video > Phân tích CPU.
-Lấy mẫu tối đa 90 giây đầu, 5 fps; không đọc nhạc/lời thoại.
+Lấy mẫu tối đa 90 giây, 5 fps (đầu, giữa, cuối nếu video dài); không đọc nhạc/lời thoại.
 Lưu hồ sơ thống kê JSON, hoặc Dùng hồ sơ tham chiếu.
 Hồ sơ v2 có chỉ số độ sáng, tương phản, chênh lệch màu và biến đổi
 hình ảnh; vẫn mở được hồ sơ v1. Không đo tốc độ di chuyển camera.
