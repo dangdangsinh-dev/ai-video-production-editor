@@ -368,6 +368,35 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Thiếu kịch bản"):resolve_command_dialogue(plan,[b,a],existing,voice_profiles=profiles)
             self.assertEqual(model.read_bytes(),b"fixture")
 
+    def test_command_piper_manifest_matches_scene_numbers_not_order(self):
+        import json
+        from creative_studio_lite import LocalVoice,resolve_command_dialogue
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a=root/"shot-002.mp4";b=root/"shot_10_closeup.mp4"
+            model=root/"vi.onnx"
+            for p in (a,b,model):p.write_bytes(b"fixture")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            profiles={"Đinh":LocalVoice(model,0),"Ninh":LocalVoice(model,1)}
+            plan=parse_command("Dựng 2 clip theo thứ tự hiện tại; tạo giọng Piper từ danh sách cảnh; xuất MP4",2)
+            self.assertTrue(plan.piper_script and plan.piper_manifest and plan.mute)
+            script=root/"dialogue.txt"
+            script.write_text("10 | Ninh | Chào anh!\n2 | Đinh | Chào em!",encoding="utf-8-sig")
+            kwargs={"voice_profiles":profiles,"script":script}
+            expected={a:(profiles["Đinh"],"Chào em!"),b:(profiles["Ninh"],"Chào anh!")}
+            self.assertEqual(resolve_command_dialogue(plan,[b,a],**kwargs),expected)
+            self.assertEqual(resolve_command_dialogue(plan,[a,b],**kwargs),expected)
+            existing={a:(profiles["Đinh"],"Lời cũ")}
+            self.assertEqual(resolve_command_dialogue(plan,[b,a],existing,**kwargs),{**expected,**existing})
+            with self.assertRaises(ValueError):resolve_command_dialogue(plan,[b,a],folder=root,**kwargs)
+            with self.assertRaises(ValueError):resolve_command_dialogue(plan,[b,a],voice_profiles=profiles)
+            for invalid in ("2 | Đinh | Chào em!", "2 | Đinh | A\n2 | Ninh | B",
+                            "2 | Đinh | A\n10 | Giọng lạ | B","2 | Đinh | A\n10 | Ninh | B\n3 | Đinh | C"):
+                script.write_text(invalid,encoding="utf-8")
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                    resolve_command_dialogue(plan,[b,a],**kwargs)
+            duplicate=root/"shot_2_other.mp4";duplicate.write_bytes(b"fixture")
+            with self.assertRaisesRegex(ValueError,"không trùng"):resolve_command_dialogue(plan,[a,duplicate],**kwargs)
+
     def test_command_preserves_current_order_or_explicitly_sorts(self):
         for command,manual,reverse,expect in [
             ("Dựng 2 clip",True,False,(True,False)),
@@ -546,10 +575,10 @@ with wave.open(a.f,'wb') as out:
             library=base/"voices.json"
             save_voice_profile(library,"Đinh",LocalVoice(model,0))
             save_voice_profile(library,"Ninh",LocalVoice(model,1))
-            (base/"shot-1.txt").write_text("Đinh\nChúc mừng năm mới!",encoding="utf-8")
-            (base/"shot-2.txt").write_text("Ninh\nEm chúc anh hạnh phúc!",encoding="utf-8")
-            plan=parse_command("Dựng 2 clip; tạo giọng Piper theo kịch bản; xuất MP4",2)
-            effective=resolve_command_dialogue(plan,clips,voice_profiles=load_voice_library(library))
+            manifest=base/"loi-thoai.txt"
+            manifest.write_text("2 | Ninh | Em chúc anh hạnh phúc!\n1 | Đinh | Chúc mừng năm mới!",encoding="utf-8")
+            plan=parse_command("Dựng 2 clip; tạo giọng Piper từ danh sách cảnh; xuất MP4",2)
+            effective=resolve_command_dialogue(plan,clips,voice_profiles=load_voice_library(library),script=manifest)
             path=save_edit_project(base/"Piper.cstudio.json",command_project_snapshot(plan,clips,dialogue=effective))
             self.assertEqual(load_edit_project(path).dialogue,effective)
             with patch("creative_studio_lite.piper_command",return_value=[sys.executable,str(script)]):

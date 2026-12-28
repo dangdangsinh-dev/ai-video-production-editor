@@ -437,8 +437,7 @@ def preview_voice(choice,text,dest,cancelled):
 
 def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe, cancelled, progress):
     """Place recordings or local synthetic speech in each scene without overlap."""
-    args = ["-i", joined]
-    filters = []
+    recordings = []
     captions = []
     intervals = []
     elapsed_frames = 0
@@ -447,8 +446,10 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
     for i, clip in enumerate(clips):
         stream = next(s for s in probe(work / f"clip-{i+1:03}.mp4", ffprobe)["streams"] if s["codec_type"] == "video")
         n = int(stream["nb_frames"])
-        start_ms = round((elapsed_frames + (fade_frames if i else 0)) * 1000 / 30)
-        end_ms = round((elapsed_frames + n - (fade_frames if i < len(clips)-1 else 0)) * 1000 / 30)
+        start_frame=elapsed_frames + (fade_frames if i else 0)
+        end_frame=elapsed_frames + n - (fade_frames if i < len(clips)-1 else 0)
+        start_ms = round(start_frame * 1000 / 30)
+        end_ms = round(end_frame * 1000 / 30)
         elapsed_frames += n - fade_frames
         total_frames = elapsed_frames + fade_frames
         if clip not in dialogue:
@@ -465,16 +466,42 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
         if duration_ms <= 0 or start_ms + duration_ms > end_ms:
             raise ValueError(f"Lời thoại cảnh {i+1} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn câu thoại/bản thu hoặc giảm chuyển cảnh.")
         index = len(captions) + 1
-        args += ["-i", voice]
-        filters.append(f"[{index}:a]asetpts=PTS-STARTPTS,adelay={start_ms}:all=1[voice{index}]")
+        recordings.append((start_frame*1600,end_frame*1600,voice))
         intervals.append((start_ms/1000,(start_ms+duration_ms)/1000))
         captions.append(f"{index}\n{timecode(start_ms)} --> {timecode(start_ms+duration_ms)}\n{text}\n")
     duration = total_frames / 30
-    inputs = "".join(f"[voice{i}]" for i in range(1,len(captions)+1))
-    filters.append(f"{inputs}amix=inputs={len(captions)}:duration=longest:normalize=0,apad,atrim=duration={duration:.6f}[dub]")
+    # Speech is deliberately non-overlapping. Assemble a finite PCM track
+    # instead of using an unbounded multi-input amix/apad mux graph.
+    track=work/"dialogue.wav"
+    with wave.open(str(track),"wb") as out:
+        out.setparams((2,2,48000,0,"NONE","not compressed"))
+        pos=0
+        def silence(frames):
+            while frames>0:
+                if cancelled.is_set():raise RuntimeError("Đã dừng.")
+                count=min(frames,48000)
+                out.writeframesraw(bytes(count*4))
+                frames-=count
+        for start,end,voice in recordings:
+            with wave.open(str(voice),"rb") as source:
+                frames=source.getnframes()
+                if start<pos or start+frames>end or start+frames>total_frames*1600:
+                    raise ValueError("Lời thoại vượt quá phần cảnh không chuyển tiếp.")
+                if (source.getnchannels(),source.getsampwidth(),source.getframerate())!=(2,2,48000):
+                    raise ValueError("Định dạng PCM lời thoại không hợp lệ.")
+                silence(start-pos)
+                remaining=frames
+                while remaining:
+                    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+                    data=source.readframes(min(remaining,48000))
+                    if not data or len(data)%4:raise ValueError("Tệp PCM lời thoại bị thiếu dữ liệu.")
+                    out.writeframesraw(data)
+                    remaining-=len(data)//4
+                pos=start+frames
+        silence(total_frames*1600-pos)
     final = work / "dubbed.mp4"
-    run_ffmpeg(ffmpeg, args+["-filter_complex", ";".join(filters), "-map", "0:v:0", "-map", "[dub]",
-        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", final], cancelled)
+    run_ffmpeg(ffmpeg, ["-i",joined,"-i",track,"-map","0:v:0","-map","1:a:0",
+        "-c:v","copy","-c:a","aac","-b:a","160k","-t",f"{duration:.6f}","-movflags","+faststart",final],cancelled)
     return final, ("\n".join(captions),duration), intervals
 
 
@@ -511,7 +538,7 @@ def mix_background(video, music, volume, work, ffmpeg, ffprobe, cancelled, inter
                     f"afade=t=in:d={fade:.6f},afade=t=out:st={duration-fade:.6f}:d={fade:.6f}")
     if any(s["codec_type"] == "audio" for s in info["streams"]):
         graph = (music_filter + "[bg];"
-                 f"[0:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,apad,atrim=duration={duration:.6f}[main];"
+                 f"[0:a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,apad=whole_dur={duration:.6f},atrim=duration={duration:.6f}[main];"
                  "[main][bg]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:level=0:latency=1[mix]")
     else:
         graph = music_filter + ",alimiter=limit=0.95:level=0:latency=1[mix]"
@@ -1271,8 +1298,39 @@ def render_edit_project(path,output,progress=print,cancelled=None):
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
 
 
-def resolve_command_dialogue(plan,clips,existing=None,folder=None,*,voice_profiles=None):
+def match_piper_manifest(clips,script,existing,profiles):
+    """Match planner-format dialogue by explicit shot number, never list position."""
+    from comfy_bridge import parse_movie_dialogue
+    by_scene={}
+    for clip in clips:
+        match=re.match(r"shot[-_](\d{1,4})(?=[_.-]|$)",clip.stem,re.IGNORECASE)
+        number=int(match[1]) if match else 0
+        if not 1<=number<=30 or number in by_scene:
+            raise ValueError(f"Tên clip cần số cảnh shot-1 đến shot-30 không trùng: {clip.name}")
+        by_scene[number]=clip
+    path=project_path(Path(script).expanduser().absolute())
+    if not path.is_file() or path.suffix.lower()!=".txt":
+        raise ValueError("Chọn một tệp danh sách cảnh TXT.")
+    with path.open("rb") as handle: raw=handle.read(48004)
+    if len(raw)>48003:raise ValueError("Danh sách cảnh quá lớn.")
+    try:text=raw.decode("utf-8-sig")
+    except UnicodeError as error:raise ValueError("Danh sách cảnh cần mã hóa UTF-8.") from error
+    rows=parse_movie_dialogue(text,max(by_scene),profiles)
+    if set(rows)-set(by_scene):raise ValueError("Danh sách có số cảnh không thuộc các clip đã chọn.")
+    added={}
+    for number,clip in by_scene.items():
+        if clip in existing:continue
+        if number not in rows:raise ValueError(f"Thiếu lời thoại cảnh {number}. Không dựng thiếu lời thoại.")
+        voice,words=rows[number]
+        if not isinstance(voice,LocalVoice):raise ValueError(f"Cảnh {number}: giọng cần là Piper cục bộ.")
+        added[clip]=(LocalVoice(project_path(voice.model),voice.speaker),words)
+    return validate_dialogue(clips,added)
+
+
+def resolve_command_dialogue(plan,clips,existing=None,folder=None,*,voice_profiles=None,script=None):
     """Resolve complete local dialogue before confirmation, without running synthesis."""
+    if script is not None and not plan.piper_manifest:raise ValueError("Chỉ dùng danh sách TXT với lệnh Piper từ danh sách cảnh.")
+    if plan.piper_manifest and folder is not None:raise ValueError("Chọn một danh sách TXT, không chọn thư mục lời thoại.")
     if voice_profiles is not None and not plan.piper_script:raise ValueError("Chỉ dùng thư viện giọng với lệnh Piper theo kịch bản.")
     if not plan.auto_dialogue:
         if folder is not None:raise ValueError("Chỉ dùng thư mục lời thoại với lệnh nhập lời thoại tự động.")
@@ -1280,6 +1338,10 @@ def resolve_command_dialogue(plan,clips,existing=None,folder=None,*,voice_profil
     clips=ordered_inputs(clips,preserve_order=True)
     existing=validate_dialogue(clips,existing or {})
     if len(existing)==len(clips):return existing
+    if plan.piper_manifest:
+        if script is None:raise ValueError("Chọn danh sách cảnh TXT hoặc dùng --dialogue-script.")
+        profiles=load_voice_library(voice_library_path()) if voice_profiles is None else voice_profiles
+        return {**existing,**match_piper_manifest(clips,script,existing,profiles)}
     if folder is None:
         if plan.choose_dialogue_folder:raise ValueError("Chọn thư mục lời thoại hoặc dùng --dialogue-folder.")
         parents={clip.parent for clip in clips}
@@ -1330,7 +1392,8 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
     else:lines.append("Chuyển cảnh: Không mờ chồng")
     if plan.preview_only:lines.append("Bản xem thử tạm, không xuất phim chính thức.")
     if plan.audit_after:lines.append("Sau xuất: tự kiểm tra kỹ thuật, lấy mẫu tối đa 6 giây.")
-    if plan.piper_script:lines.append("Tạo giọng Piper cục bộ từ kịch bản TXT và thư viện giọng; giữ các cảnh đã thiết lập. Không tải mô hình hoặc gọi API.")
+    if plan.piper_manifest:lines.append("Tạo giọng Piper từ một danh sách TXT theo số cảnh và thư viện giọng; giữ các cảnh đã thiết lập. Không tải mô hình hoặc gọi API.")
+    elif plan.piper_script:lines.append("Tạo giọng Piper cục bộ từ kịch bản TXT và thư viện giọng; giữ các cảnh đã thiết lập. Không tải mô hình hoặc gọi API.")
     elif plan.auto_dialogue:lines.append("Tự ghép bản thu/TXT theo tên; giữ lời thoại đã lưu. Không nhận dạng nội dung.")
     lines.append("");lines.append("DANH SÁCH CẢNH")
     lines.extend(f"{i:02}. {Path(p).name}" for i,p in enumerate(clips,1))
@@ -2463,11 +2526,14 @@ def gui(smoke=False):
             initial=command
             try:
                 plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
-                folder=None
-                if plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in files})>1) and len(dialogue)<len(files):
+                folder=None;script=None
+                if plan.piper_manifest and len(dialogue)<len(files):
+                    script=filedialog.askopenfilename(parent=root,title="Chọn danh sách cảnh TXT",filetypes=[("TXT","*.txt")])
+                    if not script:return
+                elif plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in files})>1) and len(dialogue)<len(files):
                     folder=filedialog.askdirectory(parent=root,title="Chọn thư mục lời thoại cho các clip")
                     if not folder:return
-                effective_dialogue=resolve_command_dialogue(plan,files,dialogue,folder)
+                effective_dialogue=resolve_command_dialogue(plan,files,dialogue,folder,script=script)
                 mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
                     audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
                 snapshot=command_project_snapshot(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
@@ -2673,6 +2739,7 @@ if __name__ == "__main__":
     parser.add_argument("--command")
     parser.add_argument("--clips-folder")
     parser.add_argument("--dialogue-folder")
+    parser.add_argument("--dialogue-script",help="Danh sách TXT: số cảnh | tên giọng | lời thoại.")
     parser.add_argument("--voice-library",help="Tệp thư viện Piper đã lưu, chỉ dùng với lệnh tạo giọng theo kịch bản.")
     parser.add_argument("--transition-ms",type=int,choices=list(TRANSITIONS.values()),default=0)
     parser.add_argument("--reverse", action="store_true")
@@ -2682,7 +2749,7 @@ if __name__ == "__main__":
         if args.clips or not args.command:parser.error("--clips-folder cần --command và không dùng kèm danh sách clip.")
         try:args.clips=clips_from_folder(args.clips_folder)
         except (ValueError,OSError) as error:parser.error(str(error))
-    if args.dialogue_folder and (not args.command or not args.clips):parser.error("--dialogue-folder cần clip và --command.")
+    if (args.dialogue_folder or args.dialogue_script) and (not args.command or not args.clips):parser.error("Lời thoại tự động cần clip và --command.")
     if args.voice_library and (not args.command or not args.clips):parser.error("--voice-library cần clip và --command.")
     if args.asr_worker:
         asr_worker(*args.asr_worker)
@@ -2693,7 +2760,7 @@ if __name__ == "__main__":
             plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model),music_volume=args.music_volume,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
             if args.voice_library and not plan.piper_script:parser.error("--voice-library chỉ dùng với lệnh Piper theo kịch bản.")
             profiles=load_voice_library(project_path(Path(args.voice_library).expanduser().absolute())) if args.voice_library else None
-            effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles)
+            effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles,script=args.dialogue_script)
             review_info={}
             movie=assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
             if plan.audit_after:

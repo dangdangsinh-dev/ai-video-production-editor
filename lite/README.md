@@ -203,6 +203,12 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Báo cụ thể những số cảnh thiếu, trùng hay ngoài danh sách; nhập cả bộ đúng thứ tự hoặc không nhập gì. Không đổi tên, di chuyển, xóa hoặc ghi đè nguồn. Bước này kiểm tra tên và tệp không rỗng; FFprobe/FFmpeg kiểm tra nội dung video thực tế khi dựng.
 - Sau khi xác nhận nhập thành công, cửa sổ lập cảnh đóng và màn hình dựng hiển thị toàn bộ clip, tỷ lệ đã chọn và thứ tự tăng dần. Khi thay bộ clip, lời thoại theo cảnh cũ bị bỏ sau xác nhận; kiểm tra lại âm thanh chung, nhạc nền và phụ đề trước khi xuất MP4.
 
+## Một lệnh: dùng một danh sách lời thoại cho cả phim
+- Dùng clip có số cảnh riêng, ví dụ shot-001.mp4, shot_2_closeup.mp4. Số cảnh 1–30, không trùng; có thể nhập theo thứ tự tùy ý.
+- Lưu một TXT UTF-8 theo mẫu của AI lập cảnh: mỗi dòng `1 | Đinh | Chào em!` hoặc `2 | Ninh | Chào anh!`. Tên giọng phải khớp chính xác tên đã lưu trong thư viện Piper. Giới hạn 160 ký tự mỗi lời thoại.
+- Trong Dựng theo lệnh, chọn **Piper từ danh sách cảnh — MP4** rồi chọn TXT một lần. Lệnh: **Dựng tất cả clip; tạo giọng Piper từ danh sách cảnh; xuất MP4; kiểm tra phim sau xuất**. CLI: `--dialogue-script loi-thoai.txt` và tùy chọn `--voice-library`.
+- Khớp theo số cảnh chứ không theo thứ tự dòng hoặc vị trí clip. Giữ lời thoại đã thiết lập; thiếu cảnh, trùng số hoặc sai tên giọng thì báo lỗi trước khi dựng. Không gọi API. Cần Piper và mô hình giọng Việt đã cài.
+
 ## Một lệnh: tạo giọng Piper từ kịch bản
 - Lưu trước các giọng Piper tiếng Việt cục bộ, ví dụ Đinh/Ninh, trong Thư viện giọng. Cần cài Piper và mô hình .onnx/.onnx.json hợp lệ. Không tự tải mô hình.
 - Mỗi clip chưa có lời thoại cần một TXT UTF-8 cùng tên gốc, gồm hai dòng: tên giọng đã lưu (dòng 1), câu thoại tối đa 160 ký tự (dòng 2). Ví dụ shot-2.txt: dòng 1 Ninh, dòng 2 Chào anh! Tên giọng khớp không phân biệt hoa thường, không tự đoán giọng vùng miền.

@@ -272,3 +272,11 @@ gồm hai dòng: tên giọng đã lưu, rồi lời thoại tối đa 160 ký t
 Dựng tất cả clip; tạo giọng Piper theo kịch bản; xuất MP4; kiểm tra phim sau xuất
 Nếu TXT nằm riêng: tạo giọng Piper từ thư mục.
 Không gọi API, không tự tải mô hình hoặc tự rút ngắn lời thoại.
+
+
+MỘT TXT CHO TOÀN BỘ CẢNH
+Ví dụ: 1 | Đinh | Chào em!
+        2 | Ninh | Chào anh!
+Đặt tên clip theo số shot-001.mp4, shot-002.mp4...
+Dựng tất cả clip; tạo giọng Piper từ danh sách cảnh; xuất MP4; kiểm tra phim sau xuất
+Chọn một TXT UTF-8. Tên giọng khớp chính xác thư viện Piper.

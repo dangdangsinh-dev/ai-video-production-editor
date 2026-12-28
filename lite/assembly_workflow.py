@@ -27,6 +27,7 @@ class AssemblyPlan:
     audit_after:bool=False
     choose_dialogue_folder:bool=False
     piper_script:bool=False
+    piper_manifest:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
@@ -49,6 +50,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     audit_after=False
     choose_dialogue_folder=False
     piper_script=False
+    piper_manifest=False
     for part in re.split(r"\s*[,;]\s*|\s+va\s+",fold(command.replace("\n",";")).rstrip(".!?")):
         if not part:continue
         match=re.fullmatch(r"(?:hay )?(?:dung|ghep|noi)(?: phim| video)?(?: (?:tat ca|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
@@ -108,6 +110,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             once("lời thoại tự động");auto_dialogue=True;choose_dialogue_folder=part.endswith("tu thu muc")
         elif part in ("tao giong piper theo kich ban","tao giong piper tu thu muc"):
             once("lời thoại tự động");auto_dialogue=True;piper_script=True;choose_dialogue_folder=part.endswith("tu thu muc")
+        elif part=="tao giong piper tu danh sach canh":
+            once("lời thoại tự động");auto_dialogue=True;piper_script=True;piper_manifest=True
         elif part in ("kiem tra phim sau xuat","kiem tra sau xuat"):
             once("kiểm tra sau xuất");audit_after=True
         elif part=="xuat mp4":once("kiểu xuất");preview_only=False
@@ -126,7 +130,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
     if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue or auto_dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest)
 
 BUILTIN_COMMANDS={
     "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",
@@ -134,6 +138,7 @@ BUILTIN_COMMANDS={
     "Phim ngang — xuất MP4":"Dựng tất cả clip; tỷ lệ 16:9; xuất MP4",
     "Chuyển cảnh nhẹ — xem thử":"Dựng tất cả clip; chuyển cảnh nhẹ; xem thử phim",
     "Lời thoại tự động — MP4":"Dựng tất cả clip; nhập lời thoại tự động; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất",
+    "Piper từ danh sách cảnh — MP4":"Dựng tất cả clip; tạo giọng Piper từ danh sách cảnh; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất",
     "Piper theo kịch bản — MP4":"Dựng tất cả clip; tạo giọng Piper theo kịch bản; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất",
 }
 
