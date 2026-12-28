@@ -981,6 +981,75 @@ def project_path(value, folder=None):
     return resolved
 
 
+def recent_projects_path():
+    return voice_library_path().with_name("recent-projects.json")
+
+
+def recent_project_reference(value):
+    """Validate history syntax without touching or opening the referenced file."""
+    raw=os.fspath(value)
+    if not isinstance(raw,str) or not raw or len(raw)>4096 or any(ord(c)<32 for c in raw):
+        raise ValueError("Đường dẫn lịch sử không hợp lệ.")
+    portable=raw.replace(chr(92),"/")
+    if portable.startswith("//") or "://" in portable or ":" in portable[2:] or (":" in portable and (os.name!="nt" or not re.match(r"^[A-Za-z]:/",portable))):
+        raise ValueError("Lịch sử chỉ nhận dự án cục bộ.")
+    path=Path(raw)
+    if not path.is_absolute() or ".." in path.parts or not path.name.lower().endswith(".cstudio.json"):
+        raise ValueError("Đường dẫn lịch sử dự án không hợp lệ.")
+    return path
+
+
+def load_recent_projects(path):
+    path=Path(path)
+    if not path.exists():return []
+    if not path.is_file() or path.stat().st_size>100_000:raise ValueError("Tệp lịch sử không hợp lệ.")
+    try:
+        data=json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data,dict) or set(data)!={"version","projects"} or type(data["version"]) is not int or data["version"]!=1 or not isinstance(data["projects"],list) or len(data["projects"])>15:
+            raise ValueError("Định dạng lịch sử dự án không hợp lệ.")
+        entries=[recent_project_reference(x) for x in data["projects"]]
+        if len(set(entries))!=len(entries):raise ValueError("Lịch sử chứa mục trùng.")
+        return entries
+    except (TypeError,KeyError,UnicodeError,json.JSONDecodeError) as error:
+        raise ValueError("Lịch sử dự án bị lỗi; không ghi đè.") from error
+
+
+def write_recent_projects(path,entries):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    temp=None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,prefix=".recent-",suffix=".tmp",delete=False) as handle:
+            temp=Path(handle.name);json.dump({"version":1,"projects":[str(x) for x in entries]},handle,ensure_ascii=False,indent=2)
+            handle.flush();os.fsync(handle.fileno())
+        os.replace(temp,path)
+    finally:
+        if temp:temp.unlink(missing_ok=True)
+
+
+def remember_recent_project(history,project):
+    # Only called after a successful explicit open/save.
+    project=recent_project_reference(project_path(Path(project).absolute()))
+    entries=load_recent_projects(history)
+    entries=[project,*[x for x in entries if x!=project]][:15]
+    write_recent_projects(history,entries)
+    return entries
+
+
+def forget_recent_project(history,project):
+    project=recent_project_reference(project)
+    entries=load_recent_projects(history)
+    if project not in entries:raise ValueError("Dự án không có trong lịch sử.")
+    entries=[x for x in entries if x!=project]
+    write_recent_projects(history,entries)
+    return entries
+
+
+def record_recent_project(project):
+    """History failure must never turn a successful project save/open into failure."""
+    try:remember_recent_project(recent_projects_path(),project);return ""
+    except (OSError,ValueError,TypeError) as error:return "\nKhông cập nhật lịch sử: "+str(error)
+
+
 def checked_project(project):
     if (not isinstance(project,EditProject) or project.ratio not in tuple(RATIOS)
         or type(project.mute) is not bool or type(project.reverse) is not bool or type(project.manual_order) is not bool
@@ -1129,6 +1198,65 @@ def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,a
         asr_model if plan.use_asr else None,dict(dialogue or {}),plan.ambient_volume,plan.voice_volume,plan.preserve_order)
 
 
+def choose_recent_project(parent,history,*,smoke=False):
+    """Return a path, an empty string for browse, or None for cancel."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    try:entries=load_recent_projects(history)
+    except (OSError,ValueError) as error:
+        if not smoke:messagebox.showwarning("Không đọc được lịch sử",str(error),parent=parent)
+        return ""
+    if not entries:return ""
+    window=tk.Toplevel(parent);window.title("Dự án gần đây");window.transient(parent)
+    window.geometry("640x365");window.minsize(480,300);window.configure(bg=UI_COLORS["bg"])
+    frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text="Dự án gần đây",style="Section.TLabel").pack(anchor="w",pady=(0,8))
+    actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
+    path_text=tk.StringVar()
+    ttk.Label(frame,textvariable=path_text,style="Muted.TLabel",wraplength=550).pack(side="bottom",fill="x",pady=(6,0))
+    area=ttk.Frame(frame);area.pack(fill="both",expand=True)
+    box=tk.Listbox(area,height=8,bg=UI_COLORS["field"],fg=UI_COLORS["text"],selectbackground=UI_COLORS["selection"],exportselection=False)
+    scroll=ttk.Scrollbar(area,orient="vertical",command=box.yview);scroll.pack(side="right",fill="y")
+    box.configure(yscrollcommand=scroll.set);box.pack(fill="both",expand=True)
+    result=[]
+    def selected():
+        indices=box.curselection()
+        return entries[indices[0]] if indices and indices[0]<len(entries) else None
+    def update_selection(*_):
+        path=selected();path_text.set(str(path) if path else "Không có dự án gần đây.")
+        state="normal" if path else "disabled"
+        open_button.configure(state=state);forget_button.configure(state=state)
+    def reload():
+        box.delete(0,"end")
+        for p in entries:box.insert("end",p.name)
+        if entries:box.selection_set(0)
+        update_selection()
+    def choose(path):
+        result.append(path);window.destroy()
+    def open_selected():
+        p=selected()
+        if p is not None:choose(str(p))
+    def forget():
+        nonlocal entries
+        p=selected()
+        if p is None:return
+        if not messagebox.askyesno("Bỏ khỏi lịch sử","Chỉ bỏ mục khỏi danh sách. Không xóa dự án hoặc video. Tiếp tục?",parent=window):return
+        try:entries=forget_recent_project(history,p);reload()
+        except (OSError,ValueError) as error:messagebox.showerror("Không cập nhật lịch sử",str(error),parent=window)
+    forget_button=ttk.Button(actions,text="Bỏ khỏi lịch sử",command=forget);forget_button.pack(side="left")
+    ttk.Button(actions,text="Chọn tệp khác",command=lambda:choose("")).pack(side="left",padx=4)
+    open_button=ttk.Button(actions,text="Mở",style="Primary.TButton",command=open_selected);open_button.pack(side="right")
+    ttk.Button(actions,text="Hủy",command=window.destroy).pack(side="right",padx=4)
+    box.bind("<<ListboxSelect>>",update_selection);box.bind("<Double-Button-1>",lambda _:open_selected())
+    window.bind("<Escape>",lambda _:window.destroy());reload()
+    window.update_idletasks();window.grab_set();box.focus_set()
+    if smoke:
+        window.update();open_selected()
+        return result[0] if result else None
+    parent.wait_window(window)
+    return result[0] if result else None
+
+
 def save_command_project_dialog(parent,snapshot):
     """Save the command's effective settings, not the current editor sliders."""
     from tkinter import filedialog,messagebox
@@ -1139,7 +1267,7 @@ def save_command_project_dialog(parent,snapshot):
         saved=save_edit_project(path,snapshot)
     except Exception as error:
         messagebox.showerror("Không lưu được kế hoạch",str(error),parent=parent);return False
-    messagebox.showinfo("Đã lưu kế hoạch",str(saved)+"\nMở tệp bằng Mở dự án khi cần tiếp tục. Chưa dựng phim, không đổi dự án hiện tại.",parent=parent)
+    messagebox.showinfo("Đã lưu kế hoạch",str(saved)+"\nMở tệp bằng Mở dự án khi cần tiếp tục. Chưa dựng phim, không đổi dự án hiện tại."+record_recent_project(saved),parent=parent)
     return True
 
 
@@ -1629,7 +1757,7 @@ def gui(smoke=False):
             snapshot=snapshot_project()
             saved=save_edit_project(path,snapshot)
             project_baseline=snapshot;project_display="Bản lưu: "+saved.name
-            update_project_indicator();set_status("Đã lưu thiết lập dự án: "+str(saved),"success")
+            update_project_indicator();set_status("Đã lưu thiết lập dự án: "+str(saved)+record_recent_project(saved),"success")
             return True
         except Exception as error:
             messagebox.showerror("Không lưu được dự án",str(error),parent=root);return False
@@ -1641,7 +1769,10 @@ def gui(smoke=False):
             save_project_ui)
     def open_project_ui():
         nonlocal project_baseline,project_display
-        path=filedialog.askopenfilename(parent=root,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+        path=choose_recent_project(root,recent_projects_path())
+        if path is None:return
+        if not path:
+            path=filedialog.askopenfilename(parent=root,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
         if not path:return
         if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=root):return
         try:p=load_edit_project(path)
@@ -1659,7 +1790,7 @@ def gui(smoke=False):
         dialogue.clear();dialogue.update(p.dialogue);dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại")
         project_baseline=snapshot_project();project_display="Đã mở: "+Path(path).name
         update_project_indicator();refresh()
-        set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4.","success")
+        set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4."+record_recent_project(path),"success")
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
     save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
     project_label=ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=1)
@@ -2259,6 +2390,10 @@ def gui(smoke=False):
         toggle_tools();root.update_idletasks();verify_layout()
         with tempfile.TemporaryDirectory() as test_dir:
             choose_assembly_command(root,"Dựng 2 clip",Path(test_dir)/"commands.json",smoke=True)
+            demo_history=Path(test_dir)/"recent.json"
+            recent_file=Path(test_dir).resolve()/"test-plan.cstudio.json"
+            write_recent_projects(demo_history,[recent_file])
+            if choose_recent_project(root,demo_history,smoke=True)!=str(recent_file):raise RuntimeError("Recent project selection failed")
             demo=parse_command("Dựng 30 clip; xem thử phim",30)
             mode,description=describe_assembly_plan(demo,[f"shot-{i:03d}-"+("long-name-"*10)+".mp4" for i in range(1,31)])
             save_clicked=[]

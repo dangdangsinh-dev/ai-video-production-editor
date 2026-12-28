@@ -72,6 +72,32 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(clips,[a.resolve(),c.resolve()])
             self.assertEqual((kept,lost),(dialogue,0))
 
+    def test_recent_projects_persist_deduplicate_and_never_delete_sources(self):
+        from creative_studio_lite import load_recent_projects,remember_recent_project,forget_recent_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();history=base/"recent.json"
+            paths=[base/f"Phim {i}.cstudio.json" for i in range(16)]
+            for p in paths:p.write_bytes(b"fixture")
+            self.assertEqual(load_recent_projects(history),[])
+            for p in paths:remember_recent_project(history,p)
+            self.assertEqual(load_recent_projects(history),list(reversed(paths[1:])))
+            remember_recent_project(history,paths[3])
+            self.assertEqual(load_recent_projects(history)[0],paths[3])
+            self.assertEqual(len(load_recent_projects(history)),15)
+            forget_recent_project(history,paths[3])
+            self.assertNotIn(paths[3],load_recent_projects(history))
+            self.assertEqual(paths[3].read_bytes(),b"fixture")
+            # A missing entry is retained for user review, not opened automatically.
+            paths[-1].unlink()
+            self.assertIn(paths[-1],load_recent_projects(history))
+            before=history.read_bytes()
+            for value in ("https://example.invalid/project.cstudio.json","relative.cstudio.json","//server/share/test.cstudio.json"):
+                with self.assertRaises((ValueError,OSError)):forget_recent_project(history,value)
+                self.assertEqual(history.read_bytes(),before)
+            history.write_bytes(b"{broken")
+            with self.assertRaises(ValueError):remember_recent_project(history,paths[0])
+            self.assertEqual(history.read_bytes(),b"{broken")
+
     def test_project_round_trip_and_movable_folder(self):
         import json
         from creative_studio_lite import EditProject,LocalVoice,save_edit_project,load_edit_project

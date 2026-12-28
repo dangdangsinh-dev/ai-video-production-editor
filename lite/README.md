@@ -62,6 +62,8 @@ trước khi mã hóa. Số cảnh thiếu giữa các tên shot đánh số ch�
 báo, không tự bỏ hay tạo clip. Kiểm tra dựa trên metadata, không quét
 toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ nguyên.
 
+- Mở dự án hiển thị tối đa 15 dự án đã mở/lưu gần đây trên máy, kể cả kế hoạch dựng đã lưu. Chọn tệp khác để mở dự án mới; Bỏ khỏi lịch sử chỉ xóa mục danh sách, không xóa tệp. Dự án chỉ được đọc khi bạn chọn mở và xác nhận; lịch sử không tự mở tệp hoặc kết nối mạng. Nếu tệp đã di chuyển, dùng Chọn tệp khác.
+
 ## Dựng theo lệnh và phụ đề
 - Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
 - Bấm Dựng theo lệnh, kiểm tra kế hoạch rồi xác nhận. Mặc định giữ thiết lập và thứ tự hiện tại; “theo tên” sắp tăng dần, “theo tên giảm dần” sắp giảm dần, “đảo thứ tự hiện tại” đảo danh sách đang hiển thị. CLI có thể dùng “theo thứ tự hiện tại” để dựng theo thứ tự tham số clip. Đây là bộ lệnh cục bộ có giới hạn, không phải AI hiểu lệnh tự do.

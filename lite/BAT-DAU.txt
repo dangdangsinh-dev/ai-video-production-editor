@@ -227,3 +227,10 @@ Trong xác nhận kế hoạch, bấm Lưu kế hoạch và chọn tên dự án
 hay thay đổi dự án đang mở. Mở dự án để tiếp tục sau này.
 Các tệp media vẫn nằm tại vị trí cũ; không sao chép media.
 Chọn Xem thử phim hoặc Dựng và xuất MP4 khi mở lại.
+
+
+DỰ ÁN GẦN ĐÂY
+Mở dự án hiển thị tối đa 15 dự án đã mở/lưu trên máy, kể cả
+kế hoạch dựng. Chọn tên để mở, hoặc Chọn tệp khác. Chọn
+Bỏ khỏi lịch sử chỉ xóa mục trong danh sách, không xóa dự án.
+Không tự mở dự án hay quét tệp media khi khởi động.
