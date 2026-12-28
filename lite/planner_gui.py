@@ -633,15 +633,19 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     "ambient_volume":ambient_level.get(),"voice_volume":int(voice_volume.get()),
                     "music_volume":int(music_volume.get())}
         def apply_movie_command(command,owner):
-            from assembly_workflow import parse_movie_settings_command
+            from production_memory import resolve_movie_command
             try:
                 context=movie_command_context()
-                controls=parse_movie_settings_command(command,len(movie_plan["shots"]),movie_plan["ratio"],
+                controls,choice=resolve_movie_command(command,len(movie_plan["shots"]),movie_plan["ratio"],
+                    experience_profile,records,
                     subtitles=bool(captions.get()),asr=bool(whisper.get()),**context)
             except ValueError as error:
                 messagebox.showwarning("Câu lệnh",str(error),parent=owner);return False
             transition_label=next(label for label,ms in fades.items() if ms==controls["transition_ms"])
             details=[transition_label]
+            if choice is not None:
+                source="Kinh nghiệm đã duyệt cho dự án" if choice["source"]=="approved" else f"Kinh nghiệm: {choice['support'][0]}/{choice['support'][1]} phim đồng thuận"
+                details.insert(0,source)
             if context["audio"] or context["dialogue"]:
                 details.extend((f"Nền gốc: {controls['ambient_volume']}%",f"Lời thoại: {controls['voice_volume']}%"))
             else:details.append("Giữ tiếng gốc" if controls["keep_original"] else "Tắt tiếng gốc")
@@ -669,6 +673,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if apply_movie_command(editor.get("1.0","end-1c"),dialog):close_dialog()
             ttk.Button(footer,text="Hủy",command=close_dialog).pack(side="left")
             ttk.Button(footer,text="Kiểm tra và nạp",style="Primary.TButton",command=apply).pack(side="right")
+            def use_experience_command():
+                editor.delete("1.0","end")
+                editor.insert("1.0","Dùng kinh nghiệm")
+                editor.focus_set()
+            ttk.Button(footer,text="Mẫu dùng kinh nghiệm",command=use_experience_command,
+                       state="normal" if not experience_button.instate(["disabled"]) else "disabled").pack(side="left",padx=5)
             dialog.protocol("WM_DELETE_WINDOW",close_dialog)
         final_hint=ttk.Label(body,text="Mờ chồng làm phim ngắn hơn. Tự lưu dự án, kiểm tra trước và sau khi xuất; giữ nguồn gốc. "+("Không cần AI tạo clip." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=450,style="Muted.TLabel")
         final_hint.pack(anchor="w",pady=6)
@@ -741,7 +751,19 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     raise RuntimeError("Valid movie command was rejected")
             if ambient_level.get()!=31 or voice_volume.get()!="72" or sound.get()!="mock.wav":
                 raise RuntimeError("Movie command changed wrong settings or source")
+            with patch.object(messagebox,"askyesno",return_value=False):
+                if apply_movie_command("Dùng kinh nghiệm; lời thoại 83%",settings):
+                    raise RuntimeError("Rejected experience command was applied")
+            if ambient_level.get()!=31:raise RuntimeError("Rejected experience command changed ambient")
+            with patch.object(messagebox,"askyesno",return_value=True):
+                if not apply_movie_command("Dùng kinh nghiệm; lời thoại 83%",settings):
+                    raise RuntimeError("Compatible experience command was rejected")
+            if ambient_level.get()!=42 or voice_volume.get()!="83" or sound.get()!="mock.wav":
+                raise RuntimeError("Experience command failed to preserve sources or explicit override")
             sound.set("")
+            with patch.object(messagebox,"showwarning"),patch.object(messagebox,"askyesno") as confirm:
+                if apply_movie_command("Dùng kinh nghiệm",settings) or confirm.called:
+                    raise RuntimeError("Incompatible experience command reached confirmation")
             if not experience_button.instate(["disabled"]):raise RuntimeError("Incompatible experience remained available")
             if original_check.instate(["disabled"]) or str(ambient_slider.cget("state"))!="disabled":
                 raise RuntimeError("Original soundtrack mode not restored")

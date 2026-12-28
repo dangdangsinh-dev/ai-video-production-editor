@@ -230,6 +230,29 @@ def choose_movie_experience(approved,records,ratio,count,context):
 
 
 
+def resolve_movie_command(command,count,ratio,approved,records,**current):
+    """Opt-in, compatible local experience as defaults; explicit settings override it."""
+    from assembly_workflow import command_parts,parse_movie_settings_command
+    if not isinstance(command,str) or not command.strip() or len(command)>500:
+        raise ValueError("Nhập câu lệnh tối đa 500 ký tự.")
+    parts=list(command_parts(command))
+    marker="dung kinh nghiem"
+    if marker not in parts:
+        return parse_movie_settings_command(command,count,ratio,**current),None
+    if parts[0]!=marker or parts.count(marker)!=1:
+        raise ValueError("Đặt ‘Dùng kinh nghiệm’ một lần ở đầu lệnh.")
+    context=audio_context(not current.get("keep_original",False),current.get("audio",False),
+                          current.get("dialogue",False),current.get("music",False))
+    choice=choose_movie_experience(approved,records,ratio,count,context)
+    if choice is None:
+        raise ValueError("Chưa có kinh nghiệm đã duyệt phù hợp tỷ lệ, số cảnh và nguồn âm thanh.")
+    base={**current,**choice["controls"]}
+    controls=parse_movie_settings_command("; ".join(["Dựng tất cả cảnh",*parts[1:]]),count,ratio,**base)
+    if controls["keep_original"]!=current.get("keep_original",False):
+        raise ValueError("Kinh nghiệm chỉ dùng cùng kiểu âm thanh. Bỏ ‘Dùng kinh nghiệm’ nếu muốn đổi kiểu.")
+    return controls,choice
+
+
 def experience_context(settings,count,ratio):
     """Post-production guidance only: never alter the storyboard schema or select media."""
     if settings is None:return ""

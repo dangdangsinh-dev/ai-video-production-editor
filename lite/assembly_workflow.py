@@ -202,8 +202,8 @@ def parse_movie_settings_command(command,count,ratio,*,keep_original=False,audio
         subtitles=subtitles,transition_ms=transition_ms,music=music,asr=asr,
         preserve_order=True,music_volume=music_volume,ambient_volume=ambient_volume,
         voice_volume=voice_volume,dialogue=dialogue)
-    if parsed.ratio!=ratio or parsed.reverse:
-        raise ValueError("Câu lệnh tạo phim không đổi tỷ lệ hoặc đảo thứ tự cảnh đã lập.")
+    if parsed.ratio!=ratio or parsed.reverse or not parsed.preserve_order:
+        raise ValueError("Câu lệnh tạo phim không đổi tỷ lệ hoặc thứ tự cảnh đã lập.")
     if (parsed.find_audio or parsed.find_subtitles or parsed.find_music or parsed.auto_dialogue or
             parsed.preview_only or parsed.check_only or parsed.auto_output):
         raise ValueError("Chọn nguồn, chế độ xem thử hoặc tự tìm tệp trong màn hình dựng chính; câu lệnh này chỉ nạp thiết lập.")

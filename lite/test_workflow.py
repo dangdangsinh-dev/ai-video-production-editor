@@ -24,7 +24,7 @@ class WorkflowTests(unittest.TestCase):
     def test_movie_settings_commands_reject_partial_or_unsupported_changes(self):
         from assembly_workflow import parse_movie_settings_command
         context={"audio":True,"music":True,"subtitles":True}
-        for suffix in ("tỷ lệ 16:9","theo tên giảm dần","tự tìm nhạc nền","không ghép âm thanh mới",
+        for suffix in ("tỷ lệ 16:9","theo tên giảm dần","theo tên tăng dần","tự tìm nhạc nền","không ghép âm thanh mới",
                        "không chèn phụ đề","không ghép nhạc nền","lưu phim tự động","xem thử phim","chỉ kiểm tra",
                        "tạo giọng Piper theo kịch bản","nhạc nền 101%","giữ tiếng gốc","lệnh không hỗ trợ"):
             with self.subTest(suffix=suffix),self.assertRaises(ValueError):

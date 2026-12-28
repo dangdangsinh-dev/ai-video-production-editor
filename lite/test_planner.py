@@ -936,6 +936,44 @@ class ExperienceAdvisorTests(unittest.TestCase):
         self.assertIsNone(choose_movie_experience(approved,records,"9:16",2,audio_context(True,None,{},None)))
         self.assertEqual(records,before)
 
+    def test_movie_command_uses_experience_only_on_request_and_explicit_overrides(self):
+        from production_memory import resolve_movie_command,export_snapshot
+        approved=self.make_settings(fade=200,voice=63)
+        previous=self.make_settings(fade=500,voice=81)
+        records=[{"schemaVersion":1,"name":"Tên riêng",**export_snapshot(previous)} for _ in range(2)]
+        context={"audio":True,"ambient_volume":15,"voice_volume":100,"transition_ms":0}
+        before=copy.deepcopy((approved,records,context))
+        current,choice=resolve_movie_command("Dựng tất cả cảnh; lời thoại 90%",2,"9:16",approved,records,**context)
+        self.assertIsNone(choice)
+        self.assertEqual((current["transition_ms"],current["ambient_volume"],current["voice_volume"]),(0,15,90))
+        result,choice=resolve_movie_command("Dùng kinh nghiệm; lời thoại 90%",2,"9:16",approved,records,**context)
+        self.assertEqual(choice["source"],"approved")
+        self.assertEqual((result["transition_ms"],result["ambient_volume"],result["voice_volume"]),(200,27,90))
+        result,choice=resolve_movie_command("Dùng kinh nghiệm",2,"9:16",None,records,**context)
+        self.assertEqual(choice["support"],(2,2))
+        self.assertEqual((result["transition_ms"],result["voice_volume"]),(500,81))
+        self.assertEqual((approved,records,context),before)
+
+    def test_movie_command_experience_rejects_incompatible_or_ambiguous_requests(self):
+        from production_memory import resolve_movie_command,snapshot
+        approved=self.make_settings(fade=200)
+        for command,count,ratio,context in (
+            ("Dùng kinh nghiệm",1,"9:16",{"audio":True}),
+            ("Dùng kinh nghiệm",2,"16:9",{"audio":True}),
+            ("Dùng kinh nghiệm",2,"9:16",{"audio":True,"music":True}),
+            ("Dùng kinh nghiệm",2,"9:16",{}),
+            ("Lời thoại 90%; Dùng kinh nghiệm",2,"9:16",{"audio":True}),
+            ("Dùng kinh nghiệm; Dùng kinh nghiệm",2,"9:16",{"audio":True}),
+            ("Dùng kinh nghiệm; theo tên tăng dần",2,"9:16",{"audio":True}),
+            ("Dùng kinh nghiệm; tự tìm âm thanh mới",2,"9:16",{"audio":True}),
+            ("Dùng kinh nghiệm; lời thoại 101%",2,"9:16",{"audio":True}),
+        ):
+            with self.subTest(command=command,count=count,context=context),self.assertRaises(ValueError):
+                resolve_movie_command(command,count,ratio,approved,[],**context)
+        silent=snapshot("9:16",0,True,None,{},None,25,100,25)
+        with self.assertRaises(ValueError):
+            resolve_movie_command("Dùng kinh nghiệm; giữ tiếng gốc",2,"9:16",silent,[])
+
     def test_manual_prompt_opt_in_and_schema_preserved(self):
         from production_assistant import prepare_brief,import_manual_reply
         skill=next(x for x in load_skills() if x["id"]=="romance")
