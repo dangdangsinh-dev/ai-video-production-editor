@@ -1624,6 +1624,18 @@ def audit_guarded_command(project,cancelled=None):
     return report,before
 
 
+def approved_transition_update(checked,current,guard,recommended):
+    """Validate the checked project and files again before changing only the fade."""
+    if checked!=current:
+        raise ProjectVerificationError("Thiết lập dự án đã thay đổi; hãy kiểm tra lại.")
+    if type(recommended) is not int or recommended not in TRANSITIONS.values() or recommended>=checked.transition_ms:
+        raise ProjectVerificationError("Không có gợi ý chuyển cảnh hợp lệ.")
+    if guard is None:
+        raise ProjectVerificationError("Chưa xác minh được nguồn; hãy kiểm tra lại.")
+    verify_command_inputs(checked,guard)
+    return recommended
+
+
 def choose_recent_project(parent,history,*,smoke=False):
     """Return a path, an empty string for browse, or None for cancel."""
     import tkinter as tk
@@ -2134,17 +2146,42 @@ def gui(smoke=False):
     def quality_dialog(smoke=False):
         from quality_check import audit_project
         from quality_gui import open_quality
-        snapshot=EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
-            audio.get() or None,subtitle_path.get() or None,music_path.get() or None,music_volume.get(),
-            asr_model.get() or None,dict(dialogue),ambient_level.get(),voice_level.get(),manual_order.get())
+        snapshot=snapshot_project()
+        checked_inputs=None
         def review(cancel):
+            nonlocal checked_inputs
             from quality_lessons import append_reminders,lesson_path,load_lessons
+            before=None
+            try:before=command_input_manifest(snapshot)
+            except (OSError,ValueError):pass
             report=audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel)
+            if report.suggested_transition_ms is not None:
+                try:
+                    if before is None:raise ProjectVerificationError("Không đọc được trạng thái nguồn.")
+                    verify_command_inputs(snapshot,before)
+                except ProjectVerificationError as error:
+                    report.suggested_transition_ms=None
+                    report.add("warning","command_inputs",str(error)+" Hãy kiểm tra lại trước khi áp dụng gợi ý.")
+                else:checked_inputs=before
             try:
                 append_reminders(report,load_lessons(lesson_path()),bool(snapshot.audio or snapshot.dialogue or snapshot.music or not snapshot.mute))
             except (ValueError,OSError) as error:report.add("info","memory_unavailable","Không đọc được nhắc việc chất lượng: "+str(error))
             return report
-        open_quality(root,UI_COLORS,review,smoke=smoke)
+        def apply_transition(parent,report):
+            try:
+                new_ms=approved_transition_update(snapshot,snapshot_project(),checked_inputs,report.suggested_transition_ms)
+                label=next(k for k,v in TRANSITIONS.items() if v==new_ms)
+                if not messagebox.askyesno("Áp dụng chuyển cảnh",
+                    f"Đổi chuyển cảnh thành: {label}?\nChỉ đổi chuyển cảnh, không sửa nguồn. Mốc hình có thể đổi; cần kiểm tra lại lời thoại và SRT.",parent=parent):
+                    return False
+                approved_transition_update(snapshot,snapshot_project(),checked_inputs,new_ms)
+                transition.set(label)
+                set_status("Đã đổi chuyển cảnh. Hãy kiểm tra lại trước khi dựng.","success")
+                return True
+            except (ProjectVerificationError,OSError,ValueError) as error:
+                messagebox.showwarning("Chưa áp dụng gợi ý",str(error),parent=parent)
+                return False
+        open_quality(root,UI_COLORS,review,smoke=smoke,on_apply_transition=apply_transition)
     quality_button=ttk.Button(ai_row,text="Kiểm tra",command=quality_dialog)
     quality_button.pack(side="left");controls.append(quality_button)
     last_experience=None

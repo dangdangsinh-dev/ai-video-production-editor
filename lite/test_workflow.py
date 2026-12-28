@@ -1442,10 +1442,42 @@ class QualityTests(unittest.TestCase):
             report=audit_project(project,inspect=inspect)
             self.assertIn("Thử chọn mờ chồng 0.2 giây",report.text("timeline"))
             self.assertIn("Gợi ý xử lý thời lượng",report.text())
+            self.assertEqual(report.suggested_transition_ms,200)
             self.assertIn("dialogue_timing",[code for _,code,_ in report.issues])
             self.assertEqual(project.transition_ms,500)
             self.assertEqual(probes,[a,b,c,voice])
             for p in (a,b,c,voice):self.assertEqual(p.read_bytes(),b"fixture")
+
+    def test_transition_recommendation_is_structured_and_refuses_incomplete_sources(self):
+        from quality_check import timing_repair_plan
+        a,b,c=map(Path,("shot-1.mp4","shot-2.mp4","shot-3.mp4"))
+        durations={a:8,b:8,c:8}
+        notes,choice=timing_repair_plan((a,b,c),durations,500,{b:7.5},{})
+        self.assertEqual(choice,200)
+        self.assertIn("0.2 giây"," ".join(notes))
+        self.assertEqual(timing_repair_plan((a,b,c),durations,500,{b:7.9},{})[1],0)
+        self.assertIsNone(timing_repair_plan((a,b,c),durations,500,{b:7.5},{},incomplete=True)[1])
+        self.assertIsNone(timing_repair_plan((a,b,c),durations,500,{b:9.5},{})[1])
+        self.assertIsNone(timing_repair_plan((a,b,c),durations,500,{b:6},{})[1])
+
+    def test_approved_transition_update_revalidates_exact_snapshot(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,command_input_manifest,approved_transition_update,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a=base/"shot-1.mp4";b=base/"shot-2.mp4"
+            for p in (a,b):p.write_bytes(b"fixture")
+            project=EditProject((a,b),transition_ms=500)
+            guard=command_input_manifest(project)
+            self.assertEqual(approved_transition_update(project,project,guard,200),200)
+            self.assertEqual(approved_transition_update(project,project,guard,0),0)
+            for invalid in (None,False,500,700,100):
+                with self.subTest(invalid=invalid):
+                    with self.assertRaises(ProjectVerificationError):approved_transition_update(project,project,guard,invalid)
+            with self.assertRaises(ProjectVerificationError):approved_transition_update(project,replace(project,reverse=True),guard,200)
+            with self.assertRaises(ProjectVerificationError):approved_transition_update(project,project,None,200)
+            a.write_bytes(b"changed")
+            with self.assertRaises(ProjectVerificationError):approved_transition_update(project,project,guard,200)
+            self.assertEqual(project.transition_ms,500)
 
     def test_project_review(self):
         from creative_studio_lite import EditProject

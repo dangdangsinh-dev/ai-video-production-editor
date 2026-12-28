@@ -80,14 +80,14 @@ def count_subtitles_in_scene(entry, intervals):
     return sum(start<entry.end-1e-8 and end>entry.start+1e-8 for start,end in intervals)
 
 
-def timing_repair_suggestions(clips, durations, transition_ms, scene_lengths, full_lengths, *, incomplete=False):
+def timing_repair_plan(clips, durations, transition_ms, scene_lengths, full_lengths, *, incomplete=False):
     """Offer the largest supported smaller overlap that fits all measured sources.
 
     Estimates only: never change the project, stretch speech, or retime SRT.
     """
     clips=tuple(clips)
     current=estimate_timeline(clips,durations,transition_ms)
-    if not current:return ()
+    if not current:return (),None
     def deficits(entries):
         result=[]
         for i,entry in enumerate(entries,1):
@@ -97,14 +97,16 @@ def timing_repair_suggestions(clips, durations, transition_ms, scene_lengths, fu
         for label,length in full_lengths.items():
             result.append((label,length-entries[-1].end))
         return result
-    if not any(missing>1/30 for _,missing in deficits(current)):return ()
+    if not any(missing>1/30 for _,missing in deficits(current)):return (),None
     notes=["Gợi ý xử lý thời lượng (không tự áp dụng):"]
+    recommended=None
     for candidate in (500,300,200,0):
         if candidate>=transition_ms:continue
         proposed=estimate_timeline(clips,durations,candidate)
         if proposed and all(missing<=1e-8 for _,missing in deficits(proposed)):
             choice=f"mờ chồng {candidate/1000:g} giây" if candidate else "không mờ chồng"
             notes.append(f"Thử chọn {choice} (phim khoảng {proposed[-1].end:.2f}s). Các nguồn đã đo vừa khung theo ước tính.")
+            recommended=candidate
             break
     else:
         baseline=estimate_timeline(clips,durations,0)
@@ -117,7 +119,11 @@ def timing_repair_suggestions(clips, durations, transition_ms, scene_lengths, fu
                     notes.append(f"  {label}: cần thêm khoảng {extra:.2f}s hình phù hợp hoặc {action}.")
     if incomplete:notes.append("Một số nguồn chưa có thời lượng; chưa thể xác nhận toàn bộ phim vừa khung.")
     notes.append("Nếu đổi chuyển cảnh, mốc hình thay đổi; kiểm tra lại lời thoại, SRT và xem thử trước khi xuất.")
-    return tuple(notes)
+    return tuple(notes),None if incomplete else recommended
+
+
+def timing_repair_suggestions(clips,durations,transition_ms,scene_lengths,full_lengths,*,incomplete=False):
+    return timing_repair_plan(clips,durations,transition_ms,scene_lengths,full_lengths,incomplete=incomplete)[0]
 
 
 @dataclass
@@ -126,6 +132,7 @@ class Report:
     issues: list = field(default_factory=list)
     timeline: tuple | None = None
     timeline_notes: tuple = ()
+    suggested_transition_ms: int | None = None
     def add(self, level, code, message):
         self.issues.append((level, code, message))
     def counts(self):
@@ -590,8 +597,12 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
                         (bool(project.audio) and "Âm thanh chính" not in measured_full_lengths) or
                         (bool(project.subtitles) and "Phụ đề SRT" not in measured_full_lengths) or
                         bool(project.asr_model))
-            timeline_notes.extend(timing_repair_suggestions(clips,durations,project.transition_ms,
-                measured_scene_lengths,measured_full_lengths,incomplete=incomplete))
+            notes,recommended=timing_repair_plan(clips,durations,project.transition_ms,
+                measured_scene_lengths,measured_full_lengths,incomplete=incomplete)
+            timeline_notes.extend(notes)
+            if not any(level=="error" and code not in ("dialogue_timing","srt_end")
+                       for level,code,_ in report.issues):
+                report.suggested_transition_ms=recommended
         report.timeline_notes=tuple(timeline_notes)
     if missing_ambient and ((not project.mute and not project.audio) or (project.ambient_volume and (project.audio or dialogue))):
         add("info","silent_clips",f"{missing_ambient} clip không có âm thanh gốc để giữ/trộn.")

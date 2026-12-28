@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 
-def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng",on_report=None):
+def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng",on_report=None,on_apply_transition=None):
     window=tk.Toplevel(parent);window.title(title)
     window.geometry("620x420");window.minsize(410,250);window.configure(bg=palette["bg"])
     window.transient(parent)
@@ -50,6 +50,17 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         if not smoke:window.grab_release()
         window.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
+    def apply_transition():
+        if completed_report is not None and on_apply_transition is not None:
+            if on_apply_transition(window,completed_report):close()
+    apply_button=ttk.Button(filters,text="Áp dụng chuyển cảnh",command=apply_transition)
+    def update_transition_action():
+        recommendation=getattr(completed_report,"suggested_transition_ms",None)
+        if on_apply_transition is not None and recommendation is not None:
+            label=f"Áp dụng {recommendation/1000:g}s" if recommendation else "Bỏ mờ chồng"
+            apply_button.configure(text=label)
+            apply_button.pack(side="right",padx=(4,0))
+        else:apply_button.pack_forget()
     button=ttk.Button(actions,text="Dừng / Đóng",command=close);button.pack(side="right")
     def copy_report():
         window.clipboard_clear();window.clipboard_append(completed_report.text() if completed_report is not None else text.get("1.0","end-1c"))
@@ -73,6 +84,7 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         except queue.Empty:
             timer=window.after(100,poll);return
         update_filters()
+        update_transition_action()
         display(value)
         selector.configure(state="readonly" if completed_report is not None else "disabled")
         if on_report is not None:on_report(completed_report)
@@ -99,6 +111,17 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         content=text.get("1.0","end-1c")
         if "shot-001.mp4" not in content or "00:08.00" not in content or "Lỗi mẫu" in content:
             raise RuntimeError("Timeline filter content unavailable")
+        update_transition_action()
+        window.update_idletasks()
+        if apply_button.winfo_ismapped():raise RuntimeError("Transition action must be hidden without recommendation")
+        if on_apply_transition is not None:
+            completed_report.suggested_transition_ms=0
+            update_transition_action();window.update_idletasks();window.update()
+            if not apply_button.winfo_ismapped() or apply_button.cget("text")!="Bỏ mờ chồng":
+                raise RuntimeError("Transition action missing")
+            completed_report.suggested_transition_ms=200
+            update_transition_action()
+            if apply_button.cget("text")!="Áp dụng 0.2s":raise RuntimeError("Transition action label unavailable")
         open_quality_lessons(window,palette,("dark_frames",),smoke=True)
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()
