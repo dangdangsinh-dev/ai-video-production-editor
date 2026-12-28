@@ -65,7 +65,7 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Mở dự án hiển thị tối đa 15 dự án đã mở/lưu gần đây trên máy, kể cả kế hoạch dựng đã lưu. Chọn tệp khác để mở dự án mới; Bỏ khỏi lịch sử chỉ xóa mục danh sách, không xóa tệp. Dự án chỉ được đọc khi bạn chọn mở và xác nhận; lịch sử không tự mở tệp hoặc kết nối mạng. Nếu tệp đã di chuyển, dùng Chọn tệp khác.
 
 ## Dựng theo lệnh và phụ đề
-- Chọn toàn bộ clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
+- Chọn clip, chọn MP3/WAV nếu thay âm thanh, chọn phụ đề SRT UTF-8 nếu cần. Câu lệnh mẫu: “Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4”.
 - Bấm Dựng theo lệnh, kiểm tra kế hoạch rồi xác nhận. Mặc định giữ thiết lập và thứ tự hiện tại; “theo tên” sắp tăng dần, “theo tên giảm dần” sắp giảm dần, “đảo thứ tự hiện tại” đảo danh sách đang hiển thị. CLI có thể dùng “theo thứ tự hiện tại” để dựng theo thứ tự tham số clip. Đây là bộ lệnh cục bộ có giới hạn, không phải AI hiểu lệnh tự do.
 - Đổi phần cuối câu lệnh thành “xem thử phim” để dựng bản xem thử ở độ phân giải một nửa, không xuất phim chính thức. Sau khi xem, mở lại Dựng theo lệnh (nhớ câu lệnh đã xác nhận gần nhất cho cùng danh sách clip trong phiên hiện tại), đổi thành “xuất MP4”. Các thiết lập khác vẫn giữ nguyên trong câu lệnh; thiết lập lấy từ giao diện sẽ phản ánh giá trị hiện tại. CLI dùng “xem thử phim” cùng `--out` để lưu bản xem thử vào tên tệp mới.
 - Trình soạn Dựng theo lệnh có mẫu phim dọc, phim ngang, xem thử và chuyển cảnh nhẹ. Bấm Dùng mẫu để điền; Lưu mẫu với tên mới để dùng lại sau khi khởi động, Xóa mẫu nếu không cần. Mẫu chỉ lưu văn bản cục bộ (tối đa 50 mẫu), không tự chạy; câu lệnh được kiểm tra khi bấm Tiếp tục. Dùng “Dựng tất cả clip” thay cho số clip cố định.
@@ -202,6 +202,11 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Tạo clip bằng công cụ bất kỳ, lưu theo số cảnh (shot-001.mp4, shot-002.mp4...). Bấm **Nhập clip từ thư mục** sau khi mở hoặc tạo danh sách. Hỗ trợ MP4, MOV, WebM, MKV và đuôi lặp như shot-001.mp4.mp4; không phân biệt hoa/thường. Chỉ đọc thư mục được chọn, bỏ qua tệp không theo tên cảnh.
 - Báo cụ thể những số cảnh thiếu, trùng hay ngoài danh sách; nhập cả bộ đúng thứ tự hoặc không nhập gì. Không đổi tên, di chuyển, xóa hoặc ghi đè nguồn. Bước này kiểm tra tên và tệp không rỗng; FFprobe/FFmpeg kiểm tra nội dung video thực tế khi dựng.
 - Sau khi xác nhận nhập thành công, cửa sổ lập cảnh đóng và màn hình dựng hiển thị toàn bộ clip, tỷ lệ đã chọn và thứ tự tăng dần. Khi thay bộ clip, lời thoại theo cảnh cũ bị bỏ sau xác nhận; kiểm tra lại âm thanh chung, nhạc nền và phụ đề trước khi xuất MP4.
+
+## Nhập nhanh các clip từ thư mục
+- Bấm **Thư mục**, chọn thư mục chứa clip, xem đúng thứ tự dự kiến và xác nhận thay danh sách hiện tại. Tự sắp theo số trong tên (shot-2 trước shot-10); nếu đang bật đảo ngược, danh sách xác nhận cũng đảo ngược.
+- Chỉ lấy video MP4/WebM/MOV/MKV trực tiếp trong thư mục, bỏ liên kết tượng trưng và tên bắt đầu bằng dấu chấm. Không tìm thư mục con, không phân tích nội dung. Nếu thư mục có phim đã xuất trước đó, hãy chọn clip riêng để tránh nhập nhầm.
+- Tối đa 30 clip và 5.000 mục thư mục; nếu quá giới hạn hoặc gặp video rỗng, không nhập một phần. Không sửa tệp gốc. Lời thoại của cảnh còn lại được giữ; nếu mất lời thoại của cảnh bị bỏ, phần mềm hỏi xác nhận như khi chọn clip thủ công.
 
 ## Lưu và mở lại dự án dựng phim
 - Chọn **Lưu dự án mới** để tạo tệp `.cstudio.json` chứa danh sách clip, tỷ lệ, thứ tự, tắt tiếng gốc, chuyển cảnh, âm thanh thay thế, phụ đề SRT, nhạc nền/âm lượng, tham chiếu mô hình Whisper và từng lời thoại/giọng theo cảnh. Sau đó **Mở dự án** để khôi phục cùng thiết lập; không cần chạy lại AI.

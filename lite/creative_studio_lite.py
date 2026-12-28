@@ -48,6 +48,24 @@ def ordered_inputs(files, reverse=False, *, preserve_order=False) -> list[Path]:
 
 
 
+def clips_from_folder(folder, *, reverse=False):
+    """Import direct video files only, in natural order; never trim an oversized set."""
+    folder=project_path(Path(folder).expanduser().absolute())
+    if not folder.is_dir():raise ValueError("Chọn thư mục chứa clip.")
+    clips=[]
+    for index,path in enumerate(folder.iterdir(),1):
+        if index>5000:raise ValueError("Thư mục quá nhiều mục. Chọn thư mục riêng chứa clip.")
+        if path.name.startswith(".") or path.suffix.lower() not in VIDEO_EXTENSIONS:
+            continue
+        if path.is_symlink() or not path.is_file():continue
+        source=project_path(path.name,folder)
+        if not source.stat().st_size:raise ValueError(f"Tệp video rỗng: {path.name}")
+        clips.append(source)
+        if len(clips)>30:raise ValueError("Thư mục có hơn 30 clip. Chọn clip riêng; không tự cắt danh sách.")
+    if not clips:raise ValueError("Không có video MP4/WebM/MOV/MKV trực tiếp trong thư mục.")
+    return ordered_inputs(clips,reverse)
+
+
 def update_clip_selection(current, incoming, dialogue, mode, *, preserve_order=False):
     """Edit a list of source references; preserve dialogue for unchanged clips."""
     if mode not in ("replace","add","remove"):
@@ -1967,6 +1985,22 @@ def gui(smoke=False):
     def choose(mode="replace"):
         picked=filedialog.askopenfilenames(parent=root,filetypes=[("Video","*.mp4 *.webm *.mov *.mkv")])
         if picked:update_selection(picked,mode)
+    def choose_folder():
+        folder=filedialog.askdirectory(parent=root,title="Chọn thư mục chứa clip")
+        if not folder:return
+        try:
+            picked=clips_from_folder(folder,reverse=reverse.get())
+        except (OSError,ValueError) as error:
+            messagebox.showerror("Không nhập được thư mục",str(error),parent=root);return
+        description=(f"Thư mục: {folder}\n"+"\n"
+            f"Thay danh sách hiện tại bằng {len(picked)} clip, theo tên "
+            +("giảm dần." if reverse.get() else "tăng dần.")
+            +"\nKhông tìm thư mục con, không nhập liên kết tượng trưng hoặc tệp bắt đầu bằng dấu chấm."
+            +"\nKiểm tra danh sách; có thể có phim đã xuất trước đó trong cùng thư mục.\n\n"
+            +"\n".join(f"{i:02}. {path.name}" for i,path in enumerate(picked,1)))
+        if confirm_assembly_plan(root,"Nhập thư mục",description,title="Xác nhận danh sách clip"):
+            update_selection(picked,"replace")
+
     def remove_selected():
         if not list_open.get():
             toggle_list()
@@ -1979,15 +2013,17 @@ def gui(smoke=False):
             f"Bỏ {path.name} khỏi danh sách dựng? Tệp gốc không bị xóa.",parent=root):
             update_selection([path],"remove")
     clip_actions=ttk.Frame(panel);clip_actions.pack(fill="x")
-    add=ttk.Button(clip_actions,text="Chọn toàn bộ clip",command=choose)
+    add=ttk.Button(clip_actions,text="Chọn clip",command=choose)
     add.pack(side="left")
+    folder_button=ttk.Button(clip_actions,text="Thư mục",command=choose_folder)
+    folder_button.pack(side="left",padx=(4,0))
     append_button=ttk.Button(clip_actions,text="Thêm clip",command=lambda:choose("add"))
     append_button.pack(side="left",padx=(4,0))
     remove_button=ttk.Button(clip_actions,text="Bỏ clip",command=remove_selected)
     remove_button.pack(side="left",padx=(4,0))
     play_button=ttk.Button(clip_actions,text="Phát clip",command=play_selected)
     play_button.pack(side="left",padx=(4,0))
-    controls.extend([add,append_button,remove_button,play_button])
+    controls.extend([add,folder_button,append_button,remove_button,play_button])
     opts = ttk.Frame(panel)
     opts.pack(fill="x", pady=4)
     ttk.Label(opts, text="Tỷ lệ:").pack(side="left")
@@ -2382,7 +2418,7 @@ def gui(smoke=False):
         voice_level.set(100);update_project_indicator()
         if project_name.get()!=project_display:raise RuntimeError("Reverted edit should be clean")
         files.clear();project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator()
-        if not remove_button.winfo_ismapped() or play_button.winfo_rootx()+play_button.winfo_width()>panel.winfo_rootx()+panel.winfo_width():
+        if not folder_button.winfo_ismapped() or not remove_button.winfo_ismapped() or play_button.winfo_rootx()+play_button.winfo_width()>panel.winfo_rootx()+panel.winfo_width():
             raise RuntimeError("Clip list actions clipped")
         if not postflight_button.winfo_ismapped() or postflight_button.winfo_rootx()+postflight_button.winfo_width()>panel.winfo_rootx()+panel.winfo_width():
             raise RuntimeError("Postflight action clipped")

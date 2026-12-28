@@ -32,6 +32,36 @@ class WorkflowTests(unittest.TestCase):
         save.return_value=True
         self.assertTrue(allow_project_replacement(changed,saved,ask,save))
 
+    def test_folder_import_natural_order_and_direct_video_only(self):
+        from creative_studio_lite import clips_from_folder,update_clip_selection
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            folder=root/"Cảnh tiếng Việt";folder.mkdir()
+            a=folder/"shot-2.MP4";b=folder/"shot-10.mov"
+            for p in (a,b,folder/"music.wav",folder/".hidden.mp4",folder/"notes.txt"):p.write_bytes(b"fixture")
+            nested=folder/"sub";nested.mkdir();(nested/"shot-1.mp4").write_bytes(b"nested")
+            (folder/"directory.mkv").mkdir()
+            try:(folder/"linked.mp4").symlink_to(a)
+            except (OSError,NotImplementedError):pass
+            self.assertEqual(clips_from_folder(folder),[a,b])
+            self.assertEqual(clips_from_folder(folder,reverse=True),[b,a])
+            selected,kept,lost=update_clip_selection([a],clips_from_folder(folder),{a:("voice","Xin chào")},"replace")
+            self.assertEqual(selected,[a,b]);self.assertEqual(kept,{a:("voice","Xin chào")});self.assertEqual(lost,0)
+            self.assertEqual(a.read_bytes(),b"fixture")
+
+    def test_folder_import_rejects_empty_invalid_and_oversized_selection(self):
+        from creative_studio_lite import clips_from_folder
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            with self.assertRaises(ValueError):clips_from_folder(root)
+            a=root/"empty.mp4";a.touch()
+            with self.assertRaises(ValueError):clips_from_folder(root)
+            a.unlink()
+            for i in range(31):(root/f"shot-{i}.mp4").write_bytes(b"fixture")
+            with self.assertRaises(ValueError):clips_from_folder(root)
+            self.assertEqual(len(list(root.iterdir())),31)
+            with self.assertRaises(ValueError):clips_from_folder(root/"shot-0.mp4")
+
     def test_append_remove_clips_preserves_remaining_dialogue(self):
         from creative_studio_lite import update_clip_selection
         with tempfile.TemporaryDirectory() as d:

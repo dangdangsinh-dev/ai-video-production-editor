@@ -23,6 +23,17 @@ class LiteTests(unittest.TestCase):
         subprocess.run([FFMPEG,"-v","error","-y","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","0.2",str(self.audio)],check=True,timeout=30)
     def tearDown(self):
         self.temp.cleanup()
+    def test_folder_import_renders_direct_clips_in_natural_order(self):
+        from creative_studio_lite import clips_from_folder
+        nested=self.root/"subfolder";nested.mkdir()
+        shutil.copyfile(self.a,nested/"shot-1.mp4")
+        selected=clips_from_folder(self.root)
+        self.assertEqual(selected,[self.b.resolve(),self.a.resolve()])
+        result=assemble(selected,self.root/"result.mp4",mute=True,progress=lambda _:None)
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(result),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(frame[2],frame[0])
+        self.assertAlmostEqual(float(probe(result,FFPROBE)["format"]["duration"]),0.8,delta=0.1)
+
     def test_mp4_and_order(self):
         self.assertEqual(ordered_inputs([self.a,self.b]),[self.b.resolve(),self.a.resolve()])
         out=assemble([self.a,self.b],self.root/"vertical.mp4",mute=True,progress=lambda _:None)

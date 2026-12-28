@@ -155,7 +155,7 @@ lưu, hoặc Hủy để tiếp tục chỉnh sửa. Nếu lưu bị lỗi/hủy
 giữ dự án hiện tại. Không tự ghi đè hay thay đổi video nguồn.
 
 THAY ĐỔI DANH SÁCH CLIP
-Chọn toàn bộ clip: thay danh sách. Thêm clip: giữ clip cũ và bổ sung
+Chọn clip: thay danh sách. Thêm clip: giữ clip cũ và bổ sung
 clip mới. Bỏ clip: mở danh sách, chọn clip cần bỏ, xác nhận. Không xóa
 hay đổi tên tệp nguồn. Lời thoại của các clip còn lại được giữ nguyên;
 nếu clip bị bỏ có lời thoại, chương trình hỏi trước khi bỏ thiết lập.
@@ -241,3 +241,10 @@ chứa tất cả nguồn thiếu đúng tên cũ. Chỉ tìm trực tiếp tron
 thư mục đã chọn, không tìm trong thư mục con. Kiểm tra danh sách
 đường dẫn mới và nội dung clip trước khi lưu dự án mới.
 Không tự xác minh nội dung theo tên, không sửa dự án gốc.
+
+NHẬP NHANH THƯ MỤC CLIP
+Bấm Thư mục, chọn nơi chứa clip; kiểm tra danh sách và xác nhận.
+Tự sắp theo số trong tên, tôn trọng tùy chọn đảo ngược.
+Chỉ lấy MP4/WebM/MOV/MKV trực tiếp, tối đa 30 clip; không
+tìm thư mục con. Kiểm tra tránh nhập nhầm MP4 đã xuất trước đó.
+Không sửa tệp nguồn, không dựng phim ngay khi nhập.
