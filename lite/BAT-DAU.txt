@@ -197,3 +197,11 @@ Bản xem thử dùng nửa độ phân giải, không hỏi nơi lưu phim chí
 Mở lại Dựng theo lệnh để lấy câu lệnh vừa xác nhận (cùng danh sách
 clip trong phiên này), thay “xem thử phim” bằng “xuất MP4”.
 Không kết hợp cả hai yêu cầu trong cùng câu lệnh.
+
+
+THƯ VIỆN CÂU LỆNH
+Dựng theo lệnh mở trình soạn có các mẫu phim dọc/ngang và xem thử.
+Bấm Dùng mẫu để điền, Lưu mẫu để lưu câu lệnh của bạn trên máy,
+Xóa mẫu để xóa mẫu đã lưu (có xác nhận). Mẫu không tự thực thi.
+Dùng “Dựng tất cả clip” để áp dụng cho số clip khác nhau.
+Mẫu không lưu đường dẫn clip hoặc tệp âm thanh tự động.

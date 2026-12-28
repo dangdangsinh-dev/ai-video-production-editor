@@ -360,6 +360,26 @@ with wave.open(a.f,'wb') as out:
                     assemble(clips,target,mute=True,dialogue={clips[0]:(LocalVoice(model,0),"Chúc mừng năm mới!")},progress=lambda _:None)
             self.assertFalse(target.exists())
 
+    def test_command_templates_persist_and_do_not_overwrite(self):
+        from assembly_workflow import BUILTIN_COMMANDS,load_command_templates,save_command_template,remove_command_template
+        for command in BUILTIN_COMMANDS.values():
+            self.assertEqual(parse_command(command,7).count,7)
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"commands.json"
+            self.assertEqual(load_command_templates(path),{})
+            command="Dựng tất cả clip; chuyển cảnh nhẹ; xem thử phim"
+            self.assertEqual(save_command_template(path,"Phim Tết",command),{"Phim Tết":command})
+            self.assertEqual(load_command_templates(path),{"Phim Tết":command})
+            before=path.read_bytes()
+            for name,text in (("phim tết","Dựng tất cả clip"),("","Dựng clip"),("Mới","x"*501)):
+                with self.assertRaises(ValueError):save_command_template(path,name,text)
+                self.assertEqual(path.read_bytes(),before)
+            self.assertEqual(remove_command_template(path,"Phim Tết"),{})
+            broken=b"{oops";path.write_bytes(broken)
+            with self.assertRaises(ValueError):save_command_template(path,"Mới",command)
+            self.assertEqual(path.read_bytes(),broken)
+            self.assertEqual(list(path.parent.iterdir()),[path])
+
     def test_command_preview_is_exclusive_with_export(self):
         for phrase in ("xem thử","xem thử phim","dựng bản xem thử","chỉ xem thử"):
             self.assertTrue(parse_command("Dựng 2 clip; "+phrase,2).preview_only)

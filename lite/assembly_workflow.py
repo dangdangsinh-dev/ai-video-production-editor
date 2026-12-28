@@ -3,6 +3,9 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 import unicodedata
+import json
+import os
+import tempfile
 
 @dataclass(frozen=True)
 class AssemblyPlan:
@@ -105,6 +108,67 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
     return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only)
+
+BUILTIN_COMMANDS={
+    "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",
+    "Phim dọc — xuất MP4":"Dựng tất cả clip; tỷ lệ 9:16; xuất MP4",
+    "Phim ngang — xuất MP4":"Dựng tất cả clip; tỷ lệ 16:9; xuất MP4",
+    "Chuyển cảnh nhẹ — xem thử":"Dựng tất cả clip; chuyển cảnh nhẹ; xem thử phim",
+}
+
+def checked_command_template(name,command):
+    if not isinstance(name,str) or not name.strip() or len(name.strip())>60 or any(ord(c)<32 for c in name):
+        raise ValueError("Tên mẫu cần 1–60 ký tự, không xuống dòng.")
+    if not isinstance(command,str) or not command.strip() or len(command.strip())>500 or any(ord(c)<32 and c not in "\n\t" for c in command):
+        raise ValueError("Câu lệnh mẫu cần 1–500 ký tự.")
+    return name.strip(),command.strip()
+
+def load_command_templates(path):
+    path=Path(path)
+    if not path.exists():return {}
+    if not path.is_file() or path.stat().st_size>256000:
+        raise ValueError("Tệp mẫu lệnh không hợp lệ.")
+    try:
+        data=json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data,dict) or set(data)!={"version","templates"} or type(data["version"]) is not int or data["version"]!=1:
+            raise ValueError("Phiên bản mẫu lệnh không hợp lệ.")
+        rows=data["templates"]
+        if not isinstance(rows,dict) or len(rows)>50:raise ValueError("Tối đa 50 mẫu lệnh.")
+        result={};seen=set()
+        for name,command in rows.items():
+            name,command=checked_command_template(name,command)
+            if name.casefold() in seen:raise ValueError("Tên mẫu bị trùng.")
+            seen.add(name.casefold());result[name]=command
+        return result
+    except (TypeError,KeyError,json.JSONDecodeError,UnicodeError) as error:
+        raise ValueError("Thư viện mẫu lệnh bị lỗi; không ghi đè.") from error
+
+def _write_command_templates(path,templates):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    temp=None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=path.parent,prefix=".commands-",suffix=".tmp",delete=False) as handle:
+            temp=Path(handle.name)
+            json.dump({"version":1,"templates":templates},handle,ensure_ascii=False,indent=2)
+            handle.flush();os.fsync(handle.fileno())
+        os.replace(temp,path)
+    finally:
+        if temp:temp.unlink(missing_ok=True)
+
+def save_command_template(path,name,command):
+    name,command=checked_command_template(name,command)
+    templates=load_command_templates(path)
+    if any(n.casefold()==name.casefold() for n in templates):raise ValueError("Tên mẫu đã tồn tại; chọn tên mới.")
+    if len(templates)>=50:raise ValueError("Tối đa 50 mẫu lệnh.")
+    templates[name]=command
+    _write_command_templates(path,templates)
+    return templates
+
+def remove_command_template(path,name):
+    templates=load_command_templates(path)
+    if name not in templates:raise ValueError("Không tìm thấy mẫu đã lưu.")
+    del templates[name];_write_command_templates(path,templates)
+    return templates
 
 STAMP=r"(\d{2}):(\d{2}):(\d{2}),(\d{3})"
 TIMING=re.compile(rf"^{STAMP}\s+-->\s+{STAMP}$")

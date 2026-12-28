@@ -1090,6 +1090,71 @@ def render_edit_project(path,output,progress=print,cancelled=None):
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
 
 
+def choose_assembly_command(parent,initial,library_path,*,smoke=False):
+    """Reusable, local-only command editor. Saving a template never executes it."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox,simpledialog
+    from assembly_workflow import BUILTIN_COMMANDS,load_command_templates,save_command_template,remove_command_template
+    window=tk.Toplevel(parent);window.title("Dựng theo lệnh");window.transient(parent)
+    window.geometry("640x365");window.minsize(480,340);window.configure(bg=UI_COLORS["bg"])
+    frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
+    ttk.Label(frame,text="Mẫu câu lệnh",style="Section.TLabel").pack(anchor="w")
+    result=[];saved={}
+    try:saved=load_command_templates(library_path)
+    except (OSError,ValueError) as error:
+        if not smoke:messagebox.showwarning("Không đọc được mẫu",str(error),parent=window)
+    choices=tk.StringVar()
+    row=ttk.Frame(frame);row.pack(fill="x",pady=(4,6))
+    combo=ttk.Combobox(row,textvariable=choices,state="readonly");combo.pack(side="left",fill="x",expand=True)
+    def reload(preferred=""):
+        items=[("Mẫu sẵn: "+n) for n in BUILTIN_COMMANDS]+[("Đã lưu: "+n) for n in sorted(saved,key=str.casefold)]
+        combo.configure(values=items);choices.set(preferred if preferred in items else items[0])
+    reload()
+    text=tk.Text(frame,height=5,wrap="word",bg=UI_COLORS["panel"],fg=UI_COLORS["text"],insertbackground=UI_COLORS["text"],relief="solid",borderwidth=1)
+    def apply_template():
+        item=choices.get()
+        source=BUILTIN_COMMANDS if item.startswith("Mẫu sẵn: ") else saved
+        command=source.get(item.split(": ",1)[-1])
+        if command:text.delete("1.0","end");text.insert("1.0",command)
+    ttk.Button(row,text="Dùng mẫu",command=apply_template).pack(side="left",padx=(4,0))
+    ttk.Label(frame,text="Câu lệnh (tối đa 500 ký tự)",style="Muted.TLabel").pack(anchor="w")
+    text.pack(fill="both",expand=True,pady=(4,6));text.insert("1.0",initial)
+    ttk.Label(frame,text="Ví dụ: Dựng tất cả clip; chuyển cảnh nhẹ; xem thử phim.\nChọn đủ tệp âm thanh/phụ đề trước khi yêu cầu sử dụng.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
+    actions=ttk.Frame(frame);actions.pack(fill="x",pady=(8,0))
+    def save():
+        nonlocal saved
+        name=simpledialog.askstring("Lưu mẫu","Tên mẫu mới (dùng ‘tất cả clip’ để tái sử dụng):",parent=window)
+        if name is None:return
+        try:
+            saved=save_command_template(library_path,name,text.get("1.0","end-1c"));reload("Đã lưu: "+name.strip())
+        except (OSError,ValueError) as error:messagebox.showerror("Không lưu được mẫu",str(error),parent=window)
+    def remove():
+        nonlocal saved
+        item=choices.get()
+        if not item.startswith("Đã lưu: "):return
+        name=item.split(": ",1)[1]
+        if not messagebox.askyesno("Xóa mẫu",f"Xóa mẫu ‘{name}’?",parent=window):return
+        try:saved=remove_command_template(library_path,name);reload()
+        except (OSError,ValueError) as error:messagebox.showerror("Không xóa được mẫu",str(error),parent=window)
+    def confirm():
+        command=text.get("1.0","end-1c").strip()
+        if not command or len(command)>500:
+            messagebox.showwarning("Câu lệnh", "Nhập 1–500 ký tự.",parent=window);return
+        result.append(command);window.destroy()
+    ttk.Button(actions,text="Lưu mẫu",command=save).pack(side="left")
+    delete_button=ttk.Button(actions,text="Xóa mẫu",command=remove,state="disabled");delete_button.pack(side="left",padx=4)
+    choices.trace_add("write",lambda *_:delete_button.configure(state="normal" if choices.get().startswith("Đã lưu: ") else "disabled"))
+    ttk.Button(actions,text="Tiếp tục",style="Primary.TButton",command=confirm).pack(side="right")
+    ttk.Button(actions,text="Hủy",command=window.destroy).pack(side="right",padx=4)
+    window.bind("<Escape>",lambda _e:window.destroy());window.update_idletasks();window.grab_set();text.focus_set()
+    if smoke:
+        window.update_idletasks();apply_template()
+        if text.get("1.0","end-1c")!=next(iter(BUILTIN_COMMANDS.values())):raise RuntimeError("Command template did not fill editor")
+        window.destroy();return None
+    parent.wait_window(window)
+    return result[0] if result else None
+
+
 def gui(smoke=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -1923,11 +1988,10 @@ def gui(smoke=False):
     last_command=None
     def command_dialog():
         nonlocal last_command
-        from tkinter import simpledialog
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        command=simpledialog.askstring("Dựng theo lệnh","Dựng/ghép N clip theo thứ tự hiện tại hoặc theo tên; tắt/giữ âm thanh gốc; tỷ lệ 9:16; tạo phụ đề tự động; chèn nhạc nền; nhạc nền 20%; lời thoại 90%; tiếng nền gốc 10%; chuyển cảnh 300ms; xem thử phim hoặc xuất MP4.\nChỉ hỗ trợ các thao tác dựng cục bộ đã nêu.",
-            initialvalue=last_command[1] if last_command and last_command[0]==tuple(files) else f"Dựng {len(files)} clip; xuất MP4",parent=root)
+        initial=last_command[1] if last_command and last_command[0]==tuple(files) else f"Dựng {len(files)} clip; xuất MP4"
+        command=choose_assembly_command(root,initial,voice_library_path().with_name("commands.json"))
         if command is None:return
         try:
             plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
@@ -2077,6 +2141,8 @@ def gui(smoke=False):
         toggle_tools();root.update_idletasks()
         if scroll_host.winfo_ismapped() or not preview_panel.winfo_ismapped():raise RuntimeError("Collapsed controls should reveal preview")
         toggle_tools();root.update_idletasks();verify_layout()
+        with tempfile.TemporaryDirectory() as test_dir:
+            choose_assembly_command(root,"Dựng 2 clip",Path(test_dir)/"commands.json",smoke=True)
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync
