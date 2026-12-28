@@ -55,6 +55,31 @@ class LiteTests(unittest.TestCase):
         self.assertGreater(signal(880,.45,.55),3*signal(440,.45,.55))
         self.assertAlmostEqual(float(probe(movie,FFPROBE)["format"]["duration"]),.8,delta=.1)
 
+    def test_one_command_folder_dialogue_export_and_technical_review(self):
+        import sys
+        folder=self.root/"voices";folder.mkdir()
+        for clip,line in ((self.a,"Chào em"),(self.b,"Chào anh")):
+            voice=folder/(clip.stem+".wav")
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=0.15",str(voice)],check=True,timeout=30)
+            (folder/(clip.stem+".txt")).write_text(line,encoding="utf-8")
+        output=self.root/"film.mp4"
+        cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
+             "--clips-folder",str(self.root),"--dialogue-folder",str(folder),"--out",str(output),
+             "--command","Dựng tất cả clip theo tên; nhập lời thoại tự động; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất"]
+        proc=subprocess.run(cmd,capture_output=True,timeout=90)
+        self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace")+proc.stdout.decode("utf-8",errors="replace"))
+        self.assertIn("Tổng vùng lấy mẫu",proc.stdout.decode("utf-8"))
+        self.assertIn("0 lỗi",proc.stdout.decode("utf-8"))
+        data=probe(output,FFPROBE);self.assertTrue(any(x["codec_type"]=="audio" for x in data["streams"]))
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(output),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(frame[2],frame[0])
+        before=output.read_bytes();output.unlink()
+        (folder/(self.b.stem+".txt")).unlink()
+        proc=subprocess.run(cmd,capture_output=True,timeout=30)
+        self.assertNotEqual(proc.returncode,0);self.assertFalse(output.exists())
+        self.assertIn("Thiếu",proc.stderr.decode("utf-8",errors="replace"))
+        self.assertGreater(len(before),0)
+
     def test_mp4_and_order(self):
         self.assertEqual(ordered_inputs([self.a,self.b]),[self.b.resolve(),self.a.resolve()])
         out=assemble([self.a,self.b],self.root/"vertical.mp4",mute=True,progress=lambda _:None)

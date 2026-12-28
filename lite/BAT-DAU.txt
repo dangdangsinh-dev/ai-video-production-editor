@@ -255,3 +255,12 @@ shot-2.mp4 cần shot-2.wav (hoặc MP3) và shot-2.txt (UTF-8,
 một dòng, tối đa 160 ký tự). Giữ nguyên cảnh đã thiết lập.
 Kiểm tra danh sách, xác nhận và bấm Áp dụng. Tự ghép theo tên,
 không tự nhận dạng nội dung hay tạo giọng; không gọi API.
+
+MỘT LỆNH DỰNG VÀ KIỂM TRA
+Chọn clip và đặt bản thu + TXT cùng tên trong thư mục clip.
+Dựng theo lệnh:
+Dựng tất cả clip theo tên; nhập lời thoại tự động; xuất MP4; kiểm tra phim sau xuất
+Dùng ‘nhập lời thoại từ thư mục’ nếu bản thu nằm riêng.
+Xác nhận kế hoạch và chọn nơi xuất. Dừng nếu thiếu bản thu/TXT.
+Không đổi thiết lập đang mở. Kiểm tra kỹ thuật lấy mẫu tối đa
+6 giây sau xuất, không thay thế xem phim. Không tự tạo giọng.

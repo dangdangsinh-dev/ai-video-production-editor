@@ -303,6 +303,41 @@ class WorkflowTests(unittest.TestCase):
         for bad in ["Dựng 4 clip","Dựng 5 clip; tạo giọng nữ","Dựng 5 clip; chèn phụ đề","Dựng 5 clip; 9:16; 1:1","Dựng 5 clip; dùng AI trả phí"]:
             with self.assertRaises(ValueError):parse_command(bad,5)
         with self.assertRaises(ValueError):parse_command("Dựng 5 clip; giữ âm thanh gốc",5,audio=True)
+    def test_command_auto_dialogue_and_postflight_reject_conflicts(self):
+        plan=parse_command("Dựng 2 clip; nhập lời thoại tự động; lời thoại 90%; xuất MP4; kiểm tra phim sau xuất",2,mute=False,audio=True,subtitles=True,asr=True,music=True)
+        self.assertTrue(plan.auto_dialogue and plan.audit_after and plan.mute)
+        self.assertFalse(plan.use_audio or plan.use_subtitles or plan.use_asr)
+        self.assertTrue(plan.use_music);self.assertEqual(plan.voice_volume,90)
+        for command in ("giữ âm thanh gốc","chèn âm thanh mới","chèn phụ đề SRT","không chèn phụ đề","tạo phụ đề tự động","nhập lời thoại tự động"):
+            with self.subTest(command=command),self.assertRaises(ValueError):
+                parse_command("Dựng 2 clip; nhập lời thoại tự động; "+command,2,audio=True,subtitles=True,asr=True)
+        with self.assertRaises(ValueError):parse_command("Dựng 2 clip; xem thử phim; kiểm tra phim sau xuất",2)
+
+    def test_command_resolves_complete_dialogue_and_keeps_project_unchanged(self):
+        from creative_studio_lite import resolve_command_dialogue,describe_assembly_plan,command_project_snapshot
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a=root/"shot-1.mp4";b=root/"shot-2.mp4"
+            voice=root/"shot-2.wav";saved=root/"saved.wav"
+            for p in (a,b,voice,saved):p.write_bytes(b"fixture")
+            existing={a:(saved,"Đã lưu")}
+            plan=parse_command("Dựng 2 clip theo thứ tự hiện tại; nhập lời thoại tự động; xuất MP4; kiểm tra phim sau xuất",2)
+            with self.assertRaisesRegex(ValueError,"Thiếu"):resolve_command_dialogue(plan,[b,a],existing)
+            (root/"shot-2.txt").write_text("Xin chào",encoding="utf-8")
+            effective=resolve_command_dialogue(plan,[b,a],existing)
+            self.assertEqual(effective,{**existing,b:(voice,"Xin chào")})
+            self.assertEqual(existing,{a:(saved,"Đã lưu")})
+            separate=parse_command("Dựng 2 clip; nhập lời thoại từ thư mục",2)
+            self.assertTrue(separate.choose_dialogue_folder)
+            with self.assertRaises(ValueError):resolve_command_dialogue(separate,[b,a],existing)
+            self.assertEqual(resolve_command_dialogue(separate,[b,a],existing,root),effective)
+            _,description=describe_assembly_plan(plan,[b,a],dialogue=effective)
+            self.assertIn("shot-2.mp4 → shot-2.wav: Xin chào",description)
+            self.assertIn("Sau xuất: tự kiểm tra",description)
+            self.assertEqual(command_project_snapshot(plan,[b,a],dialogue=effective).dialogue,effective)
+            other=root/"other";other.mkdir();c=other/"shot-3.mp4";c.write_bytes(b"fixture")
+            with self.assertRaisesRegex(ValueError,"nhiều thư mục"):resolve_command_dialogue(plan,[b,c],{})
+            with self.assertRaises(ValueError):resolve_command_dialogue(parse_command("Dựng 2 clip",2),[b,a],folder=root)
+
     def test_command_preserves_current_order_or_explicitly_sorts(self):
         for command,manual,reverse,expect in [
             ("Dựng 2 clip",True,False,(True,False)),

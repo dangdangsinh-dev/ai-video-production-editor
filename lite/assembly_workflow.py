@@ -23,6 +23,9 @@ class AssemblyPlan:
     ambient_volume:int=0
     voice_volume:int=100
     preview_only:bool=False
+    auto_dialogue:bool=False
+    audit_after:bool=False
+    choose_dialogue_folder:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
@@ -41,6 +44,9 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         seen.add(key)
     keep_explicit=False
     preview_only=False
+    auto_dialogue=False
+    audit_after=False
+    choose_dialogue_folder=False
     for part in re.split(r"\s*[,;]\s*|\s+va\s+",fold(command.replace("\n",";")).rstrip(".!?")):
         if not part:continue
         match=re.fullmatch(r"(?:hay )?(?:dung|ghep|noi)(?: phim| video)?(?: (?:tat ca|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
@@ -96,24 +102,34 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
         elif part in ("chuyen canh nhe","chuyen canh 200ms","chuyen canh 300ms","chuyen canh 500ms","khong chuyen canh"):
             once("chuyển cảnh")
             transition_ms=0 if part.startswith("khong") else 300 if part.endswith("nhe") else int(part.split()[-1][:-2])
+        elif part in ("nhap loi thoai tu dong","ghep loi thoai tu dong","nhap loi thoai tu thu muc"):
+            once("lời thoại tự động");auto_dialogue=True;choose_dialogue_folder=part.endswith("tu thu muc")
+        elif part in ("kiem tra phim sau xuat","kiem tra sau xuat"):
+            once("kiểm tra sau xuất");audit_after=True
         elif part=="xuat mp4":once("kiểu xuất");preview_only=False
         elif part in ("xem thu","xem thu phim","dung ban xem thu","chi xem thu"):
             once("kiểu xuất");preview_only=True
         else:raise ValueError("Chưa hỗ trợ phần lệnh: "+part+". Không thực hiện một phần lệnh.")
     if "dựng" not in seen:raise ValueError("Bắt đầu bằng ‘Dựng … clip’.")
+    if auto_dialogue:
+        if keep_explicit or ("âm thanh mới" in seen and audio) or "phụ đề" in seen:
+            raise ValueError("Lời thoại tự động tự tạo phụ đề và thay âm thanh/SRT chung; không dùng lệnh phụ đề riêng hoặc giữ tiếng gốc.")
+        mute=True;audio=False;subtitles=False;asr=False
+    if audit_after and preview_only:raise ValueError("Kiểm tra phim sau xuất cần xuất MP4, không phải xem thử.")
     if keep_explicit and audio:raise ValueError("Âm thanh mới sẽ thay âm thanh gốc; hai yêu cầu đang mâu thuẫn.")
     if transition_ms and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
     if asr and (subtitles or (mute and not audio)):raise ValueError("Phụ đề tự động cần âm thanh chính và không ghép đồng thời SRT.")
     if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
-    if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue):
+    if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue or auto_dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder)
 
 BUILTIN_COMMANDS={
     "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",
     "Phim dọc — xuất MP4":"Dựng tất cả clip; tỷ lệ 9:16; xuất MP4",
     "Phim ngang — xuất MP4":"Dựng tất cả clip; tỷ lệ 16:9; xuất MP4",
     "Chuyển cảnh nhẹ — xem thử":"Dựng tất cả clip; chuyển cảnh nhẹ; xem thử phim",
+    "Lời thoại tự động — MP4":"Dựng tất cả clip; nhập lời thoại tự động; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất",
 }
 
 def checked_command_template(name,command):

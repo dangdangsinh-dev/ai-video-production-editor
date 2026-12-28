@@ -1234,10 +1234,36 @@ def render_edit_project(path,output,progress=print,cancelled=None):
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
 
 
+def resolve_command_dialogue(plan,clips,existing=None,folder=None):
+    """Use complete, exact-name pairs; never silently produce a missing voice."""
+    if not plan.auto_dialogue:
+        if folder is not None:raise ValueError("Chỉ dùng thư mục lời thoại với lệnh nhập lời thoại tự động.")
+        return dict(existing or {})
+    clips=ordered_inputs(clips,preserve_order=True)
+    existing=validate_dialogue(clips,existing or {})
+    if len(existing)==len(clips):return existing
+    if folder is None:
+        if plan.choose_dialogue_folder:raise ValueError("Chọn thư mục lời thoại hoặc dùng --dialogue-folder.")
+        parents={clip.parent for clip in clips}
+        if len(parents)!=1:raise ValueError("Clip nằm ở nhiều thư mục; cần chọn thư mục lời thoại riêng.")
+        folder=next(iter(parents))
+    added,missing=match_dialogue_folder(clips,folder,existing)
+    if missing:raise ValueError("Thiếu bản thu hoặc TXT cho: "+", ".join(p.name for p in missing)+". Không dựng thiếu lời thoại.")
+    return {**existing,**added}
+
+
+def command_output_review(movie,settings,review_info,cancelled=None):
+    """Return a technical report; a review failure never removes a completed export."""
+    from postflight import audit_export,signature
+    return audit_export(Path(movie).resolve(),settings=settings,joined_duration=review_info.get("joinedDuration"),
+        expected_signature=signature(movie),engine=sys.modules[__name__],cancelled=cancelled)
+
+
 def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
     """Describe only the settings that the confirmed render will actually use."""
     clips=list(clips);dialogue=dialogue or {}
     if len(clips)!=plan.count:raise ValueError("Số clip không khớp kế hoạch.")
+    if plan.auto_dialogue and len(dialogue)!=len(clips):raise ValueError("Lời thoại tự động cần đủ các cảnh.")
     for enabled,path,label in ((plan.use_audio,audio,"âm thanh mới"),(plan.use_subtitles,subtitles,"SRT"),(plan.use_music,music,"nhạc nền"),(plan.use_asr,asr_model,"Whisper")):
         if enabled and not path:raise ValueError("Chưa chọn "+label+".")
     if dialogue and (plan.use_audio or plan.use_subtitles or plan.use_asr or not plan.mute):
@@ -1260,8 +1286,15 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
         lines.append("Kiểm tra mốc âm thanh và SRT theo thời lượng mới.")
     else:lines.append("Chuyển cảnh: Không mờ chồng")
     if plan.preview_only:lines.append("Bản xem thử tạm, không xuất phim chính thức.")
+    if plan.audit_after:lines.append("Sau xuất: tự kiểm tra kỹ thuật, lấy mẫu tối đa 6 giây.")
+    if plan.auto_dialogue:lines.append("Tự ghép bản thu/TXT theo tên; giữ lời thoại đã lưu. Không nhận dạng nội dung.")
     lines.append("");lines.append("DANH SÁCH CẢNH")
     lines.extend(f"{i:02}. {Path(p).name}" for i,p in enumerate(clips,1))
+    if plan.auto_dialogue:
+        for clip in clips:
+            voice,line=dialogue[clip]
+            lines.append(f"{Path(clip).name} → {voice.model.name if isinstance(voice,LocalVoice) else Path(voice).name}: {line}")
+
     return mode,"\n".join(lines)
 
 
@@ -1444,7 +1477,7 @@ def choose_assembly_command(parent,initial,library_path,*,smoke=False):
     ttk.Button(row,text="Dùng mẫu",command=apply_template).pack(side="left",padx=(4,0))
     ttk.Label(frame,text="Câu lệnh (tối đa 500 ký tự)",style="Muted.TLabel").pack(anchor="w")
     text.pack(fill="both",expand=True,pady=(4,6));text.insert("1.0",initial)
-    ttk.Label(frame,text="Ví dụ: Dựng tất cả clip; chuyển cảnh nhẹ; xem thử phim.\nChọn đủ tệp âm thanh/phụ đề trước khi yêu cầu sử dụng.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(frame,text="Ví dụ: Dựng tất cả clip; nhập lời thoại tự động; xuất MP4; kiểm tra phim sau xuất.\nDùng “nhập lời thoại từ thư mục” nếu bản thu nằm riêng.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=(8,0))
     def save():
         nonlocal saved
@@ -2295,7 +2328,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False):
+    def start(plan=None, *, preview=False, dialogue_override=None):
         nonlocal worker
         if not files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
@@ -2316,7 +2349,7 @@ def gui(smoke=False):
         values=(list(files),dest,plan.ratio if plan else ratio.get(),plan.mute if plan else mute.get(),
                 (audio.get() or None) if not plan or plan.use_audio else None,plan.reverse if plan else reverse.get())
         captions=(subtitle_path.get() or None) if not plan or plan.use_subtitles else None
-        selected_dialogue=dict(dialogue)
+        selected_dialogue=dict(dialogue if dialogue_override is None else dialogue_override)
         selected_asr=(asr_model.get() or None) if not plan or plan.use_asr else None
         if selected_asr and (captions or selected_dialogue or (values[3] and not values[4])):
             messagebox.showwarning("Phụ đề tự động","Cần giữ âm thanh gốc hoặc chọn âm thanh mới; không dùng đồng thời SRT/lời thoại theo cảnh.");return
@@ -2353,7 +2386,15 @@ def gui(smoke=False):
                         from postflight import signature
                         baseline={"settings":used_settings["settings"],"joined_duration":review_info.get("joinedDuration"),"expected_signature":signature(assembled)}
                     except Exception:pass  # Review metadata is optional; the movie is already saved.
-                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[]))))
+                review_text="";review_warning=False
+                if not preview and plan and plan.audit_after:
+                    events.put(("status","Đã xuất MP4. Đang kiểm tra kỹ thuật…"))
+                    try:
+                        report=command_output_review(assembled,used_settings["settings"],review_info,cancel)
+                        review_text=report.text();review_warning=bool(report.counts()["error"] or report.counts()["warning"])
+                    except Exception as error:
+                        review_text="MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: "+str(error);review_warning=True
+                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[]),review_text,review_warning)))
             except Exception as e:
                 events.put(("error", str(e)))
         worker = threading.Thread(target=task, daemon=True)
@@ -2377,15 +2418,20 @@ def gui(smoke=False):
             initial=command
             try:
                 plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
+                folder=None
+                if plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in files})>1) and len(dialogue)<len(files):
+                    folder=filedialog.askdirectory(parent=root,title="Chọn thư mục lời thoại cho các clip")
+                    if not folder:return
+                effective_dialogue=resolve_command_dialogue(plan,files,dialogue,folder)
                 mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
-                    audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=dialogue)
-                snapshot=command_project_snapshot(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=dialogue)
+                    audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
+                snapshot=command_project_snapshot(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
                 def review_command(cancel_event):
                     from quality_check import audit_project
                     return audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel_event)
                 if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot)):
                     last_command=(tuple(files),command)
-                    start(plan,preview=plan.preview_only)
+                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
@@ -2405,7 +2451,7 @@ def gui(smoke=False):
         try:
             while True:
                 kind, value = events.get_nowait()
-                if kind=="done":value,last_experience,last_review,input_warnings=value
+                if kind=="done":value,last_experience,last_review,input_warnings,review_text,review_warning=value
                 set_status(("Hoàn thành: " if kind=="done" else "Lỗi / dừng: " if kind=="error" else "")+value, "success" if kind=="done" else "error" if kind=="error" else "warning")
                 if kind in {"done", "preview_done", "error"}:
                     for item in controls:
@@ -2414,7 +2460,9 @@ def gui(smoke=False):
                     stop_button.configure(state="disabled")
                     if kind == "done":
                         last_movie=Path(value);output_button.configure(state="normal")
+                        if review_warning:set_status("MP4 đã lưu · kiểm tra sau xuất có lưu ý.", "warning")
                         warning_text=("\n\nLưu ý đầu vào:\n"+"\n".join(input_warnings)) if input_warnings else ""
+                        if review_text:warning_text+="\n\n"+review_text
                         if messagebox.askyesno("Hoàn thành",value+warning_text+"\nMở phim vừa xuất?",parent=root):play_last()
                     elif kind == "preview_done":
                         set_status("Bản xem thử đã sẵn sàng · chưa xuất phim chính thức.", "success")
@@ -2578,10 +2626,17 @@ if __name__ == "__main__":
     parser.add_argument("--asr-model")
     parser.add_argument("--asr-worker",nargs=4,help=argparse.SUPPRESS)
     parser.add_argument("--command")
+    parser.add_argument("--clips-folder")
+    parser.add_argument("--dialogue-folder")
     parser.add_argument("--transition-ms",type=int,choices=list(TRANSITIONS.values()),default=0)
     parser.add_argument("--reverse", action="store_true")
     parser.add_argument("--ui-smoke", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.clips_folder:
+        if args.clips or not args.command:parser.error("--clips-folder cần --command và không dùng kèm danh sách clip.")
+        try:args.clips=clips_from_folder(args.clips_folder)
+        except (ValueError,OSError) as error:parser.error(str(error))
+    if args.dialogue_folder and (not args.command or not args.clips):parser.error("--dialogue-folder cần clip và --command.")
     if args.asr_worker:
         asr_worker(*args.asr_worker)
     elif args.clips:
@@ -2589,7 +2644,16 @@ if __name__ == "__main__":
             parser.error("Cần --out.")
         if args.command:
             plan=parse_command(args.command,len(args.clips),args.ratio,args.mute,args.reverse,bool(args.audio),bool(args.subtitles),args.transition_ms,bool(args.music),bool(args.asr_model),music_volume=args.music_volume,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
-            assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only)
+            effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder)
+            review_info={}
+            movie=assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
+            if plan.audit_after:
+                from production_memory import snapshot
+                settings=snapshot(plan.ratio,plan.transition_ms,plan.mute,args.audio if plan.use_audio else None,effective_dialogue,args.music if plan.use_music else None,plan.ambient_volume,plan.voice_volume,plan.music_volume)
+                try:report=command_output_review(movie,settings,review_info)
+                except Exception as error:parser.exit(2,f"MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: {error}\n")
+                print(report.text())
+                if report.counts()["error"]:raise SystemExit(2)
         else:
             assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)
     else:
