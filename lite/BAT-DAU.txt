@@ -289,3 +289,11 @@ Ghép tất cả clip theo số thứ tự, chuyển cảnh 0,3 giây
 rồi xuất video MP4 dọc và kiểm tra phim sau khi xuất.
 Hỗ trợ dấu phẩy, dấu chấm, và, rồi, sau đó, tiếp theo.
 Không suy đoán ý ngoài danh sách lệnh đã hỗ trợ.
+
+
+TỰ TÌM ÂM THANH VÀ PHỤ ĐỀ
+Đặt cùng thư mục clip: am-thanh-moi.mp3, phu-de.srt, nhac-nen.mp3.
+Ghép tất cả clip theo tên, tự tìm âm thanh mới, tự tìm phụ đề SRT,
+tự tìm nhạc nền, nhạc nền 20% rồi xuất video MP4 dọc.
+Có thể dùng WAV/M4A/AAC/FLAC/OGG thay MP3.
+Tệp đã chọn thủ công được ưu tiên. Thiếu hoặc trùng thì báo lỗi.

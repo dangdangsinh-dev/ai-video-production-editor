@@ -77,6 +77,12 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 - Điều chỉnh âm lượng trong câu lệnh: “nhạc nền 20%; lời thoại 90%; tiếng nền gốc 10%”. Các mức 0–100%; nhạc nền cần tệp nhạc đã chọn, lời thoại/tiếng nền gốc cần tệp âm thanh mới hoặc lồng tiếng theo cảnh. Tác dụng chỉ trong lần dựng này, không sửa thanh âm lượng của dự án. Kiểm tra giá trị trong kế hoạch xác nhận.
 - CLI thêm `--subtitles captions.srt` hoặc `--command "Dựng 5 clip theo tên; chèn phụ đề; xuất MP4"`.
 
+## Tự tìm tệp âm thanh và phụ đề bằng một lệnh
+- Đặt các clip trong cùng thư mục với những tệp bạn đã chuẩn bị: `am-thanh-moi.mp3` (hoặc WAV/M4A/AAC/FLAC/OGG), `phu-de.srt`, `nhac-nen.mp3` (hoặc định dạng âm thanh hỗ trợ). Có thể dùng từng vai trò độc lập.
+- Ví dụ: **Ghép tất cả clip theo tên, tự tìm âm thanh mới, tự tìm phụ đề SRT, tự tìm nhạc nền, nhạc nền 20% rồi xuất video MP4 dọc và kiểm tra phim sau xuất.**
+- Chỉ tìm khi câu lệnh yêu cầu đúng vai trò, chỉ trong một thư mục chung của clip; không chọn ngẫu nhiên tệp khác. Nếu bạn đã chọn tệp trên giao diện hoặc bằng tùy chọn CLI, tệp đó được ưu tiên. Thiếu tệp, trùng tên gốc ở nhiều định dạng hoặc clip ở nhiều thư mục thì báo lỗi; không render một phần.
+- Kế hoạch xác nhận/lưu dự án/kiểm tra và dựng dùng cùng bộ tệp đã xác định; không đổi các thiết lập đang mở. Tắt yêu cầu tự tìm nếu muốn bỏ vai trò đó. Không gọi API, không tạo nhạc mới.
+
 ## Chuyển cảnh mờ chồng
 - Chọn Không (mặc định), 0,2 / 0,3 / 0,5 giây; tự áp dụng vào mọi điểm nối. Khi giữ tiếng gốc, phần âm thanh cũng mờ chồng đồng thời.
 - Mỗi điểm nối rút ngắn phim đúng thời lượng chồng. Ví dụ 5 clip × 8 giây, chuyển cảnh 300ms → 38,8 giây. Tệp âm thanh mới và phụ đề phải khớp thời gian mới; không tự dịch mốc lời thoại. Nếu phải giữ nguyên 40 giây, chọn Không.

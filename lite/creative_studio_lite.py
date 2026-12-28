@@ -1375,6 +1375,30 @@ def command_output_review(movie,settings,review_info,cancelled=None):
         expected_signature=signature(movie),engine=sys.modules[__name__],cancelled=cancelled)
 
 
+def resolve_command_media(plan,clips,*,audio=None,subtitles=None,music=None):
+    """Choose local roles explicitly requested by command; selected files have priority."""
+    paths=ordered_inputs(clips,preserve_order=True)
+    parents={clip.parent for clip in paths}
+    def resolve(enabled,find,selected,stem,extensions):
+        if not enabled:return None
+        if selected:return selected
+        if not find:raise ValueError(f"Chưa chọn tệp {stem}.")
+        if len(parents)!=1:raise ValueError(f"Cần chọn tệp {stem} vì clip nằm ở nhiều thư mục.")
+        folder=next(iter(parents))
+        candidates=[]
+        for i,path in enumerate(folder.iterdir(),1):
+            if i>5000:raise ValueError("Thư mục có quá nhiều mục; hãy chọn tệp âm thanh/phụ đề.")
+            if path.stem.casefold()!=stem or path.suffix.casefold() not in extensions:continue
+            if path.is_symlink() or not path.is_file():raise ValueError(f"Tệp tự tìm không phải tệp cục bộ hợp lệ: {path.name}")
+            candidates.append(path)
+        if not candidates:raise ValueError(f"Không tìm thấy {stem} trong thư mục clip.")
+        if len(candidates)!=1:raise ValueError(f"Nhiều tệp {stem}; hãy chọn đúng một tệp.")
+        return project_path(candidates[0])
+    return {"audio":resolve(plan.use_audio,plan.find_audio,audio,"am-thanh-moi",AUDIO_EXTENSIONS),
+            "subtitles":resolve(plan.use_subtitles,plan.find_subtitles,subtitles,"phu-de",{".srt"}),
+            "music":resolve(plan.use_music,plan.find_music,music,"nhac-nen",AUDIO_EXTENSIONS)}
+
+
 def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
     """Describe only the settings that the confirmed render will actually use."""
     clips=list(clips);dialogue=dialogue or {}
@@ -2447,7 +2471,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None):
         nonlocal worker
         if not files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
@@ -2465,14 +2489,18 @@ def gui(smoke=False):
             if Path(dest).exists():
                 messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
                 return
+        resolved=media_override if media_override is not None else {
+            "audio":(audio.get() or None) if not plan or plan.use_audio else None,
+            "subtitles":(subtitle_path.get() or None) if not plan or plan.use_subtitles else None,
+            "music":(music_path.get() or None) if not plan or plan.use_music else None}
         values=(list(files),dest,plan.ratio if plan else ratio.get(),plan.mute if plan else mute.get(),
-                (audio.get() or None) if not plan or plan.use_audio else None,plan.reverse if plan else reverse.get())
-        captions=(subtitle_path.get() or None) if not plan or plan.use_subtitles else None
+                resolved["audio"],plan.reverse if plan else reverse.get())
+        captions=resolved["subtitles"]
         selected_dialogue=dict(dialogue if dialogue_override is None else dialogue_override)
         selected_asr=(asr_model.get() or None) if not plan or plan.use_asr else None
         if selected_asr and (captions or selected_dialogue or (values[3] and not values[4])):
             messagebox.showwarning("Phụ đề tự động","Cần giữ âm thanh gốc hoặc chọn âm thanh mới; không dùng đồng thời SRT/lời thoại theo cảnh.");return
-        selected_music=(music_path.get() or None) if not plan or plan.use_music else None
+        selected_music=resolved["music"]
         selected_volume=plan.music_volume if plan else music_volume.get()
         selected_ambient=plan.ambient_volume if plan else ambient_level.get()
         selected_voice=plan.voice_volume if plan else voice_level.get()
@@ -2547,16 +2575,17 @@ def gui(smoke=False):
                     folder=filedialog.askdirectory(parent=root,title="Chọn thư mục lời thoại cho các clip")
                     if not folder:return
                 effective_dialogue=resolve_command_dialogue(plan,files,dialogue,folder,script=script)
+                media=resolve_command_media(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get())
                 mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
-                    audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
+                    **media,asr_model=asr_model.get(),dialogue=effective_dialogue)
                 if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
-                snapshot=command_project_snapshot(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get(),asr_model=asr_model.get(),dialogue=effective_dialogue)
+                snapshot=command_project_snapshot(plan,files,**media,asr_model=asr_model.get(),dialogue=effective_dialogue)
                 def review_command(cancel_event):
                     from quality_check import audit_project
                     return audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel_event)
                 if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot)):
                     last_command=(tuple(files),command)
-                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue)
+                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
@@ -2775,11 +2804,12 @@ if __name__ == "__main__":
             if args.voice_library and not plan.piper_script:parser.error("--voice-library chỉ dùng với lệnh Piper theo kịch bản.")
             profiles=load_voice_library(project_path(Path(args.voice_library).expanduser().absolute())) if args.voice_library else None
             effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles,script=args.dialogue_script)
+            media=resolve_command_media(plan,args.clips,audio=args.audio,subtitles=args.subtitles,music=args.music)
             review_info={}
-            movie=assemble(args.clips,args.out,plan.ratio,plan.mute,args.audio if plan.use_audio else None,plan.reverse,subtitles=args.subtitles if plan.use_subtitles else None,transition_ms=plan.transition_ms,music=args.music if plan.use_music else None,music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
+            movie=assemble(args.clips,args.out,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
             if plan.audit_after:
                 from production_memory import snapshot
-                settings=snapshot(plan.ratio,plan.transition_ms,plan.mute,args.audio if plan.use_audio else None,effective_dialogue,args.music if plan.use_music else None,plan.ambient_volume,plan.voice_volume,plan.music_volume)
+                settings=snapshot(plan.ratio,plan.transition_ms,plan.mute,media["audio"],effective_dialogue,media["music"],plan.ambient_volume,plan.voice_volume,plan.music_volume)
                 try:report=command_output_review(movie,settings,review_info)
                 except Exception as error:parser.exit(2,f"MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: {error}\n")
                 print(report.text())

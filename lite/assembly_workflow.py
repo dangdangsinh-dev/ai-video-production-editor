@@ -29,6 +29,9 @@ class AssemblyPlan:
     piper_script:bool=False
     piper_manifest:bool=False
     choose_dialogue_script:bool=False
+    find_audio:bool=False
+    find_subtitles:bool=False
+    find_music:bool=False
 
 def fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
@@ -37,7 +40,8 @@ def fold(text):
 def command_parts(command):
     """Split only recognized connectors; preserve decimal commas and dots."""
     normalized=fold(command.replace("\n",";")).rstrip(".!?")
-    normalized=re.sub(r"\s+nhe$","",normalized)
+    if not normalized.endswith("chuyen canh nhe"):
+        normalized=re.sub(r"\s+nhe$","",normalized)
     for part in re.split(r"\s*;\s*|(?<!\d)[,.]|[,.](?!\d)|\s+(?:va sau do|va roi|sau do|tiep theo|roi|va)\s+",normalized):
         part=part.strip()
         if part.startswith("hay "):part=part[4:]
@@ -63,6 +67,7 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     piper_script=False
     piper_manifest=False
     choose_dialogue_script=False
+    find_audio=find_subtitles=find_music=False
     for part in command_parts(command):
         if not part:continue
         match=re.fullmatch(r"(?:dung|ghep noi|ghep|noi)(?: phim| video)?(?: (?:tat ca(?: \d{1,2})?|\d{1,2}) (?:clip|canh|video)| (?:clip|canh|video))?(?: theo (?:thu tu )?(?:ten(?: tep)?|so(?: thu tu)?)(?: (tang dan|giam dan))?| theo thu tu(?: hien tai)?)?",part)
@@ -89,12 +94,16 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             else:
                 ratio={"doc":"9:16","ngang":"16:9","vuong":"1:1"}[aspect[2]]
                 if aspect[3] and aspect[3]!=ratio:raise ValueError("Hướng khung hình và tỷ lệ mâu thuẫn.")
+        elif part in ("tu tim am thanh moi","tu dong tim am thanh moi"):
+            once("âm thanh mới");audio=True;find_audio=True
         elif part in ("ghep am thanh moi","chen am thanh moi"):
             once("âm thanh mới")
             if not audio:raise ValueError("Chưa chọn tệp âm thanh mới.")
             audio=True
         elif part in ("khong ghep am thanh moi","khong chen am thanh moi"):
             once("âm thanh mới");audio=False
+        elif part in ("tu tim phu de srt","tu dong tim phu de srt"):
+            once("phụ đề");subtitles=True;asr=False;find_subtitles=True
         elif part in ("chen phu de","ghep phu de","chen phu de srt"):
             once("phụ đề")
             if not subtitles:raise ValueError("Chưa chọn tệp phụ đề SRT.")
@@ -109,6 +118,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             asr=True;subtitles=False
         elif part in ("khong tao phu de tu dong","khong nhan dang loi noi"):
             once("phụ đề");asr=False
+        elif part in ("tu tim nhac nen","tu dong tim nhac nen"):
+            once("nhạc nền");music=True;find_music=True
         elif part in ("chen nhac nen","ghep nhac nen"):
             once("nhạc nền")
             if not music:raise ValueError("Chưa chọn tệp nhạc nền.")
@@ -157,10 +168,11 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
     if "âm lượng nhạc nền" in seen and not music:raise ValueError("Chưa chọn hoặc đã tắt nhạc nền.")
     if seen & {"âm lượng tiếng nền gốc","âm lượng lời thoại"} and not (audio or dialogue or auto_dialogue):
         raise ValueError("Âm lượng lời thoại/tiếng nền gốc cần âm thanh mới hoặc lồng tiếng theo cảnh.")
-    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script)
+    return AssemblyPlan(count,reverse,mute,ratio,audio,subtitles,transition_ms,music,asr,preserve_order,music_volume,ambient_volume,voice_volume,preview_only,auto_dialogue,audit_after,choose_dialogue_folder,piper_script,piper_manifest,choose_dialogue_script,find_audio,find_subtitles,find_music)
 
 BUILTIN_COMMANDS={
     "Phim dọc — xem thử":"Dựng tất cả clip; tỷ lệ 9:16; xem thử phim",
+    "Tự tìm âm thanh/SRT — MP4":"Dựng tất cả clip; tự tìm âm thanh mới; tự tìm phụ đề SRT; tỷ lệ 9:16; xuất MP4; kiểm tra phim sau xuất",
     "Phim dọc — xuất MP4":"Dựng tất cả clip; tỷ lệ 9:16; xuất MP4",
     "Phim ngang — xuất MP4":"Dựng tất cả clip; tỷ lệ 16:9; xuất MP4",
     "Chuyển cảnh nhẹ — xem thử":"Dựng tất cả clip; chuyển cảnh nhẹ; xem thử phim",

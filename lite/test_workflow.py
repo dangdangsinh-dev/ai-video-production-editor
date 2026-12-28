@@ -327,6 +327,34 @@ class WorkflowTests(unittest.TestCase):
                 parse_command("Dựng 2 clip, "+phrase,2,subtitles=True)
         with self.assertRaises(ValueError):parse_command("Ghép nối tất cả 3 clip rồi xuất MP4",2)
 
+    def test_command_auto_media_roles_are_explicit_and_unambiguous(self):
+        from creative_studio_lite import resolve_command_media,command_project_snapshot,describe_assembly_plan
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();other=root/"other";other.mkdir()
+            a=root/"shot-1.mp4";b=root/"shot-2.mp4";c=other/"shot-2.mp4"
+            audio=root/"am-thanh-moi.wav";music=root/"nhac-nen.MP3";subs=root/"phu-de.srt"
+            for p in (a,b,c,audio,music,subs):p.write_bytes(b"fixture")
+            plan=parse_command("Dựng 2 clip; tự tìm âm thanh mới; tự tìm phụ đề SRT; tự tìm nhạc nền; nhạc nền 20%",2)
+            result=resolve_command_media(plan,[a,b])
+            self.assertEqual(result,{"audio":audio,"subtitles":subs,"music":music})
+            self.assertIn("nhac-nen.MP3",describe_assembly_plan(plan,[a,b],**result)[1])
+            snapshot=command_project_snapshot(plan,[a,b],**result)
+            self.assertEqual((snapshot.audio,snapshot.subtitles,snapshot.music),(audio,subs,music))
+            self.assertEqual(resolve_command_media(parse_command("Dựng 2 clip",2),[a,b]),dict.fromkeys(result))
+            duplicate=root/"am-thanh-moi.mp3";duplicate.write_bytes(b"fixture")
+            with self.assertRaisesRegex(ValueError,"Nhiều tệp"):resolve_command_media(plan,[a,b])
+            self.assertEqual(resolve_command_media(plan,[a,b],audio=duplicate)["audio"],duplicate)
+            duplicate.unlink();subs.unlink()
+            with self.assertRaisesRegex(ValueError,"Không tìm thấy phu-de"):resolve_command_media(plan,[a,b])
+            with self.assertRaisesRegex(ValueError,"nhiều thư mục"):resolve_command_media(plan,[a,c])
+            for bad in ("tự tìm âm thanh mới và giữ âm thanh gốc","tự tìm âm thanh mới và tạo giọng Piper từ danh sách cảnh","tự tìm phụ đề SRT và tạo phụ đề tự động","tự tìm nhạc nền và không chèn nhạc nền"):
+                with self.subTest(bad=bad),self.assertRaises(ValueError):parse_command("Dựng 2 clip; "+bad,2,asr=True)
+
+    def test_polite_suffix_preserves_transition_nhe(self):
+        self.assertEqual(parse_command("Dựng 2 clip; chuyển cảnh nhẹ",2).transition_ms,300)
+        self.assertEqual(parse_command("Dựng 2 clip rồi chuyển cảnh nhẹ nhé.",2).transition_ms,300)
+        self.assertEqual(parse_command("Dựng 2 clip; chuyển cảnh nhẹ rồi xuất MP4 nhé.",2).transition_ms,300)
+
     def test_command_auto_dialogue_and_postflight_reject_conflicts(self):
         plan=parse_command("Dựng 2 clip; nhập lời thoại tự động; lời thoại 90%; xuất MP4; kiểm tra phim sau xuất",2,mute=False,audio=True,subtitles=True,asr=True,music=True)
         self.assertTrue(plan.auto_dialogue and plan.audit_after and plan.mute)

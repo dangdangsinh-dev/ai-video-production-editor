@@ -80,6 +80,28 @@ class LiteTests(unittest.TestCase):
         self.assertIn("Thiếu",proc.stderr.decode("utf-8",errors="replace"))
         self.assertGreater(len(before),0)
 
+    def test_one_command_auto_media_export(self):
+        import sys,array
+        audio=self.root/"am-thanh-moi.wav";music=self.root/"nhac-nen.wav"
+        for path,freq in ((audio,400),(music,600)):
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i",f"sine=frequency={freq}:duration=0.8",str(path)],check=True,timeout=30)
+        subs=self.root/"phu-de.srt"
+        subs.write_text("1\n00:00:00,000 --> 00:00:00,700\nXin chào\n",encoding="utf-8")
+        output=self.root/"auto.mp4"
+        cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
+             "--clips-folder",str(self.root),"--out",str(output),
+             "--command","Ghép tất cả clip theo tên, tự tìm âm thanh mới, tự tìm phụ đề SRT, tự tìm nhạc nền, nhạc nền 20% rồi xuất video MP4 dọc"]
+        proc=subprocess.run(cmd,capture_output=True,timeout=90)
+        self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace")+proc.stdout.decode("utf-8",errors="replace"))
+        self.assertTrue(any(x["codec_type"]=="audio" for x in probe(output,FFPROBE)["streams"]))
+        raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(output),"-map","0:a:0","-ar","48000","-ac","1","-f","s16le","-"],timeout=30)
+        self.assertGreater(max(abs(i) for i in array.array("h",raw)),100)
+        frame=subprocess.check_output([FFMPEG,"-v","error","-ss","0.2","-i",str(output),"-frames:v","1","-pix_fmt","gray","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(max(frame),200)
+        output.unlink();subs.unlink()
+        proc=subprocess.run(cmd,capture_output=True,timeout=30)
+        self.assertNotEqual(proc.returncode,0);self.assertFalse(output.exists())
+
     def test_mp4_and_order(self):
         self.assertEqual(ordered_inputs([self.a,self.b]),[self.b.resolve(),self.a.resolve()])
         out=assemble([self.a,self.b],self.root/"vertical.mp4",mute=True,progress=lambda _:None)
