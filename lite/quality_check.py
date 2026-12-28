@@ -80,6 +80,46 @@ def count_subtitles_in_scene(entry, intervals):
     return sum(start<entry.end-1e-8 and end>entry.start+1e-8 for start,end in intervals)
 
 
+def timing_repair_suggestions(clips, durations, transition_ms, scene_lengths, full_lengths, *, incomplete=False):
+    """Offer the largest supported smaller overlap that fits all measured sources.
+
+    Estimates only: never change the project, stretch speech, or retime SRT.
+    """
+    clips=tuple(clips)
+    current=estimate_timeline(clips,durations,transition_ms)
+    if not current:return ()
+    def deficits(entries):
+        result=[]
+        for i,entry in enumerate(entries,1):
+            if entry.clip in scene_lengths:
+                missing=scene_lengths[entry.clip]-(entry.speech_end-entry.speech_start)
+                result.append((f"Lời thoại cảnh {i}",missing))
+        for label,length in full_lengths.items():
+            result.append((label,length-entries[-1].end))
+        return result
+    if not any(missing>1/30 for _,missing in deficits(current)):return ()
+    notes=["Gợi ý xử lý thời lượng (không tự áp dụng):"]
+    for candidate in (500,300,200,0):
+        if candidate>=transition_ms:continue
+        proposed=estimate_timeline(clips,durations,candidate)
+        if proposed and all(missing<=1e-8 for _,missing in deficits(proposed)):
+            choice=f"mờ chồng {candidate/1000:g} giây" if candidate else "không mờ chồng"
+            notes.append(f"Thử chọn {choice} (phim khoảng {proposed[-1].end:.2f}s). Các nguồn đã đo vừa khung theo ước tính.")
+            break
+    else:
+        baseline=estimate_timeline(clips,durations,0)
+        if baseline:
+            notes.append("Ngay cả khi không mờ chồng, các nguồn sau vẫn cần chỉnh:")
+            for label,missing in deficits(baseline):
+                if missing>1e-8:
+                    extra=math.ceil((missing-1e-8)*100)/100 if math.isfinite(missing*100) else missing
+                    action="điều chỉnh mốc phụ đề" if label=="Phụ đề SRT" else "dùng bản thu ngắn hơn"
+                    notes.append(f"  {label}: cần thêm khoảng {extra:.2f}s hình phù hợp hoặc {action}.")
+    if incomplete:notes.append("Một số nguồn chưa có thời lượng; chưa thể xác nhận toàn bộ phim vừa khung.")
+    notes.append("Nếu đổi chuyển cảnh, mốc hình thay đổi; kiểm tra lại lời thoại, SRT và xem thử trước khi xuất.")
+    return tuple(notes)
+
+
 @dataclass
 class Report:
     summary: str
@@ -481,10 +521,13 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
     report.summary=f"{len(clips)} clip · {project.ratio}"+(f" · khoảng {total:.2f} giây sau chuyển cảnh" if total is not None and total>0 else " · chưa xác định thời lượng")
     audio=read(project.audio,"audio","Âm thanh chính",engine.AUDIO_EXTENSIONS) if project.audio else None
     voice_notes={}
+    measured_scene_lengths={}
+    measured_full_lengths={}
     subtitle_intervals=None
     timeline_notes=[]
     if audio and report.timeline:
         timeline_notes.append(voice_timing_note(audio[3],report.timeline[-1].end,"Âm thanh chính"))
+        if audio[3] is not None:measured_full_lengths["Âm thanh chính"]=audio[3]
     if audio and audio[3] is not None and total is not None and audio[3]>total+.15:
         add("warning","voice_trim",f"Âm thanh chính dài {audio[3]:.2f}s, phim khoảng {total:.2f}s; phần cuối có thể bị cắt.")
     if project.music:
@@ -494,6 +537,7 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         try:
             _,end,subtitle_intervals=engine.read_subtitles(engine.project_path(project.subtitles),include_intervals=True)
             if report.timeline:
+                measured_full_lengths["Phụ đề SRT"]=end
                 outside=sum(cue_end>report.timeline[-1].end+1e-8 for _,cue_end in subtitle_intervals)
                 timeline_notes.append(f"SRT: {len(subtitle_intervals)} mục · {outside} mục kết thúc ngoài phim ước tính. Mục qua vùng chuyển cảnh có thể được đếm ở hai cảnh.")
 
@@ -527,6 +571,7 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         if d is not None:
             voice_notes[clip]=voice_timing_note(take[3] if take else None,d-fade*((i>0)+(i<len(clips)-1)))
         if take and take[3] is not None and d is not None:
+            measured_scene_lengths[clip]=take[3]
             available=d-fade*((i>0)+(i<len(clips)-1))
             if take[3]>available+1/30:
                 source_duration=duration(take[2],{})
@@ -540,6 +585,13 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         report.timeline=tuple(replace(entry,voice_note=voice_notes.get(entry.clip,""),
             subtitle_count=count_subtitles_in_scene(entry,subtitle_intervals) if subtitle_intervals is not None else None)
             for entry in report.timeline)
+        if not any(code in ("dialogue_conflict","asr_conflict") for _,code,_ in report.issues):
+            incomplete=(len(measured_scene_lengths)!=len(project.dialogue or {}) or
+                        (bool(project.audio) and "Âm thanh chính" not in measured_full_lengths) or
+                        (bool(project.subtitles) and "Phụ đề SRT" not in measured_full_lengths) or
+                        bool(project.asr_model))
+            timeline_notes.extend(timing_repair_suggestions(clips,durations,project.transition_ms,
+                measured_scene_lengths,measured_full_lengths,incomplete=incomplete))
         report.timeline_notes=tuple(timeline_notes)
     if missing_ambient and ((not project.mute and not project.audio) or (project.ambient_volume and (project.audio or dialogue))):
         add("info","silent_clips",f"{missing_ambient} clip không có âm thanh gốc để giữ/trộn.")

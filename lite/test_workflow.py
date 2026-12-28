@@ -1397,6 +1397,56 @@ class QualityTests(unittest.TestCase):
             self.assertIsNone(report.timeline[0].subtitle_count)
             self.assertNotIn("SRT xuất hiện",report.text("timeline"))
 
+    def test_timing_repair_selects_largest_feasible_overlap(self):
+        from quality_check import timing_repair_suggestions
+        a,b,c=map(Path,("shot-1.mp4","shot-2.mp4","shot-3.mp4"))
+        durations={a:8,b:8,c:8}
+        def suggest(scene,full=None,fade=500,**kwargs):
+            return "\n".join(timing_repair_suggestions((a,b,c),durations,fade,scene,full or {},**kwargs))
+        self.assertIn("mờ chồng 0.3 giây",suggest({b:7.3}))
+        self.assertIn("mờ chồng 0.2 giây",suggest({b:7.5}))
+        self.assertIn("không mờ chồng",suggest({b:7.9}))
+        # A good first-scene fit isn't sufficient if the middle scene uses two fades.
+        self.assertIn("mờ chồng 0.2 giây",suggest({a:7.6,b:7.5}))
+        self.assertIn("không mờ chồng",suggest({},{"Âm thanh chính":23.7,"Phụ đề SRT":23.9}))
+        self.assertEqual(suggest({a:6}),"")
+        self.assertIn("chưa có thời lượng",suggest({b:7.5},incomplete=True))
+        self.assertEqual(durations,{a:8,b:8,c:8})
+
+    def test_timing_repair_explains_when_reducing_overlap_is_insufficient(self):
+        from quality_check import timing_repair_suggestions
+        a,b=map(Path,("shot-1.mp4","shot-2.mp4"))
+        durations={a:8,b:8}
+        text="\n".join(timing_repair_suggestions((a,b),durations,300,{b:9.5},{"Phụ đề SRT":17.255}))
+        self.assertIn("Ngay cả khi không mờ chồng",text)
+        self.assertIn("Lời thoại cảnh 2: cần thêm khoảng 1.50s",text)
+        self.assertIn("Phụ đề SRT: cần thêm khoảng 1.26s",text)
+        self.assertIn("dùng bản thu ngắn hơn",text)
+        self.assertIn("điều chỉnh mốc phụ đề",text)
+        self.assertNotIn("Thử chọn",text)
+        self.assertEqual(timing_repair_suggestions((a,b),{a:8},300,{a:9},{}),())
+
+    def test_timing_repair_is_included_in_audit_without_changing_project(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,c,voice=(base/name for name in ("shot-1.mp4","shot-2.mp4","shot-3.mp4","voice.wav"))
+            for p in (a,b,c,voice):p.write_bytes(b"fixture")
+            project=EditProject((a,b,c),transition_ms=500,dialogue={b:(voice,"Chào em")})
+            probes=[]
+            def inspect(path):
+                probes.append(path)
+                if path==voice:return {"streams":[{"codec_type":"audio","duration":"7.5"}]}
+                return {"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            report=audit_project(project,inspect=inspect)
+            self.assertIn("Thử chọn mờ chồng 0.2 giây",report.text("timeline"))
+            self.assertIn("Gợi ý xử lý thời lượng",report.text())
+            self.assertIn("dialogue_timing",[code for _,code,_ in report.issues])
+            self.assertEqual(project.transition_ms,500)
+            self.assertEqual(probes,[a,b,c,voice])
+            for p in (a,b,c,voice):self.assertEqual(p.read_bytes(),b"fixture")
+
     def test_project_review(self):
         from creative_studio_lite import EditProject
         from quality_check import audit_project
