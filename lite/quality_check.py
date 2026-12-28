@@ -344,7 +344,7 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
     def check_cancel():
         if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
     try:
-        clips=engine.ordered_inputs([engine.project_path(x) for x in project.clips],project.reverse)
+        clips=engine.ordered_inputs([engine.project_path(x) for x in project.clips],project.reverse,preserve_order=project.manual_order)
     except (OSError,ValueError) as err:
         add("error","clips",str(err));return report
     if inspect is None:

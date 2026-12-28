@@ -159,3 +159,12 @@ Chọn toàn bộ clip: thay danh sách. Thêm clip: giữ clip cũ và bổ sun
 clip mới. Bỏ clip: mở danh sách, chọn clip cần bỏ, xác nhận. Không xóa
 hay đổi tên tệp nguồn. Lời thoại của các clip còn lại được giữ nguyên;
 nếu clip bị bỏ có lời thoại, chương trình hỏi trước khi bỏ thiết lập.
+
+
+THAY ĐỔI THỨ TỰ CẢNH
+Chọn một clip, dùng ↑ Lên / ↓ Xuống để đổi vị trí; "Theo tên"
+khôi phục thứ tự số cảnh. Xem thử và Dựng và xuất MP4 giữ thứ tự
+tùy chỉnh, cũng như lưu/mở dự án trên phiên bản này. Dựng theo lệnh
+vẫn sắp theo tên. Kiểm tra lại mốc nhạc và phụ đề sau khi đổi thứ tự.
+Dự án thứ tự tùy chỉnh dùng định dạng v2, không mở được bằng bản cũ.
+Các dự án theo tên vẫn dùng v1. Không đổi tên hay xóa video gốc.

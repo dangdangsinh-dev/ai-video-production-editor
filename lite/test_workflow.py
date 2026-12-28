@@ -35,7 +35,7 @@ class WorkflowTests(unittest.TestCase):
     def test_append_remove_clips_preserves_remaining_dialogue(self):
         from creative_studio_lite import update_clip_selection
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);a=root/"shot-001.mp4";b=root/"shot-002.mp4";c=root/"shot-003.mp4"
+            root=Path(d).resolve();a=root/"shot-001.mp4";b=root/"shot-002.mp4";c=root/"shot-003.mp4"
             for p in (a,b,c):p.write_bytes(b"fixture")
             dialogue={a:("voice-a","Chào em"),b:("voice-b","Chào anh")}
             selected,kept,lost=update_clip_selection([a,b],[c,b],dialogue,"add")
@@ -47,9 +47,30 @@ class WorkflowTests(unittest.TestCase):
             selected,kept,lost=update_clip_selection(selected,[a,c],kept,"remove")
             self.assertEqual((selected,kept,lost),([],{},1))
             self.assertTrue(all(p.read_bytes()==b"fixture" for p in (a,b,c)))
+            alias=root/"alias";alias.mkdir()
+            aliased=alias/".."/a.name
+            selected,kept,lost=update_clip_selection([aliased],[a],{aliased:dialogue[a]},"add")
+            self.assertEqual((selected,kept,lost),([a],{a:dialogue[a]},0))
             other=root/"other";other.mkdir();duplicate=other/a.name;duplicate.write_bytes(b"fixture")
             with self.assertRaises(ValueError):
                 update_clip_selection([a],[duplicate],dialogue,"add")
+
+    def test_manual_clip_order_moves_and_selection(self):
+        from creative_studio_lite import ordered_inputs,move_clip_order,update_clip_selection
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a=root/"shot-1.mp4";b=root/"shot-2.mp4";c=root/"shot-3.mp4"
+            for p in (a,b,c):p.write_bytes(b"fixture")
+            self.assertEqual(move_clip_order([a,b],0,-1),[a,b])
+            self.assertEqual(move_clip_order([a,b],0,1),[b,a])
+            self.assertEqual(move_clip_order([a,b],1,1),[a,b])
+            self.assertEqual(ordered_inputs([b,a],True,preserve_order=True),[a.resolve(),b.resolve()])
+            dialogue={a.resolve():("voice","Chào em")}
+            clips,kept,lost=update_clip_selection([b.resolve(),a.resolve()],[c],dialogue,"add",preserve_order=True)
+            self.assertEqual(clips,[b.resolve(),a.resolve(),c.resolve()])
+            self.assertEqual((kept,lost),(dialogue,0))
+            clips,kept,lost=update_clip_selection(clips,[b],kept,"remove",preserve_order=True)
+            self.assertEqual(clips,[a.resolve(),c.resolve()])
+            self.assertEqual((kept,lost),(dialogue,0))
 
     def test_project_round_trip_and_movable_folder(self):
         import json
@@ -110,7 +131,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(load_edit_project(path).ambient_volume,0)
             self.assertEqual(load_edit_project(path).voice_volume,100)
             self.assertNotIn("voiceVolume",data)
-            cases=[{"schemaVersion":True},{"ratio":[]},{"mute":1},{"musicVolume":True},{"ambientVolume":True},{"ambientVolume":101},{"voiceVolume":True},{"voiceVolume":-1},{"voiceVolume":101},{"clips":["../shot-001.mp4"]},
+            cases=[{"schemaVersion":2},{"manualOrder":True},{"schemaVersion":2,"manualOrder":False},{"schemaVersion":True},{"ratio":[]},{"mute":1},{"musicVolume":True},{"ambientVolume":True},{"ambientVolume":101},{"voiceVolume":True},{"voiceVolume":-1},{"voiceVolume":101},{"clips":["../shot-001.mp4"]},
                    {"clips":["//server/share/test.mp4"]},{"clips":["https://invalid.test/test.mp4"]},
                    {"clips":["shot-001.mp4","shot-001.mp4"]},{"clips":["missing.mp4"]},{"dialogue":[{"clip":"shot-001.mp4"}]},{"extra":"x"}]
             for bad in cases:

@@ -36,6 +36,19 @@ class LiteTests(unittest.TestCase):
         original=out.read_bytes()
         with self.assertRaises(FileExistsError):assemble([self.a],out,mute=True,progress=lambda _:None)
         self.assertEqual(out.read_bytes(),original)
+    def test_manual_clip_order_saved_and_rendered(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,render_edit_project
+        project=EditProject((self.a,self.b),manual_order=True)
+        dest=self.root/"manual.cstudio.json"
+        save_edit_project(dest,project)
+        restored=load_edit_project(dest)
+        self.assertEqual(restored.clips,(self.a.resolve(),self.b.resolve()))
+        self.assertTrue(restored.manual_order)
+        self.assertEqual(json.loads(dest.read_text(encoding="utf-8"))["schemaVersion"],2)
+        out=render_edit_project(dest,self.root/"manual.mp4",progress=lambda _:None)
+        frame=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+        self.assertGreater(frame[0],frame[2]) # manual order: red first
+
     def test_preview_reads_small_png_without_modifying_input(self):
         import struct
         before=self.a.read_bytes()

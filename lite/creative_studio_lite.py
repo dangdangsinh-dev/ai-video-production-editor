@@ -32,7 +32,7 @@ def natural_key(path: Path):
     return tuple((1, int(token)) if token.isdigit() else (0, token) for token in tokens), path.name
 
 
-def ordered_inputs(files, reverse=False) -> list[Path]:
+def ordered_inputs(files, reverse=False, *, preserve_order=False) -> list[Path]:
     paths = [Path(p).expanduser().resolve(strict=True) for p in files]
     if not 1 <= len(paths) <= 30:
         raise ValueError("Chọn từ 1 đến 30 video.")
@@ -43,16 +43,18 @@ def ordered_inputs(files, reverse=False) -> list[Path]:
         if path.name.casefold() in names:
             raise ValueError(f"Tên tệp bị trùng: {path.name}")
         names.add(path.name.casefold())
+    if preserve_order:return paths[::-1] if reverse else paths
     return sorted(paths, key=natural_key, reverse=reverse)
 
 
 
-def update_clip_selection(current, incoming, dialogue, mode):
+def update_clip_selection(current, incoming, dialogue, mode, *, preserve_order=False):
     """Edit a list of source references; preserve dialogue for unchanged clips."""
     if mode not in ("replace","add","remove"):
         raise ValueError("Thao tác danh sách clip không hợp lệ.")
-    current=list(current)
+    current=[Path(p).expanduser().resolve() for p in current]
     incoming=[Path(p).expanduser().resolve() for p in incoming]
+    dialogue={Path(p).expanduser().resolve():value for p,value in dialogue.items()}
     if mode=="replace":
         candidates=incoming
     elif mode=="add":
@@ -60,9 +62,19 @@ def update_clip_selection(current, incoming, dialogue, mode):
     else:
         removed=set(incoming)
         candidates=[p for p in current if p not in removed]
-    selected=ordered_inputs(candidates) if candidates else []
+    selected=ordered_inputs(candidates,preserve_order=preserve_order and mode!="replace") if candidates else []
     kept={p:value for p,value in dialogue.items() if p in selected}
     return selected,kept,len(dialogue)-len(kept)
+
+
+
+def move_clip_order(paths, index, step):
+    """Move one reference one position without changing the source files."""
+    if type(index) is not int or step not in (-1,1) or not 0<=index<len(paths):
+        raise ValueError("Chọn clip và vị trí hợp lệ.")
+    result=list(paths);target=index+step
+    if 0<=target<len(result):result[index],result[target]=result[target],result[index]
+    return result
 
 
 def winget_ffmpeg_pair(local_appdata):
@@ -608,9 +620,9 @@ def mix_original_ambience(video, original, volume, work, ffmpeg, ffprobe, cancel
 
 
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None, preserve_order=False) -> Path:
     cancelled = cancelled or threading.Event()
-    clips = ordered_inputs(files, reverse)
+    clips = ordered_inputs(files, reverse,preserve_order=preserve_order)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
         raise ValueError("Chọn chuyển cảnh hợp lệ và ít nhất 2 clip.")
     if ratio not in RATIOS:
@@ -863,6 +875,7 @@ class EditProject:
     dialogue: dict | None = None
     ambient_volume: int = 0
     voice_volume: int = 100
+    manual_order: bool = False
 
 
 
@@ -906,13 +919,13 @@ def project_path(value, folder=None):
 
 def checked_project(project):
     if (not isinstance(project,EditProject) or project.ratio not in tuple(RATIOS)
-        or type(project.mute) is not bool or type(project.reverse) is not bool
+        or type(project.mute) is not bool or type(project.reverse) is not bool or type(project.manual_order) is not bool
         or type(project.transition_ms) is not int or project.transition_ms not in TRANSITIONS.values()
         or type(project.music_volume) is not int or project.music_volume not in VOLUME_LEVELS
         or type(project.ambient_volume) is not int or project.ambient_volume not in VOLUME_LEVELS
         or type(project.voice_volume) is not int or project.voice_volume not in VOLUME_LEVELS):
         raise ValueError("Thiết lập dự án không hợp lệ.")
-    clips=tuple(ordered_inputs([project_path(p) for p in project.clips]))
+    clips=tuple(ordered_inputs([project_path(p) for p in project.clips],preserve_order=project.manual_order))
     def asset(value,extensions):
         if value is None:return None
         p=project_path(value)
@@ -933,7 +946,7 @@ def checked_project(project):
     dialogue=validate_dialogue(clips,dialogue)
     # Drafts may temporarily contain incompatible render options. Check those at export,
     # not during save; the user can still preserve and fix unfinished work.
-    return EditProject(clips,project.ratio,project.mute,project.reverse,project.transition_ms,audio,subtitles,music,project.music_volume,asr,dialogue,project.ambient_volume,project.voice_volume)
+    return EditProject(clips,project.ratio,project.mute,project.reverse,project.transition_ms,audio,subtitles,music,project.music_volume,asr,dialogue,project.ambient_volume,project.voice_volume,project.manual_order)
 
 
 def encode_project(project,folder):
@@ -945,11 +958,12 @@ def encode_project(project,folder):
     for clip,(voice,line) in p.dialogue.items():
         source={"kind":"piper","path":ref(voice.model),"speaker":voice.speaker} if isinstance(voice,LocalVoice) else {"kind":"audio","path":ref(voice)}
         lines.append({"clip":ref(clip),"voice":source,"text":line})
-    return {"schemaVersion":1,"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
+    return {"schemaVersion":2 if p.manual_order else 1,"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
         "mute":p.mute,"reverse":p.reverse,"transitionMs":p.transition_ms,"audio":ref(p.audio),"subtitles":ref(p.subtitles),
         "music":ref(p.music),"musicVolume":p.music_volume,"asrModel":ref(p.asr_model),"dialogue":lines,
         **({"ambientVolume":p.ambient_volume} if p.ambient_volume else {}),
-        **({"voiceVolume":p.voice_volume} if p.voice_volume!=100 else {})}
+        **({"voiceVolume":p.voice_volume} if p.voice_volume!=100 else {}),
+        **({"manualOrder":True} if p.manual_order else {})}
 
 
 def save_edit_project(path,project):
@@ -977,11 +991,13 @@ def load_edit_project(path):
     if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
     data=json.loads(raw.decode("utf-8-sig"))
     fields={"schemaVersion","kind","clips","ratio","mute","reverse","transitionMs","audio","subtitles","music","musicVolume","asrModel","dialogue"}
-    if (not isinstance(data,dict) or not fields <= set(data) <= fields|{"ambientVolume","voiceVolume"} or type(data["schemaVersion"]) is not int
-        or data["schemaVersion"]!=1 or data["kind"]!="creative-studio-edit"
+    if (not isinstance(data,dict) or not fields <= set(data) <= fields|{"ambientVolume","voiceVolume","manualOrder"} or type(data["schemaVersion"]) is not int
+        or data["schemaVersion"] not in (1,2)
+        or (data["schemaVersion"]==1 and "manualOrder" in data)
+        or (data["schemaVersion"]==2 and data.get("manualOrder") is not True) or data["kind"]!="creative-studio-edit"
         or not isinstance(data["clips"],list) or not 1<=len(data["clips"])<=30
         or not isinstance(data["dialogue"],list) or len(data["dialogue"])>30):
-        raise ValueError("Định dạng dự án Creative Studio Lite v1 không hợp lệ.")
+        raise ValueError("Định dạng dự án Creative Studio Lite v1/v2 không hợp lệ.")
     def ref(value,optional=False):
         if optional and value is None:return None
         if not isinstance(value,str):raise ValueError("Tham chiếu tệp dự án không hợp lệ.")
@@ -1000,14 +1016,14 @@ def load_edit_project(path):
         else:raise ValueError("Loại giọng không hợp lệ.")
         dialogue[clip]=(source,row["text"])
     return checked_project(EditProject(clips,data["ratio"],data["mute"],data["reverse"],data["transitionMs"],
-        ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue,data.get("ambientVolume",0),data.get("voiceVolume",100)))
+        ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue,data.get("ambientVolume",0),data.get("voiceVolume",100),data.get("manualOrder",False)))
 
 
 def render_edit_project(path,output,progress=print,cancelled=None):
     project=load_edit_project(path)
     return assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
-        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume)
+        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
 
 
 def gui(smoke=False):
@@ -1119,7 +1135,7 @@ def gui(smoke=False):
                 if files and not messagebox.askyesno("Nhập clip mới","Thay danh sách clip đang chọn và bỏ lời thoại theo cảnh hiện có?",parent=root):
                     return
                 files[:]=selected;dialogue.clear();dialogue_label.set("Chưa có lời thoại")
-                ratio.set(new_ratio);reverse.set(False);refresh()
+                ratio.set(new_ratio);reverse.set(False);manual_order.set(False);refresh()
                 set_status(f"Đã nhập {len(files)} clip theo thứ tự cảnh. Kiểm tra âm thanh/phụ đề rồi xuất MP4.","success")
                 return True
             from production_memory import audio_context
@@ -1295,6 +1311,7 @@ def gui(smoke=False):
     ratio = tk.StringVar(value="9:16")
     mute = tk.BooleanVar(value=True)
     reverse = tk.BooleanVar(value=False)
+    manual_order=tk.BooleanVar(value=False)
     transition = tk.StringVar(value="Không")
     status = tk.StringVar(value="Chọn các clip video để bắt đầu.")
     events = queue.Queue()
@@ -1306,7 +1323,7 @@ def gui(smoke=False):
         from quality_gui import open_quality
         snapshot=EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
             audio.get() or None,subtitle_path.get() or None,music_path.get() or None,music_volume.get(),
-            asr_model.get() or None,dict(dialogue),ambient_level.get(),voice_level.get())
+            asr_model.get() or None,dict(dialogue),ambient_level.get(),voice_level.get(),manual_order.get())
         def review(cancel):
             from quality_lessons import append_reminders,lesson_path,load_lessons
             report=audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel)
@@ -1345,7 +1362,7 @@ def gui(smoke=False):
     def snapshot_project():
         def opt(value):return Path(value.get()) if value.get() else None
         return EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
-            opt(audio),opt(subtitle_path),opt(music_path),music_volume.get(),opt(asr_model),dict(dialogue),ambient_level.get(),voice_level.get())
+            opt(audio),opt(subtitle_path),opt(music_path),music_volume.get(),opt(asr_model),dict(dialogue),ambient_level.get(),voice_level.get(),manual_order.get())
     def update_project_indicator():
         label=("• Chưa lưu thay đổi" if project_has_unsaved_changes(snapshot_project(),project_baseline)
                else project_display)
@@ -1380,7 +1397,7 @@ def gui(smoke=False):
         except Exception as error:
             messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
         if not confirm_unsaved():return
-        files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse)
+        files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse);manual_order.set(p.manual_order)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
         audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
         music_path.set(str(p.music or ""));music_name.set(p.music.name if p.music else "Chưa chọn")
@@ -1427,6 +1444,8 @@ def gui(smoke=False):
         update_list_label()
     ttk.Button(panel,textvariable=list_heading,command=toggle_list).pack(anchor="w")
     list_frame = ttk.Frame(panel)
+    order_row=ttk.Frame(list_frame);order_row.pack(side="bottom",fill="x",pady=(4,0))
+    order_label=tk.StringVar(value="Theo tên")
     c=UI_COLORS
     listbox=tk.Listbox(list_frame,height=4,exportselection=False,bg=c["field"],fg=c["text"],selectbackground=c["selection"],
                       selectforeground=c["text"],highlightbackground=c["border"],highlightcolor=c["primary"],
@@ -1487,20 +1506,40 @@ def gui(smoke=False):
     output_button=ttk.Button(playback_row,text="Mở phim vừa xuất",state="disabled",command=play_last)
     output_button.pack(side="left")
     listbox.bind("<<ListboxSelect>>",request_preview)
-    def refresh():
-        display_paths[:]=ordered_inputs(files, reverse.get()) if files else []
+    def refresh(selected_path=None):
+        display_paths[:]=ordered_inputs(files,reverse.get(),preserve_order=manual_order.get()) if files else []
         listbox.delete(0, tk.END)
-        for p in display_paths:listbox.insert(tk.END,p.name)
+        for i,p in enumerate(display_paths,1):listbox.insert(tk.END,f"{i:02}. {p.name}")
         update_list_label()
-        if display_paths:listbox.selection_set(0);listbox.see(0)
+        order_label.set("Tùy chỉnh" if manual_order.get() else "Theo tên")
+        if display_paths:
+            i=display_paths.index(selected_path) if selected_path in display_paths else 0
+            listbox.selection_set(i);listbox.see(i)
         request_preview()
+    def move_selected(step):
+        path=selected_clip()
+        if path is None:return
+        ordered=move_clip_order(display_paths,display_paths.index(path),step)
+        if ordered==display_paths:return
+        files[:]=ordered;manual_order.set(True);reverse.set(False)
+        refresh(path)
+        set_status("Đã đổi thứ tự cảnh. Kiểm tra mốc âm thanh và phụ đề.", "success")
+    def sort_by_name():
+        current=selected_clip()
+        files[:]=ordered_inputs(files) if files else []
+        manual_order.set(False);reverse.set(False);refresh(current)
+    for label,callback in (("↑ Lên",lambda:move_selected(-1)),("↓ Xuống",lambda:move_selected(1)),("Theo tên",sort_by_name)):
+        button=ttk.Button(order_row,text=label,command=callback)
+        button.pack(side="left",padx=(0,4));controls.append(button)
+    ttk.Label(order_row,textvariable=order_label,style="Muted.TLabel").pack(side="left",padx=4)
     def update_selection(incoming,mode):
         try:
-            selected,kept,lost=update_clip_selection(files,incoming,dialogue,mode)
+            selected,kept,lost=update_clip_selection(files,incoming,dialogue,mode,preserve_order=manual_order.get())
             if lost and not messagebox.askyesno("Bỏ lời thoại",
                 f"{lost} cảnh bị bỏ khỏi danh sách sẽ mất thiết lập lời thoại. Các cảnh còn lại giữ nguyên. Tiếp tục?",parent=root):
                 return
             files[:]=selected
+            if mode=="replace" or not files:manual_order.set(False)
             dialogue.clear();dialogue.update(kept)
             dialogue_label.set(f"Đã thiết lập {len(dialogue)} cảnh" if dialogue else "Chưa có lời thoại")
             refresh()
@@ -1624,7 +1663,7 @@ def gui(smoke=False):
         window.geometry("640x550");window.transient(root);window.grab_set()
         body=ttk.Frame(window,padding=16);body.pack(fill="both",expand=True)
         working=dict(dialogue)
-        paths=ordered_inputs(files,reverse.get())
+        paths=ordered_inputs(files,reverse.get(),preserve_order=manual_order.get())
         labels=[f"{i+1}. {p.name}" for i,p in enumerate(paths)]
         selected=tk.StringVar(value=labels[0])
         voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar();speaker=tk.StringVar(value="0")
@@ -1776,6 +1815,7 @@ def gui(smoke=False):
         selected_volume=music_volume.get()
         selected_ambient=ambient_level.get()
         selected_voice=voice_level.get()
+        selected_manual_order=manual_order.get() and plan is None
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
         if preview:
@@ -1797,7 +1837,7 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             try:
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
                 baseline=None
                 if not preview:
                     try:
@@ -1827,6 +1867,7 @@ def gui(smoke=False):
             plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()))
             names="\n".join(p.name for p in ordered_inputs(files,plan.reverse))
             description=f"{plan.count} clip · {plan.ratio}\nÂm thanh: "+("Thay bằng tệp mới" if plan.use_audio else "Tắt" if plan.mute else "Giữ gốc")+"\nPhụ đề: "+("Whisper tự động" if plan.use_asr else "SRT đã chọn" if plan.use_subtitles else "Không")+"\n\n"+names
+            if manual_order.get():description+="\nLệnh dựng sắp theo tên; để giữ thứ tự tùy chỉnh hãy dùng nút Dựng và xuất MP4."
             if plan.use_asr:
                 description+="\nNhận dạng tiếng Việt cục bộ từ âm thanh chính trước khi ghép nhạc."
             if dialogue:
@@ -1960,7 +2001,7 @@ def gui(smoke=False):
         root.geometry("800x520");root.update_idletasks();root.update()
         verify_layout()
         toggle_list();root.update_idletasks()
-        if not list_frame.winfo_ismapped():raise RuntimeError("Clip list did not expand")
+        if not list_frame.winfo_ismapped() or not order_row.winfo_ismapped():raise RuntimeError("Clip list or order controls did not expand")
         toggle_list();root.update_idletasks()
         if list_frame.winfo_ismapped():raise RuntimeError("Clip list did not collapse")
         toggle_tools();root.update_idletasks()
