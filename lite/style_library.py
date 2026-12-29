@@ -143,6 +143,50 @@ def learned_reference_style(entries,target_skill,reference=None,current=None):
             "historical":len(historical),"fields":result["fields"],"current_included":current_included}
 
 
+def planning_style_proposal(entries,skill_id,reference=None,current=None,current_origin=None):
+    """Project-only, measured proposal; never change the library or source selection.
+
+    A compatible approved style is the baseline. Only measured fields may
+    change; if the history cannot establish a majority, use the active sample
+    alone, explicitly labeled as single-sample guidance. Do not select a lone
+    historical file or use evidence belonging to a different Skill.
+    """
+    base=current if current is not None and current_origin in (None,"general",skill_id) else None
+    baseline=validate_style(base) if base is not None else suggest_style(skill_id)
+    active=validate_profile(reference) if reference is not None else None
+    learned=learned_reference_style(entries,skill_id,active,baseline)
+    if learned is not None:
+        measured={key:field for key,field in learned["fields"].items() if field["reason"]=="majority"}
+        return {"style":learned["style"],"references":learned["references"],"skill":skill_id,
+                "mode":"majority","fields":measured,"used":learned["used"],"total":learned["total"],
+                "current_included":learned["current_included"],"keeps_baseline":base is not None}
+    if active is not None:
+        single=reference_agreement(skill_id,[active],baseline,name="Video tham khảo "+skill_id)
+        measured={key:field for key,field in single["fields"].items() if field["reason"]=="single"}
+        if measured:
+            return {"style":single["style"],"references":[active],"skill":skill_id,
+                    "mode":"single","fields":measured,"used":1,"total":1,
+                    "current_included":True,"keeps_baseline":base is not None}
+    raise ValueError("Cần video tham khảo đủ mẫu hoặc ít nhất hai hồ sơ cùng Skill có đặc điểm đồng thuận.")
+
+
+def planning_style_preview(proposal):
+    """Explain final options and distinguish measured guidance from defaults."""
+    labels=dict(zip(OPTIONS,("Nhịp dựng","Ánh sáng","Tương phản","Tông màu","Độ rực","Máy quay","Bố cục")))
+    if proposal["mode"]=="majority":
+        source=f"{proposal['used']}/{proposal['total']} hồ sơ khác biệt cùng Skill"
+        if proposal["current_included"]:source+=" (có mẫu hiện tại)"
+    else:source="Một video hiện tại; chưa có đồng thuận nhiều mẫu"
+    profile=proposal["style"]
+    lines=[source]
+    for key,options in OPTIONS.items():
+        field=proposal["fields"].get(key)
+        evidence=(f"{field['votes'][field['selected']]}/{field['total']} đồng thuận" if proposal["mode"]=="majority" else "một mẫu") if field else (
+            "giữ thiết lập đã duyệt" if proposal["keeps_baseline"] else "gợi ý Skill")
+        lines.append(f"{labels[key]}: {options[profile[key]][0]} ({evidence})")
+    return "\n".join(lines)
+
+
 def rank_styles(entries,target_skill,reference=None):
     """Rank existing approved recipes, not source videos; no mutation or AI calls.
 

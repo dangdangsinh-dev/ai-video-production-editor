@@ -486,11 +486,14 @@ danh sách, kể cả khi có bộ lọc đang bật.
 
 
 ### Lập cảnh bằng câu lệnh tiếng Việt
-Trong AI lập cảnh, bấm **Lệnh lập cảnh**. Sửa 4 trường trên dòng đầu; từ dòng Ý tưởng trở đi là kịch bản tự do.
+Trong AI lập cảnh, bấm **Lệnh lập cảnh**. Sửa các trường trên dòng đầu; từ dòng Ý tưởng trở đi là kịch bản tự do.
 
 ```text
-Skill: Tự gợi ý; Số cảnh: 8; Tỷ lệ: 9:16; Nguồn: Clip có sẵn (Flow/Muse)
+Skill: Tự gợi ý; Số cảnh: 8; Tỷ lệ: 9:16; Nguồn: Clip có sẵn (Flow/Muse); Phong cách: Giữ hiện tại
 Ý tưởng: Chuyện tình Đinh và Ninh tại quán cà phê.
 ```
 
 Dùng tên hoặc mã của một trong 13 Skill, hoặc Tự gợi ý. Gợi ý cục bộ hiển thị từ khóa khớp; nếu hòa điểm hoặc không có dữ liệu thì chọn Đa chủ đề. Sau xác nhận, nạp ý tưởng, Skill cụ thể, số cảnh, tỷ lệ và nguồn video. Không thay danh sách cảnh đã mở, không sửa thư viện hay bộ nhớ, không tải mô hình hoặc gọi AI. Mở Trợ lý sản xuất để dùng quy trình tương ứng, hoặc bấm AI tạo cảnh sau khi kiểm tra kết nối và các thiết lập đã duyệt.
+
+- Đổi trường tùy chọn thành `Phong cách: Học từ video` để lập một đề xuất phong cách từ thống kê tham khảo. Ưu tiên đa số ít nhất hai hồ sơ khác biệt của đúng Skill (tối đa 12, có thể gồm mẫu hiện tại); chỉ đổi các đặc điểm đo được có đồng thuận. Nếu chưa đủ đa số nhưng có video hiện tại đủ mẫu, ghi rõ gợi ý từ một video. Giữ các lựa chọn còn lại của phong cách đã duyệt tương thích hoặc gợi ý Skill. Nếu thiếu bằng chứng, từ chối cả lệnh, không nạp một phần.
+- Xem đầy đủ 7 đặc điểm, nguồn bằng chứng, rồi xác nhận. Chỉ lưu phong cách trong dự án đang mở khi duyệt; không tự lưu vào thư viện, sửa danh sách cảnh cũ hoặc gửi dữ liệu tới AI. Đây là thống kê nhịp và màu/độ sáng, không phải học danh tính, nội dung, lời thoại hoặc sao chép video mẫu.

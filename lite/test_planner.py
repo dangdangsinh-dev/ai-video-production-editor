@@ -320,6 +320,18 @@ class ProductionAssistantTests(unittest.TestCase):
             self.assertIn(reason,value["reason"])
             self.assertEqual(value["source"],"ComfyUI cục bộ")
 
+    def test_planning_command_style_opt_in_is_explicit_and_backward_compatible(self):
+        from production_assistant import planning_command_text,resolve_planning_command
+        skills=load_skills()
+        command=planning_command_text("Chuyện tình","Tự gợi ý",8,"9:16","Clip có sẵn (Flow/Muse)")
+        self.assertEqual(resolve_planning_command(command,skills)["style_mode"],"keep")
+        self.assertEqual(resolve_planning_command(command.replace("; Phong cách: Giữ hiện tại",""),skills)["style_mode"],"keep")
+        self.assertEqual(resolve_planning_command(command.replace("Giữ hiện tại","Học từ video"),skills)["style_mode"],"learn")
+        for value in ("Tự tạo video","Học từ video; Phong cách: Giữ hiện tại"):
+            with self.assertRaises(ValueError):
+                resolve_planning_command(command.replace("Giữ hiện tại",value),skills)
+        self.assertEqual(resolve_planning_command(command+"\nPhong cách: Học từ video",skills)["style_mode"],"keep")
+
     def test_planning_command_bad_headers_fail_closed(self):
         from production_assistant import planning_command_text,resolve_planning_command
         skills=load_skills()
@@ -799,6 +811,52 @@ class StyleRecommendationTests(unittest.TestCase):
         self.assertFalse(rank_styles({"other":entries["other"]},"romance")[0]["recommended"])
         with self.assertRaises(ValueError):rank_styles(entries,"unknown")
         with self.assertRaises(ValueError):rank_styles({"bad":{}},"romance")
+
+    def test_planning_style_proposal_measured_majority_and_approved_baseline(self):
+        from style_library import planning_style_proposal,planning_style_preview
+        from style_profiles import suggest_style
+        a=self.profile()
+        b=self.profile(seconds=9);b["visual"]["brightness"]=.85
+        active=self.profile(seconds=3);active["visual"]["brightness"]=.5
+        current={**suggest_style("romance"),"light":"bright","motion":"dynamic"}
+        entries={"a":self.entry("romance",references=[a,b]),
+                 "b":self.entry("education",references=[self.profile(seconds=7)])}
+        before=copy.deepcopy((entries,current,active))
+        with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+            value=planning_style_proposal(entries,"romance",active,current,"romance")
+        self.assertEqual((value["mode"],value["used"],value["total"]),("majority",3,3))
+        self.assertEqual(value["style"]["light"],"bright")
+        self.assertEqual(value["style"]["motion"],"dynamic")
+        self.assertEqual(value["style"]["palette"],"cool")
+        self.assertNotIn("light",value["fields"])
+        self.assertNotIn("motion",value["fields"])
+        self.assertIn("3/3 đồng thuận",planning_style_preview(value))
+        self.assertIn("giữ thiết lập đã duyệt",planning_style_preview(value))
+        self.assertEqual((entries,current,active),before)
+
+    def test_planning_style_proposal_single_sample_and_incompatible_style(self):
+        from style_library import planning_style_proposal,planning_style_preview
+        from style_profiles import suggest_style
+        active=self.profile(version=1)
+        unrelated={**suggest_style("music-video"),"motion":"dynamic"}
+        value=planning_style_proposal({},"romance",active,unrelated,"music-video")
+        self.assertEqual(value["mode"],"single")
+        self.assertEqual(set(value["fields"]),{"pace"})
+        self.assertEqual(value["style"]["motion"],suggest_style("romance")["motion"])
+        self.assertEqual(value["references"],[active])
+        self.assertFalse(value["keeps_baseline"])
+        self.assertIn("Một video",planning_style_preview(value))
+        self.assertNotIn("1/1 đồng thuận",planning_style_preview(value))
+
+    def test_planning_style_proposal_rejects_missing_or_duplicated_history(self):
+        from style_library import planning_style_proposal
+        a=self.profile()
+        same=self.entry("romance",references=[a])
+        other=self.entry("education",references=[a,self.profile(seconds=9)])
+        for entries,ref in (({},None),({"a":same,"b":same},None),({"a":other},None),
+                            ({},self.profile(seconds=1)),({},self.profile(version=1,changes=0))):
+            with self.subTest(entries=len(entries),ref=ref),self.assertRaises(ValueError):
+                planning_style_proposal(entries,"romance",ref)
 
     def test_learned_reference_same_skill_dedup_and_preserve_draft(self):
         from style_library import learned_reference_style

@@ -255,12 +255,22 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def apply_planning_command(command,owner):
         from production_assistant import resolve_planning_command
         if busy:return False
-        try:value=resolve_planning_command(command,skills)
-        except ValueError as error:
+        proposal=None;invalid_styles=0
+        try:
+            value=resolve_planning_command(command,skills)
+            if value["style_mode"]=="learn":
+                from style_library import library_folder,list_entries,planning_style_proposal,planning_style_preview
+                entries,invalid_styles=list_entries(library_folder())
+                proposal=planning_style_proposal(entries,value["skill"],reference_profile,style_profile,style_skill)
+        except (ValueError,OSError) as error:
             messagebox.showwarning("Lệnh lập cảnh",str(error),parent=owner);return False
         summary=f"{value['skill_title']} · {value['count']} cảnh · {value['ratio']}\n{value['source']}\n{value['reason']}"
         if plan is not None:summary+="\nDanh sách cảnh đang mở được giữ nguyên; tạo danh sách mới là bước riêng."
-        if style_profile is not None and style_skill not in (None,"general",value["skill"]):
+        if proposal is not None:
+            summary+="\n\nPhong cách đề xuất — duyệt cho phim:\n"+planning_style_preview(proposal)
+            if style_profile is not None:summary+="\nThay phong cách dự án đang dùng (không sửa cảnh đã tạo)."
+            if invalid_styles:summary+=f"\n{invalid_styles} hồ sơ lỗi bị bỏ qua, giữ nguyên tệp."
+        elif style_profile is not None and style_skill not in (None,"general",value["skill"]):
             summary+="\nPhong cách đã duyệt thuộc Skill khác; kiểm tra lại trong Trợ lý sản xuất."
         if experience_profile is not None:
             try:experience_context(experience_profile,value["count"],value["ratio"])
@@ -269,8 +279,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 "\nChỉ nạp ý tưởng và thiết lập, không gọi AI, không tải mô hình. Tiếp tục?",parent=owner):return False
         idea.delete("1.0","end");idea.insert("1.0",value["idea"])
         skill.set(value["skill_title"]);count.set(str(value["count"]));ratio.set(value["ratio"]);source_mode.set(value["source"])
+        if proposal is not None:approve_assistant_style(proposal["style"],proposal["references"],proposal["skill"])
         update_movie_button()
-        mark("Đã nạp lệnh · "+value["skill_title"]+". Mở Trợ lý sản xuất hoặc AI tạo cảnh.","success")
+        mark("Đã nạp lệnh · "+value["skill_title"]+(" · đã duyệt phong cách." if proposal else ".")+" Mở Trợ lý sản xuất hoặc AI tạo cảnh.","success")
         return True
     def planning_command_dialog():
         from production_assistant import planning_command_text
@@ -278,7 +289,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         dialog=tk.Toplevel(window);dialog.title("Lập cảnh bằng câu lệnh");dialog.geometry("650x390")
         dialog.minsize(480,270);dialog.transient(window);dialog.grab_set()
         area=ttk.Frame(dialog,padding=12);area.pack(fill="both",expand=True)
-        ttk.Label(area,text="Sửa 4 trường ở dòng đầu. Dòng Ý tưởng và phần sau là nội dung phim; Skill có thể dùng tên, mã hoặc Tự gợi ý.",
+        ttk.Label(area,text="Sửa các trường ở dòng đầu. Skill dùng tên, mã hoặc Tự gợi ý. Phong cách: Giữ hiện tại hoặc Học từ video. Dòng Ý tưởng và phần sau là nội dung phim.",
                   wraplength=480).pack(anchor="w",pady=(0,8))
         host=ttk.Frame(area);host.pack(fill="both",expand=True)
         editor=tk.Text(host,wrap="word",width=1,height=7,padx=8,pady=5,bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
@@ -964,6 +975,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if (skill.get()!=next(x["title"] for x in skills if x["id"]=="music-video") or count.get()!="4" or ratio.get()!="16:9"
                 or source_mode.get()!=SOURCES[1] or idea.get("1.0","end-1c")!="MV ca nhạc mới" or plan is not old_plan):
             raise RuntimeError("Planning command failed to resolve Skill or preserve storyboard")
+        learned_command=command.replace("Nguồn: ComfyUI cục bộ","Nguồn: ComfyUI cục bộ; Phong cách: Học từ video")
+        active_ref={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":1}
+        apply_reference(active_ref)
+        before_learning=capture_workspace()
+        with patch("style_library.list_entries",return_value=({},0)),patch.object(messagebox,"askyesno",return_value=False):
+            if apply_planning_command(learned_command,window) or capture_workspace()!=before_learning:
+                raise RuntimeError("Rejected style learning command changed workspace")
+        with patch("style_library.list_entries",return_value=({},0)),patch.object(messagebox,"askyesno",return_value=True):
+            if not apply_planning_command(learned_command,window):
+                raise RuntimeError("Valid style learning command was rejected")
+        if (style_profile is None or style_profile["pace"]!="energetic" or style_skill!="music-video"
+                or style_references!=[active_ref] or plan is not old_plan):
+            raise RuntimeError("Style learning command did not attach project evidence")
+        apply_reference(None)
+        before_learning=capture_workspace()
+        with patch("style_library.list_entries",return_value=({},0)),patch.object(messagebox,"showwarning"),patch.object(messagebox,"askyesno") as confirm:
+            if apply_planning_command(learned_command,window) or confirm.called or capture_workspace()!=before_learning:
+                raise RuntimeError("Missing video evidence should not apply partial settings")
         restore_workspace(initial_command_state)
         count.set("3");source_mode.set(SOURCES[0])
         with patch.object(messagebox,"askyesno",return_value=False) as confirm,                 patch.object(filedialog,"askdirectory",side_effect=AssertionError("Rejected plan must not open source selection")):

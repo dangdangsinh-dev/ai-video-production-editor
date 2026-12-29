@@ -26,11 +26,11 @@ class ProductionBrief:
 
 def planning_command_text(idea,skill,count,ratio,source):
     """A local, editable template; the idea is data, never interpreted as an action."""
-    return f"Skill: {skill}; Số cảnh: {count}; Tỷ lệ: {ratio}; Nguồn: {source}\nÝ tưởng: {idea}"
+    return f"Skill: {skill}; Số cảnh: {count}; Tỷ lệ: {ratio}; Nguồn: {source}; Phong cách: Giữ hiện tại\nÝ tưởng: {idea}"
 
 
 def resolve_planning_command(command,skills):
-    """Resolve a bounded four-field header and a free-form idea without running tools."""
+    """Resolve a bounded header and a free-form idea without running tools."""
     from production_planner import RATIOS,skill_suggestion,_fold
     from planning_workspace import SOURCES
     if not isinstance(command,str) or len(command)>50500:
@@ -40,7 +40,7 @@ def resolve_planning_command(command,skills):
         raise ValueError("Dòng thiết lập tối đa 500 ký tự hợp lệ.")
     m=re.match(r"^([^:\r\n]+):[ \t]*(.*)",body,re.DOTALL) if sep else None
     if m is None or _fold(m[1])!="y tuong":
-        raise ValueError("Dòng đầu ghi Skill, số cảnh, tỷ lệ, nguồn; dòng sau bắt đầu ‘Ý tưởng:’.")
+        raise ValueError("Dòng đầu ghi Skill, số cảnh, tỷ lệ, nguồn (và tùy chọn phong cách); dòng sau bắt đầu ‘Ý tưởng:’.")
     idea=m[2].strip()
     if not idea or len(idea)>50000 or any((ord(c)<32 and c not in "\r\n\t") or 0xD800<=ord(c)<=0xDFFF for c in idea):
         raise ValueError("Ý tưởng phải có nội dung hợp lệ, tối đa 50.000 ký tự.")
@@ -48,11 +48,13 @@ def resolve_planning_command(command,skills):
     for part in header.split(";"):
         key,colon,value=part.partition(":")
         key=_fold(key);value=value.strip()
-        if not colon or key not in ("skill","so canh","ty le","nguon") or key in fields or not value:
-            raise ValueError("Mỗi trường Skill, Số cảnh, Tỷ lệ, Nguồn phải có đúng một giá trị.")
+        if not colon or key not in ("skill","so canh","ty le","nguon","phong cach") or key in fields or not value:
+            raise ValueError("Mỗi trường lệnh hợp lệ chỉ có một giá trị.")
         fields[key]=value
-    if set(fields)!={"skill","so canh","ty le","nguon"}:
+    if not {"skill","so canh","ty le","nguon"}<=set(fields):
         raise ValueError("Thiếu trường trong lệnh lập cảnh.")
+    style_mode={"giu hien tai":"keep","hoc tu video":"learn"}.get(_fold(fields.get("phong cach","Giữ hiện tại")))
+    if style_mode is None:raise ValueError("Phong cách: chọn ‘Giữ hiện tại’ hoặc ‘Học từ video’.")
     n=fields["so canh"];ratio=fields["ty le"]
     if not re.fullmatch(r"[0-9]{1,2}",n) or not 1<=int(n)<=30 or ratio not in RATIOS:
         raise ValueError("Chọn 1–30 cảnh và tỷ lệ 9:16, 16:9 hoặc 1:1.")
@@ -69,7 +71,7 @@ def resolve_planning_command(command,skills):
         if len(matches)!=1:raise ValueError("Skill không khớp thư viện. Dùng tên, mã Skill hoặc ‘Tự gợi ý’.")
         chosen=matches[0];reason="Skill được chọn rõ trong lệnh"
     return {"idea":idea,"skill":chosen["id"],"skill_title":chosen["title"],"reason":reason,
-            "count":int(n),"ratio":ratio,"source":source}
+            "count":int(n),"ratio":ratio,"source":source,"style_mode":style_mode}
 
 
 def workflow_steps(skill_id,count,ratio,source):
