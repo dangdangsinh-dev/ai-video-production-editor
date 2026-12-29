@@ -1629,6 +1629,22 @@ def is_timeline_render_command(command):
     return bool(separator and fold(prefix)=="dung chuoi timeline")
 
 
+def route_quick_local_command(command):
+    """Route only explicit local Timeline intents; never infer or execute them."""
+    from assembly_workflow import fold
+    if not isinstance(command,str) or len(command.strip())>500:
+        raise ValueError("Câu lệnh tối đa 500 ký tự.")
+    draft=command.strip()
+    if fold(draft).rstrip(".!?") in ("hoan tac lenh timeline","hoan tac timeline"):
+        return "undo",None
+    prefix,separator,body=draft.partition(":")
+    if fold(prefix)=="chi chinh timeline":
+        if not separator or not body.strip():
+            raise ValueError("Nhập Chỉ chỉnh Timeline: rồi ghi thiết lập cần chỉnh.")
+        return "timeline",body.strip()
+    return "render",draft or None
+
+
 def prepare_timeline_render_command(command,source):
     """Compile explicit Timeline operations into a checked, recoverable export."""
     from assembly_workflow import command_parts
@@ -3412,21 +3428,23 @@ def gui(smoke=False):
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
-    # A compact command launcher in the preview workspace. This only opens the
-    # existing validated command editor; it never sends text to a model or renders directly.
+    # A compact local command launcher: all three routes retain their existing
+    # editors/confirmations; nothing is sent to a model or rendered directly.
     quick_command=ttk.Frame(preview_panel)
     quick_command.pack(fill="x",pady=(0,8),before=image_holder)
-    ttk.Label(quick_command,text="Lệnh dựng cục bộ",style="Section.TLabel").pack(anchor="w",pady=(0,3))
+    ttk.Label(quick_command,text="Lệnh cục bộ · dựng / Timeline",style="Section.TLabel").pack(anchor="w",pady=(0,3))
     quick_row=ttk.Frame(quick_command);quick_row.pack(fill="x")
     quick_text=tk.StringVar()
     quick_entry=ttk.Entry(quick_row,textvariable=quick_text,width=1)
     quick_entry.pack(side="left",fill="x",expand=True)
     def open_quick_command():
         if worker and worker.is_alive():return
-        draft=quick_text.get().strip()
-        if len(draft)>500:
-            messagebox.showwarning("Lệnh dựng","Câu lệnh tối đa 500 ký tự.",parent=root);return
-        command_dialog(initial_command=draft or None)
+        try:route,draft=route_quick_local_command(quick_text.get())
+        except ValueError as error:
+            messagebox.showwarning("Lệnh cục bộ",str(error),parent=root);return
+        if route=="timeline":mix_command_dialog(initial_command=draft)
+        elif route=="undo":undo_timeline_command()
+        else:command_dialog(initial_command=draft)
     quick_button=ttk.Button(quick_row,text="Tiếp tục",command=open_quick_command)
     quick_button.pack(side="right",padx=(6,0))
     def quick_enter(_event):
@@ -3462,7 +3480,7 @@ def gui(smoke=False):
             messagebox.showwarning("Chưa hoàn tác",str(error),parent=root);return
         apply_timeline_draft(current,target);last_timeline_edit=None
         set_status("Đã hoàn tác lệnh Timeline gần nhất; không đổi nguồn hoặc bản đã lưu.","success")
-    def mix_command_dialog():
+    def mix_command_dialog(*,initial_command=None):
         from assembly_workflow import MIX_LABELS,fold
         nonlocal last_timeline_edit
         if worker and worker.is_alive():return
@@ -3476,6 +3494,7 @@ def gui(smoke=False):
             parts.append(f"chuyển cảnh {source.transition_ms}ms" if source.transition_ms else "không chuyển cảnh")
         initial="; ".join(parts) or "Không chuyển cảnh"
         summary="Mức hiện tại: "+initial
+        if initial_command is not None:initial=initial_command
         while True:
             command=choose_mix_command(root,initial,summary)
             if command is None:return
@@ -3735,6 +3754,23 @@ def gui(smoke=False):
             quick_text.set("x"*501)
             with patch.object(messagebox,"showwarning") as warn,patch.object(engine,"choose_assembly_command") as chooser:
                 quick_button.invoke();warn.assert_called_once();chooser.assert_not_called()
+            timeline_draft="Chỉ chỉnh Timeline: đặt giọng đọc 84%"
+            quick_text.set(timeline_draft)
+            with patch.object(engine,"choose_mix_command",return_value=None) as chooser,patch.object(engine,"choose_assembly_command") as assembly:
+                quick_button.invoke();chooser.assert_called_once();assembly.assert_not_called()
+                if chooser.call_args.args[1]!="đặt giọng đọc 84%":raise RuntimeError("Quick Timeline draft not passed to editor")
+            if snapshot_project()!=editor_before or quick_text.get()!=timeline_draft:raise RuntimeError("Cancelled quick Timeline changed project or lost draft")
+            with patch.object(engine,"choose_mix_command",return_value="đặt giọng đọc 84%"),patch.object(messagebox,"askyesno",return_value=True),patch.object(engine,"assemble") as render:
+                quick_button.invoke();render.assert_not_called()
+            from dataclasses import replace
+            if snapshot_project()!=replace(editor_before,voice_volume=84):raise RuntimeError("Quick Timeline changed unrelated settings")
+            quick_text.set("Hoàn tác lệnh Timeline")
+            with patch.object(engine,"confirm_assembly_plan",return_value=False) as confirm,patch.object(engine,"assemble") as render:
+                quick_button.invoke();confirm.assert_called_once();render.assert_not_called()
+            if snapshot_project()!=replace(editor_before,voice_volume=84):raise RuntimeError("Declined quick undo changed project")
+            with patch.object(engine,"confirm_assembly_plan",return_value=True) as confirm,patch.object(engine,"assemble") as render:
+                quick_button.invoke();confirm.assert_called_once();render.assert_not_called()
+            if snapshot_project()!=editor_before:raise RuntimeError("Confirmed quick undo failed")
             quick_text.set("")
             choose_mix_command(root,"Giảm giọng đọc xuống 45%","Mức hiện tại: Lời thoại 61%",smoke=True)
             with patch.object(engine,"choose_mix_command",return_value="Giữ tiếng môi trường ở 37% và đặt giọng đọc 84%"),patch.object(messagebox,"askyesno",return_value=False),patch.object(engine,"assemble") as render:

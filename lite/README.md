@@ -7,6 +7,7 @@
 - Trong thư mục này chạy `python creative_studio_lite.py`. Chọn nhiều clip, tỷ lệ, giữ/tắt âm thanh gốc hoặc chọn âm thanh mới, bấm Dựng và xuất MP4.
 - Lệnh mẫu: `python creative_studio_lite.py shot-001.mp4 shot-002.mp4 --out phim.mp4 --ratio 9:16 --mute`
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
+- Khi cửa sổ rộng, ô **Lệnh cục bộ · dựng / Timeline** trong khung xem trước nhận lệnh dựng như trước, hoặc `Chỉ chỉnh Timeline: đặt giọng đọc 84%` để mở trình chỉnh thiết lập, và `Hoàn tác lệnh Timeline` để mở xác nhận hoàn tác. Lệnh chỉnh/hoàn tác chỉ tác động dự án đang mở khi xác nhận; không dựng, không xuất, không gọi AI. Hủy giữ nguyên nội dung ô lệnh và dự án. Cửa sổ hẹp vẫn có các mục tương ứng trong nút Dựng theo lệnh.
 - Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py` (cần FFmpeg/FFprobe trong PATH).
 
 ## Ràng buộc tính liên tục trong prompt

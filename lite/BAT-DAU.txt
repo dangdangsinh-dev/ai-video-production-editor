@@ -62,6 +62,10 @@ Khi cửa sổ rộng từ 1180 pixel, khung bên phải hiện ảnh đầu cli
 đã chọn, độ phân giải và thời lượng. Chỉ đọc ảnh PNG nhỏ trong RAM,
 không dựng lại clip. Nút Phát clip đã chọn mở trình phát của Windows.
 Cửa sổ hẹp ẩn khung ảnh nhưng vẫn có nút Phát clip đã chọn.
+Ô Lệnh cục bộ trong khung rộng: nhập lệnh dựng, hoặc
+"Chỉ chỉnh Timeline: đặt giọng đọc 84%" để chỉnh thiết lập và
+"Hoàn tác lệnh Timeline" để hoàn tác. Vẫn cần xác nhận; các lệnh
+Timeline không dựng hay xuất phim. Cửa sổ hẹp dùng Dựng theo lệnh.
 Bấm Xem thử phim để kiểm tra cả lời thoại, tiếng nền, nhạc nền và
 phụ đề trước khi xuất MP4. Bản tạm có độ phân giải thấp hơn và mở
 bằng trình phát mặc định. Sau khi xuất MP4, chọn mở phim vừa xuất. 

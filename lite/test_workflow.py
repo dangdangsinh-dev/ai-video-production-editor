@@ -7,6 +7,23 @@ from assembly_workflow import parse_command,read_subtitles
 from creative_studio_lite import assemble,probe
 
 class WorkflowTests(unittest.TestCase):
+    def test_quick_command_routes_only_explicit_local_intents(self):
+        from creative_studio_lite import route_quick_local_command
+        cases=(
+            ("",("render",None)),
+            ("  Dựng tất cả clip; xuất MP4  ",("render","Dựng tất cả clip; xuất MP4")),
+            ("Dựng chuỗi Timeline: Đưa vị trí 3 về 1; xuất MP4",("render","Dựng chuỗi Timeline: Đưa vị trí 3 về 1; xuất MP4")),
+            ("Chỉ chỉnh Timeline: đặt giọng đọc 84%",("timeline","đặt giọng đọc 84%")),
+            (" CHI CHINH TIMELINE : Chuỗi Timeline: đảo thứ tự hiện tại ",("timeline","Chuỗi Timeline: đảo thứ tự hiện tại")),
+            ("Hoàn tác lệnh Timeline!",("undo",None)),
+            ("hoan tac timeline",("undo",None)),
+            ("Hoàn tác Timeline; xuất MP4",("render","Hoàn tác Timeline; xuất MP4")),
+        )
+        for draft,expected in cases:
+            with self.subTest(draft=draft):self.assertEqual(route_quick_local_command(draft),expected)
+        for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  "):
+            with self.subTest(draft=draft),self.assertRaises(ValueError):route_quick_local_command(draft)
+
     def test_movie_settings_commands_reuse_parser_without_changing_media(self):
         from assembly_workflow import parse_movie_settings_command,movie_settings_command_text
         context={"audio":True,"music":True,"subtitles":True,"keep_original":False,
