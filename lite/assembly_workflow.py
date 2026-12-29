@@ -135,6 +135,34 @@ def parse_edit_settings_command(command,count,*,has_voice=False,has_music=False)
     return result
 
 
+def parse_timeline_settings_command(command,count,*,has_voice=False,has_music=False):
+    """One explicit permutation of displayed positions plus independent setting targets."""
+    if type(count) is not int or not 1<=count<=30 or not isinstance(command,str) or not command.strip() or len(command)>500:
+        raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
+    result={}
+    for part in command_parts(command):
+        move=re.fullmatch(r"(?:di chuyen|dua) (?:clip o )?vi tri (\d{1,2}) (?:den|ve|sang) vi tri (\d{1,2})",part)
+        swap=re.fullmatch(r"doi cho (?:clip o )?vi tri (\d{1,2}) voi vi tri (\d{1,2})",part)
+        if move or swap or part=="dao thu tu hien tai":
+            if count<2:raise ValueError("Đổi thứ tự cần ít nhất hai clip.")
+            order=list(range(count))
+            if move or swap:
+                match=move or swap
+                a,b=int(match[1])-1,int(match[2])-1
+                if not 0<=a<count or not 0<=b<count or a==b:
+                    raise ValueError("Chọn hai vị trí khác nhau trong danh sách đang hiển thị.")
+                if move:order.insert(b,order.pop(a))
+                else:order[a],order[b]=order[b],order[a]
+            else:order.reverse()
+            updates={"order":tuple(order)}
+        else:updates=parse_edit_settings_command(part,count,has_voice=has_voice,has_music=has_music)
+        for key,value in updates.items():
+            if key in result:raise ValueError("Lệnh bị lặp: "+(MIX_LABELS.get(key) or {"transition_ms":"Chuyển cảnh","order":"Thứ tự"}[key]))
+            result[key]=value
+    if not result:raise ValueError("Chưa có thiết lập cần chỉnh.")
+    return result
+
+
 def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False, *, preserve_order=False, music_volume=25, ambient_volume=0, voice_volume=100, dialogue=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")

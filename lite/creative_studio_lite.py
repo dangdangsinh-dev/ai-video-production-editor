@@ -1060,6 +1060,21 @@ class EditProject:
 
 
 
+def plan_timeline_settings(command,source):
+    """Return a new draft and review data, addressing visible positions, not shot IDs."""
+    from dataclasses import replace
+    from assembly_workflow import parse_timeline_settings_command
+    updates=parse_timeline_settings_command(command,len(source.clips),
+        has_voice=bool(source.audio or source.dialogue),has_music=bool(source.music))
+    changes={k:v for k,v in updates.items() if k!="order"}
+    old_order=()
+    if "order" in updates:
+        old_order=tuple(ordered_inputs(source.clips,source.reverse,preserve_order=source.manual_order))
+        proposed=tuple(old_order[i] for i in updates["order"])
+        changes.update(clips=proposed,manual_order=True,reverse=False)
+    return replace(source,**changes),updates,old_order
+
+
 def project_has_unsaved_changes(current, baseline):
     """Compare in-memory edit settings, without opening files or touching disk."""
     return bool(current.clips) and current!=baseline
@@ -2012,13 +2027,13 @@ def choose_mix_command(parent,initial,summary,*,smoke=False):
     """Small, word-wrapped editor dedicated to settings-only commands."""
     import tkinter as tk
     from tkinter import ttk,messagebox
-    window=tk.Toplevel(parent);window.title("Phối âm và chuyển cảnh bằng lệnh");window.transient(parent)
+    window=tk.Toplevel(parent);window.title("Chỉnh Timeline bằng lệnh");window.transient(parent)
     window.geometry("560x300");window.minsize(420,285);window.configure(bg=UI_COLORS["bg"])
     frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
     label=ttk.Label(frame,text=summary,wraplength=510,style="Section.TLabel");label.pack(fill="x",anchor="w")
-    ttk.Label(frame,text="Nhập âm lượng đích (0–100%) hoặc thời lượng chuyển cảnh.",style="Muted.TLabel").pack(anchor="w",pady=(8,4))
+    ttk.Label(frame,text="Nhập vị trí clip, chuyển cảnh hoặc mức âm lượng đích.",style="Muted.TLabel").pack(anchor="w",pady=(8,4))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
-    hint=ttk.Label(frame,text="Ví dụ: Giảm chuyển cảnh xuống 0,2 giây và đặt nhạc nền 20%. Tắt nhạc nền = 0%, không bỏ tệp.",wraplength=510,style="Muted.TLabel")
+    hint=ttk.Label(frame,text="Ví dụ: Đưa vị trí 3 về vị trí 1 và đặt nhạc nền 20%. Vị trí theo danh sách hiện tại, không theo tên cảnh.",wraplength=510,style="Muted.TLabel")
     hint.pack(side="bottom",fill="x",pady=(6,0))
     body=ttk.Frame(frame);body.pack(fill="both",expand=True)
     text=tk.Text(body,height=4,wrap="word",bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
@@ -3102,7 +3117,7 @@ def gui(smoke=False):
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     def mix_command_dialog():
-        from assembly_workflow import MIX_LABELS,parse_edit_settings_command
+        from assembly_workflow import MIX_LABELS
         if worker and worker.is_alive():return
         source=snapshot_project()
         has_voice=bool(source.audio or source.dialogue);has_music=bool(source.music)
@@ -3118,20 +3133,31 @@ def gui(smoke=False):
             command=choose_mix_command(root,initial,summary)
             if command is None:return
             initial=command
-            try:updates=parse_edit_settings_command(command,len(source.clips),has_voice=has_voice,has_music=has_music)
-            except ValueError as error:
+            try:proposed,updates,old_order=plan_timeline_settings(command,source)
+            except (OSError,ValueError) as error:
                 messagebox.showwarning("Chưa áp dụng thiết lập",str(error),parent=root);continue
             details="\n".join(f"{MIX_LABELS[k]}: {getattr(source,k)}% → {updates[k]}%" for k in active if k in updates)
             if "transition_ms" in updates:
                 details+=("\n" if details else "")+f"Chuyển cảnh: {source.transition_ms}ms → {updates['transition_ms']}ms"
-            if not messagebox.askyesno("Xác nhận thiết lập dựng",details+
-                    "\n\nChỉ chỉnh thiết lập. Nguồn không đổi; 0% không xóa tệp. Nếu đổi chuyển cảnh, hãy kiểm tra lại mốc lời thoại/SRT. Chưa dựng hoặc xuất phim. Áp dụng?",parent=root):
-                return
+            note="\n\nChỉ chỉnh thiết lập. Nguồn không đổi; 0% không xóa tệp. Nếu đổi thứ tự hoặc chuyển cảnh, hãy kiểm tra lại mốc lời thoại/SRT. Chưa dựng hoặc xuất phim. Áp dụng?"
+            if old_order:
+                before="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(old_order,1))
+                after="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(proposed.clips,1))
+                description=(details+"\n\n" if details else "")+"Thứ tự hiện tại:\n"+before+"\n\nThứ tự mới:\n"+after+note
+                if not confirm_assembly_plan(root,"Áp dụng thiết lập",description,title="Xác nhận thứ tự Timeline"):return
+            elif not messagebox.askyesno("Xác nhận thiết lập dựng",details+note,parent=root):return
             if (worker and worker.is_alive()) or snapshot_project()!=source:
                 messagebox.showwarning("Chưa áp dụng thiết lập","Dự án đã thay đổi. Mở lại lệnh và xác nhận mức mới.",parent=root);return
+            if old_order:
+                try:
+                    if plan_timeline_settings(command,source)!=(proposed,updates,old_order):raise ValueError("Thứ tự nguồn đã thay đổi.")
+                except (OSError,ValueError) as error:
+                    messagebox.showwarning("Chưa áp dụng thiết lập",str(error)+" Hãy kiểm tra lại danh sách.",parent=root);return
             for key,variable in (("ambient_volume",ambient_level),("voice_volume",voice_level),("music_volume",music_volume)):
                 if key in updates:variable.set(updates[key])
             if "transition_ms" in updates:transition.set(next(k for k,v in TRANSITIONS.items() if v==updates["transition_ms"]))
+            if old_order:
+                selected=selected_clip();files[:]=proposed.clips;manual_order.set(True);reverse.set(False);refresh(selected)
             update_project_indicator();set_status("Đã chỉnh thiết lập; giữ nguyên nguồn. Kiểm tra lại trước khi dựng.","success")
             return
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
@@ -3139,7 +3165,7 @@ def gui(smoke=False):
         activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])
     command_menu.add_command(label="Từ dự án đang mở",command=command_dialog)
     command_menu.add_command(label="Từ thư mục clip riêng…",command=lambda:command_dialog(True))
-    command_menu.add_command(label="Chỉ chỉnh phối âm / chuyển cảnh…",command=mix_command_dialog)
+    command_menu.add_command(label="Chỉ chỉnh Timeline…",command=mix_command_dialog)
     command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
@@ -3315,7 +3341,18 @@ def gui(smoke=False):
                 command_menu.invoke(2);render.assert_not_called()
                 if "0ms → 200ms" not in approve.call_args.args[1]:raise RuntimeError("Transition confirmation missing")
             if snapshot_project()!=replace(before_transition,transition_ms=200,voice_volume=90):raise RuntimeError("Settings command changed unrelated project state")
+            before_order=snapshot_project()
+            command="Đưa vị trí 2 về vị trí 1; đặt giọng đọc 80%"
+            with patch.object(engine,"choose_mix_command",return_value=command),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+                if "Thứ tự hiện tại:\n01. old.mp4\n02. scene-2.mp4" not in review.call_args.args[2] or "Thứ tự mới:\n01. scene-2.mp4\n02. old.mp4" not in review.call_args.args[2]:raise RuntimeError("Order command review missing")
+            if snapshot_project()!=before_order:raise RuntimeError("Declined order command changed project")
+            with patch.object(engine,"choose_mix_command",return_value=command),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=replace(before_order,clips=(a,old),manual_order=True,reverse=False,voice_volume=80):raise RuntimeError("Order command changed unrelated project state")
+            files[:]=before_order.clips;manual_order.set(before_order.manual_order);reverse.set(before_order.reverse)
             files.pop();transition.set(next(k for k,v in TRANSITIONS.items() if v==editor_before.transition_ms));voice_level.set(editor_before.voice_volume)
+            refresh()
             with patch.object(filedialog,"askdirectory",return_value=""), patch.object(engine,"choose_assembly_command") as chooser:
                 command_menu.invoke(1);chooser.assert_not_called()
             def fail_dialog(_title,message,**_kwargs):raise RuntimeError(message)

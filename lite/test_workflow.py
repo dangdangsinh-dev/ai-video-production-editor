@@ -196,6 +196,50 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(clips,[a.resolve(),c.resolve()])
             self.assertEqual((kept,lost),(dialogue,0))
 
+    def test_timeline_position_commands_are_atomic_and_preserve_sources(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,plan_timeline_settings,save_edit_project,load_edit_project
+        from assembly_workflow import parse_timeline_settings_command
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b,c=(root/name for name in ("shot-2.mp4","shot-10.mp4","shot-30.mp4"))
+            voice=root/"voice.wav";music=root/"music.wav"
+            for path in (a,b,c,voice,music):path.write_bytes(b"fixture")
+            source=EditProject((a,c,b),reverse=True,dialogue={b:(voice,"Xin chào")},music=music,transition_ms=300)
+            before={p:p.read_bytes() for p in (a,b,c,voice,music)}
+            planned,updates,order=plan_timeline_settings("Đưa vị trí 3 về vị trí 1 và đặt giọng đọc 90%; bỏ mờ chồng",source)
+            self.assertEqual(order,(c,b,a));self.assertEqual(updates["order"],(2,0,1))
+            self.assertEqual(planned,replace(source,clips=(a,c,b),manual_order=True,reverse=False,voice_volume=90,transition_ms=0))
+            self.assertEqual(planned.dialogue,source.dialogue);self.assertEqual(source.voice_volume,100)
+            self.assertEqual(plan_timeline_settings("Đổi chỗ vị trí 1 với vị trí 2",planned)[0].clips,(c,a,b))
+            self.assertEqual(plan_timeline_settings("Đảo thứ tự hiện tại",source)[0].clips,(a,b,c))
+            self.assertEqual(parse_timeline_settings_command("Di chuyển clip ở vị trí 03 đến vị trí 02",3)["order"],(0,2,1))
+            for invalid in ("Đưa vị trí 4 về vị trí 1","Đưa vị trí 1 về vị trí 1","Đưa cảnh 3 về cảnh 1",
+                            "Đưa vị trí 3 về vị trí 1; đảo thứ tự hiện tại","Đưa vị trí 3 về vị trí 1; xuất MP4",
+                            "Đổi chỗ vị trí 1 với vị trí 2; nhạc nền 200%","Đảo thứ tự hiện tại; giọng đọc 80%; giọng đọc 70%"):
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):plan_timeline_settings(invalid,source)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+            self.assertEqual(set(root.iterdir()),set(before))
+            saved=save_edit_project(root/"film.cstudio.json",planned)
+            self.assertEqual(load_edit_project(saved),planned)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_timeline_position_command_renders_reordered_real_video(self):
+        from creative_studio_lite import EditProject,plan_timeline_settings,save_edit_project,render_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=root/"shot-1.mp4",root/"shot-2.mp4"
+            for path,color in ((a,"blue"),(b,"red")):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color={color}:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            source=EditProject((a,b),transition_ms=300)
+            before={p:p.read_bytes() for p in (a,b)}
+            planned,_,_=plan_timeline_settings("Đưa vị trí 2 về vị trí 1; giảm chuyển cảnh xuống 0,2 giây",source)
+            self.assertEqual(planned.clips,(b,a));self.assertEqual(source.clips,(a,b))
+            saved=save_edit_project(root/"film.cstudio.json",planned)
+            movie=render_edit_project(saved,root/"film.mp4",progress=lambda _:None,verify=True)
+            frame=subprocess.check_output(["ffmpeg","-v","error","-i",str(movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+            self.assertGreater(frame[0],frame[2]) # red clip moved first
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),1.8,delta=.1)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+
     def test_recent_projects_persist_deduplicate_and_never_delete_sources(self):
         from creative_studio_lite import load_recent_projects,remember_recent_project,forget_recent_project
         with tempfile.TemporaryDirectory() as d:
