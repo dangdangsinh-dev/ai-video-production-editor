@@ -138,25 +138,31 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         selected=bool(model.get());confirmed=consent.get()
         open_quality(window,palette,lambda cancel:audit_planning(snapshot,model_selected=selected,
                      local_confirmed=confirmed,source_path=path,cancelled=cancel),title="Kiểm tra kế hoạch phim",smoke=smoke)
+    def perform_production_step(action,folder=None):
+        """One shared dispatcher for the progress screen and explicit commands."""
+        if busy:return
+        if action=="idea":idea.focus_set();mark("Nhập ý tưởng hoặc mở Lệnh sản xuất rồi lập danh sách cảnh.")
+        elif action=="assistant":manual_assistant()
+        elif action=="local-plan":generate_plan()
+        elif action in ("plan-review","review"):review()
+        elif action=="scene-review":progress_dialog(folder_hint=folder)
+        elif action=="comfy":start_comfy()
+        elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder)
+        elif action=="source":
+            source_combo.focus_set();mark("Nếu dùng bộ clip đã có, không cần tạo lại bằng ComfyUI.","warning")
+        elif action in ("movie","movie-existing"):start_movie(folder_hint=folder,existing_only=True)
+        elif action=="progress":production_overview()
+        elif action=="recover":review_movie_failure()
+    def selected_local_model():
+        return bool(model.get()) and model.get() in model.cget("values")
     def production_overview(*,smoke=False):
         if busy:return
         try:snapshot=capture_workspace()
         except (ValueError,TypeError) as error:
             messagebox.showwarning("Tiến độ sản xuất",str(error),parent=window);return
-        def follow(action,folder):
-            if busy:return
-            if action=="idea":idea.focus_set();mark("Nhập ý tưởng hoặc mở Lệnh lập cảnh rồi lập danh sách cảnh.")
-            elif action=="assistant":manual_assistant()
-            elif action=="local-plan":generate_plan()
-            elif action=="plan-review":review()
-            elif action=="scene-review":progress_dialog(folder_hint=folder)
-            elif action=="comfy":start_comfy()
-            elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder)
-            elif action=="source":
-                source_combo.focus_set();mark("Nếu dùng bộ clip đã có, chọn nguồn Clip có sẵn (Flow/Muse); không cần tạo lại bằng ComfyUI.","warning")
-            elif action in ("movie","movie-existing"):start_movie(folder_hint=folder,existing_only=True)
         open_production_progress(window,palette,snapshot,folder=progress_folder,receipt=last_movie_receipt,
-                                 model_selected=bool(model.get()),local_confirmed=consent.get(),on_action=follow,smoke=smoke)
+                                 model_selected=selected_local_model(),local_confirmed=consent.get(),
+                                 on_action=perform_production_step,smoke=smoke)
     review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
     review_menu=tk.Menu(review_button,tearoff=False)
     review_menu.add_command(label="Tiến độ sản xuất…",command=production_overview)
@@ -277,18 +283,39 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         experience_profile=dict(value) if value is not None else None
         assistant_button.configure(text="Trợ lý sản xuất ✓" if experience_profile is not None else "Trợ lý sản xuất")
         mark("Đã duyệt kinh nghiệm cho AI lập cảnh." if experience_profile is not None else "Đã bỏ kinh nghiệm khỏi yêu cầu AI.")
+    def planning_action(action,value=None):
+        from production_assistant import production_action_route
+        return production_action_route(action,has_idea=bool(value["idea"].strip() if value is not None else idea.get("1.0","end-1c").strip()),
+            model_selected=selected_local_model(),local_confirmed=consent.get(),plan_open=plan is not None,
+            source=value["source"] if value is not None else source_mode.get(),has_failure=last_movie_failure is not None)
+    def command_route_stamp():
+        # Session-only guard. Do not retain or record the API key itself.
+        import hashlib
+        return (idea.get("1.0","end-1c"),skill.get(),count.get(),ratio.get(),source_mode.get(),
+                provider_name.get(),model.get(),consent.get(),port.get(),
+                hashlib.sha256(token.get().encode("utf-8","surrogatepass")).digest(),
+                progress_folder,id(plan),id(scene_progress),id(memory),id(reference_profile),id(style_profile),
+                id(experience_profile),id(last_movie_failure))
     def apply_planning_command(command,owner):
-        from production_assistant import resolve_planning_command
+        from production_assistant import resolve_production_command,COMMAND_ACTIONS
         if busy:return False
         proposal=None;invalid_styles=0
         try:
-            value=resolve_planning_command(command,skills)
-            if value["style_mode"]=="learn":
+            resolved=resolve_production_command(command,skills)
+            value=resolved["settings"];action=resolved["action"]
+            target,route_note=planning_action(action,value)
+            if target=="blocked":raise ValueError(route_note)
+            if target=="local-plan":route_note+=f"\nBộ não: {provider_name.get()} · {model.get()}"
+            if value is not None and value["style_mode"]=="learn":
                 from style_library import library_folder,list_entries,planning_style_proposal,planning_style_preview
                 entries,invalid_styles=list_entries(library_folder())
                 proposal=planning_style_proposal(entries,value["skill"],reference_profile,style_profile,style_skill)
         except (ValueError,OSError) as error:
-            messagebox.showwarning("Lệnh lập cảnh",str(error),parent=owner);return False
+            messagebox.showwarning("Lệnh sản xuất",str(error),parent=owner);return False
+        if value is None:
+            if not messagebox.askyesno("Thực hiện lệnh",COMMAND_ACTIONS[action]+"\n"+route_note+
+                    "\nGiữ nguyên ý tưởng, Skill, nguồn và thiết lập phim. Tiếp tục?",parent=owner):return False
+            return (action,target,command_route_stamp())
         summary=f"{value['skill_title']} · {value['count']} cảnh · {value['ratio']}\n{value['source']}\n{value['reason']}"
         if plan is not None:summary+="\nDanh sách cảnh đang mở được giữ nguyên; tạo danh sách mới là bước riêng."
         if proposal is not None:
@@ -300,35 +327,80 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if experience_profile is not None:
             try:experience_context(experience_profile,value["count"],value["ratio"])
             except ValueError:summary+="\nKinh nghiệm hậu kỳ hiện tại không tương thích; duyệt lại hoặc bỏ trước khi lập cảnh AI."
-        if not messagebox.askyesno("Nạp lệnh lập cảnh",summary+
-                "\nChỉ nạp ý tưởng và thiết lập, không gọi AI, không tải mô hình. Tiếp tục?",parent=owner):return False
+        summary+="\n\nBước: "+COMMAND_ACTIONS[action]+". "+route_note
+        if not messagebox.askyesno("Nạp lệnh sản xuất",summary+
+                "\nNạp ý tưởng và thiết lập; nếu có bước tiếp theo, mở đúng chức năng đã chọn với các kiểm tra/xác nhận sẵn có. Tiếp tục?",parent=owner):return False
         idea.delete("1.0","end");idea.insert("1.0",value["idea"])
         skill.set(value["skill_title"]);count.set(str(value["count"]));ratio.set(value["ratio"]);source_mode.set(value["source"])
         if proposal is not None:approve_assistant_style(proposal["style"],proposal["references"],proposal["skill"])
         update_movie_button()
-        mark("Đã nạp lệnh · "+value["skill_title"]+(" · đã duyệt phong cách." if proposal else ".")+" Mở Trợ lý sản xuất hoặc AI tạo cảnh.","success")
+        mark("Đã nạp lệnh · "+value["skill_title"]+(" · đã duyệt phong cách." if proposal else ".")+" "+COMMAND_ACTIONS[action]+".","success")
+        return (action,target,command_route_stamp())
+    def dispatch_planning_command(approved,handler=perform_production_step):
+        if busy:return False
+        action,approved_target,stamp=approved
+        target,note=planning_action(action)
+        if target=="blocked" or target!=approved_target or command_route_stamp()!=stamp:
+            messagebox.showwarning("Lệnh sản xuất","Trạng thái đã thay đổi sau khi duyệt. Kiểm tra và xác nhận lại lệnh.\n"+note,parent=window);return False
+        if target!="load":
+            handler(target,progress_folder if target in ("movie-existing","comfy-pending") else None)
         return True
-    def planning_command_dialog():
-        from production_assistant import planning_command_text
+    def planning_command_dialog(*,smoke=False):
+        from production_assistant import planning_command_text,COMMAND_ACTIONS
         if busy:return
-        dialog=tk.Toplevel(window);dialog.title("Lập cảnh bằng câu lệnh");dialog.geometry("650x390")
-        dialog.minsize(480,270);dialog.transient(window);dialog.grab_set()
+        dialog=tk.Toplevel(window);dialog.title("Điều phối sản xuất bằng câu lệnh");dialog.geometry("670x440")
+        dialog.minsize(480,300);dialog.transient(window);dialog.grab_set()
         area=ttk.Frame(dialog,padding=12);area.pack(fill="both",expand=True)
-        ttk.Label(area,text="Sửa các trường ở dòng đầu. Skill dùng tên, mã hoặc Tự gợi ý. Phong cách: Giữ hiện tại hoặc Học từ video. Dòng Ý tưởng và phần sau là nội dung phim.",
-                  wraplength=480).pack(anchor="w",pady=(0,8))
+        ttk.Label(area,text="Gõ lệnh ngắn (Tiếp tục phim, Lập cảnh, Dựng clip đã có…) hoặc dùng mẫu. Trường Bước chỉ định việc tiếp theo; phần Ý tưởng là nội dung phim.",
+                  wraplength=420).pack(anchor="w",pady=(0,8))
+        quick_row=ttk.Frame(area);quick_row.pack(fill="x",pady=(0,6))
+        quick=tk.StringVar()
+        quick_values=[name for key,name in COMMAND_ACTIONS.items() if key!="load"]
+        quick_combo=ttk.Combobox(quick_row,textvariable=quick,values=quick_values,state="readonly",width=27)
+        quick_combo.pack(side="left",fill="x",expand=True)
         host=ttk.Frame(area);host.pack(fill="both",expand=True)
         editor=tk.Text(host,wrap="word",width=1,height=7,padx=8,pady=5,bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
         bar=ttk.Scrollbar(host,orient="vertical",command=editor.yview);editor.configure(yscrollcommand=bar.set)
         bar.pack(side="right",fill="y");editor.pack(side="left",fill="both",expand=True)
-        editor.insert("1.0",planning_command_text(idea.get("1.0","end-1c"),skill.get(),count.get(),ratio.get(),source_mode.get()))
+        def template():
+            return planning_command_text(idea.get("1.0","end-1c"),skill.get(),count.get(),ratio.get(),source_mode.get())
+        draft_baseline=template()
+        def set_text(value):
+            nonlocal draft_baseline
+            current=editor.get("1.0","end-1c")
+            if current.strip() and current!=draft_baseline and not messagebox.askyesno("Thay nội dung lệnh","Thay lệnh đang soạn? Không đổi hồ sơ phim.",parent=dialog):return
+            editor.delete("1.0","end");editor.insert("1.0",value);draft_baseline=value
+        quick_button=ttk.Button(quick_row,text="Dùng lệnh nhanh",command=lambda:set_text(quick.get()) if quick.get() in quick_values else None)
+        quick_button.pack(side="right",padx=(6,0))
+        quick.set(quick_values[0])
+        editor.insert("1.0",draft_baseline)
         controls=ttk.Frame(area);controls.pack(fill="x",pady=(8,0))
         def close_dialog():
             dialog.destroy();window.grab_set()
         def apply():
-            if apply_planning_command(editor.get("1.0","end-1c"),dialog):close_dialog()
+            action=apply_planning_command(editor.get("1.0","end-1c"),dialog)
+            if action:
+                close_dialog()
+                dispatch_planning_command(action)
         ttk.Button(controls,text="Hủy",command=close_dialog).pack(side="left")
-        ttk.Button(controls,text="Kiểm tra và nạp",style="Primary.TButton",command=apply).pack(side="right")
+        template_button=ttk.Button(controls,text="Mẫu lập cảnh",command=lambda:set_text(template()))
+        template_button.pack(side="left",padx=5)
+        apply_button=ttk.Button(controls,text="Kiểm tra và thực hiện",style="Primary.TButton",command=apply)
+        apply_button.pack(side="right")
         dialog.protocol("WM_DELETE_WINDOW",close_dialog)
+        if smoke:
+            from unittest.mock import patch
+            dialog.geometry("480x300");dialog.update_idletasks();dialog.update()
+            if not all(w.winfo_ismapped() for w in (editor,bar,quick_combo,quick_button,template_button,apply_button)):
+                raise RuntimeError("Production command controls not visible")
+            quick.set(COMMAND_ACTIONS["continue"]);quick_button.invoke()
+            if editor.get("1.0","end-1c")!=COMMAND_ACTIONS["continue"]:raise RuntimeError("Quick command not inserted")
+            editor.insert("end"," chỉnh sửa")
+            with patch.object(messagebox,"askyesno",return_value=False):template_button.invoke()
+            if editor.get("1.0","end-1c")!=COMMAND_ACTIONS["continue"]+" chỉnh sửa":
+                raise RuntimeError("Declined replacement lost edited command")
+            close_dialog()
+
     def manual_assistant():
         if busy:return
         content=idea.get("1.0","end-1c")
@@ -531,7 +603,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         except OSError as error:mark("Không lưu được (không ghi đè): "+str(error),"error")
     detect=ttk.Button(row,text="Tìm mô hình",command=detect_models);detect.pack(side="left")
     assistant_button=ttk.Button(row,text="Trợ lý sản xuất",command=manual_assistant);assistant_button.pack(side="right")
-    planning_command_button=ttk.Button(row,text="Lệnh lập cảnh",command=planning_command_dialog);planning_command_button.pack(side="right",padx=5)
+    planning_command_button=ttk.Button(row,text="Lệnh sản xuất",command=planning_command_dialog);planning_command_button.pack(side="right",padx=5)
     generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
     save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
     save_prompts=ttk.Button(actions,text="Lưu prompt",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
@@ -1088,6 +1160,46 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if (skill.get()!=next(x["title"] for x in skills if x["id"]=="music-video") or count.get()!="4" or ratio.get()!="16:9"
                 or source_mode.get()!=SOURCES[1] or idea.get("1.0","end-1c")!="MV ca nhạc mới" or plan is not old_plan):
             raise RuntimeError("Planning command failed to resolve Skill or preserve storyboard")
+        # Short commands must not change any project settings and only dispatch an allowed step.
+        from unittest.mock import Mock
+        before_short=capture_workspace()
+        handler=Mock()
+        with patch.object(messagebox,"askyesno",return_value=False):
+            if apply_planning_command("Tiếp tục phim",window):raise RuntimeError("Declined quick command was accepted")
+        with patch.object(messagebox,"askyesno",return_value=True):
+            action=apply_planning_command("Tiếp tục phim",window)
+            if not action or action[:2]!=("continue","progress") or not dispatch_planning_command(action,handler):
+                raise RuntimeError("Quick continue did not dispatch")
+        handler.assert_called_once_with("progress",None)
+        if capture_workspace()!=before_short:raise RuntimeError("Quick command changed planning settings")
+        handler.reset_mock()
+        with patch.object(messagebox,"askyesno",return_value=True):
+            action=apply_planning_command(command.replace("\nÝ tưởng:","; Bước: Dựng clip đã có\nÝ tưởng:"),window)
+            if not action or action[:2]!=("reuse","movie-existing") or not dispatch_planning_command(action,handler):
+                raise RuntimeError("Explicit reuse command failed")
+        handler.assert_called_once_with("movie-existing",progress_folder)
+        if capture_workspace()!=before_short or plan is not old_plan:raise RuntimeError("Reuse command changed saved plan")
+        handler.reset_mock()
+        with patch.object(messagebox,"showwarning") as warn,patch.object(messagebox,"askyesno") as confirm:
+            if apply_planning_command("Phục hồi lần dựng",window):raise RuntimeError("Missing recovery accepted")
+            warn.assert_called_once();confirm.assert_not_called()
+        if not dispatch_planning_command(("load","load",command_route_stamp()),handler):raise RuntimeError("Load command dispatch failed")
+        handler.assert_not_called()
+        # A previously approved automatic step cannot silently fall back to another tool.
+        with patch.object(messagebox,"showwarning") as warn:
+            if dispatch_planning_command(("plan","local-plan",command_route_stamp()),handler):
+                raise RuntimeError("Changed AI readiness silently switched route")
+            warn.assert_called_once();handler.assert_not_called()
+        # Even the same route must be reapproved if the chosen context changes.
+        approved=("continue","progress",command_route_stamp())
+        old_model=model.get();old_values=model.cget("values")
+        model.configure(values=("different-model",));model.set("different-model")
+        with patch.object(messagebox,"showwarning") as warn:
+            if dispatch_planning_command(approved,handler):
+                raise RuntimeError("Changed model reused old command approval")
+            warn.assert_called_once();handler.assert_not_called()
+        model.configure(values=old_values);model.set(old_model)
+        planning_command_dialog(smoke=True)
         learned_command=command.replace("Nguồn: ComfyUI cục bộ","Nguồn: ComfyUI cục bộ; Phong cách: Học từ video")
         active_ref={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":1}
         apply_reference(active_ref)

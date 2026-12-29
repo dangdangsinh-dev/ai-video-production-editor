@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import json
 import re
+import unicodedata
 from production_planner import build_request,validate_plan,apply_continuity
 from character_memory import validate_memory
 from style_profiles import validate_style,apply_style_to_plan
@@ -24,9 +25,40 @@ class ProductionBrief:
     memory: dict | None = None
 
 
-def planning_command_text(idea,skill,count,ratio,source):
+# Explicit, finite action vocabulary. No arbitrary commands, paths or model-generated execution.
+COMMAND_ACTIONS={
+    "load":"Chỉ nạp", "continue":"Tiếp tục phim", "plan":"Lập cảnh",
+    "assistant":"Mở Trợ lý sản xuất", "review":"Kiểm tra kế hoạch",
+    "pending":"Tạo cảnh thiếu/làm lại", "reuse":"Dựng clip đã có",
+    "recover":"Phục hồi lần dựng",
+}
+_ACTION_ALIASES={
+    "chi nap":"load","tiep tuc":"continue","tiep tuc phim":"continue",
+    "tiep tuc san xuat":"continue","lap canh":"plan","ai lap canh":"plan",
+    "tao danh sach canh":"plan","mo tro ly san xuat":"assistant",
+    "tro ly san xuat":"assistant","kiem tra ke hoach":"review","kiem tra phim":"review",
+    "tao canh thieu lam lai":"pending","tao canh thieu":"pending","tao lai canh thieu":"pending",
+    "dung clip da co":"reuse","dung tu clip da co":"reuse","dung phim tu clip da co":"reuse",
+    "phuc hoi lan dung":"recover","phuc hoi lan dung vua loi":"recover",
+}
+
+
+def _command_action(value):
+    from production_planner import _fold
+    if not isinstance(value,str) or len(value)>100:
+        raise ValueError("Bước không hợp lệ. Chọn một lệnh tiếng Việt được hỗ trợ.")
+    value=unicodedata.normalize("NFC",value.strip())
+    if not re.fullmatch(r"[\w /\t]+[.!?]?",value):
+        raise ValueError("Bước không hợp lệ. Chọn một lệnh tiếng Việt được hỗ trợ.")
+    result=_ACTION_ALIASES.get(_fold(value))
+    if result is None:raise ValueError("Chưa hỗ trợ bước này. Chọn Chỉ nạp, Tiếp tục phim, Lập cảnh, Kiểm tra kế hoạch, Tạo cảnh thiếu/làm lại hoặc Dựng clip đã có.")
+    return result
+
+
+def planning_command_text(idea,skill,count,ratio,source,*,action="load"):
     """A local, editable template; the idea is data, never interpreted as an action."""
-    return f"Skill: {skill}; Số cảnh: {count}; Tỷ lệ: {ratio}; Nguồn: {source}; Phong cách: Giữ hiện tại\nÝ tưởng: {idea}"
+    if not isinstance(action,str) or action not in COMMAND_ACTIONS or action=="recover":raise ValueError("Bước lập cảnh không hợp lệ.")
+    return f"Skill: {skill}; Số cảnh: {count}; Tỷ lệ: {ratio}; Nguồn: {source}; Phong cách: Giữ hiện tại; Bước: {COMMAND_ACTIONS[action]}\nÝ tưởng: {idea}"
 
 
 def resolve_planning_command(command,skills):
@@ -40,7 +72,7 @@ def resolve_planning_command(command,skills):
         raise ValueError("Dòng thiết lập tối đa 500 ký tự hợp lệ.")
     m=re.match(r"^([^:\r\n]+):[ \t]*(.*)",body,re.DOTALL) if sep else None
     if m is None or _fold(m[1])!="y tuong":
-        raise ValueError("Dòng đầu ghi Skill, số cảnh, tỷ lệ, nguồn (và tùy chọn phong cách); dòng sau bắt đầu ‘Ý tưởng:’.")
+        raise ValueError("Dòng đầu ghi Skill, số cảnh, tỷ lệ, nguồn (tùy chọn phong cách và bước); dòng sau bắt đầu ‘Ý tưởng:’.")
     idea=m[2].strip()
     if not idea or len(idea)>50000 or any((ord(c)<32 and c not in "\r\n\t") or 0xD800<=ord(c)<=0xDFFF for c in idea):
         raise ValueError("Ý tưởng phải có nội dung hợp lệ, tối đa 50.000 ký tự.")
@@ -48,11 +80,13 @@ def resolve_planning_command(command,skills):
     for part in header.split(";"):
         key,colon,value=part.partition(":")
         key=_fold(key);value=value.strip()
-        if not colon or key not in ("skill","so canh","ty le","nguon","phong cach") or key in fields or not value:
+        if not colon or key not in ("skill","so canh","ty le","nguon","phong cach","buoc") or key in fields or not value:
             raise ValueError("Mỗi trường lệnh hợp lệ chỉ có một giá trị.")
         fields[key]=value
     if not {"skill","so canh","ty le","nguon"}<=set(fields):
         raise ValueError("Thiếu trường trong lệnh lập cảnh.")
+    action=_command_action(fields.get("buoc","Chỉ nạp"))
+    if action=="recover":raise ValueError("Dùng lệnh Phục hồi lần dựng riêng, không nạp thiết lập mới.")
     style_mode={"giu hien tai":"keep","hoc tu video":"learn"}.get(_fold(fields.get("phong cach","Giữ hiện tại")))
     if style_mode is None:raise ValueError("Phong cách: chọn ‘Giữ hiện tại’ hoặc ‘Học từ video’.")
     n=fields["so canh"];ratio=fields["ty le"]
@@ -71,7 +105,47 @@ def resolve_planning_command(command,skills):
         if len(matches)!=1:raise ValueError("Skill không khớp thư viện. Dùng tên, mã Skill hoặc ‘Tự gợi ý’.")
         chosen=matches[0];reason="Skill được chọn rõ trong lệnh"
     return {"idea":idea,"skill":chosen["id"],"skill_title":chosen["title"],"reason":reason,
-            "count":int(n),"ratio":ratio,"source":source,"style_mode":style_mode}
+            "count":int(n),"ratio":ratio,"source":source,"style_mode":style_mode,"action":action}
+
+
+def resolve_production_command(command,skills):
+    """Short standalone actions preserve the workspace; a structured header can load settings."""
+    if not isinstance(command,str) or any((ord(c)<32 and c not in "\r\n\t") or 0xD800<=ord(c)<=0xDFFF for c in command):
+        raise ValueError("Lệnh sản xuất không hợp lệ.")
+    clean=command.strip()
+    if "\n" not in clean and "\r" not in clean:
+        action=_command_action(clean)
+        if action=="load":raise ValueError("Chỉ nạp cần lệnh lập cảnh đầy đủ.")
+        return {"action":action,"settings":None}
+    value=resolve_planning_command(command,skills)
+    return {"action":value["action"],"settings":value}
+
+
+def production_action_route(action,*,has_idea,model_selected,local_confirmed,plan_open,source,has_failure=False):
+    """Resolve to a supported existing UI step. Pure and rechecked immediately before dispatch."""
+    from planning_workspace import SOURCES
+    if not isinstance(action,str) or action not in COMMAND_ACTIONS or source not in SOURCES or any(type(x) is not bool for x in
+            (has_idea,model_selected,local_confirmed,plan_open,has_failure)):
+        raise ValueError("Trạng thái điều phối không hợp lệ.")
+    routes={
+        "load":("load","Chỉ nạp thiết lập; không chạy AI."),
+        "continue":("progress","Mở Tiến độ sản xuất và chọn bước phù hợp với trạng thái phim."),
+        "review":("review","Kiểm tra kế hoạch hiện tại, không dựng hoặc tạo clip."),
+        "reuse":("movie-existing","Chuẩn bị dựng clip có sẵn; kiểm tra nguồn và xác nhận trước khi xuất. Không gọi ComfyUI."),
+    }
+    if action in ("plan","assistant"):
+        if not has_idea:return "idea","Cần nhập ý tưởng trước khi lập cảnh."
+        if action=="plan" and model_selected and local_confirmed:
+            return "local-plan","Dùng bộ não AI cục bộ đã chọn; vẫn giữ xác nhận trước khi gửi nội dung."
+        return "assistant","Mở Trợ lý sản xuất không cần mô hình. Không tự chuyển nhà cung cấp hoặc gửi dữ liệu."
+    if action=="pending":
+        if not plan_open:return "blocked","Cần danh sách cảnh hợp lệ trước khi tạo cảnh thiếu/làm lại."
+        if source!=SOURCES[1]:return "blocked","Nguồn hiện tại không phải ComfyUI cục bộ. Chọn nguồn có chủ ý hoặc quản lý clip thủ công."
+        return "comfy-pending","Quét bộ cảnh đang làm, chọn đúng số cảnh thiếu/làm lại và xác nhận ComfyUI cục bộ."
+    if action=="recover":
+        if not has_failure:return "blocked","Chưa có lần dựng lỗi được ghi nhận trong phiên này."
+        return "recover","Mở chẩn đoán và phục hồi bản dự án đã lưu nếu có."
+    return routes[action]
 
 
 # Stable capability IDs keep recommendations independent of model/cloud providers.

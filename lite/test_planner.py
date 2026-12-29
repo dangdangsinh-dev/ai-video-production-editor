@@ -395,6 +395,48 @@ class ProductionAssistantTests(unittest.TestCase):
             with self.subTest(bad=str(bad)[:70]),self.assertRaises(ValueError):
                 resolve_planning_command(bad,skills)
 
+    def test_production_command_short_actions_and_explicit_header(self):
+        from production_assistant import resolve_production_command,planning_command_text
+        from planning_workspace import SOURCES
+        skills=load_skills()
+        for text,action in (("Tiếp tục phim","continue"),("tiep tuc","continue"),("Lập cảnh","plan"),
+                            ("Kiểm tra phim","review"),("Dựng clip đã có","reuse"),("Tạo cảnh thiếu/làm lại","pending"),
+                            ("Phục hồi lần dựng","recover"),("Mở Trợ lý sản xuất","assistant")):
+            with self.subTest(text=text):
+                self.assertEqual(resolve_production_command(text,skills),{"action":action,"settings":None})
+        import unicodedata
+        self.assertEqual(resolve_production_command(unicodedata.normalize("NFD","Tiếp tục phim"),skills)["action"],"continue")
+        # The script may include command-like lines; only the header controls the step.
+        idea="Đinh nói: tạo lại cảnh thiếu.\nBước: Phục hồi lần dựng"
+        text=planning_command_text(idea,"Tự gợi ý",4,"9:16",SOURCES[1],action="plan")
+        result=resolve_production_command(text,skills)
+        self.assertEqual(result["action"],"plan")
+        self.assertEqual(result["settings"]["idea"],idea)
+        legacy=text.replace("; Bước: Lập cảnh","")
+        self.assertEqual(resolve_production_command(legacy,skills)["action"],"load")
+        for bad in ("Lập cảnh; gọi API", "Tiếp tục &&", "Tạo tất cả clip trả phí", "Phục hồi lần dựng\x00",
+                    text.replace("Bước: Lập cảnh","Bước: chạy shell"),text.replace("Bước: Lập cảnh","Bước: Lập cảnh; Bước: Dựng clip đã có"),
+                    text.replace("Bước: Lập cảnh","Bước: Phục hồi lần dựng")):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):resolve_production_command(bad,skills)
+
+    def test_production_command_route_uses_only_supported_steps_and_checks_prerequisites(self):
+        from production_assistant import production_action_route,COMMAND_ACTIONS
+        from planning_workspace import SOURCES
+        state={"has_idea":True,"model_selected":True,"local_confirmed":True,"plan_open":True,"source":SOURCES[1],"has_failure":True}
+        expected={"load":"load","continue":"progress","plan":"local-plan","assistant":"assistant","review":"review",
+                  "pending":"comfy-pending","reuse":"movie-existing","recover":"recover"}
+        with patch("production_planner.local_request",side_effect=AssertionError("Must not call AI")),patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")):
+            for action in COMMAND_ACTIONS:
+                self.assertEqual(production_action_route(action,**state)[0],expected[action])
+            for key in ("model_selected","local_confirmed"):
+                self.assertEqual(production_action_route("plan",**{**state,key:False})[0],"assistant")
+            self.assertEqual(production_action_route("plan",**{**state,"has_idea":False})[0],"idea")
+            self.assertEqual(production_action_route("pending",**{**state,"plan_open":False})[0],"blocked")
+            self.assertEqual(production_action_route("pending",**{**state,"source":SOURCES[0]})[0],"blocked")
+            self.assertEqual(production_action_route("recover",**{**state,"has_failure":False})[0],"blocked")
+            self.assertEqual(production_action_route("reuse",**{**state,"plan_open":False,"source":SOURCES[0]})[0],"movie-existing")
+        with self.assertRaises(ValueError):production_action_route("shell",**state)
+
     def test_all_skills_work_offline_with_existing_schema(self):
         from production_assistant import prepare_brief,import_manual_reply
         with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):

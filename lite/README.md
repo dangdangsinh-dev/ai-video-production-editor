@@ -486,14 +486,14 @@ danh sách, kể cả khi có bộ lọc đang bật.
 
 
 ### Lập cảnh bằng câu lệnh tiếng Việt
-Trong AI lập cảnh, bấm **Lệnh lập cảnh**. Sửa các trường trên dòng đầu; từ dòng Ý tưởng trở đi là kịch bản tự do.
+Trong AI lập cảnh, bấm **Lệnh sản xuất** (trước đây là Lệnh lập cảnh). Sửa các trường trên dòng đầu; từ dòng Ý tưởng trở đi là kịch bản tự do. Có thể gõ một lệnh ngắn riêng thay cho mẫu, không thay đổi thiết lập hoặc nội dung phim.
 
 ```text
-Skill: Tự gợi ý; Số cảnh: 8; Tỷ lệ: 9:16; Nguồn: Clip có sẵn (Flow/Muse); Phong cách: Giữ hiện tại
+Skill: Tự gợi ý; Số cảnh: 8; Tỷ lệ: 9:16; Nguồn: Clip có sẵn (Flow/Muse); Phong cách: Giữ hiện tại; Bước: Chỉ nạp
 Ý tưởng: Chuyện tình Đinh và Ninh tại quán cà phê.
 ```
 
-Dùng tên hoặc mã của một trong 13 Skill, hoặc Tự gợi ý. Gợi ý cục bộ hiển thị từ khóa khớp; nếu hòa điểm hoặc không có dữ liệu thì chọn Đa chủ đề. Sau xác nhận, nạp ý tưởng, Skill cụ thể, số cảnh, tỷ lệ và nguồn video. Không thay danh sách cảnh đã mở, không sửa thư viện hay bộ nhớ, không tải mô hình hoặc gọi AI. Mở Trợ lý sản xuất để dùng quy trình tương ứng, hoặc bấm AI tạo cảnh sau khi kiểm tra kết nối và các thiết lập đã duyệt.
+Dùng tên hoặc mã của một trong 13 Skill, hoặc Tự gợi ý. Gợi ý cục bộ hiển thị từ khóa khớp; nếu hòa điểm hoặc không có dữ liệu thì chọn Đa chủ đề. Với Bước: Chỉ nạp (hoặc bỏ trường Bước), sau xác nhận nạp ý tưởng, Skill cụ thể, số cảnh, tỷ lệ và nguồn video. Không thay danh sách cảnh đã mở, không sửa thư viện hay bộ nhớ, không tải mô hình hoặc gọi AI. Mở Trợ lý sản xuất để dùng quy trình tương ứng, hoặc bấm AI tạo cảnh sau khi kiểm tra kết nối và các thiết lập đã duyệt.
 
 - Đổi trường tùy chọn thành `Phong cách: Học từ video` để lập một đề xuất phong cách từ thống kê tham khảo. Ưu tiên đa số ít nhất hai hồ sơ khác biệt của đúng Skill (tối đa 12, có thể gồm mẫu hiện tại); chỉ đổi các đặc điểm đo được có đồng thuận. Nếu chưa đủ đa số nhưng có video hiện tại đủ mẫu, ghi rõ gợi ý từ một video. Giữ các lựa chọn còn lại của phong cách đã duyệt tương thích hoặc gợi ý Skill. Nếu thiếu bằng chứng, từ chối cả lệnh, không nạp một phần.
 - Xem đầy đủ 7 đặc điểm, nguồn bằng chứng, rồi xác nhận. Chỉ lưu phong cách trong dự án đang mở khi duyệt; không tự lưu vào thư viện, sửa danh sách cảnh cũ hoặc gửi dữ liệu tới AI. Đây là thống kê nhịp và màu/độ sáng, không phải học danh tính, nội dung, lời thoại hoặc sao chép video mẫu.
@@ -503,6 +503,8 @@ Dùng tên hoặc mã của một trong 13 Skill, hoặc Tự gợi ý. Gợi ý
 Mở **AI lập cảnh → Trợ lý sản xuất → Công cụ**. Danh sách đề xuất theo Skill, nguồn video và kiểu âm thanh/nhạc ở tab Kinh nghiệm. Clip có sẵn giữ ưu tiên nhẹ; ComfyUI cần workflow và mô hình riêng. Chọn AI cục bộ (Ollama/Open WebUI) và xác nhận trước mới được ưu tiên, nhưng vẫn chưa chứng minh chạy được. Dùng trợ lý nhập JSON nếu không có mô hình phù hợp.
 
 **Kiểm tra cài đặt** chỉ tìm FFmpeg/FFprobe, gói Piper/faster-whisper và số hồ sơ trong thư viện giọng. Không đọc clip, không mở máy chủ AI, không thực thi mô hình hoặc tải tệp. Trạng thái “Tìm thấy thành phần” không phải nghiệm thu hoạt động. AI v4.0, ComfyUI, FaceFusion vẫn cần kiểm tra riêng; không tự chuyển nhà cung cấp. Lồng tiếng theo cảnh ưu tiên Piper nếu chưa phát hiện thiếu thành phần; bản thu ngoài là phương án dự phòng trong trình dựng chính. MV không tự tạo nhạc hoặc xác nhận khớp lời hát.
+
+**Điều phối bước tiếp theo bằng tiếng Việt:** dùng lệnh ngắn Tiếp tục phim, Lập cảnh, Mở Trợ lý sản xuất, Kiểm tra kế hoạch, Tạo cảnh thiếu/làm lại, Dựng clip đã có hoặc Phục hồi lần dựng. Hoặc thêm `Bước: Tiếp tục phim` (hay một bước hợp lệ khác trừ phục hồi) vào dòng đầu lệnh lập cảnh. Không có trường Bước thì chỉ nạp như trước. Lệnh ngắn không nạp lại hồ sơ. Hộp lệnh hiển thị bước được hiểu trước khi xác nhận; các xác nhận cục bộ/nguồn/tệp ở từng chức năng vẫn được giữ nguyên. Lập cảnh dùng AI cục bộ đã chọn và xác nhận nếu sẵn sàng, nếu chưa thì mở Trợ lý sản xuất thủ công. Nếu tuyến điều phối thay đổi giữa duyệt và thực hiện, dừng và yêu cầu duyệt lại. Không thực thi lệnh shell, không hiểu tùy ý mọi câu tiếng Việt, không tự chuyển công cụ hay chạy liên tục các bước. Nội dung kịch bản sau Ý tưởng không được diễn giải như lệnh.
 
 ### Theo dõi tiến độ sản xuất
 
