@@ -69,6 +69,40 @@ class ComfyTests(unittest.TestCase):
             self.assertTrue(calls[1]["1"]["inputs"]["text"].startswith("Scene 4\n"))
             self.assertEqual(GRAPH["1"]["inputs"]["text"],"{{PROMPT}}")
 
+    def test_interrupted_batch_reports_exact_completed_files_and_missing_only(self):
+        from production_planner import validate_plan
+        from scene_progress import new_progress,generation_selection
+        shot={"description":"Cảnh thử","prompt":"Original scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
+        plan=validate_plan({"shots":[shot,shot,shot]},3,"9:16","general")
+        submitted=[];record={}
+        def request(path,payload=None):
+            if path.startswith("/object_info/"):
+                cls=path.rsplit("/",1)[1];return {cls:{"python_module":"nodes"}}
+            if path=="/prompt":
+                submitted.append(payload)
+                if len(submitted)==2:raise RuntimeError("Server interrupted")
+                prefix=payload["prompt"]["3"]["inputs"]["filename_prefix"]
+                folder,stem=prefix.rsplit("/",1)
+                record["job-1"]={"status":{"completed":True},"outputs":{"3":{"videos":[
+                    {"filename":stem+"_0001.mp4","subfolder":folder,"type":"output"}]}}}
+                return {"prompt_id":"job-1"}
+            return record
+        def download(name,folder,target,cancelled):target.write_bytes(b"first complete")
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);old=base/"shot-001.mp4";old.write_bytes(b"old")
+            with patch.object(cb,"probe",return_value={"format":{"format_name":"mp4","duration":"1"},"streams":[{"codec_type":"video"}]}),patch.object(cb,"executable",return_value="ffprobe"):
+                with self.assertRaises(cb.BatchInterrupted) as raised:
+                    cb.generate_batch(plan,GRAPH,base,True,request=request,download=download,progress=lambda _:None)
+            error=raised.exception
+            self.assertEqual(error.completed,(1,));self.assertEqual(error.selected,(1,2,3))
+            self.assertEqual(len(submitted),2)
+            self.assertEqual(sorted(x.name for x in error.folder.iterdir()),["shot-001.mp4"])
+            self.assertEqual((error.folder/"shot-001.mp4").read_bytes(),b"first complete")
+            self.assertEqual(old.read_bytes(),b"old")
+            next_batch=generation_selection(plan,new_progress(plan),error.folder)
+            self.assertEqual(next_batch["selected"],[2,3])
+            self.assertNotIn("shot-001",repr(next_batch["selected"]))
+
     def test_invalid_selection_never_contacts_provider(self):
         with tempfile.TemporaryDirectory() as d:
             for selection in ([],[1,1],[0],[3],[True],["1"],"1"):

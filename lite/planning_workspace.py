@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 from pathlib import Path
 import tempfile
 
@@ -102,4 +104,79 @@ def save_workspace(path,value,skills=None):
     with tempfile.TemporaryDirectory(prefix=".cplan-",dir=path.parent) as temp:
         draft=Path(temp)/"draft.json";draft.write_bytes(data)
         publish_exclusive(draft,path)
+    return path
+
+# Local recovery snapshots are deliberately separate from portable .cplan files.
+RESUME_KIND="creative-studio-resume"
+RESUME_SUFFIX=".cresume.json"
+RESUME_MAX_BYTES=MAX_BYTES+20000
+
+
+def checked_resume_hint(value):
+    """Validate path syntax as inert text, without touching or resolving its target."""
+    if value is None:return None
+    if not isinstance(value,str) or not value or len(value)>4096 or any(ord(c)<32 or 0xD800<=ord(c)<=0xDFFF for c in value):
+        raise ValueError("Gợi ý thư mục không hợp lệ.")
+    portable=value.replace(chr(92),"/")
+    if portable.startswith("//") or "://" in portable or ":" in portable[2:] or ".." in portable.split("/"):
+        raise ValueError("Điểm tiếp tục chỉ nhận thư mục cục bộ, không nhận URL/UNC hoặc đường dẫn vượt cấp.")
+    if os.name=="nt":
+        if not re.match(r"^[A-Za-z]:/",portable):raise ValueError("Cần đường dẫn thư mục tuyệt đối.")
+    elif not value.startswith("/") or ":" in value or chr(92) in value:
+        raise ValueError("Cần đường dẫn thư mục tuyệt đối trên máy này.")
+    return value
+
+
+def validate_resume(value,skills=None):
+    if (not isinstance(value,dict) or set(value)!={"schemaVersion","kind","workspace","folderHint"}
+            or type(value["schemaVersion"]) is not int or value["schemaVersion"]!=1 or value["kind"]!=RESUME_KIND):
+        raise ValueError("Điểm tiếp tục không đúng định dạng.")
+    return {"schemaVersion":1,"kind":RESUME_KIND,"workspace":validate_workspace(value["workspace"],skills),
+            "folderHint":checked_resume_hint(value["folderHint"])}
+
+
+def make_resume(workspace,folder=None,skills=None):
+    """Store no credentials/source media; only an expressly selected local folder hint."""
+    state=validate_workspace(workspace,skills)
+    hint=None
+    if folder is not None:
+        from creative_studio_lite import project_path
+        raw=checked_resume_hint(str(Path(folder).expanduser().absolute()))
+        path=project_path(raw)
+        if not path.is_dir():raise ValueError("Chọn thư mục clip có sẵn.")
+        hint=checked_resume_hint(str(path))
+    return validate_resume({"schemaVersion":1,"kind":RESUME_KIND,"workspace":state,"folderHint":hint},skills)
+
+
+def load_resume(path,skills=None):
+    """Read the selected snapshot; never inspect any referenced folder on load."""
+    path=Path(path).expanduser()
+    if not path.name.lower().endswith(RESUME_SUFFIX) or path.is_symlink() or not path.is_file() or path.stat().st_size>RESUME_MAX_BYTES:
+        raise ValueError("Chọn tệp .cresume.json hợp lệ.")
+    with path.open("rb") as file:raw=file.read(RESUME_MAX_BYTES+1)
+    if len(raw)>RESUME_MAX_BYTES:raise ValueError("Điểm tiếp tục quá lớn.")
+    try:value=json.loads(raw.decode("utf-8-sig"),object_pairs_hook=_unique_pairs)
+    except (UnicodeError,json.JSONDecodeError,RecursionError):raise ValueError("Điểm tiếp tục không phải JSON UTF-8 hợp lệ.") from None
+    return validate_resume(value,skills)
+
+
+def confirmed_resume_folder(value):
+    """Call only after explicit user consent to inspect the saved folder."""
+    hint=checked_resume_hint(value)
+    if hint is None:return None
+    from creative_studio_lite import project_path
+    folder=project_path(hint)
+    if not folder.is_dir():raise ValueError("Thư mục clip đã chuyển hoặc không tồn tại.")
+    return folder
+
+
+def save_resume(path,workspace,folder=None,skills=None):
+    path=Path(path).expanduser().absolute()
+    if not path.name.lower().endswith(RESUME_SUFFIX):raise ValueError("Tên tệp cần kết thúc bằng .cresume.json.")
+    data=(json.dumps(make_resume(workspace,folder,skills),ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
+    if len(data)>RESUME_MAX_BYTES:raise ValueError("Điểm tiếp tục quá lớn.")
+    if path.exists() or path.is_symlink():raise FileExistsError("Chọn tệp mới; không ghi đè điểm tiếp tục.")
+    from creative_studio_lite import publish_exclusive
+    with tempfile.TemporaryDirectory(prefix=".cresume-",dir=path.parent) as temp:
+        draft=Path(temp)/"draft.json";draft.write_bytes(data);publish_exclusive(draft,path)
     return path

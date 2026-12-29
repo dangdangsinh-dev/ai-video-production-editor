@@ -19,7 +19,7 @@ from quality_gui import open_quality,open_production_progress
 from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
-from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch
+from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None):
     skills=load_skills()
@@ -196,7 +196,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","comfy-pending","movie","review-existing") else "disabled")
         def task():
             try:events.put((kind,fn()))
-            except Exception as error:events.put(("error",str(error)))
+            except Exception as error:
+                from comfy_bridge import BatchInterrupted
+                events.put(("batch-interrupted",error) if isinstance(error,BatchInterrupted) else ("error",str(error)))
         threading.Thread(target=task,daemon=True).start()
     def current_provider():
         if provider_name.get()=="Ollama trực tiếp":
@@ -426,6 +428,48 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         except Exception as error:messagebox.showerror("Không mở được hồ sơ phim",str(error),parent=window);return
         if not messagebox.askyesno("Mở hồ sơ phim","Thay phần lập phim đang mở? Thư viện chung và clip gốc không thay đổi.",parent=window):return
         restore_workspace(value)
+    def save_checkpoint():
+        if busy:return
+        try:value=capture_workspace()
+        except (ValueError,TypeError) as error:messagebox.showwarning("Điểm tiếp tục",str(error),parent=window);return
+        detail="Lưu cả gợi ý thư mục clip đang chọn (đường dẫn cục bộ)?" if progress_folder else "Chọn một thư mục clip để lưu kèm điểm tiếp tục?"
+        choice=messagebox.askyesnocancel("Lưu điểm tiếp tục",detail+
+            "\nCó: lưu gợi ý thư mục. Không: chỉ lưu hồ sơ. Hủy: không lưu. Không gửi AI hay lưu API key.",parent=window)
+        if choice is None:return
+        folder=progress_folder if choice else None
+        if choice and folder is None:
+            folder=filedialog.askdirectory(parent=window,title="Chọn thư mục bộ clip đang làm")
+            if not folder:return
+        path=filedialog.asksaveasfilename(parent=window,title="Lưu điểm tiếp tục mới",defaultextension=".cresume.json",
+            initialfile="creative-studio.cresume.json",filetypes=[("Điểm tiếp tục cục bộ","*.cresume.json")])
+        if not path:return
+        try:save_resume(path,value,folder,skills)
+        except (ValueError,OSError) as error:messagebox.showerror("Không lưu được điểm tiếp tục",str(error),parent=window);return
+        mark("Đã lưu điểm tiếp tục: "+Path(path).name,"success")
+    def apply_checkpoint(value,owner):
+        nonlocal progress_folder
+        hint=value["folderHint"];folder=None
+        if hint is not None:
+            choice=messagebox.askyesnocancel("Mở điểm tiếp tục",
+                "Thay hồ sơ đang mở và kiểm tra thư mục cục bộ đã lưu?\n"+hint+
+                "\nCó: nạp hồ sơ và dùng gợi ý thư mục. Không: nạp hồ sơ không dùng thư mục. Hủy: giữ nguyên.",parent=owner)
+            if choice is None:return False
+            if choice:
+                try:folder=confirmed_resume_folder(hint)
+                except (ValueError,OSError):
+                    if not messagebox.askyesno("Thư mục không còn dùng được","Mở hồ sơ mà không dùng gợi ý thư mục? Chọn thư mục mới trong Tiến độ sản xuất.",parent=owner):return False
+        elif not messagebox.askyesno("Mở điểm tiếp tục","Thay hồ sơ đang mở? Không thay clip nguồn hoặc gọi AI.",parent=owner):return False
+        restore_workspace(value["workspace"]);progress_folder=folder
+        mark("Đã mở điểm tiếp tục. "+("Đã chọn thư mục gợi ý; chưa xác minh clip." if folder else "Chọn thư mục clip khi cần.")+
+             " Mở Tiến độ sản xuất để tiếp tục.","success")
+        return True
+    def open_checkpoint():
+        if busy:return
+        path=filedialog.askopenfilename(parent=window,title="Mở điểm tiếp tục",filetypes=[("Điểm tiếp tục cục bộ","*.cresume.json")])
+        if not path:return
+        try:value=load_resume(path,skills)
+        except (ValueError,OSError) as error:messagebox.showerror("Không mở được điểm tiếp tục",str(error),parent=window);return
+        apply_checkpoint(value,window)
     def open_saved():
         nonlocal plan,used_skill
         path=filedialog.askopenfilename(parent=window,title="Mở danh sách cảnh đã lưu",filetypes=[("JSON","*.json")])
@@ -491,6 +535,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     workspace_menu=tk.Menu(workspace_button,tearoff=False)
     workspace_menu.add_command(label="Lưu hồ sơ mới…",command=save_planning)
     workspace_menu.add_command(label="Mở hồ sơ…",command=open_planning)
+    workspace_menu.add_separator()
+    workspace_menu.add_command(label="Lưu điểm tiếp tục…",command=save_checkpoint)
+    workspace_menu.add_command(label="Mở điểm tiếp tục…",command=open_checkpoint)
     workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
     def start_comfy(movie=False,*,pending=False):
         nonlocal progress_folder
@@ -896,6 +943,21 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     messagebox.showinfo("Đã tạo cảnh cần làm lại/thiếu",
                         f"Bản clip mới: {value[0].parent}\nDùng Tiến độ từng cảnh → Nhập/thay clip đúng số cảnh. "
                         "Clip đang dùng và dấu duyệt không tự thay đổi.",parent=window)
+                elif kind=="batch-interrupted":
+                    interrupted_kind=busy_kind
+                    stop_comfy.configure(state="disabled");set_busy(False)
+                    mark("Tạo clip bị gián đoạn; giữ các bản đã tải.","warning")
+                    if not value.completed or plan is None:
+                        messagebox.showwarning("Tạo phim chưa hoàn tất",str(value),parent=window)
+                    elif interrupted_kind=="comfy-pending":
+                        if messagebox.askyesno("Có cảnh mới chưa nhập",str(value)+
+                            "\nBản mới là thư mục riêng. Giữ nguyên bộ clip đang dùng. Mở Tiến độ từng cảnh để nhập các bản đã tải?",parent=window):
+                            progress_dialog()
+                    elif messagebox.askyesno("Tiếp tục bộ clip dang dở",str(value)+
+                            "\nDùng thư mục mới làm bộ cảnh đang làm? Không xóa bộ clip cũ; dấu duyệt phải xác minh lại. Lưu điểm tiếp tục nếu cần đóng phần mềm.",parent=window):
+                        progress_folder=value.folder
+                        progress_dialog(folder_hint=value.folder)
+                    continue
                 elif kind=="movie":
                     movie,project,last_movie_receipt=value
                     mark(f"Đã xuất MP4: {movie}","success")
@@ -1027,6 +1089,19 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         sync_scene_progress()
         with tempfile.TemporaryDirectory() as temp:
             progress_folder=Path(temp);(progress_folder/"shot-001.mp4").write_bytes(b"fixture")
+            from planning_workspace import make_resume
+            checkpoint=make_resume(capture_workspace(),progress_folder,skills)
+            before_checkpoint=capture_workspace()
+            with patch.object(messagebox,"askyesnocancel",return_value=None):
+                if apply_checkpoint(checkpoint,window) or capture_workspace()!=before_checkpoint or progress_folder!=Path(temp):
+                    raise RuntimeError("Cancel checkpoint modified workspace")
+            with patch.object(messagebox,"askyesnocancel",return_value=False),patch("planner_gui.confirmed_resume_folder",side_effect=AssertionError("Unapproved hint accessed")):
+                if not apply_checkpoint(checkpoint,window) or progress_folder is not None:
+                    raise RuntimeError("Checkpoint opened an unapproved folder")
+            with patch.object(messagebox,"askyesnocancel",return_value=True):
+                if not apply_checkpoint(checkpoint,window) or progress_folder!=Path(temp).resolve():
+                    raise RuntimeError("Confirmed checkpoint folder was not restored")
+            if capture_workspace()!=before_checkpoint:raise RuntimeError("Checkpoint changed saved project data")
             progress_dialog(smoke=True)
             if capture_workspace()["sceneProgress"]["redo"]!=[1]:raise RuntimeError("Progress flag did not persist")
             if capture_workspace()["plan"]["shots"][0]["prompt"]!="Revised outdoor scene" or "Revised outdoor scene" not in result.get("1.0","end"):

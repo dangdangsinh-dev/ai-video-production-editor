@@ -1166,6 +1166,49 @@ class PlanningWorkspaceTests(unittest.TestCase):
                 "styleSkill":"romance","experience":snapshot("9:16",300,True,"private.wav",{},None,25,100,25),
                 "plan":validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")}
 
+    def test_resume_snapshot_preserves_project_and_requires_folder_opt_in(self):
+        from planning_workspace import save_resume,load_resume,confirmed_resume_folder,save_workspace
+        from scene_progress import progress_value
+        draft=self.draft()
+        draft={**draft,"schemaVersion":3,"sceneProgress":progress_value(draft["plan"],[2],{1:"a"*64})}
+        before=copy.deepcopy(draft)
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"Bộ clip";folder.mkdir()
+            (folder/"shot-001.mp4").write_bytes(b"fixture")
+            target=base/"Phim.cresume.json"
+            self.assertEqual(save_resume(target,draft,folder),target)
+            data=target.read_bytes()
+            # Loading must not resolve the stored hint, or call any engine.
+            with patch("creative_studio_lite.project_path",side_effect=AssertionError("unapproved access")),patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+                value=load_resume(target)
+            self.assertEqual(value["workspace"],draft)
+            self.assertEqual(value["folderHint"],str(folder.resolve()))
+            self.assertEqual(confirmed_resume_folder(value["folderHint"]),folder.resolve())
+            with self.assertRaises(FileExistsError):save_resume(target,draft,folder)
+            self.assertEqual(target.read_bytes(),data)
+            self.assertNotIn(b"private.wav",data)
+            portable=base/"Phim.cplan.json";save_workspace(portable,draft)
+            self.assertNotIn(b"folderHint",portable.read_bytes())
+            self.assertEqual((folder/"shot-001.mp4").read_bytes(),b"fixture")
+            (folder/"shot-001.mp4").unlink();folder.rmdir()
+            self.assertEqual(load_resume(target),value)
+            with self.assertRaises((ValueError,OSError)):confirmed_resume_folder(value["folderHint"])
+            nohint=base/"No-folder.cresume.json";save_resume(nohint,draft)
+            self.assertIsNone(load_resume(nohint)["folderHint"])
+        self.assertEqual(draft,before)
+
+    def test_resume_rejects_bad_schema_network_paths_and_duplicate_keys(self):
+        from planning_workspace import make_resume,validate_resume,load_resume,save_resume
+        state=make_resume(self.draft())
+        for changes in ({"schemaVersion":True},{"kind":"other"},{"apiKey":"secret"},{"folderHint":"https://service/file"},
+                        {"folderHint":"//server/share"},{"folderHint":"relative/folder"},{"folderHint":"/tmp/../other"},
+                        {"folderHint":"file:\x00bad"},{"workspace":{}}):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):validate_resume({**state,**changes})
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"bad.cresume.json";path.write_text('{"schemaVersion":1,"schemaVersion":1}',encoding="utf-8")
+            with self.assertRaises(ValueError):load_resume(path)
+            with self.assertRaises(ValueError):save_resume(Path(d)/"wrong.cplan.json",self.draft())
+
     def test_roundtrip_offline_exclusive(self):
         from planning_workspace import save_workspace,load_workspace
         with tempfile.TemporaryDirectory() as d:

@@ -122,6 +122,15 @@ def download_output(name,folder,target,cancelled):
             if not total or (size and size!=total):raise ValueError("Tệp MP4 chưa tải đủ.")
     finally:conn.close()
 
+class BatchInterrupted(RuntimeError):
+    """Known partial batch output; never infer or retry server-side jobs."""
+    def __init__(self,error,folder,completed,selected):
+        self.folder=Path(folder)
+        self.completed=tuple(completed)
+        self.selected=tuple(selected)
+        super().__init__(f"{error}\nĐã lưu {len(self.completed)}/{len(self.selected)} cảnh đã chọn tại {self.folder}. Không tự gửi lại.")
+
+
 def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None):
     """Submit selected scenes with original numbering; never resubmit or overwrite."""
     if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
@@ -184,7 +193,7 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
                 path=dest/(stem+".mp4");publish_exclusive(tmp,path);clips.append(path)
             progress(f"Đã lưu cảnh {i} ({index}/{len(prompts)}): {path.name}")
     except Exception as error:
-        raise RuntimeError(f"{error}\nĐã lưu {len(clips)}/{len(prompts)} cảnh đã chọn tại {dest}. Không tự gửi lại.") from error
+        raise BatchInterrupted(error,dest,[int(path.stem.split("-")[1]) for path in clips],sorted(selected)) from error
     return clips
 
 

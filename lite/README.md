@@ -509,3 +509,11 @@ Mở **AI lập cảnh → Trợ lý sản xuất → Công cụ**. Danh sách �
 Mở **AI lập cảnh → Kiểm tra phim → Tiến độ sản xuất**. Màn hình tổng hợp ý tưởng/Skill, danh sách cảnh, bộ nhớ/phong cách, tình trạng bộ clip, dấu duyệt, hậu kỳ và bằng chứng bản xuất trong phiên. Có thể chọn thư mục clip để quét chỉ tên/tình trạng tệp (không giải mã, không băm nội dung). Thư mục không được ghi vào hồ sơ phim chỉ vì đã quét. Dấu duyệt đã lưu vẫn phải xác minh nội dung ở Tiến độ từng cảnh hoặc khi chuẩn bị dựng.
 
 Nút bước tiếp theo đề xuất mở đúng màn hình hiện có: lập cảnh, kiểm tra kế hoạch, chọn nguồn, quản lý từng cảnh hoặc chuẩn bị dựng. Không tự đổi nguồn, gọi ComfyUI, thay clip, lưu hồ sơ hoặc xuất phim; tất cả xác nhận và kiểm tra nguồn hiện có vẫn được giữ nguyên. Bản xuất trước trong phiên không xác nhận kế hoạch đang mở đã hoàn thành.
+
+### Điểm tiếp tục cục bộ và phục hồi bộ cảnh
+
+Trong **AI lập cảnh → Hồ sơ phim → Lưu điểm tiếp tục…**, lưu tệp `.cresume.json` mới. Tệp gồm hồ sơ kế hoạch, phong cách, bộ nhớ, dấu duyệt/cờ làm lại và tùy chọn gợi ý thư mục clip cục bộ. Không lưu API key, clip, mô hình hoặc lịch sử máy chủ. Tệp có đường dẫn thư mục khi chọn lưu kèm, nên giữ riêng trên máy; hồ sơ `.cplan.json` vẫn là định dạng di động không chứa đường dẫn.
+
+Mở **Mở điểm tiếp tục…**: xác nhận dùng thư mục đã lưu, mở hồ sơ không dùng thư mục, hoặc hủy để giữ dự án đang mở. Thư mục không được truy cập trước xác nhận. Nếu đã chuyển/xóa, có thể mở hồ sơ rồi chọn thư mục mới. Quét tệp và xác minh dấu duyệt ở Tiến độ từng cảnh; không coi tệp lưu là bằng chứng clip còn nguyên.
+
+Nếu ComfyUI dừng/lỗi sau khi đã tải một số cảnh, thông báo giữ số cảnh thực sự đã lưu và thư mục kết quả. Với bộ cảnh mới, có thể chọn dùng thư mục dang dở để tiếp tục; với lệnh tạo cảnh thiếu/làm lại, giữ bộ clip gốc, nhập các bản mới có chủ ý. Không tự gửi lại job, không tự ghi đè hay bỏ cờ làm lại. Dùng chức năng tạo cảnh thiếu/làm lại sau khi kiểm tra; chỉ cảnh thiếu hoặc được đánh dấu làm lại mới được đề xuất.
