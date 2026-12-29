@@ -295,6 +295,59 @@ class WorkflowTests(unittest.TestCase):
             self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),2.6,delta=.1)
             self.assertEqual({p:p.read_bytes() for p in clips},original)
 
+    def test_timeline_render_command_is_atomic_and_requires_guarded_export(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,prepare_timeline_render_command,command_project_snapshot,resolve_command_dialogue,verify_command_inputs,command_input_manifest,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);a,b,c=(root/f"shot-{i}.mp4" for i in range(1,4))
+            voice=root/"voice.wav"
+            for p in (a,b,c,voice):p.write_bytes(b"fixture")
+            source=EditProject((a,c,b),dialogue={b:(voice,"Xin chào")},transition_ms=500)
+            before={p:p.read_bytes() for p in root.iterdir()}
+            cmd="Dựng chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; chuyển cảnh 200ms; giọng đọc 90%; xuất MP4"
+            plan,draft,details=prepare_timeline_render_command(cmd,source)
+            self.assertEqual(draft,replace(source,clips=(c,b,a),manual_order=True,transition_ms=200,voice_volume=90))
+            self.assertTrue(plan.check_before and plan.save_plan and plan.audit_after and plan.preserve_order)
+            self.assertFalse(plan.preview_only or plan.auto_output or plan.reverse)
+            self.assertIn("Bước 1: shot-3.mp4 → shot-1.mp4 → shot-2.mp4",details)
+            self.assertIn("Bước 2: shot-3.mp4 → shot-2.mp4 → shot-1.mp4",details)
+            snapshot=command_project_snapshot(plan,draft.clips,dialogue=resolve_command_dialogue(plan,draft.clips,draft.dialogue))
+            self.assertEqual(snapshot,draft)
+            for invalid in (cmd.replace("; xuất MP4",""),cmd+"; xuất MP4",cmd+"; xem thử phim",cmd.replace("chuyển cảnh 200ms","tự tìm nhạc nền"),cmd.replace("vị trí 3 về","vị trí 4 về"),cmd.replace("Dựng chuỗi Timeline","Chuỗi Timeline")):
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):prepare_timeline_render_command(invalid,source)
+            self.assertEqual({p:p.read_bytes() for p in root.iterdir()},before)
+            manifest=command_input_manifest(snapshot)
+            voice.write_bytes(b"new")
+            with self.assertRaises(ProjectVerificationError):verify_command_inputs(snapshot,manifest)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_timeline_render_command_real_preflight_recovery_and_export(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,prepare_timeline_render_command,command_project_snapshot,audit_guarded_command,verify_command_inputs,save_command_recovery,render_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clips=tuple(root/f"shot-{i}.mp4" for i in range(1,4))
+            for path,color in zip(clips,("blue","green","red")):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color={color}:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            original={p:p.read_bytes() for p in clips}
+            project=EditProject(clips)
+            plan,draft,_=prepare_timeline_render_command("Dựng chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; chuyển cảnh 200ms; xuất MP4",project)
+            snapshot=command_project_snapshot(plan,draft.clips)
+            report,guard=audit_guarded_command(snapshot)
+            self.assertEqual(report.counts()["error"],0,report.text());self.assertIsNotNone(guard)
+            verify_command_inputs(snapshot,guard)
+            target=root/"film.mp4"
+            with patch("creative_studio_lite.record_recent_project",return_value=""):
+                saved,_=save_command_recovery(target,snapshot)
+            self.assertFalse(target.exists());self.assertEqual(load_edit_project(saved),snapshot)
+            verify_command_inputs(snapshot,guard)
+            movie=render_edit_project(saved,target,progress=lambda _:None,verify=True)
+            for time,channel in (("0.1",0),("1.1",1),("2.3",2)):
+                frame=subprocess.check_output(["ffmpeg","-v","error","-ss",time,"-i",str(movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+                self.assertEqual(max(range(3),key=lambda j:frame[j]),channel)
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),2.6,delta=.1)
+            with self.assertRaises(FileExistsError):save_command_recovery(target,snapshot)
+            self.assertEqual({p:p.read_bytes() for p in clips},original)
+
     def test_timeline_undo_receipt_restore_exact_snapshot_and_refuse_stale(self):
         from dataclasses import replace
         from creative_studio_lite import EditProject,plan_timeline_settings,timeline_undo_receipt,prepare_timeline_undo,save_edit_project

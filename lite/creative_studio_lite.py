@@ -1615,6 +1615,31 @@ def parse_project_command(command,source):
         voice_volume=source.voice_volume,dialogue=bool(source.dialogue))
 
 
+def is_timeline_render_command(command):
+    from assembly_workflow import fold
+    prefix,separator,_=command.partition(":")
+    return bool(separator and fold(prefix)=="dung chuoi timeline")
+
+
+def prepare_timeline_render_command(command,source):
+    """Compile explicit Timeline operations into a checked, recoverable export."""
+    from assembly_workflow import command_parts
+    if not isinstance(command,str) or len(command)>500 or not is_timeline_render_command(command):
+        raise ValueError("Nhập Dựng chuỗi Timeline: ...; xuất MP4 (tối đa 500 ký tự).")
+    parts=list(command_parts(command.partition(":")[2]))
+    if not parts or parts[-1]!="xuat mp4" or parts.count("xuat mp4")!=1:
+        raise ValueError("Kết thúc chuỗi bằng đúng một yêu cầu xuất MP4.")
+    draft,updates,original=plan_timeline_settings("Chuỗi Timeline: "+"; ".join(parts[:-1]),source)
+    plan=parse_project_command("Dựng tất cả clip theo thứ tự hiện tại; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",draft)
+    lines=["DỰNG CHUỖI TIMELINE — không thay đổi dự án đang mở.",
+           "Ban đầu: "+" → ".join(p.name for p in original)]
+    lines.extend(f"Bước {i}: "+" → ".join(original[j].name for j in step)
+                 for i,step in enumerate(updates["order_steps"],1))
+    if draft.audio or draft.subtitles:
+        lines.append("MP3/SRT chung giữ nguyên; cần kiểm tra nội dung và mốc thoại sau khi đổi thứ tự (kiểm tra kỹ thuật không xác nhận nội dung).")
+    return plan,draft,"\n".join(lines)+"\n\n"
+
+
 def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
     """The audit reads the exact command settings rather than the sliders."""
     return EditProject(tuple(files),plan.ratio,plan.mute,plan.reverse,plan.transition_ms,
@@ -2020,7 +2045,7 @@ def choose_assembly_command(parent,initial,library_path,*,smoke=False):
     ttk.Button(row,text="Dùng mẫu",command=apply_template).pack(side="left",padx=(4,0))
     ttk.Label(frame,text="Câu lệnh (tối đa 500 ký tự)",style="Muted.TLabel").pack(anchor="w")
     text.pack(fill="both",expand=True,pady=(4,6));text.insert("1.0",initial)
-    ttk.Label(frame,text="Ví dụ: Ghép tất cả clip theo tên, chuyển cảnh 0,3 giây rồi xuất video MP4 dọc.\nDùng “nhập lời thoại từ thư mục” nếu bản thu nằm riêng.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(frame,text="Ví dụ: Ghép tất cả clip theo tên, chuyển cảnh 0,3 giây rồi xuất video MP4 dọc.\nDùng “Dựng chuỗi Timeline: ...; xuất MP4” để dựng chuỗi đã kiểm tra.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=(8,0))
     def save():
         nonlocal saved
@@ -3074,8 +3099,8 @@ def gui(smoke=False):
                 messagebox.showerror("Không đọc được thư mục clip",str(error),parent=root);return
             from_folder=True
         else:source=snapshot_project()
+        base_source=source
         source_files=source.clips
-        source_dialogue=source.dialogue or {}
         key=(from_folder,source_files)
         initial=last_commands.get(key)
         if initial is None:
@@ -3086,7 +3111,13 @@ def gui(smoke=False):
             if command is None:return
             initial=command
             try:
-                plan=parse_project_command(command,source)
+                source=base_source
+                sequence_description=""
+                if is_timeline_render_command(command):
+                    plan,source,sequence_description=prepare_timeline_render_command(command,source)
+                else:plan=parse_project_command(command,source)
+                source_files=source.clips
+                source_dialogue=source.dialogue or {}
                 folder=None;script=None
                 if plan.piper_manifest and len(source_dialogue)<len(source_files):
                     if not plan.choose_dialogue_script:script=default_piper_manifest(source_files)
@@ -3108,7 +3139,7 @@ def gui(smoke=False):
                         if candidate.save_plan:description=f"Kế hoạch: {paired_command_project(output)}\n"+description
                     if from_folder:
                         description=f"Nguồn riêng: {source_files[0].parent}\nKhông thay đổi dự án đang mở.\n"+description
-                    return mode,description
+                    return mode,sequence_description+description
                 mode,description=describe_current_plan(plan)
                 snapshot=command_project_snapshot(plan,source_files,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
                 checked_inputs=None
@@ -3451,6 +3482,17 @@ def gui(smoke=False):
             with patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
                 command_menu.invoke(3);render.assert_not_called()
             if snapshot_project()!=before_sequence:raise RuntimeError("Sequence undo did not restore original draft")
+            render_sequence="Dựng chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; giọng đọc 85%; xuất MP4"
+            with patch.object(engine,"choose_assembly_command",side_effect=[render_sequence,None]),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(0);render.assert_not_called()
+                details=review.call_args.args[2]
+                if not review.call_args.kwargs["require_check"] or "Bước 2: scene-10.mp4 → scene-2.mp4 → old.mp4" not in details or "Lưu kế hoạch cạnh MP4" not in details:raise RuntimeError("Timeline export review missing")
+            if snapshot_project()!=before_sequence:raise RuntimeError("Cancelled Timeline export changed project")
+            # A declined sequence must not become the source of a subsequent normal command.
+            with patch.object(engine,"choose_assembly_command",side_effect=[render_sequence,"Dựng tất cả clip theo thứ tự hiện tại; xuất MP4",None]),patch.object(engine,"confirm_assembly_plan",return_value=False) as review:
+                command_menu.invoke(0)
+                if "01. old.mp4\n02. scene-2.mp4\n03. scene-10.mp4" not in review.call_args.args[2]:raise RuntimeError("Declined sequence leaked into next command")
+            if snapshot_project()!=before_sequence:raise RuntimeError("Timeline export changed editor")
             files[:]=before_order.clips;manual_order.set(before_order.manual_order);reverse.set(before_order.reverse)
             files.pop();transition.set(next(k for k,v in TRANSITIONS.items() if v==editor_before.transition_ms));voice_level.set(editor_before.voice_volume)
             refresh()
