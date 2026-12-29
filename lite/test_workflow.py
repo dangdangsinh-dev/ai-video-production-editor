@@ -1638,6 +1638,44 @@ class QualityTests(unittest.TestCase):
             self.assertEqual(srt.read_bytes(),before)
             self.assertIn("srt_end",[code for _,code,_ in report.issues])
 
+    def test_subtitle_boundaries_distinguish_edges_fades_cuts_and_overruns(self):
+        from quality_check import estimate_timeline,subtitle_boundary_notes
+        a,b=Path("a.mp4"),Path("b.mp4")
+        fade=estimate_timeline((a,b),{a:8,b:8},300)
+        cues=((0,7.7),(7.7,7.8),(7.9,8),(8,9),(15.6,15.7),(15.7,16))
+        notes="\n".join(subtitle_boundary_notes(fade,cues))
+        self.assertIn("mờ chồng 7.700–8.000s: 2 mục (2, 3)",notes)
+        self.assertIn("Vượt cuối phim (15.700s): 1 mục (6)",notes)
+        cut=estimate_timeline((a,b),{a:8,b:8},0)
+        notes="\n".join(subtitle_boundary_notes(cut,((1,8),(7.9,8.1),(8,9))))
+        self.assertIn("điểm cắt 8.000s: 1 mục (2)",notes)
+        self.assertNotIn("Vượt cuối phim",notes)
+        self.assertIn("không có mục giao",subtitle_boundary_notes(cut,((1,8),(8,9)))[0])
+        self.assertEqual(subtitle_boundary_notes((),cues),())
+        crowded="\n".join(subtitle_boundary_notes(fade,((7.8,7.9),)*12))
+        self.assertIn("12 mục (1, 2, 3, 4, 5, 6, 7, 8, +4 mục khác)",crowded)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_subtitle_boundary_report_with_real_video_metadata(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clips=(root/"shot-2.mp4",root/"shot-1.mp4")
+            for path in clips:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=72x128:r=30:d=2","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            srt=root/"film.srt"
+            srt.write_text("9\n00:00:01,600 --> 00:00:01,800\nNội dung gốc\n\n99\n00:00:03,600 --> 00:00:03,900\nDòng thứ hai\n",encoding="utf-8")
+            before={p:p.read_bytes() for p in (*clips,srt)}
+            project=EditProject(clips,transition_ms=300,subtitles=srt,manual_order=True)
+            report=audit_project(project)
+            self.assertEqual(tuple(e.clip for e in report.timeline),clips)
+            result=report.text("timeline")
+            self.assertIn("Cảnh 1 → 2, mờ chồng 1.700–2.000s: 1 mục (1)",result)
+            self.assertIn("Vượt cuối phim (3.700s): 1 mục (2)",result)
+            self.assertNotIn("Nội dung gốc",result)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+            self.assertEqual(set(root.iterdir()),set(before))
+
     def test_timeline_records_dialogue_fit_without_generating_audio(self):
         from creative_studio_lite import EditProject
         from quality_check import audit_project

@@ -80,6 +80,36 @@ def count_subtitles_in_scene(entry, intervals):
     return sum(start<entry.end-1e-8 and end>entry.start+1e-8 for start,end in intervals)
 
 
+def subtitle_boundary_notes(entries, intervals):
+    """Locate cues that cross cuts or overlap fades using existing estimated times.
+
+    Cue numbers are normalized file positions, never the text or original SRT IDs.
+    Touching a boundary without positive overlap does not count.
+    """
+    if not entries or not intervals:return ()
+    epsilon=1e-8
+    numbered=tuple(enumerate(intervals,1))
+    def describe(ids):
+        shown=", ".join(str(i) for i in ids[:8])
+        return f"{len(ids)} mục ({shown}"+(f", +{len(ids)-8} mục khác" if len(ids)>8 else "")+")"
+    notes=[]
+    for i,(left,right) in enumerate(zip(entries,entries[1:]),1):
+        start,end=right.start,left.end
+        if end>start+epsilon:
+            ids=[n for n,(a,b) in numbered if a<end-epsilon and b>start+epsilon]
+            label=f"mờ chồng {start:.3f}–{end:.3f}s"
+        else:
+            ids=[n for n,(a,b) in numbered if a<start-epsilon and b>start+epsilon]
+            label=f"điểm cắt {start:.3f}s"
+        if ids:notes.append(f"  Cảnh {i} → {i+1}, {label}: {describe(ids)}")
+    end=entries[-1].end
+    outside=[n for n,(a,b) in numbered if b>end+epsilon]
+    if outside:notes.append(f"  Vượt cuối phim ({end:.3f}s): {describe(outside)}")
+    if not notes:return ("SRT: không có mục giao điểm cắt/mờ chồng hoặc vượt cuối phim theo Timeline ước tính.",)
+    return ("SRT · vị trí cần xem thử (số mục theo thứ tự trong tệp, không phải lỗi tự động):",*notes,
+            "Không tự đổi mốc SRT. Hãy xem thử tại các vị trí này; mốc hình còn phụ thuộc chuẩn hóa 30 FPS.")
+
+
 def timing_repair_plan(clips, durations, transition_ms, scene_lengths, full_lengths, *, incomplete=False):
     """Offer the largest supported smaller overlap that fits all measured sources.
 
@@ -774,6 +804,7 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
                 measured_full_lengths["Phụ đề SRT"]=end
                 outside=sum(cue_end>report.timeline[-1].end+1e-8 for _,cue_end in subtitle_intervals)
                 timeline_notes.append(f"SRT: {len(subtitle_intervals)} mục · {outside} mục kết thúc ngoài phim ước tính. Mục qua vùng chuyển cảnh có thể được đếm ở hai cảnh.")
+                timeline_notes.extend(subtitle_boundary_notes(report.timeline,subtitle_intervals))
 
             if total is not None and end>total+.15:
                 exact_total=sum(exact_durations.values())-(len(clips)-1)*fade if len(exact_durations)==len(clips) and all(v is not None for v in exact_durations.values()) else None
