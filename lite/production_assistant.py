@@ -74,6 +74,130 @@ def resolve_planning_command(command,skills):
             "count":int(n),"ratio":ratio,"source":source,"style_mode":style_mode}
 
 
+# Stable capability IDs keep recommendations independent of model/cloud providers.
+TOOL_NAMES={
+    "manual-plan":"Trợ lý sản xuất / nhập JSON", "ollama":"Ollama", "open-webui":"Open WebUI cục bộ",
+    "existing-clips":"Nhập clip có sẵn (Flow/Muse hoặc công cụ khác)", "comfyui":"ComfyUI cục bộ",
+    "reference":"Phân tích video mẫu", "voice-ai":"Giọng AI v4.0", "piper":"Piper / Thư viện giọng",
+    "import-audio":"Nhập MP3/WAV", "original":"Âm thanh gốc", "silent":"Không cần giọng đọc",
+    "music":"Nhạc nền đã có", "srt":"Nhập SRT", "whisper":"Whisper cục bộ",
+    "facefusion":"FaceFusion CPU thử nghiệm", "ffmpeg":"FFmpeg / FFprobe",
+}
+TOOL_STATUS={
+    "builtin":"Có trong Studio", "configured":"Đã chọn và xác nhận", "found":"Tìm thấy thành phần",
+    "missing":"Thiếu thành phần", "unchecked":"Chưa kiểm tra", "manual":"Thao tác thủ công",
+    "optional":"Tùy chọn", "skip":"Không cần",
+}
+
+
+def inspect_tool_installation():
+    """Only inspect local prerequisites, not run engines, connect, install or read media."""
+    from creative_studio_lite import resolve_tool,piper_command,asr_worker_command,voice_library_path,load_voice_library
+    try:ffmpeg=bool(resolve_tool("ffmpeg") and resolve_tool("ffprobe"))
+    except (RuntimeError,OSError):ffmpeg=False
+    try:piper=bool(piper_command())
+    except (RuntimeError,ImportError,OSError,ValueError):piper=False
+    try:whisper=bool(asr_worker_command())
+    except (RuntimeError,ImportError,OSError,ValueError):whisper=False
+    try:profiles=len(load_voice_library(voice_library_path()))
+    except (ValueError,OSError):profiles=None
+    return {"ffmpeg":ffmpeg,"piper":piper,"whisper":whisper,"voice_profiles":profiles}
+
+
+def production_tool_route(skill_id,source,audio_mode,has_music,*,provider=None,model_selected=False,
+                          local_confirmed=False,plan_open=False,inspection=None):
+    """Describe a route for the selected context; never dispatch or change it."""
+    from planning_workspace import SOURCES
+    from production_memory import MODES
+    from style_profiles import DEFAULTS
+    if skill_id not in DEFAULTS or source not in SOURCES or audio_mode not in MODES:
+        raise ValueError("Skill, nguồn hoặc kiểu âm thanh không hợp lệ.")
+    if provider not in (None,"Ollama trực tiếp","Open WebUI cục bộ") or any(
+            type(x) is not bool for x in (has_music,model_selected,local_confirmed,plan_open)):
+        raise ValueError("Thông tin lựa chọn công cụ không hợp lệ.")
+    if inspection is not None:
+        if (not isinstance(inspection,dict) or set(inspection)!={"ffmpeg","piper","whisper","voice_profiles"}
+                or any(type(inspection[k]) is not bool for k in ("ffmpeg","piper","whisper"))
+                or inspection["voice_profiles"] is not None and
+                (type(inspection["voice_profiles"]) is not int or not 0<=inspection["voice_profiles"]<=100)):
+            raise ValueError("Kết quả kiểm tra thành phần không hợp lệ.")
+        inspected=dict(inspection)
+    else:inspected={}
+    def option(id_,state,note):return {"id":id_,"name":TOOL_NAMES[id_],"status":state,"note":note}
+    def installed(id_,key,found,missing,unknown):
+        return option(id_,"found" if inspected.get(key) else "missing" if key in inspected else "unchecked",
+                      found if inspected.get(key) else missing if key in inspected else unknown)
+    manual=option("manual-plan","builtin","Dùng prompt và nhập JSON đã kiểm tra; không cần mô hình trên máy. Studio không gửi dữ liệu.")
+    planner=[manual]
+    if provider is not None:
+        local_id="open-webui" if provider=="Open WebUI cục bộ" else "ollama"
+        configured=model_selected and local_confirmed
+        local=option(local_id,"configured" if configured else "unchecked",
+                     ("Đã chọn mô hình và xác nhận cục bộ; chưa chứng minh chạy được." if configured else
+                      "Cần tìm mô hình và xác nhận chế độ cục bộ trước khi gửi yêu cầu.")
+                     +(" Kiểm tra cấu hình Open WebUI, không tự chuyển sang dịch vụ ngoài." if local_id=="open-webui" else ""))
+        planner=[local,manual] if configured else [manual,local]
+    if source==SOURCES[0]:
+        inventory=option("existing-clips","manual","Ưu tiên clip đã tạo; không cần GPU tạo video. Kiểm tra tệp shot-001… và quyền sử dụng.")
+        video=[inventory]
+        planning_note="Có thể bỏ qua lập cảnh nếu đã có clip đánh số."
+    else:
+        video=[option("comfyui","unchecked","Cần workflow API JSON, máy chủ và mô hình đã cài; thử một cảnh trước."), 
+               option("existing-clips","manual","Phương án thay thế nhẹ hơn nếu bạn chủ động đổi nguồn.")]
+        planning_note="Cần danh sách cảnh hợp lệ trước khi tạo clip ComfyUI."
+    if plan_open:planning_note="Có danh sách cảnh đang mở; kiểm tra có phù hợp yêu cầu mới. "+planning_note
+    voice=[]
+    if audio_mode=="silent":voice.append(option("silent","skip","Không tạo lời thoại; giữ lựa chọn tắt âm thanh gốc."))
+    elif audio_mode=="original":voice.append(option("original","builtin","Giữ tiếng môi trường của clip; không cần tạo giọng."))
+    else:
+        piper=installed("piper","piper","Tìm thấy gói Piper; chưa thử tạo WAV.",
+                        "Chưa tìm thấy gói Piper trong Python của Studio.","Kiểm tra gói Piper và thư viện giọng trước.")
+        profiles=inspected.get("voice_profiles")
+        if inspection is not None:
+            piper["note"]+=(" Không đọc được thư viện giọng." if profiles is None else f" Có {profiles} hồ sơ giọng; chưa kiểm tra tệp mô hình.")
+            if profiles in (0,None):piper["status"]="missing"
+        imported=option("import-audio","manual","Dùng bản thu được phép sử dụng, không phụ thuộc dịch vụ tạo giọng.")
+        external=option("voice-ai","unchecked","Mở AI v4.0, kết nối và lấy danh sách giọng; chưa kiểm tra máy chủ 127.0.0.1:18024.")
+        if audio_mode=="scene-dialogue":
+            voice.extend([piper,imported,external] if piper["status"]!="missing" else [imported,piper,external])
+            imported["note"]+=" Gắn bản thu từng cảnh trong trình dựng chính; AI v4.0 không chạy tự động trong lồng tiếng Piper."
+            external["note"]+=" Tạo bản thu riêng rồi nhập theo cảnh hoặc dùng âm thanh phim."
+        else:voice.extend([external,imported,piper])
+    if has_music:voice.append(option("music","manual","Nhập bản nhạc bạn có quyền sử dụng và chỉnh mức âm lượng; không tự tìm hay tạo nhạc."))
+    if skill_id=="music-video" and not has_music:
+        voice.append(option("music","optional","Nếu làm MV, chọn bản nhạc được phép sử dụng trước khi kiểm tra nhịp và mốc hát."))
+    subtitles=[option("srt","optional","Nhập phụ đề SRT đã kiểm tra, nếu cần.")]
+    if audio_mode=="replacement":
+        subtitles.append(installed("whisper","whisper","Tìm thấy gói faster-whisper; vẫn cần mô hình cục bộ và thử chép lời.",
+            "Chưa tìm thấy faster-whisper; dùng SRT có sẵn.","Chưa kiểm tra gói faster-whisper và mô hình cục bộ."))
+    elif audio_mode=="scene-dialogue":
+        subtitles[0]["note"]="Lồng tiếng theo cảnh có phụ đề từ kịch bản; không dùng đồng thời SRT ngoài/Whisper trong Tạo phim tự động."
+    if audio_mode in ("replacement","scene-dialogue") and skill_id!="music-video":
+        subtitles.append(option("facefusion","optional","Chỉ thử khi cần khớp khẩu hình một mặt rõ, clip tối đa 8 giây; kiểm tra cài đặt CPU riêng."))
+    if skill_id=="music-video":
+        subtitles.append(option("facefusion","optional","Chưa xác nhận khả năng khớp lời hát; không tự chọn hay chạy khớp khẩu hình."))
+    ffmpeg=installed("ffmpeg","ffmpeg","Tìm thấy cặp công cụ; vẫn cần kiểm tra bộ mã hóa và dự án.",
+                     "Chưa tìm thấy đủ FFmpeg/FFprobe; cần bổ sung trước khi dựng.","Chưa kiểm tra FFmpeg/FFprobe.")
+    return [
+        {"stage":"Lập cảnh","note":planning_note,"choices":planner},
+        {"stage":"Video","note":"Giữ nguồn video bạn chọn.","choices":video},
+        {"stage":"Học kỹ thuật hình ảnh","note":"Chỉ phân tích thống kê, không sao chép video.","choices":[option("reference","builtin","Phân tích nhịp, màu/độ sáng và dùng phong cách đã duyệt.")]},
+        {"stage":"Âm thanh","note":"Giữ kiểu âm thanh dự kiến; không tự đổi nguồn.","choices":voice},
+        {"stage":"Phụ đề / khẩu hình","note":"Các bước tùy nhu cầu, không tự chạy.","choices":subtitles},
+        {"stage":"Dựng, kiểm tra và xuất","note":"Chỉ xuất sau xác nhận.","choices":[ffmpeg]},
+    ]
+
+
+def production_tool_route_text(route):
+    lines=[]
+    for index,step in enumerate(route,1):
+        lines.extend((f"{index}. {step['stage']}",step["note"]))
+        for item in step["choices"]:
+            lines.append(f"• {item['name']} — {TOOL_STATUS[item['status']]}\n  {item['note']}")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
 def workflow_steps(skill_id,count,ratio,source):
     if source not in ("Clip có sẵn (Flow/Muse)","ComfyUI cục bộ"):
         raise ValueError("Nguồn video không hợp lệ.")

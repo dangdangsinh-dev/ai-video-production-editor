@@ -320,7 +320,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             open_production_assistant(window,palette,content,int(count.get()),ratio.get(),chosen,
                                       source_mode.get(),memory,use_manual_plan,reference=reference_profile,style=style_profile,
                                       experience=experience_profile,audio_hint=audio_hint,on_experience=set_experience,on_editor_settings=on_editor_settings,
-                                      on_style=approve_assistant_style)
+                                      on_style=approve_assistant_style,provider=provider_name.get(),
+                                      model_selected=bool(model.get()) and model.get() in model.cget("values"),
+                                      local_confirmed=consent.get(),plan_open=plan is not None)
         except ValueError as error:
             messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
     def attach_style():

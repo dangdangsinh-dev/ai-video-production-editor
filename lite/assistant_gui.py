@@ -1,5 +1,5 @@
 """Offline helper: prepare a request and import a reviewed response manually."""
-from production_assistant import prepare_brief,import_manual_reply
+from production_assistant import prepare_brief,import_manual_reply,production_tool_route,production_tool_route_text,inspect_tool_installation
 from production_memory import (memory_folder,list_records,recommend_for_plan,settings_text,
                                snapshot,export_snapshot)
 from quality_lessons import lesson_path,load_lessons,applicable_lessons
@@ -8,7 +8,7 @@ from style_library import library_folder,list_entries,rank_styles,consensus_styl
 from style_profiles import OPTIONS,validate_style,suggest_style
 
 
-def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,style=None,experience=None,audio_hint=None,on_experience=None,on_editor_settings=None,on_style=None,smoke=False):
+def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,style=None,experience=None,audio_hint=None,on_experience=None,on_editor_settings=None,on_style=None,provider=None,model_selected=False,local_confirmed=False,plan_open=False,smoke=False):
     import tkinter as tk
     from tkinter import ttk,messagebox
     brief=prepare_brief(idea,count,ratio,skill,source)
@@ -19,8 +19,8 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     ttk.Label(body,text=f"{brief.skill_title} · {count} cảnh · {ratio}",style="Section.TLabel",wraplength=550).pack(anchor="w",pady=(0,6))
     tabs=ttk.Notebook(body);tabs.pack(fill="both",expand=True)
     guide=ttk.Frame(tabs,padding=8);prompt_tab=ttk.Frame(tabs,padding=8);import_tab=ttk.Frame(tabs,padding=8)
-    experience_tab=ttk.Frame(tabs,padding=10);style_tab=ttk.Frame(tabs,padding=10)
-    tabs.add(guide,text="Quy trình");tabs.add(style_tab,text="Phong cách");tabs.add(experience_tab,text="Kinh nghiệm");tabs.add(prompt_tab,text="Prompt cho AI");tabs.add(import_tab,text="Nhập kết quả")
+    experience_tab=ttk.Frame(tabs,padding=10);style_tab=ttk.Frame(tabs,padding=10);tools_tab=ttk.Frame(tabs,padding=8)
+    tabs.add(guide,text="Quy trình");tabs.add(tools_tab,text="Công cụ");tabs.add(style_tab,text="Phong cách");tabs.add(experience_tab,text="Kinh nghiệm");tabs.add(prompt_tab,text="Prompt cho AI");tabs.add(import_tab,text="Nhập kết quả")
     def editor(frame):
         area=ttk.Frame(frame);area.pack(fill="both",expand=True)
         text=tk.Text(area,width=1,height=5,wrap="word",padx=12,pady=6,font=("Segoe UI",11),
@@ -232,6 +232,24 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     clear_button=ttk.Button(row,text="Bỏ duyệt",command=clear_approval,state="normal" if on_experience else "disabled");clear_button.pack(side="left",padx=5)
     editor_button=ttk.Button(experience_tab,text="Nạp vào trình dựng chính",command=apply_to_editor);editor_button.pack(anchor="w",pady=4)
     ttk.Label(experience_tab,textvariable=approval_text,wraplength=520).pack(anchor="w",pady=5)
+    inspection=None
+    tools_note=tk.StringVar()
+    tools_top=ttk.Frame(tools_tab);tools_top.pack(fill="x",pady=(0,5))
+    ttk.Label(tools_top,textvariable=tools_note,style="Muted.TLabel",wraplength=310).pack(side="left",fill="x",expand=True)
+    def inspect_tools():
+        nonlocal inspection
+        inspection=({"ffmpeg":True,"piper":False,"whisper":False,"voice_profiles":0} if smoke else inspect_tool_installation())
+        refresh_tools()
+    inspect_button=ttk.Button(tools_top,text="Kiểm tra cài đặt",command=inspect_tools)
+    inspect_button.pack(side="right")
+    tool_details=editor(tools_tab)
+    def refresh_tools():
+        route=production_tool_route(skill["id"],source,modes[selected_mode.get()],has_music.get(),
+            provider=provider,model_selected=model_selected,local_confirmed=local_confirmed,plan_open=plan_open,inspection=inspection)
+        tools_note.set("Theo nguồn video và kiểu âm thanh đã chọn ở Kinh nghiệm. "+(
+            "Đã kiểm tra thành phần trên máy, chưa chạy công cụ." if inspection is not None else "Chưa kiểm tra cài đặt."))
+        tool_details.configure(state="normal");tool_details.delete("1.0","end")
+        tool_details.insert("1.0",production_tool_route_text(route));tool_details.configure(state="disabled")
     def refresh_experience(*_):
         nonlocal proposal,active_lessons
         proposal=recommend_for_plan(records,ratio,count,{"audioMode":modes[selected_mode.get()],"hasMusic":has_music.get()})
@@ -247,7 +265,7 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         experience_check.configure(state="normal" if proposal else "disabled")
         approve_button.configure(state="normal" if proposal and on_experience else "disabled")
         editor_button.configure(state="normal" if proposal and on_editor_settings else "disabled")
-        refresh_prompt()
+        refresh_prompt();refresh_tools()
     mode_combo.bind("<<ComboboxSelected>>",refresh_experience)
     music_check.configure(command=refresh_experience)
     update_approval();refresh_experience()
@@ -257,6 +275,16 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         window.update_idletasks();window.update();tabs.select(prompt_tab);window.update_idletasks();window.update()
         if not prompt.get("1.0","end-1c") or include.get() or include_reference.get() or include_style.get() or include_experience.get() or include_lessons.get():
             raise RuntimeError("Manual AI assistant must prepare prompt without including memory by default")
+        tabs.select(tools_tab);window.update_idletasks();window.update()
+        if not inspect_button.winfo_ismapped() or "Chưa kiểm tra FFmpeg/FFprobe" not in tool_details.get("1.0","end-1c"):
+            raise RuntimeError("Tool routing must be accessible without probing")
+        inspect_button.invoke()
+        if "Tìm thấy cặp công cụ" not in tool_details.get("1.0","end-1c"):
+            raise RuntimeError("Local tool inspection status not shown")
+        selected_mode.set("Lồng tiếng theo cảnh");refresh_experience()
+        if "Chưa tìm thấy gói Piper" not in tool_details.get("1.0","end-1c"):
+            raise RuntimeError("Tool recommendation did not refresh with audio mode")
+        selected_mode.set("Tắt âm thanh gốc");refresh_experience()
         tabs.select(style_tab);window.update_idletasks();window.update()
         if not approve_style_button.winfo_ismapped() or choice.get()!="Tổng hợp cùng Skill" or "đồng thuận" not in style_preview.get("1.0","end-1c"):
             raise RuntimeError("Style recommendation tab not ready")

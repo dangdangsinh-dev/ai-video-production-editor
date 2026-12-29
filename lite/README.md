@@ -497,3 +497,9 @@ Dùng tên hoặc mã của một trong 13 Skill, hoặc Tự gợi ý. Gợi ý
 
 - Đổi trường tùy chọn thành `Phong cách: Học từ video` để lập một đề xuất phong cách từ thống kê tham khảo. Ưu tiên đa số ít nhất hai hồ sơ khác biệt của đúng Skill (tối đa 12, có thể gồm mẫu hiện tại); chỉ đổi các đặc điểm đo được có đồng thuận. Nếu chưa đủ đa số nhưng có video hiện tại đủ mẫu, ghi rõ gợi ý từ một video. Giữ các lựa chọn còn lại của phong cách đã duyệt tương thích hoặc gợi ý Skill. Nếu thiếu bằng chứng, từ chối cả lệnh, không nạp một phần.
 - Xem đầy đủ 7 đặc điểm, nguồn bằng chứng, rồi xác nhận. Chỉ lưu phong cách trong dự án đang mở khi duyệt; không tự lưu vào thư viện, sửa danh sách cảnh cũ hoặc gửi dữ liệu tới AI. Đây là thống kê nhịp và màu/độ sáng, không phải học danh tính, nội dung, lời thoại hoặc sao chép video mẫu.
+
+### Trợ lý sản xuất — Công cụ phù hợp kế hoạch
+
+Mở **AI lập cảnh → Trợ lý sản xuất → Công cụ**. Danh sách đề xuất theo Skill, nguồn video và kiểu âm thanh/nhạc ở tab Kinh nghiệm. Clip có sẵn giữ ưu tiên nhẹ; ComfyUI cần workflow và mô hình riêng. Chọn AI cục bộ (Ollama/Open WebUI) và xác nhận trước mới được ưu tiên, nhưng vẫn chưa chứng minh chạy được. Dùng trợ lý nhập JSON nếu không có mô hình phù hợp.
+
+**Kiểm tra cài đặt** chỉ tìm FFmpeg/FFprobe, gói Piper/faster-whisper và số hồ sơ trong thư viện giọng. Không đọc clip, không mở máy chủ AI, không thực thi mô hình hoặc tải tệp. Trạng thái “Tìm thấy thành phần” không phải nghiệm thu hoạt động. AI v4.0, ComfyUI, FaceFusion vẫn cần kiểm tra riêng; không tự chuyển nhà cung cấp. Lồng tiếng theo cảnh ưu tiên Piper nếu chưa phát hiện thiếu thành phần; bản thu ngoài là phương án dự phòng trong trình dựng chính. MV không tự tạo nhạc hoặc xác nhận khớp lời hát.

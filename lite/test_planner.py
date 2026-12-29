@@ -294,6 +294,57 @@ class CharacterMemoryTests(unittest.TestCase):
         self.assertIn("continuity_no_match",codes);self.assertNotIn("continuity_current",codes)
 
 class ProductionAssistantTests(unittest.TestCase):
+    def test_tool_routes_follow_selected_source_and_audio_mode(self):
+        from production_assistant import production_tool_route,production_tool_route_text
+        from planning_workspace import SOURCES
+        from production_memory import MODES
+        for skill in load_skills():
+            for source in SOURCES:
+                for mode in MODES:
+                    with self.subTest(skill=skill["id"],source=source,mode=mode):
+                        result=production_tool_route(skill["id"],source,mode,False)
+                        video=[x["id"] for x in result[1]["choices"]]
+                        self.assertEqual(video[0],"comfyui" if source==SOURCES[1] else "existing-clips")
+                        audio=[x["id"] for x in result[3]["choices"]]
+                        self.assertEqual(audio[0],{"silent":"silent","original":"original","replacement":"voice-ai","scene-dialogue":"piper"}[mode])
+                        tools=[x["id"] for stage in result for x in stage["choices"]]
+                        self.assertEqual("whisper" in tools,mode=="replacement")
+                        self.assertIn("Chưa kiểm tra FFmpeg/FFprobe",production_tool_route_text(result))
+
+    def test_tool_routes_distinguish_configured_found_and_unchecked(self):
+        from production_assistant import production_tool_route,production_tool_route_text
+        source="ComfyUI cục bộ";inspection={"ffmpeg":True,"piper":False,"whisper":True,"voice_profiles":0}
+        original=copy.deepcopy(inspection)
+        with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")),patch("production_assistant.inspect_tool_installation",side_effect=AssertionError("no implicit inspection")):
+            route=production_tool_route("romance",source,"scene-dialogue",True,provider="Open WebUI cục bộ",
+                model_selected=True,local_confirmed=True,plan_open=True,inspection=inspection)
+        self.assertEqual(route[0]["choices"][0]["id"],"open-webui")
+        self.assertEqual(route[0]["choices"][0]["status"],"configured")
+        self.assertEqual(route[1]["choices"][0]["status"],"unchecked")
+        self.assertEqual([x["id"] for x in route[3]["choices"]],["import-audio","piper","voice-ai","music"])
+        self.assertEqual(route[3]["choices"][1]["status"],"missing")
+        self.assertEqual(route[-1]["choices"][0]["status"],"found")
+        self.assertIn("chưa chứng minh chạy được",production_tool_route_text(route))
+        self.assertEqual(inspection,original)
+        unchecked=production_tool_route("music-video",source,"replacement",False,provider="Ollama trực tiếp",model_selected=True)
+        self.assertEqual(unchecked[0]["choices"][0]["id"],"manual-plan")
+        self.assertIn("Chưa xác nhận khả năng khớp lời hát",production_tool_route_text(unchecked))
+        with self.assertRaises(ValueError):production_tool_route("romance",source,"replacement",False,provider="Cloud")
+        with self.assertRaises(ValueError):production_tool_route("romance",source,"replacement",False,inspection={})
+
+    def test_tool_inspection_checks_metadata_only_without_executing_or_connecting(self):
+        from production_assistant import inspect_tool_installation
+        with patch("creative_studio_lite.resolve_tool",side_effect=lambda name:None if name=="ffprobe" else "path"), \
+             patch("creative_studio_lite.piper_command",return_value=["python","-m","piper"]), \
+             patch("creative_studio_lite.asr_worker_command",side_effect=RuntimeError("missing")), \
+             patch("creative_studio_lite.voice_library_path",return_value=Path("metadata.json")), \
+             patch("creative_studio_lite.load_voice_library",return_value={"private name":object()}), \
+             patch("subprocess.Popen",side_effect=AssertionError("no subprocess")), \
+             patch("http.client.HTTPConnection",side_effect=AssertionError("no network")):
+            result=inspect_tool_installation()
+        self.assertEqual(result,{"ffmpeg":False,"piper":True,"whisper":False,"voice_profiles":1})
+        self.assertNotIn("private",repr(result))
+
     def test_planning_command_selects_all_skills_and_preserves_idea_as_data(self):
         from production_assistant import planning_command_text,resolve_planning_command,prepare_brief
         skills=load_skills()
