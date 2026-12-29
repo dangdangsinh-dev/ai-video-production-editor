@@ -296,6 +296,115 @@ def audit_planning(workspace,*,model_selected=False,local_confirmed=False,source
     return report
 
 
+PROGRESS_ACTIONS={
+    "idea":"Nhập ý tưởng", "assistant":"Mở Trợ lý sản xuất", "plan-review":"Kiểm tra kế hoạch",
+    "scan":"Chọn thư mục clip", "scene-review":"Mở tiến độ từng cảnh", "comfy":"Chuẩn bị tạo clip ComfyUI",
+    "source":"Xem lựa chọn nguồn video", "movie":"Chuẩn bị dựng phim",
+}
+PROGRESS_STATUS={
+    "available":"Đã có dữ liệu", "optional":"Tùy chọn", "attention":"Cần xử lý",
+    "unknown":"Chưa kiểm tra", "pending":"Chưa có", "checked":"Đủ tệp theo tên",
+}
+
+
+def production_progress(workspace,*,folder=None,receipt=None,cancelled=None):
+    """Read-only production snapshot. File presence and saved approvals are not validation."""
+    from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch
+    from production_planner import load_skills,suggest_skill,scan_scene_clips,scene_file_status
+    from scene_progress import sync_progress,approval_map
+    from production_memory import experience_context,verify_movie_receipt
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra tiến độ.")
+    stop()
+    skills=load_skills();state=validate_workspace(workspace,skills)
+    plan=state["plan"];source=state["source"];has_idea=bool(state["idea"].strip())
+    target=state["skillId"] or (suggest_skill(state["idea"],skills) if has_idea else plan["skillId"] if plan else "general")
+    title=next(s["title"] for s in skills if s["id"]==target)
+    count=len(plan["shots"]) if plan is not None else state["count"]
+    ratio=plan["ratio"] if plan is not None else state["ratio"]
+    mismatch=plan_settings_mismatch(plan,state["count"],state["ratio"],target)
+    rows=[]
+    def add(stage,status,detail):rows.append({"stage":stage,"status":status,"detail":detail})
+    add("Ý tưởng và Skill","available" if has_idea else "optional" if plan is not None or source==SOURCES[0] else "pending",
+        title+(" · đã có kịch bản/ý tưởng." if has_idea else " · chưa nhập ý tưởng. Có thể bỏ qua khi dùng danh sách/clip có sẵn."))
+    if plan is None:
+        add("Danh sách cảnh","optional" if source==SOURCES[0] else "pending","Đã có thể ghép clip đánh số không cần AI lập cảnh." if source==SOURCES[0] else "ComfyUI cần danh sách cảnh hợp lệ.")
+    else:
+        add("Danh sách cảnh","attention" if mismatch else "available",
+            f"{count} cảnh · {ratio}. "+("Khác thiết lập hiện tại; cần rà soát." if mismatch else "Có danh sách, chưa xác nhận nội dung đúng ý tưởng."))
+    progress=sync_progress(state.get("sceneProgress"),plan)
+    redo=list(progress["redo"]) if progress else []
+    saved=len(approval_map(progress)) if progress else 0
+    visual=[]
+    if state["memory"]["characters"] or state["memory"]["notes"]:visual.append("bộ nhớ nhân vật")
+    if state["reference"] is not None:visual.append("hồ sơ video mẫu")
+    if state["style"] is not None:visual.append("phong cách")
+    style_mismatch=state["style"] is not None and state["styleSkill"] not in (None,"general",target)
+    add("Bộ nhớ và phong cách","attention" if style_mismatch else "available" if visual else "optional",
+        ("Đã có "+", ".join(visual)+"." if visual else "Có thể bổ sung nhân vật/phong cách/video mẫu khi cần.")+
+        (" Phong cách thuộc Skill khác; cần xem lại." if style_mismatch else " Không xác nhận clip thực tế khớp hồ sơ."))
+    stop()
+    counts=None;scan_error=False
+    if folder is not None:
+        try:inventory=scan_scene_clips(folder,count)
+        except (OSError,ValueError):scan_error=True
+        else:
+            status={n:scene_file_status(row) for n,row in inventory["rows"].items()}
+            counts={key:sorted(n for n,v in status.items() if v==key) for key in ("present","missing","invalid","duplicate")}
+            counts["extra"]=len(inventory["extra"])
+    stop()
+    if counts is None:
+        add("Bộ clip","attention" if scan_error else "unknown","Không quét được thư mục; chọn lại." if scan_error else "Chưa quét thư mục clip đánh số.")
+    else:
+        problems=bool(counts["missing"] or counts["invalid"] or counts["duplicate"] or counts["extra"])
+        lines=[f"{len(counts['present'])}/{count} cảnh có một tệp theo tên; chưa kiểm tra nội dung/giải mã."]
+        for key,label in (("missing","Thiếu"),("invalid","Tệp lỗi"),("duplicate","Trùng")):
+            if counts[key]:lines.append(label+": "+", ".join(map(str,counts[key]))+".")
+        if counts["extra"]:lines.append(f"{counts['extra']} tệp ngoài danh sách; cần xử lý trước khi dựng.")
+        add("Bộ clip","attention" if problems else "checked"," ".join(lines))
+    if plan is None:add("Duyệt cảnh","optional","Không có danh sách cảnh để lưu dấu duyệt; vẫn cần xem thử clip.")
+    else:
+        text=f"{saved}/{count} dấu duyệt đã lưu, chưa xác minh nội dung tệp."
+        if redo:text+=" Cần làm lại: "+", ".join(map(str,redo))+"."
+        add("Duyệt cảnh","attention" if redo else "unknown",text)
+    experience=state["experience"]
+    if experience is not None:
+        try:experience_context(experience,state["count"],state["ratio"])
+        except ValueError:add("Hậu kỳ","attention","Kinh nghiệm không phù hợp thiết lập hiện tại; duyệt lại.")
+        else:add("Hậu kỳ","available","Có kinh nghiệm đã duyệt; chưa chọn hoặc kiểm tra âm thanh/phụ đề cho lần dựng này.")
+    else:add("Hậu kỳ","unknown","Chọn âm thanh, phụ đề, chuyển cảnh khi chuẩn bị dựng; kiểm tra trước xuất.")
+    stop()
+    if receipt is not None:
+        try:verify_movie_receipt(receipt)
+        except (ValueError,OSError):detail="Bản xuất gần nhất trong phiên đã thay đổi hoặc không còn tệp."
+        else:detail="Có bản MP4 đã xuất gần nhất trong phiên. Chưa xác nhận thuộc kế hoạch hiện tại."
+    else:detail="Chưa có bằng chứng bản xuất trong phiên hiện tại."
+    add("Xuất MP4","unknown",detail+" Kiểm tra kỹ thuật và xem thử là bước riêng.")
+    # Prioritize the earliest blocking/advisory action. Never dispatch a render.
+    if mismatch:next_action="plan-review"
+    elif plan is None and source==SOURCES[1]:next_action="assistant" if has_idea else "idea"
+    elif scan_error:next_action="scan"
+    elif redo:next_action="scene-review"
+    elif counts is None:
+        next_action="comfy" if source==SOURCES[1] else "scan"
+    elif counts["missing"] or counts["invalid"] or counts["duplicate"] or counts["extra"]:
+        next_action="scene-review" if plan is not None else "scan"
+    elif plan is not None and saved<count:next_action="scene-review"
+    elif source==SOURCES[1]:next_action="source"
+    else:next_action="movie"
+    stop()
+    return {"title":f"{title} · {count} cảnh · {ratio}","source":source,"steps":rows,
+            "next_action":next_action,"inventory":counts,"saved_approvals":saved,"redo":redo}
+
+
+def production_progress_text(report):
+    lines=[report["title"],report["source"],""]
+    for row in report["steps"]:
+        lines.extend((row["stage"]+" — "+PROGRESS_STATUS[row["status"]],row["detail"],""))
+    return "\n".join(lines)+"Bước tiếp theo đề xuất: "+PROGRESS_ACTIONS[report["next_action"]]+"."
+
+
 def local_probe(path, ffprobe):
     """No render, no remote protocol, no playlist demuxer."""
     p=subprocess.run([ffprobe,"-v","error","-protocol_whitelist","file,pipe",

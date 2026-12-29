@@ -1224,6 +1224,79 @@ class PlanningReadinessTests(unittest.TestCase):
     def codes(self,report):
         return {code:level for level,code,_ in report.issues}
 
+    def test_production_progress_recommends_next_step_without_render(self):
+        from quality_check import production_progress,production_progress_text
+        from planning_workspace import SOURCES
+        blank=self.draft()
+        self.assertEqual(production_progress(blank)["next_action"],"scan")
+        self.assertEqual(production_progress({**blank,"source":SOURCES[1]})["next_action"],"idea")
+        self.assertEqual(production_progress({**blank,"source":SOURCES[1],"idea":"Chuyện tình"})["next_action"],"assistant")
+        before=copy.deepcopy(blank)
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            (folder/"shot-001.mp4").write_bytes(b"fixture")
+            with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")),patch("subprocess.Popen",side_effect=AssertionError("no render")):
+                missing=production_progress(blank,folder=folder)
+                self.assertEqual(missing["inventory"]["missing"],[2])
+                self.assertEqual(missing["next_action"],"scan")
+                (folder/"shot-002.mp4").write_bytes(b"fixture")
+                ready=production_progress(blank,folder=folder)
+                self.assertEqual(ready["next_action"],"movie")
+                self.assertIn("chưa kiểm tra nội dung/giải mã",production_progress_text(ready))
+                self.assertNotIn(str(folder),production_progress_text(ready))
+                (folder/"shot-003.mp4").write_bytes(b"fixture")
+                extra=production_progress(blank,folder=folder)
+                self.assertEqual(extra["inventory"]["extra"],1)
+                self.assertEqual(extra["next_action"],"scan")
+            self.assertEqual(blank,before)
+
+    def test_production_progress_preserves_redo_and_saved_approval_distinction(self):
+        from quality_check import production_progress,production_progress_text
+        from scene_progress import progress_value
+        from planning_workspace import SOURCES
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=self.draft(plan=plan,skillId="romance",schemaVersion=3,
+                         sceneProgress=progress_value(plan,[2],{1:"a"*64}))
+        before=copy.deepcopy(state)
+        self.assertEqual(production_progress(state)["next_action"],"scene-review")
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            for i in (1,2):(folder/f"shot-{i:03}.mp4").write_bytes(b"fixture")
+            report=production_progress(state,folder=folder)
+            self.assertEqual(report["saved_approvals"],1)
+            self.assertEqual(report["redo"],[2])
+            self.assertEqual(report["next_action"],"scene-review")
+            self.assertIn("chưa xác minh nội dung tệp",production_progress_text(report))
+            all_saved={**state,"sceneProgress":progress_value(plan,[],{1:"a"*64,2:"b"*64})}
+            ready=production_progress(all_saved,folder=folder)
+            self.assertEqual(ready["next_action"],"movie")
+            self.assertEqual(next(r for r in ready["steps"] if r["stage"]=="Duyệt cảnh")["status"],"unknown")
+            self.assertEqual(production_progress({**all_saved,"source":SOURCES[1]},folder=folder)["next_action"],"source")
+            self.assertEqual(production_progress({**state,"count":3},folder=folder)["next_action"],"plan-review")
+            (folder/"shot-001.mov").write_bytes(b"duplicate")
+            self.assertEqual(production_progress(all_saved,folder=folder)["inventory"]["duplicate"],[1])
+            (folder/"shot-002.mp4").write_bytes(b"")
+            self.assertEqual(production_progress(all_saved,folder=folder)["inventory"]["invalid"],[2])
+        self.assertEqual(state,before)
+
+    def test_production_progress_old_export_never_proves_current_project_and_cancel(self):
+        from quality_check import production_progress,production_progress_text
+        from production_memory import make_movie_receipt,snapshot
+        import threading
+        state=self.draft()
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"old.mp4";path.write_bytes(b"old")
+            receipt=make_movie_receipt(path,snapshot("9:16",0,True,None,{},None,25,100,25))
+            result=production_progress(state,receipt=receipt)
+            step=next(r for r in result["steps"] if r["stage"]=="Xuất MP4")
+            self.assertEqual(step["status"],"unknown")
+            self.assertIn("Chưa xác nhận thuộc kế hoạch hiện tại",step["detail"])
+            path.unlink()
+            self.assertIn("không còn tệp",production_progress_text(production_progress(state,receipt=receipt)))
+            self.assertEqual(production_progress(state,folder=Path(d)/"missing")["next_action"],"scan")
+        cancel=threading.Event();cancel.set()
+        with self.assertRaises(RuntimeError):production_progress(state,cancelled=cancel)
+
     def test_existing_clips_without_idea_or_AI_are_valid_route(self):
         from quality_check import audit_planning
         with tempfile.TemporaryDirectory() as d:

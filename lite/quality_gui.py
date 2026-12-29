@@ -125,3 +125,88 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         open_quality_lessons(window,palette,("dark_frames",),smoke=True)
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()
+
+def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,on_action=None,smoke=False):
+    """Show an ephemeral snapshot; only an explicit click opens the next existing workflow."""
+    from tkinter import filedialog
+    from quality_check import production_progress,production_progress_text,PROGRESS_ACTIONS
+    window=tk.Toplevel(parent);window.title("Tiến độ sản xuất phim")
+    window.geometry("660x480");window.minsize(480,350);window.configure(bg=palette["bg"])
+    window.transient(parent);previous=parent.grab_current()
+    if not smoke:window.grab_set()
+    body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    top=ttk.Frame(body);top.pack(fill="x",pady=(0,5))
+    source_text=tk.StringVar()
+    source_label=ttk.Label(top,textvariable=source_text,style="Muted.TLabel",wraplength=365)
+    source_label.pack(side="left",fill="x",expand=True)
+    footer=ttk.Frame(body);footer.pack(side="bottom",fill="x",pady=(8,0))
+    area=ttk.Frame(body);area.pack(fill="both",expand=True)
+    text=tk.Text(area,wrap="word",width=1,bg=palette["field"],fg=palette["text"],font=("Segoe UI",11),padx=8,pady=8,borderwidth=0)
+    bar=ttk.Scrollbar(area,command=text.yview);text.configure(yscrollcommand=bar.set)
+    bar.pack(side="right",fill="y");text.pack(side="left",fill="both",expand=True)
+    cancel=threading.Event();events=queue.Queue();timer=None;report=None;running=False
+    def display(value):
+        text.configure(state="normal");text.delete("1.0","end");text.insert("1.0",value);text.configure(state="disabled")
+        text.yview_moveto(0)
+    def close():
+        cancel.set()
+        if timer is not None:window.after_cancel(timer)
+        window.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    def choose_folder():
+        nonlocal folder
+        if running:return
+        selected=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đánh số",
+                                         initialdir=str(folder) if folder else None)
+        if selected:folder=selected;refresh()
+    def next_step():
+        if report is None or running:return
+        action=report["next_action"]
+        if action=="scan":choose_folder();return
+        if on_action is not None:
+            current_folder=folder
+            close();on_action(action,current_folder)
+    scan_button=ttk.Button(top,text="Chọn thư mục",command=choose_folder);scan_button.pack(side="right")
+    reload_button=ttk.Button(footer,text="Quét lại",command=lambda:refresh());reload_button.pack(side="left")
+    ttk.Button(footer,text="Đóng",command=close).pack(side="right")
+    next_button=ttk.Button(footer,text="Bước tiếp theo",style="Primary.TButton",command=next_step,state="disabled")
+    next_button.pack(side="right",padx=5)
+    def finish(value,error=None):
+        nonlocal report,running
+        report=value;running=False
+        scan_button.configure(state="normal");reload_button.configure(state="normal")
+        if value is not None:
+            display(production_progress_text(value))
+            next_button.configure(text=PROGRESS_ACTIONS[value["next_action"]],
+                state="normal" if value["next_action"]=="scan" or on_action is not None else "disabled")
+        else:
+            display("Không hoàn tất kiểm tra: "+str(error));next_button.configure(state="disabled")
+    def poll():
+        nonlocal timer
+        timer=None
+        try:value,error=events.get_nowait()
+        except queue.Empty:timer=window.after(100,poll);return
+        finish(value,error)
+    def refresh():
+        nonlocal running,report
+        if running:return
+        running=True;report=None
+        source_text.set("Đã chọn thư mục clip; quét tên/tình trạng tệp." if folder else "Chưa chọn thư mục clip.")
+        scan_button.configure(state="disabled");reload_button.configure(state="disabled");next_button.configure(state="disabled")
+        display("Đang kiểm tra dữ liệu kế hoạch…")
+        selected_folder=folder
+        def worker():
+            try:events.put((production_progress(workspace,folder=selected_folder,receipt=receipt,cancelled=cancel),None))
+            except Exception as error:events.put((None,error))
+        threading.Thread(target=worker,daemon=True).start();poll()
+    window.protocol("WM_DELETE_WINDOW",close)
+    if smoke:
+        source_text.set("Kiểm thử giao diện")
+        finish(production_progress(workspace,folder=folder,receipt=receipt))
+        window.geometry("480x350");window.update_idletasks();window.update()
+        if not scan_button.winfo_ismapped() or not next_button.winfo_ismapped() or "Bước tiếp theo đề xuất" not in text.get("1.0","end-1c"):
+            raise RuntimeError("Production progress actions or report missing")
+        if next_button.winfo_rooty()+next_button.winfo_height()>window.winfo_rooty()+window.winfo_height():
+            raise RuntimeError("Next production action clipped")
+        close();return
+    refresh()

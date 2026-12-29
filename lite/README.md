@@ -503,3 +503,9 @@ Dùng tên hoặc mã của một trong 13 Skill, hoặc Tự gợi ý. Gợi ý
 Mở **AI lập cảnh → Trợ lý sản xuất → Công cụ**. Danh sách đề xuất theo Skill, nguồn video và kiểu âm thanh/nhạc ở tab Kinh nghiệm. Clip có sẵn giữ ưu tiên nhẹ; ComfyUI cần workflow và mô hình riêng. Chọn AI cục bộ (Ollama/Open WebUI) và xác nhận trước mới được ưu tiên, nhưng vẫn chưa chứng minh chạy được. Dùng trợ lý nhập JSON nếu không có mô hình phù hợp.
 
 **Kiểm tra cài đặt** chỉ tìm FFmpeg/FFprobe, gói Piper/faster-whisper và số hồ sơ trong thư viện giọng. Không đọc clip, không mở máy chủ AI, không thực thi mô hình hoặc tải tệp. Trạng thái “Tìm thấy thành phần” không phải nghiệm thu hoạt động. AI v4.0, ComfyUI, FaceFusion vẫn cần kiểm tra riêng; không tự chuyển nhà cung cấp. Lồng tiếng theo cảnh ưu tiên Piper nếu chưa phát hiện thiếu thành phần; bản thu ngoài là phương án dự phòng trong trình dựng chính. MV không tự tạo nhạc hoặc xác nhận khớp lời hát.
+
+### Theo dõi tiến độ sản xuất
+
+Mở **AI lập cảnh → Kiểm tra phim → Tiến độ sản xuất**. Màn hình tổng hợp ý tưởng/Skill, danh sách cảnh, bộ nhớ/phong cách, tình trạng bộ clip, dấu duyệt, hậu kỳ và bằng chứng bản xuất trong phiên. Có thể chọn thư mục clip để quét chỉ tên/tình trạng tệp (không giải mã, không băm nội dung). Thư mục không được ghi vào hồ sơ phim chỉ vì đã quét. Dấu duyệt đã lưu vẫn phải xác minh nội dung ở Tiến độ từng cảnh hoặc khi chuẩn bị dựng.
+
+Nút bước tiếp theo đề xuất mở đúng màn hình hiện có: lập cảnh, kiểm tra kế hoạch, chọn nguồn, quản lý từng cảnh hoặc chuẩn bị dựng. Không tự đổi nguồn, gọi ComfyUI, thay clip, lưu hồ sơ hoặc xuất phim; tất cả xác nhận và kiểm tra nguồn hiện có vẫn được giữ nguyên. Bản xuất trước trong phiên không xác nhận kế hoạch đang mở đã hoàn thành.

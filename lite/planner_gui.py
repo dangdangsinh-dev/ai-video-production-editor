@@ -15,7 +15,7 @@ from assistant_gui import open_production_assistant
 from reference_gui import open_reference
 from style_gui import open_style_editor
 from quality_check import audit_planning
-from quality_gui import open_quality
+from quality_gui import open_quality,open_production_progress
 from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
@@ -138,8 +138,26 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         selected=bool(model.get());confirmed=consent.get()
         open_quality(window,palette,lambda cancel:audit_planning(snapshot,model_selected=selected,
                      local_confirmed=confirmed,source_path=path,cancelled=cancel),title="Kiểm tra kế hoạch phim",smoke=smoke)
+    def production_overview(*,smoke=False):
+        if busy:return
+        try:snapshot=capture_workspace()
+        except (ValueError,TypeError) as error:
+            messagebox.showwarning("Tiến độ sản xuất",str(error),parent=window);return
+        def follow(action,folder):
+            if busy:return
+            if action=="idea":idea.focus_set();mark("Nhập ý tưởng hoặc mở Lệnh lập cảnh rồi lập danh sách cảnh.")
+            elif action=="assistant":manual_assistant()
+            elif action=="plan-review":review()
+            elif action=="scene-review":progress_dialog(folder_hint=folder)
+            elif action=="comfy":start_comfy()
+            elif action=="source":
+                source_combo.focus_set();mark("Nếu dùng bộ clip đã có, chọn nguồn Clip có sẵn (Flow/Muse); không cần tạo lại bằng ComfyUI.","warning")
+            elif action=="movie":start_movie(folder_hint=folder)
+        open_production_progress(window,palette,snapshot,folder=progress_folder,receipt=last_movie_receipt,
+                                 on_action=follow,smoke=smoke)
     review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
     review_menu=tk.Menu(review_button,tearoff=False)
+    review_menu.add_command(label="Tiến độ sản xuất…",command=production_overview)
     review_menu.add_command(label="Kiểm tra kế hoạch",command=review)
     review_menu.add_command(label="Kiểm tra nguồn video…",command=lambda:review(True))
     review_menu.add_command(label="Tiến độ từng cảnh…",command=lambda:progress_dialog(),state="disabled")
@@ -347,7 +365,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         updated=sync_progress(scene_progress,plan)
         if updated!=scene_progress:progress_folder=None
         scene_progress=updated
-    def progress_dialog(*,smoke=False):
+    def progress_dialog(*,smoke=False,folder_hint=None):
         nonlocal scene_progress,progress_folder
         if plan is None or busy:return
         sync_scene_progress()
@@ -359,7 +377,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             nonlocal plan,scene_progress,progress_folder
             plan,scene_progress,progress_folder=new_plan,new_progress,folder
             show_plan()
-        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=progress_folder,on_edit=revised,on_play=on_play,smoke=smoke)
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke)
     def show_plan():
         sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")
@@ -521,14 +539,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             f"Tạo {len(plan['shots'])} clip bằng ComfyUI tại 127.0.0.1:8188. Cần workflow và mô hình đã cài, máy có thể xử lý lâu. Tỷ lệ, độ phân giải và thời lượng do workflow quyết định. Chỉ gửi node core đã hỗ trợ; xác nhận bạn tin cậy máy chủ cục bộ và không bật dịch vụ trả phí. Tiếp tục?",parent=window):return
         batch_cancel.clear()
         launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v))))
-    def start_movie():
+    def start_movie(*,folder_hint=None):
         if source_mode.get()=="ComfyUI cục bộ":
             start_comfy(True);return
         if not confirm_saved_plan() or not confirm_redo():return
         from comfy_bridge import assemble_existing_movie
         movie_plan=plan if plan is not None else {"ratio":ratio.get(),"shots":[{"shot":i} for i in range(1,int(count.get())+1)]}
+        suggested_folder=folder_hint if folder_hint is not None else progress_folder
         folder=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)",
-                                       initialdir=str(progress_folder) if progress_folder else None)
+                                       initialdir=str(suggested_folder) if suggested_folder else None)
         if not folder:return
         try:find_scene_clips(folder,len(movie_plan["shots"]))
         except Exception as error:messagebox.showerror("Kiểm tra thư mục cảnh",str(error),parent=window);return
@@ -956,7 +975,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             raise RuntimeError("Planning workspace restore failed")
         if not review_button.winfo_ismapped() or review_button.instate(["disabled"]):
             raise RuntimeError("Planning check must be accessible before a storyboard exists")
-        review(smoke=True)
+        review(smoke=True);production_overview(smoke=True)
         from production_planner import validate_plan
         from unittest.mock import patch
         used_skill=skills[0]
