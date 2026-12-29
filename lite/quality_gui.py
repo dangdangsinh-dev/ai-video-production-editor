@@ -182,7 +182,7 @@ def confirm_movie_recovery_transition_copy(parent,palette,proposal):
     if not messagebox.askyesno("Tạo bản sửa chuyển cảnh",
         f"Chuyển cảnh: {proposal.before_ms/1000:g}s → {proposal.after_ms/1000:g}s."
         f"\nBản gốc: {proposal.guard.project}\nBản mới: {dest}"
-        "\nKiểm tra kỹ thuật lại trước khi lưu. Nếu còn lỗi, không lưu. Có thể trở về bản gốc bằng Mở dự án. "
+        "\nKiểm tra kỹ thuật lại trước khi lưu. Nếu còn lỗi, không lưu. Nếu đạt, lưu bản mới và hồ sơ kiểm tra riêng trên máy. Có thể trở về bản gốc bằng Mở dự án. "
         "Không đổi tệp nguồn, nhật ký, dự án đang mở hoặc MP4. Tiếp tục?",parent=parent):return False
     open_quality(parent,palette,lambda cancel:save_movie_recovery_transition_copy(proposal,dest,True,cancel),
                  title="Kiểm tra và lưu bản sửa riêng",allow_lessons=False)
@@ -457,7 +457,7 @@ def open_recent_movie_recovery(parent,palette,history,on_open_project=None,*,ini
     from tkinter import filedialog,messagebox
     from pathlib import Path
     from comfy_bridge import (MovieRecoveryCandidate,reopen_recent_movie_recovery,load_movie_recovery,
-                              load_movie_run,MOVIE_RUN_NAME)
+                              load_movie_run,MOVIE_RUN_NAME,load_movie_repair_receipt,review_movie_repair_receipt)
     choice=choose_recent_movie_recovery(parent,palette,history)
     if choice is None:return False
     try:
@@ -465,13 +465,22 @@ def open_recent_movie_recovery(parent,palette,history,on_open_project=None,*,ini
             value=reopen_recent_movie_recovery(choice);kind=choice.kind
         elif choice=="":
             path=filedialog.askopenfilename(parent=parent,title="Chọn nhật ký phục hồi dựng phim đã lưu",
-                initialdir=initialdir,filetypes=[("Nhật ký phục hồi dựng phim","*.crecovery.json")])
+                initialdir=initialdir,filetypes=[("Nhật ký phục hồi dựng phim","*.crecovery.json"),("Hồ sơ bản sửa","*.crepair.json")])
             if not path:return False
-            kind="run" if Path(path).name==MOVIE_RUN_NAME else "interrupted"
-            value=load_movie_run(path) if kind=="run" else load_movie_recovery(path)
+            if Path(path).name.endswith(".crepair.json"):
+                value=load_movie_repair_receipt(path);kind="repair"
+            else:
+                kind="run" if Path(path).name==MOVIE_RUN_NAME else "interrupted"
+                value=load_movie_run(path) if kind=="run" else load_movie_recovery(path)
         else:raise ValueError("Chưa chọn nhật ký hợp lệ.")
     except (OSError,ValueError,TypeError) as error:
         messagebox.showwarning("Không mở được nhật ký hậu kỳ",str(error),parent=parent);return False
+    if kind=="repair":
+        if not messagebox.askyesno("Đối chiếu hồ sơ bản sửa",
+            str(value.path)+"\nĐối chiếu SHA-256 của hai dự án và dấu lấy mẫu nguồn hiện tại. Chỉ đọc; không chạy AI, kiểm tra FFmpeg mới, mở dự án hoặc xuất phim. Kết quả ghi nhận là lịch sử. Tiếp tục?",parent=parent):return False
+        open_quality(parent,palette,lambda cancel:review_movie_repair_receipt(value,cancel),
+                     title="Hồ sơ bản sửa đã lưu (lịch sử)",allow_lessons=False)
+        return False
     if kind=="run":return open_movie_run_recovery(parent,palette,value,on_open_project)
     return open_movie_recovery(parent,palette,value,on_open_project)
 

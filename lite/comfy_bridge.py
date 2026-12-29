@@ -725,6 +725,173 @@ class MovieRecoveryTransition:
         return self.guard.project.parent/f"film-repair-{self.after_ms}ms-{uuid.uuid4().hex[:12]}.cstudio.json"
 
 
+
+# A separate historical receipt: no media paths imported from JSON, no render
+# permission and no automatic training. Bound to same-folder project names.
+_REPAIR_RECEIPT_PATTERN=r"film-repair-(0|200|300|500)ms-[a-f0-9]{12}\.crepair\.json"
+
+def _repair_json_digest(value):
+    return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def _repair_manifest_digest(manifest):
+    rows=[[str(raw),str(value[0]),*value[1:]] for raw,value in sorted(manifest.items(),key=lambda item:str(item[0]))]
+    return _repair_json_digest(rows)
+
+
+@dataclass(frozen=True)
+class MovieRepairReceipt:
+    path: Path
+    original_digest: str
+    repaired_digest: str
+    source_digest: str
+    comparison: object
+
+    @property
+    def original(self):return self.path.parent/"film.cstudio.json"
+
+    @property
+    def repaired(self):return self.path.with_name(self.path.name.removesuffix(".crepair.json")+".cstudio.json")
+
+
+def _repair_snapshot_json(snapshot):
+    return {"findings":[list(row) for row in snapshot.findings],"duration":snapshot.duration,"encoder":snapshot.encoder}
+
+
+def _repair_receipt_payload(receipt):
+    value=receipt.comparison
+    return {"schemaVersion":1,"kind":"creative-studio-repair-receipt","repairName":receipt.repaired.name,
+            "originalSha256":receipt.original_digest,"repairSha256":receipt.repaired_digest,
+            "sourceManifestSha256":receipt.source_digest,"beforeMs":value.before_ms,"afterMs":value.after_ms,
+            "before":_repair_snapshot_json(value.before),"after":_repair_snapshot_json(value.after)}
+
+
+def _checked_repair_receipt(value,path):
+    import math
+    from quality_check import RecoveryTechnicalSnapshot,RecoveryRepairComparison,TIMING_REPAIR_ERRORS
+    keys={"schemaVersion","kind","repairName","originalSha256","repairSha256","sourceManifestSha256","beforeMs","afterMs","before","after"}
+    match=re.fullmatch(_REPAIR_RECEIPT_PATTERN,path.name)
+    if (match is None or not isinstance(value,dict) or set(value)!=keys or type(value["schemaVersion"]) is not int
+            or value["schemaVersion"]!=1 or value["kind"]!="creative-studio-repair-receipt"
+            or value["repairName"]!=path.name.removesuffix(".crepair.json")+".cstudio.json"
+            or type(value["beforeMs"]) is not int or type(value["afterMs"]) is not int
+            or value["beforeMs"] not in (0,200,300,500) or value["afterMs"]!=int(match.group(1))
+            or value["afterMs"]>=value["beforeMs"]):
+        raise ValueError("Định dạng hồ sơ bản sửa không hợp lệ.")
+    for key in ("originalSha256","repairSha256","sourceManifestSha256"):
+        if not isinstance(value[key],str) or not re.fullmatch(r"[a-f0-9]{64}",value[key]):
+            raise ValueError("Dấu xác minh hồ sơ không hợp lệ.")
+    def snapshot(row):
+        if not isinstance(row,dict) or set(row)!={"findings","duration","encoder"}:
+            raise ValueError("Ảnh chụp kiểm tra không hợp lệ.")
+        duration=row["duration"]
+        if duration is not None and (type(duration) not in (int,float) or not 0<duration<=1e12 or not math.isfinite(duration)):
+            raise ValueError("Thời lượng hồ sơ không hợp lệ.")
+        if row["encoder"] not in ("Không đạt","Đã chạy thử đạt","Chưa ghi nhận chạy thử"):
+            raise ValueError("Trạng thái bộ mã hóa không hợp lệ.")
+        findings=row["findings"]
+        if not isinstance(findings,list) or len(findings)>1000:raise ValueError("Số mục hồ sơ không hợp lệ.")
+        def valid_text(text,limit):
+            return isinstance(text,str) and 0<len(text)<=limit and not any((ord(c)<32 and c not in "\r\n\t") or 0xD800<=ord(c)<=0xDFFF for c in text)
+        for item in findings:
+            if (not isinstance(item,list) or len(item)!=3 or item[0] not in ("error","warning")
+                    or not valid_text(item[1],100) or not valid_text(item[2],20000)):
+                raise ValueError("Chi tiết kiểm tra không hợp lệ.")
+        return RecoveryTechnicalSnapshot(tuple(tuple(item) for item in findings),duration,row["encoder"])
+    before,after=snapshot(value["before"]),snapshot(value["after"])
+    if (after.counts()[0] or after.encoder!="Đã chạy thử đạt"
+        or not any(code in TIMING_REPAIR_ERRORS|{"voice_trim"} for _,code,_ in before.findings)
+        or any(level=="error" and code not in TIMING_REPAIR_ERRORS for level,code,_ in before.findings)):
+        raise ValueError("Hồ sơ chưa có bằng chứng sửa thời lượng và kiểm tra lại đạt.")
+    return MovieRepairReceipt(path,value["originalSha256"],value["repairSha256"],value["sourceManifestSha256"],
+        RecoveryRepairComparison(value["beforeMs"],value["afterMs"],before,after,"saved"))
+
+
+def load_movie_repair_receipt(path):
+    """Read only the selected bounded JSON; never open its project or sources."""
+    from creative_studio_lite import project_path,strict_project_json
+    raw=Path(path).expanduser().absolute()
+    if not re.fullmatch(_REPAIR_RECEIPT_PATTERN,raw.name) or raw.is_symlink():raise ValueError("Chọn hồ sơ bản sửa .crepair.json.")
+    path=project_path(raw)
+    if not path.is_file():raise ValueError("Hồ sơ không phải tệp cục bộ.")
+    with path.open("rb") as handle:data=handle.read(MOVIE_RECOVERY_LIMIT+1)
+    if len(data)>MOVIE_RECOVERY_LIMIT:raise ValueError("Hồ sơ bản sửa quá lớn.")
+    try:value=strict_project_json(data.decode("utf-8-sig"))
+    except (UnicodeError,json.JSONDecodeError) as error:raise ValueError("Hồ sơ JSON không hợp lệ.") from error
+    if not isinstance(value,dict) or set(value)!={"payload","payloadSha256"}:
+        raise ValueError("Hồ sơ bản sửa không hợp lệ.")
+    receipt=_checked_repair_receipt(value["payload"],path)
+    if value["payloadSha256"]!=_repair_json_digest(value["payload"]):raise ValueError("Checksum hồ sơ không khớp.")
+    return receipt
+
+
+def _verify_movie_repair_files(receipt):
+    from dataclasses import replace
+    from creative_studio_lite import project_path,load_edit_project,command_input_manifest
+    if project_path(receipt.path.parent)!=receipt.path.parent:raise ValueError("Thư mục hồ sơ đã đổi.")
+    def check_bytes():
+        if movie_project_digest(receipt.original)!=receipt.original_digest or movie_project_digest(receipt.repaired)!=receipt.repaired_digest:
+            raise ValueError("Dự án gốc hoặc bản sửa đã thay đổi.")
+    check_bytes()
+    original,repaired=load_edit_project(receipt.original),load_edit_project(receipt.repaired)
+    if original.transition_ms!=receipt.comparison.before_ms or repaired!=replace(original,transition_ms=receipt.comparison.after_ms):
+        raise ValueError("Bản sửa không còn khớp thay đổi chuyển cảnh đã ghi.")
+    if any(_repair_manifest_digest(command_input_manifest(project))!=receipt.source_digest for project in (original,repaired)):
+        raise ValueError("Nguồn đã thay đổi hoặc không còn khớp dấu lấy mẫu.")
+    check_bytes()
+
+
+def save_movie_repair_receipt(proposal,saved,comparison,confirmed,cancelled=None):
+    """Publish one bounded receipt after explicit consent, never overwrite."""
+    import os
+    from dataclasses import replace
+    from creative_studio_lite import load_edit_project
+    if confirmed is not True:raise ValueError("Cần xác nhận lưu hồ sơ bản sửa.")
+    if not isinstance(proposal,MovieRecoveryTransition):raise ValueError("Chưa có gợi ý phục hồi hợp lệ.")
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng lưu hồ sơ.")
+    stop()
+    saved=Path(saved)
+    if saved.parent!=proposal.guard.project.parent or comparison.state!="saved" or (comparison.before_ms,comparison.after_ms,comparison.before)!=(proposal.before_ms,proposal.after_ms,proposal.before_check):
+        raise ValueError("Hồ sơ không khớp gợi ý đã xác minh.")
+    if load_edit_project(saved)!=replace(proposal.verify(),transition_ms=proposal.after_ms):raise ValueError("Bản sửa đã đổi.")
+    path=saved.with_name(saved.name.removesuffix(".cstudio.json")+".crepair.json")
+    receipt=MovieRepairReceipt(path,proposal.guard.digest,movie_project_digest(saved),_repair_manifest_digest(dict(proposal.manifest)),comparison)
+    payload=_repair_receipt_payload(receipt);_checked_repair_receipt(payload,path)
+    data=(json.dumps({"payload":payload,"payloadSha256":_repair_json_digest(payload)},ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
+    if len(data)>MOVIE_RECOVERY_LIMIT:raise ValueError("Hồ sơ bản sửa quá lớn.")
+    if path.exists() or path.is_symlink():raise FileExistsError("Hồ sơ đã tồn tại; không ghi đè.")
+    with tempfile.TemporaryDirectory(prefix=".movie-repair-",dir=path.parent) as temp:
+        draft=Path(temp)/"receipt.json"
+        with draft.open("wb") as handle:handle.write(data);handle.flush();os.fsync(handle.fileno())
+        stop();proposal.verify();_verify_movie_repair_files(receipt);stop()
+        publish_exclusive(draft,path)
+    return receipt
+
+
+def review_movie_repair_receipt(receipt,cancelled=None):
+    """Explicit local verification; old observations remain historical."""
+    from dataclasses import replace
+    from quality_check import Report
+    if not isinstance(receipt,MovieRepairReceipt):raise ValueError("Chưa chọn hồ sơ hợp lệ.")
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng đối chiếu hồ sơ.")
+    stop()
+    if load_movie_repair_receipt(receipt.path)!=receipt:raise ValueError("Hồ sơ đã đổi sau khi chọn.")
+    report=Report("Hồ sơ bản sửa · kết quả lịch sử",recovery_comparison=receipt.comparison,
+                  recovery_receipt_path=receipt.path,recovery_historical=True)
+    try:_verify_movie_repair_files(receipt)
+    except (OSError,ValueError,TypeError,RuntimeError) as error:
+        report.recovery_comparison=replace(receipt.comparison,state="unverified")
+        report.add("error","repair_copy_unverified","Không còn xác minh được dữ liệu hiện tại: "+str(error))
+    else:report.add("info","repair_receipt_matched","Dấu hai dự án và nguồn lấy mẫu còn khớp. Chưa chạy lại FFprobe/H.264 hoặc nghiệm thu phim.")
+    stop()
+    if load_movie_repair_receipt(receipt.path)!=receipt:raise ValueError("Hồ sơ đã thay đổi trong lúc đối chiếu.")
+    return report
+
+
 def save_movie_recovery_transition_copy(proposal,dest,confirmed,cancelled=None):
     """Recheck the changed draft, then exclusively save a new sibling project.
 
@@ -777,6 +944,30 @@ def save_movie_recovery_transition_copy(proposal,dest,confirmed,cancelled=None):
         report.add("error","repair_copy_unverified","Đã lưu bản mới nhưng chưa xác minh được sau lưu: "+str(error)+". Không sử dụng kết quả kiểm tra này; mở bản mới và kiểm tra lại.")
     else:
         report.add("info","repair_verified","Đã đọc lại bản sửa và đối chiếu nguồn. Bản gốc không bị sửa. Có thể quay lại bản gốc bằng Mở dự án; chưa dựng hoặc nghiệm thu phim.")
+        try:receipt=save_movie_repair_receipt(proposal,saved,comparison,True,cancel)
+        except (OSError,ValueError,TypeError,RuntimeError) as error:
+            report.add("warning","repair_receipt_not_saved","Bản dự án mới đã lưu, chưa ghi được hồ sơ bản sửa: "+str(error))
+            # A filesystem/state change while writing the receipt may also
+            # invalidate the previously checked comparison.
+            try:verify_command_inputs(proposed,dict(proposal.manifest));proposal.verify()
+            except (OSError,ValueError,TypeError,RuntimeError):
+                report.recovery_comparison=replace(comparison,state="unverified")
+                report.add("error","repair_copy_unverified","Dữ liệu thay đổi khi lưu hồ sơ; cần kiểm tra lại bản mới.")
+            else:
+                try:
+                    if load_edit_project(saved)!=proposed:raise ValueError("Bản sửa đã đổi.")
+                except (OSError,ValueError,TypeError,RuntimeError):
+                    report.recovery_comparison=replace(comparison,state="unverified")
+                    report.add("error","repair_copy_unverified","Bản sửa thay đổi khi lưu hồ sơ; cần kiểm tra lại.")
+        else:
+            report.recovery_receipt_path=receipt.path
+            try:
+                if load_movie_repair_receipt(receipt.path)!=receipt:raise ValueError("Hồ sơ đã đổi.")
+                _verify_movie_repair_files(receipt);proposal.verify()
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                report.recovery_comparison=replace(comparison,state="unverified")
+                report.add("error","repair_copy_unverified","Đã ghi hồ sơ nhưng chưa xác minh được sau lưu: "+str(error))
+            else:report.add("info","repair_receipt_saved",f"Đã lưu hồ sơ kiểm tra lịch sử: {receipt.path}. Không dùng làm lệnh dựng hoặc tự học.")
     return report
 
 

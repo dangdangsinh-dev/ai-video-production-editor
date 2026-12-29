@@ -240,6 +240,8 @@ class Report:
     recovery_transition: object | None = field(default=None,repr=False,compare=False)
     recovery_copy_path: Path | None = None
     recovery_comparison: RecoveryRepairComparison | None = None
+    recovery_receipt_path: Path | None = None
+    recovery_historical: bool = False
     def add(self, level, code, message):
         self.issues.append((level, code, message))
     def counts(self):
@@ -251,9 +253,15 @@ class Report:
         if level=="compare":
             if self.recovery_comparison is None:raise ValueError("Chưa có hai lần kiểm tra phục hồi.")
             comparison=self.recovery_comparison.text()
+            if self.recovery_historical:
+                comparison="KẾT QUẢ LỊCH SỬ · không phải lần kiểm tra kỹ thuật mới.\n"+comparison
+                comparison+="\n\n"+ "\n".join(message for _,_,message in self.issues)
             if self.recovery_copy_path is not None:
                 comparison+=f"\n\nTệp dự án mới: {self.recovery_copy_path}"
                 if self.recovery_comparison.state=="saved":comparison+="\nMở dự án riêng khi cần; kiểm tra lại trước khi dựng."
+            if self.recovery_receipt_path is not None:comparison+=f"\n\nHồ sơ bản sửa: {self.recovery_receipt_path}"
+            elif any(code=="repair_receipt_not_saved" for _,code,_ in self.issues):
+                comparison+="\n\n"+next(message for _,code,message in self.issues if code=="repair_receipt_not_saved")
             return comparison
         if level is not None and level not in names:raise ValueError("Bộ lọc báo cáo không hợp lệ.")
         counts=self.counts()

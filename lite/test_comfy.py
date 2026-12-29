@@ -1520,8 +1520,123 @@ with wave.open(a.f,'wb') as w:
             self.assertEqual(new.recovery_comparison.state,"saved")
             self.assertIn(str(dest),compare)
             self.assertEqual(load_edit_project(dest),replace(original,transition_ms=200))
-            self.assertEqual(set(base.iterdir()),set(before)|{dest})
+            receipt=cb.load_movie_repair_receipt(new.recovery_receipt_path)
+            self.assertEqual(receipt.repaired,dest)
+            self.assertEqual(receipt.comparison,new.recovery_comparison)
+            self.assertIn(str(receipt.path),new.text("compare"))
+            with patch("creative_studio_lite.audit_command_plan",side_effect=AssertionError("Historical check must not rerun FFmpeg")):
+                review=cb.review_movie_repair_receipt(receipt)
+            self.assertEqual(review.counts()["error"],0)
+            self.assertIn("KẾT QUẢ LỊCH SỬ",review.text("compare"))
+            self.assertIn("Chưa chạy lại FFprobe",review.text("compare"))
+            self.assertEqual(set(base.iterdir()),set(before)|{dest,receipt.path})
             self.assertEqual({p:p.read_bytes() for p in before},before)
+
+    def _repair_receipt_fixture(self,base):
+        from quality_check import Report
+        path,run,a,proposal=self._recovery_repair_fixture(base)
+        dest=proposal.new_path()
+        checked=Report("Second");checked.add("info","ffmpeg","H.264 fixture passed")
+        with patch("creative_studio_lite.audit_command_plan",return_value=checked):
+            result=cb.save_movie_recovery_transition_copy(proposal,dest,True)
+        self.assertIsNotNone(result.recovery_receipt_path)
+        return path,a,dest,cb.load_movie_repair_receipt(result.recovery_receipt_path)
+
+    def test_repair_receipt_strict_read_only_and_tamper_detection(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();original,source,dest,receipt=self._repair_receipt_fixture(base)
+            raw=receipt.path.read_bytes();data=json.loads(raw)
+            self.assertNotIn(str(source),str(data["payload"]["sourceManifestSha256"]))
+            with patch("creative_studio_lite.load_edit_project",side_effect=AssertionError("No project read on load")),patch("creative_studio_lite.command_input_manifest",side_effect=AssertionError("No media read on load")):
+                self.assertEqual(cb.load_movie_repair_receipt(receipt.path),receipt)
+            for change in ("checksum","schema","path","duration","after_error","duplicate","oversize"):
+                with self.subTest(change=change):
+                    value=json.loads(raw)
+                    if change=="checksum":value["payload"]["before"]["findings"][0][2]="Changed"
+                    elif change=="schema":value["payload"]["schemaVersion"]=True
+                    elif change=="path":value["payload"]["repairName"]="../film.cstudio.json"
+                    elif change=="duration":value["payload"]["after"]["duration"]=-1
+                    elif change=="after_error":value["payload"]["after"]["findings"]=[["error","ffmpeg","Failed"]]
+                    if change not in ("checksum","duplicate","oversize"):value["payloadSha256"]=cb._repair_json_digest(value["payload"])
+                    encoded=json.dumps(value).encode()
+                    if change=="duplicate":encoded=b'{"payload":{},"payload":{},"payloadSha256":"x"}'
+                    elif change=="oversize":encoded=b"x"*(cb.MOVIE_RECOVERY_LIMIT+1)
+                    receipt.path.write_bytes(encoded)
+                    with self.assertRaises((ValueError,TypeError)):cb.load_movie_repair_receipt(receipt.path)
+            receipt.path.write_bytes(raw)
+
+    def test_repair_receipt_stale_sources_or_projects_hide_old_metrics(self):
+        for changed in ("original","copy","source","missing","receipt"):
+            with self.subTest(changed=changed),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();original,source,dest,receipt=self._repair_receipt_fixture(base)
+                if changed=="receipt":
+                    value=json.loads(receipt.path.read_bytes());value["payload"]["before"]["findings"][0][2]="Changed"
+                    value["payloadSha256"]=cb._repair_json_digest(value["payload"])
+                    receipt.path.write_text(json.dumps(value),encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError,"đã đổi"):cb.review_movie_repair_receipt(receipt)
+                else:
+                    if changed=="original":original.write_bytes(b"Changed")
+                    elif changed=="copy":dest.write_bytes(b"Changed")
+                    elif changed=="source":source.write_bytes(b"Changed")
+                    else:source.unlink()
+                    result=cb.review_movie_repair_receipt(receipt)
+                    self.assertEqual(result.recovery_comparison.state,"unverified")
+                    self.assertNotIn("Current timing",result.text("compare"))
+                    self.assertIn("Không còn xác minh",result.text("compare"))
+                    self.assertTrue(receipt.path.exists())
+
+    def test_repair_receipt_no_overwrite_cancel_and_changed_during_review(self):
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();original,run,source,proposal=self._recovery_repair_fixture(base)
+            dest=proposal.new_path()
+            checked=Report("Second");checked.add("info","ffmpeg","H.264 fixture passed")
+            with patch("creative_studio_lite.audit_command_plan",return_value=checked):
+                result=cb.save_movie_recovery_transition_copy(proposal,dest,True)
+            receipt=cb.load_movie_repair_receipt(result.recovery_receipt_path)
+            before=receipt.path.read_bytes()
+            with self.assertRaises(ValueError):cb.save_movie_repair_receipt(proposal,dest,result.recovery_comparison,False)
+            with self.assertRaises(FileExistsError):cb.save_movie_repair_receipt(proposal,dest,result.recovery_comparison,True)
+            self.assertEqual(receipt.path.read_bytes(),before)
+            cancel=threading.Event();cancel.set()
+            with patch.object(cb,"_verify_movie_repair_files",side_effect=AssertionError("Cancelled must not read sources")):
+                with self.assertRaises(RuntimeError):cb.review_movie_repair_receipt(receipt,cancel)
+            original_verify=cb._verify_movie_repair_files
+            def change_after_check(value):
+                original_verify(value)
+                payload=json.loads(before);payload["payload"]["before"]["findings"][0][2]="Changed during review"
+                payload["payloadSha256"]=cb._repair_json_digest(payload["payload"])
+                receipt.path.write_text(json.dumps(payload),encoding="utf-8")
+            with patch.object(cb,"_verify_movie_repair_files",side_effect=change_after_check):
+                with self.assertRaisesRegex(ValueError,"đã thay đổi trong lúc"):cb.review_movie_repair_receipt(receipt)
+
+    def test_repair_receipt_failed_write_keeps_saved_copy_and_no_false_evidence(self):
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();original,run,source,proposal=self._recovery_repair_fixture(base)
+            dest=proposal.new_path()
+            checked=Report("Second");checked.add("info","ffmpeg","H.264 fixture passed")
+            with patch("creative_studio_lite.audit_command_plan",return_value=checked),patch.object(cb,"save_movie_repair_receipt",side_effect=OSError("disk full")):
+                result=cb.save_movie_recovery_transition_copy(proposal,dest,True)
+            self.assertTrue(dest.exists());self.assertIsNone(result.recovery_receipt_path)
+            self.assertIn("chưa ghi được hồ sơ",result.text("compare"))
+            self.assertFalse(any(base.glob("*.crepair.json")))
+
+    def test_repair_receipt_ui_manual_selection_requires_consent_without_opening_project(self):
+        from quality_gui import open_recent_movie_recovery
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();original,source,dest,receipt=self._repair_receipt_fixture(base)
+            opener=Mock(side_effect=AssertionError("No project open"))
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=""),patch("tkinter.filedialog.askopenfilename",return_value=str(receipt.path)),patch("tkinter.messagebox.askyesno",return_value=False),patch("quality_gui.open_quality",side_effect=AssertionError("No consent")):
+                self.assertFalse(open_recent_movie_recovery(Mock(),{},base/"history.json",opener))
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=""),patch("tkinter.filedialog.askopenfilename",return_value=str(receipt.path)),patch("tkinter.messagebox.askyesno",return_value=True),patch("quality_gui.open_quality") as opened:
+                self.assertFalse(open_recent_movie_recovery(Mock(),{},base/"history.json",opener))
+                report=opened.call_args.args[2](threading.Event())
+                self.assertTrue(report.recovery_historical)
+                self.assertFalse(opened.call_args.kwargs["allow_lessons"])
+                self.assertNotIn("on_repair_copy",opened.call_args.kwargs)
+            opener.assert_not_called()
 
     def test_recovery_transition_proposal_not_exposed_without_valid_timing_evidence(self):
         from quality_check import Report
