@@ -50,7 +50,9 @@ def _command_action(value):
     value=unicodedata.normalize("NFC",value.strip())
     if not re.fullmatch(r"[\w /\t]+[.!?]?",value):
         raise ValueError("Bước không hợp lệ. Chọn một lệnh tiếng Việt được hỗ trợ.")
-    result=_ACTION_ALIASES.get(_fold(value))
+    folded=re.sub(r"^(?:hay giup toi|hay|giup toi|toi muon) ","",_fold(value),count=1)
+    folded=re.sub(r" nhe$","",folded,count=1)
+    result=_ACTION_ALIASES.get(folded)
     if result is None:raise ValueError("Chưa hỗ trợ bước này. Chọn Chỉ nạp, Tiếp tục phim, Lập cảnh, Kiểm tra kế hoạch, Tạo cảnh thiếu/làm lại hoặc Dựng clip đã có.")
     return result
 
@@ -108,16 +110,135 @@ def resolve_planning_command(command,skills):
             "count":int(n),"ratio":ratio,"source":source,"style_mode":style_mode,"action":action}
 
 
-def resolve_production_command(command,skills):
+# Controlled natural-language header. All narrative text after the delimiter is data.
+_NATURAL_PREFIXES={"tao mv ca nhac":"plan","tao phim ngan":"plan","tao video ngan":"plan",
+                   "lap canh":"plan","tao phim":"plan","tao video":"plan","tao mv":"plan",
+                   "chuan bi phim":"load"}
+_NATURAL_SKILLS={
+    "phim tinh cam":"romance","tinh cam":"romance","kich ngan":"romance","mv ca nhac":"music-video","mv":"music-video",
+    "ca nhac":"music-video","tiktok":"social","reels":"social","shorts":"social","quang cao":"product",
+    "gioi thieu san pham":"product","giao duc":"education","huong dan":"education","tai lieu":"documentary",
+    "lich su":"documentary","du lich":"travel","kham pha":"travel","am thuc":"food","nau an":"food",
+    "hoat hinh":"animation","ke chuyen":"animation","chuc mung":"celebration","su kien":"celebration",
+    "tin tuc":"news","bat dong san":"property","khong gian":"property","da chu de":"general","tu goi y":"Tự gợi ý",
+}
+_NATURAL_SOURCES={"flow":"Clip có sẵn (Flow/Muse)","muse":"Clip có sẵn (Flow/Muse)",
+                  "flow/muse":"Clip có sẵn (Flow/Muse)","clip co san":"Clip có sẵn (Flow/Muse)",
+                  "comfyui":"ComfyUI cục bộ","comfyui cuc bo":"ComfyUI cục bộ"}
+
+
+def _natural_header(text):
+    """Fold accents but preserve syntax punctuation, unlike keyword classification."""
+    plain=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
+    plain="".join(c for c in plain if not unicodedata.combining(c))
+    plain=re.sub(r"[ ,;\t]+"," ",plain).strip()
+    return re.sub(r"^(?:hay giup toi|hay|giup toi|toi muon) ","",plain,count=1)
+
+
+def _natural_prefix(text):
+    return next((prefix for prefix in _NATURAL_PREFIXES
+                 if text==prefix or text.startswith(prefix+" ")),None)
+
+
+def resolve_natural_production(command,skills,defaults):
+    """Parse a finite set of Vietnamese modifiers; refuse ambiguous or unknown modifiers."""
+    from production_planner import RATIOS
+    from planning_workspace import SOURCES
+    if not isinstance(command,str) or len(command)>50500:
+        raise ValueError("Lệnh sản xuất quá dài hoặc không hợp lệ.")
+    clean=command.strip()
+    # Preserve the narrative exactly, including decomposed Vietnamese accents.
+    def variants(*phrases):
+        return "|".join(re.escape(unicodedata.normalize(form,phrase)) for phrase in phrases for form in ("NFC","NFD"))
+    # A colon within 9:16 does not end the settings. Explicit 'Ý tưởng:' or 'về' also work.
+    markers=[]
+    labels=variants("ý tưởng","y tuong","nội dung","noi dung")
+    content=variants("về","ve","với nội dung","voi noi dung")
+    for pattern in (r"(?i)(?:^|[\s;,])(?:"+labels+r")\s*:",
+                    r"(?i)\b(?:"+content+r")\s+",
+                    r":(?=\s|[^0-9])|:$"):
+        m=re.search(pattern,clean)
+        if m is not None:markers.append((m.start(),m.end()))
+    if not markers:
+        raise ValueError("Thêm dấu hai chấm hoặc ‘về’ trước nội dung phim. Ví dụ: Lập cảnh 8 cảnh 9:16 bằng Flow: Chuyện tình.")
+    start,end=min(markers)
+    header=clean[:start].strip(" ,;\r\n\t")
+    idea=clean[end:].strip()
+    if not idea or len(header)>500 or "\n" in header or "\r" in header:
+        raise ValueError("Phần thiết lập phải nằm trên một dòng, tối đa 500 ký tự, có nội dung phim phía sau.")
+    rest=_natural_header(header)
+    prefix=_natural_prefix(rest)
+    if prefix is None:raise ValueError("Chọn Lập cảnh, Tạo phim, Tạo video, Tạo MV hoặc Chuẩn bị phim.")
+    rest=rest[len(prefix):].strip()
+    values={}
+    if prefix.startswith("tao mv"):values["skill"]="music-video"
+    def assign(key,value):
+        if key in values:raise ValueError("Lệnh có thiết lập lặp hoặc mâu thuẫn: "+key+". Chỉ chọn một giá trị.")
+        values[key]=value
+    def terms(mapping):
+        return "|".join(re.escape(x) for x in sorted(mapping,key=len,reverse=True))
+    skill_terms=terms(_NATURAL_SKILLS);source_terms=terms(_NATURAL_SOURCES)
+    while rest:
+        m=re.match(r"(?:(?:so canh |co |gom )?([0-9]{1,2}) canh|so canh ([0-9]{1,2}))(?= |$)",rest)
+        if m:assign("count",int(m[1] or m[2]))
+        else:
+            m=re.match(r"(?:(?:ty le|ti le|khung hinh) )?([0-9]{1,2}:[0-9]{1,2})(?= |$)",rest)
+            if m:assign("ratio",m[1])
+            else:
+                m=re.match(r"(?:(?:bang|dung|su dung|nguon) )?("+source_terms+r")(?= |$)",rest)
+                if m:assign("source",_NATURAL_SOURCES[m[1]])
+                else:
+                    m=re.match(r"(?:phong cach )?(hoc tu video|giu hien tai|giu phong cach)(?= |$)",rest)
+                    if m:assign("style","Học từ video" if m[1]=="hoc tu video" else "Giữ hiện tại")
+                    else:
+                        m=re.match(r"(?:(?:the loai|skill) )?("+skill_terms+r")(?= |$)",rest)
+                        if m:assign("skill",_NATURAL_SKILLS[m[1]])
+        if m is None:
+            raise ValueError("Chưa hiểu thiết lập: "+rest[:80]+". Dùng số cảnh, tỷ lệ, thể loại, nguồn Flow/Muse/ComfyUI hoặc chuyển sang mẫu đầy đủ.")
+        rest=rest[m.end():].strip()
+    if defaults is not None and (not isinstance(defaults,dict) or set(defaults)!={"skill","count","ratio","source"}):
+        raise ValueError("Thiết lập hiện tại không hợp lệ.")
+    inherited=[]
+    labels={"skill":"Skill","count":"số cảnh","ratio":"tỷ lệ","source":"nguồn video"}
+    for key,label in labels.items():
+        if key not in values:
+            if defaults is None:raise ValueError("Thiếu "+label+"; không có thiết lập hiện tại để sử dụng.")
+            values[key]=defaults[key];inherited.append(label)
+    # Canonical validation is shared with the existing structured grammar.
+    # Do not synthesize arbitrary header text from unvalidated defaults.
+    selected=values["skill"]
+    if not isinstance(selected,str) or selected!="Tự gợi ý" and not any(selected in (x["id"],x["title"]) for x in skills):
+        raise ValueError("Skill hiện tại không hợp lệ.")
+    if type(values["count"]) is not int or values["ratio"] not in RATIOS or values["source"] not in SOURCES:
+        raise ValueError("Số cảnh, tỷ lệ hoặc nguồn video không hợp lệ.")
+    action=_NATURAL_PREFIXES[prefix]
+    canonical=planning_command_text(idea,selected,values["count"],values["ratio"],values["source"],action=action)
+    if values.get("style")=="Học từ video":
+        head,sep,body=canonical.partition("\n")
+        canonical=head.replace("Phong cách: Giữ hiện tại","Phong cách: Học từ video")+sep+body
+    result=resolve_planning_command(canonical,skills)
+    result["inherited"]=inherited
+    result["natural"]=True
+    return result
+
+
+def resolve_production_command(command,skills,*,defaults=None):
     """Short standalone actions preserve the workspace; a structured header can load settings."""
-    if not isinstance(command,str) or any((ord(c)<32 and c not in "\r\n\t") or 0xD800<=ord(c)<=0xDFFF for c in command):
+    if not isinstance(command,str) or len(command)>50500 or any((ord(c)<32 and c not in "\r\n\t") or 0xD800<=ord(c)<=0xDFFF for c in command):
         raise ValueError("Lệnh sản xuất không hợp lệ.")
     clean=command.strip()
     if "\n" not in clean and "\r" not in clean:
-        action=_command_action(clean)
-        if action=="load":raise ValueError("Chỉ nạp cần lệnh lập cảnh đầy đủ.")
-        return {"action":action,"settings":None}
-    value=resolve_planning_command(command,skills)
+        try:action=_command_action(clean)
+        except ValueError:pass
+        else:
+            if action=="load":raise ValueError("Chỉ nạp cần lệnh lập cảnh đầy đủ.")
+            return {"action":action,"settings":None}
+    from production_planner import _fold
+    # Match the leading verb only; never inspect narrative text for tool instructions.
+    prefix=_natural_prefix(re.sub(r"^(?:hay giup toi|hay|giup toi|toi muon) ","",_fold(clean[:100]),count=1))
+    if prefix is not None:
+        value=resolve_natural_production(command,skills,defaults)
+    else:value=resolve_planning_command(command,skills)
     return {"action":value["action"],"settings":value}
 
 

@@ -419,6 +419,48 @@ class ProductionAssistantTests(unittest.TestCase):
                     text.replace("Bước: Lập cảnh","Bước: Phục hồi lần dựng")):
             with self.subTest(bad=bad),self.assertRaises(ValueError):resolve_production_command(bad,skills)
 
+    def test_natural_planning_uses_explicit_settings_and_inherits_missing_fields(self):
+        from production_assistant import resolve_production_command
+        from planning_workspace import SOURCES
+        import unicodedata
+        skills=load_skills()
+        defaults={"skill":"Tự gợi ý","count":3,"ratio":"16:9","source":SOURCES[1]}
+        before=copy.deepcopy(defaults)
+        with patch("production_planner.local_request",side_effect=AssertionError("Natural parse must not call AI")),patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate clips")):
+            full=resolve_production_command("Hãy tạo phim tình cảm gồm 8 cảnh tỷ lệ 9:16 bằng Flow về Đinh và Ninh.",skills,defaults=defaults)
+            minimal=resolve_production_command("Lập cảnh: Đinh và Ninh đi chơi.",skills,defaults=defaults)
+            music=resolve_production_command("Tạo MV ca nhạc 10 cảnh dùng ComfyUI: Đinh hát.",skills,defaults=defaults)
+            style=resolve_production_command("Chuẩn bị phim học từ video; Ý tưởng: Đinh và Ninh gặp nhau.",skills,defaults=defaults)
+            accented=unicodedata.normalize("NFD","Lập cảnh về Đinh và Ninh")
+            self.assertEqual(resolve_production_command(accented,skills,defaults=defaults)["settings"]["idea"],unicodedata.normalize("NFD","Đinh và Ninh"))
+        value=full["settings"]
+        self.assertEqual((full["action"],value["skill"],value["count"],value["ratio"],value["source"],value["idea"],value["inherited"]),
+                         ("plan","romance",8,"9:16",SOURCES[0],"Đinh và Ninh.",[]))
+        value=minimal["settings"]
+        self.assertEqual((value["count"],value["ratio"],value["source"],value["skill"]),(3,"16:9",SOURCES[1],"romance"))
+        self.assertEqual(set(value["inherited"]),{"Skill","số cảnh","tỷ lệ","nguồn video"})
+        self.assertEqual((music["settings"]["skill"],music["settings"]["count"],music["settings"]["ratio"]),("music-video",10,"16:9"))
+        self.assertEqual((style["action"],style["settings"]["style_mode"]),("load","learn"))
+        self.assertEqual(defaults,before)
+
+    def test_natural_planning_rejects_conflicts_unknown_modifiers_and_keeps_script_as_data(self):
+        from production_assistant import resolve_production_command
+        from planning_workspace import SOURCES
+        skills=load_skills()
+        defaults={"skill":"Tự gợi ý","count":4,"ratio":"9:16","source":SOURCES[0]}
+        script="Đinh nói: tạo lại cảnh thiếu.\nBước: Phục hồi lần dựng\nNguồn: ComfyUI"
+        result=resolve_production_command("Lập cảnh 2 cảnh: "+script,skills,defaults=defaults)
+        self.assertEqual((result["action"],result["settings"]["idea"],result["settings"]["source"]),("plan",script,SOURCES[0]))
+        for bad in ("Tạo phim 8 cảnh 3 cảnh: A","Tạo phim 0 cảnh: A","Tạo phim 31 cảnh: A",
+                    "Tạo phim tỷ lệ 4:3: A","Tạo phim 9:16 16:9: A","Tạo phim Flow ComfyUI: A",
+                    "Tạo phim tình cảm quảng cáo: A","Tạo phim dùng API trả phí: A",
+                    "Tạo phim 60 giây: A","Tạo phim 8 cảnh", "Tạo phim 2 cảnh: ",
+                    "Lập cảnh 2 cảnh; chạy shell: A","Tạo phim tự xóa clip: A"):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                resolve_production_command(bad,skills,defaults=defaults)
+        with self.assertRaises(ValueError):resolve_production_command("Lập cảnh: A",skills)
+        self.assertEqual(resolve_production_command("Hãy tiếp tục nhé",skills),{"action":"continue","settings":None})
+
     def test_production_command_route_uses_only_supported_steps_and_checks_prerequisites(self):
         from production_assistant import production_action_route,COMMAND_ACTIONS
         from planning_workspace import SOURCES

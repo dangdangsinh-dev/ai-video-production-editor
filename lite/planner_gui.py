@@ -301,7 +301,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if busy:return False
         proposal=None;invalid_styles=0
         try:
-            resolved=resolve_production_command(command,skills)
+            resolved=resolve_production_command(command,skills,defaults={"skill":skill.get(),"count":int(count.get()),
+                                                                          "ratio":ratio.get(),"source":source_mode.get()})
             value=resolved["settings"];action=resolved["action"]
             target,route_note=planning_action(action,value)
             if target=="blocked":raise ValueError(route_note)
@@ -317,6 +318,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     "\nGiữ nguyên ý tưởng, Skill, nguồn và thiết lập phim. Tiếp tục?",parent=owner):return False
             return (action,target,command_route_stamp())
         summary=f"{value['skill_title']} · {value['count']} cảnh · {value['ratio']}\n{value['source']}\n{value['reason']}"
+        if value.get("natural"):
+            summary+="\nĐã nhận lệnh rút gọn; ‘Tạo phim’ bắt đầu bằng lập cảnh, không tự dựng toàn bộ."
+            if value.get("inherited"):summary+="\nDùng thiết lập hiện tại cho: "+", ".join(value["inherited"])+"."
+            excerpt=" ".join(value["idea"].split())
+            summary+="\nÝ tưởng được nhận: "+excerpt[:220]+("…" if len(excerpt)>220 else "")
         if plan is not None:summary+="\nDanh sách cảnh đang mở được giữ nguyên; tạo danh sách mới là bước riêng."
         if proposal is not None:
             summary+="\n\nPhong cách đề xuất — duyệt cho phim:\n"+planning_style_preview(proposal)
@@ -351,7 +357,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         dialog=tk.Toplevel(window);dialog.title("Điều phối sản xuất bằng câu lệnh");dialog.geometry("670x440")
         dialog.minsize(480,300);dialog.transient(window);dialog.grab_set()
         area=ttk.Frame(dialog,padding=12);area.pack(fill="both",expand=True)
-        ttk.Label(area,text="Gõ lệnh ngắn (Tiếp tục phim, Lập cảnh, Dựng clip đã có…) hoặc dùng mẫu. Trường Bước chỉ định việc tiếp theo; phần Ý tưởng là nội dung phim.",
+        ttk.Label(area,text="Ví dụ: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow về Đinh và Ninh. Có thể gõ lệnh ngắn (Tiếp tục phim…) hoặc dùng mẫu; nội dung phim không phải lệnh.",
                   wraplength=420).pack(anchor="w",pady=(0,8))
         quick_row=ttk.Frame(area);quick_row.pack(fill="x",pady=(0,6))
         quick=tk.StringVar()
@@ -1199,6 +1205,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 raise RuntimeError("Changed model reused old command approval")
             warn.assert_called_once();handler.assert_not_called()
         model.configure(values=old_values);model.set(old_model)
+        # Parse a natural sentence using actual current defaults, and preview the inherited Skill.
+        before_natural=capture_workspace()
+        with patch.object(messagebox,"askyesno",return_value=False):
+            if apply_planning_command("Chuẩn bị phim 2 cảnh về Một phim khác",window) or capture_workspace()!=before_natural:
+                raise RuntimeError("Declined natural command changed workspace")
+        with patch.object(messagebox,"showwarning") as warn,patch.object(messagebox,"askyesno") as confirm:
+            if apply_planning_command("Tạo phim 2 cảnh 5 cảnh: A",window):raise RuntimeError("Conflicting natural command accepted")
+            warn.assert_called_once();confirm.assert_not_called()
+        handler.reset_mock()
+        with patch.object(messagebox,"askyesno",return_value=True) as confirm:
+            natural=apply_planning_command("Lập cảnh 4 cảnh 16:9 dùng ComfyUI về MV ca nhạc mới",window)
+            if not natural or natural[:2]!=("plan","assistant") or not dispatch_planning_command(natural,handler):
+                raise RuntimeError("Natural command did not route to the current safe planning tool")
+            if "Dùng thiết lập hiện tại cho: Skill" not in confirm.call_args.args[1] or "Ý tưởng được nhận: MV ca nhạc mới" not in confirm.call_args.args[1]:
+                raise RuntimeError("Natural command preview lost inherited settings or narrative")
+        handler.assert_called_once_with("assistant",None)
+        if capture_workspace()!=before_natural or plan is not old_plan:
+            raise RuntimeError("Natural command unexpectedly replaced the plan")
         planning_command_dialog(smoke=True)
         learned_command=command.replace("Nguồn: ComfyUI cục bộ","Nguồn: ComfyUI cục bộ; Phong cách: Học từ video")
         active_ref={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":1}
