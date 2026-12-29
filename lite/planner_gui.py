@@ -32,7 +32,8 @@ def choose_autosave_record(parent,palette,listing,*,smoke=False):
     else:note="Chọn một bản tự lưu để xem thông tin và xác nhận. Chưa đọc thư mục clip."
     if listing.invalid:note+=f" Bỏ qua {listing.invalid} mục lỗi."
     if listing.older:note+=f" Còn {listing.older} mục cũ chưa đọc; có thể chọn tệp khác."
-    ttk.Label(frame,text=note,wraplength=620).pack(fill="x",pady=(0,8))
+    note_label=ttk.Label(frame,text=note,wraplength=620,justify="left")
+    note_label.pack(fill="x",pady=(0,8))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
     detail=tk.StringVar(value="Chưa chọn bản tự lưu.")
     detail_label=ttk.Label(frame,textvariable=detail,wraplength=620,style="Muted.TLabel",justify="left")
@@ -62,19 +63,26 @@ def choose_autosave_record(parent,palette,listing,*,smoke=False):
         if record is not None:result.append(("record",record));dialog.destroy()
     def browse():
         result.append(("browse",None));dialog.destroy()
-    ttk.Button(actions,text="Hủy",command=dialog.destroy).pack(side="left")
-    ttk.Button(actions,text="Chọn tệp khác…",command=browse).pack(side="left",padx=5)
+    cancel_button=ttk.Button(actions,text="Hủy",command=dialog.destroy);cancel_button.pack(side="left")
+    browse_button=ttk.Button(actions,text="Chọn tệp khác…",command=browse);browse_button.pack(side="left",padx=5)
     open_button=ttk.Button(actions,text="Mở bản đã chọn",command=go,style="Primary.TButton",state="disabled")
     open_button.pack(side="right")
     tree.bind("<<TreeviewSelect>>",selection_changed)
-    frame.bind("<Configure>",lambda e:detail_label.configure(wraplength=max(200,e.width-24)))
+    def update_wrap(event):
+        width=max(200,event.width-24)
+        note_label.configure(wraplength=width);detail_label.configure(wraplength=width)
+    frame.bind("<Configure>",update_wrap)
     dialog.bind("<Escape>",lambda _e:dialog.destroy());dialog.update_idletasks();dialog.grab_set()
     if smoke:
-        dialog.update()
+        dialog.geometry("480x330");dialog.update_idletasks();dialog.update()
         if tree.selection() or not open_button.instate(["disabled"]):
             dialog.destroy();raise RuntimeError("Autosave catalog implicitly chose a project")
         if listing.records:
-            tree.selection_set("0");selection_changed();open_button.invoke()
+            tree.selection_set("0");selection_changed();dialog.update_idletasks()
+        for control in (cancel_button,browse_button,open_button,tree,scroll):
+            if not control.winfo_ismapped() or control.winfo_rooty()+control.winfo_height()>dialog.winfo_rooty()+dialog.winfo_height():
+                dialog.destroy();raise RuntimeError("Autosave catalog controls clipped in narrow layout")
+        if listing.records:open_button.invoke()
         else:browse()
     else:parent.wait_window(dialog)
     if parent.winfo_exists():parent.grab_set()
