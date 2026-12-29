@@ -3316,7 +3316,7 @@ def gui(smoke=False):
     preview_button=ttk.Button(buttons,text="Xem thử phim",command=lambda:start(preview=True))
     preview_button.pack(side="left",padx=(8,0));controls.append(preview_button)
     last_commands={}
-    def command_dialog(from_folder=False):
+    def command_dialog(from_folder=False,*,initial_command=None):
         if worker and worker.is_alive():return
         if from_folder or not files:
             folder=filedialog.askdirectory(parent=root,title="Chọn thư mục riêng chứa clip cần dựng")
@@ -3329,7 +3329,7 @@ def gui(smoke=False):
         base_source=source
         source_files=source.clips
         key=(from_folder,source_files)
-        initial=last_commands.get(key)
+        initial=initial_command or last_commands.get(key)
         if initial is None:
             initial=("Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất"
                      if from_folder else f"Dựng {len(source_files)} clip; xuất MP4")
@@ -3412,6 +3412,28 @@ def gui(smoke=False):
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
+    # A compact command launcher in the preview workspace. This only opens the
+    # existing validated command editor; it never sends text to a model or renders directly.
+    quick_command=ttk.Frame(preview_panel)
+    quick_command.pack(fill="x",pady=(0,8),before=image_holder)
+    ttk.Label(quick_command,text="Lệnh dựng cục bộ",style="Section.TLabel").pack(anchor="w",pady=(0,3))
+    quick_row=ttk.Frame(quick_command);quick_row.pack(fill="x")
+    quick_text=tk.StringVar()
+    quick_entry=ttk.Entry(quick_row,textvariable=quick_text,width=1)
+    quick_entry.pack(side="left",fill="x",expand=True)
+    def open_quick_command():
+        if worker and worker.is_alive():return
+        draft=quick_text.get().strip()
+        if len(draft)>500:
+            messagebox.showwarning("Lệnh dựng","Câu lệnh tối đa 500 ký tự.",parent=root);return
+        command_dialog(initial_command=draft or None)
+    quick_button=ttk.Button(quick_row,text="Tiếp tục",command=open_quick_command)
+    quick_button.pack(side="right",padx=(6,0))
+    def quick_enter(_event):
+        if not quick_button.instate(["disabled"]):open_quick_command()
+        return "break"
+    quick_entry.bind("<Return>",quick_enter)
+    controls.extend([quick_entry,quick_button])
     def apply_timeline_draft(source,proposed):
         for key,variable in (("ambient_volume",ambient_level),("voice_volume",voice_level),("music_volume",music_volume)):
             if getattr(source,key)!=getattr(proposed,key):variable.set(getattr(proposed,key))
@@ -3670,6 +3692,10 @@ def gui(smoke=False):
         if list_frame.winfo_ismapped():raise RuntimeError("Clip list did not collapse")
         toggle_tools();root.update_idletasks()
         if scroll_host.winfo_ismapped() or not preview_panel.winfo_ismapped():raise RuntimeError("Collapsed controls should reveal preview")
+        if not quick_entry.winfo_ismapped() or not quick_button.winfo_ismapped():
+            raise RuntimeError("Quick command launcher not visible with preview")
+        if quick_button.winfo_rootx()+quick_button.winfo_width()>root.winfo_rootx()+root.winfo_width():
+            raise RuntimeError("Quick command launcher clipped")
         toggle_tools();root.update_idletasks();verify_layout()
         with tempfile.TemporaryDirectory() as test_dir:
             choose_assembly_command(root,"Dựng 2 clip",Path(test_dir)/"commands.json",smoke=True)
@@ -3699,6 +3725,17 @@ def gui(smoke=False):
             old=Path(test_dir).resolve()/"old.mp4";old.write_bytes(b"fixture")
             files.append(old);ratio.set("16:9");audio.set(str(Path(test_dir)/"old.wav"));voice_level.set(61)
             editor_before=snapshot_project()
+            draft="Dựng tất cả clip; xem thử phim"
+            quick_text.set(draft)
+            with patch.object(engine,"choose_assembly_command",return_value=None) as chooser,patch.object(engine,"assemble") as render:
+                quick_button.invoke()
+                chooser.assert_called_once();render.assert_not_called()
+                if chooser.call_args.args[1]!=draft:raise RuntimeError("Quick command draft not passed to editor")
+            if snapshot_project()!=editor_before or quick_text.get()!=draft:raise RuntimeError("Cancelled quick command changed project or lost draft")
+            quick_text.set("x"*501)
+            with patch.object(messagebox,"showwarning") as warn,patch.object(engine,"choose_assembly_command") as chooser:
+                quick_button.invoke();warn.assert_called_once();chooser.assert_not_called()
+            quick_text.set("")
             choose_mix_command(root,"Giảm giọng đọc xuống 45%","Mức hiện tại: Lời thoại 61%",smoke=True)
             with patch.object(engine,"choose_mix_command",return_value="Giữ tiếng môi trường ở 37% và đặt giọng đọc 84%"),patch.object(messagebox,"askyesno",return_value=False),patch.object(engine,"assemble") as render:
                 command_menu.invoke(2);render.assert_not_called()
