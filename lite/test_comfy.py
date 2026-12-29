@@ -1433,6 +1433,59 @@ with wave.open(a.f,'wb') as w:
         self.assertIsInstance(result.recovery_transition,cb.MovieRecoveryTransition)
         return path,run,a,result.recovery_transition
 
+    def test_recovery_comparison_groups_counts_and_keeps_original_evidence(self):
+        from quality_check import Report,TimelineEntry,RecoveryTechnicalSnapshot,RecoveryRepairComparison
+        a=Report("Original",timeline=(TimelineEntry(Path("a.mp4"),0,2,0,2),))
+        a.add("error","short_transition","Original clip")
+        a.add("error","short_transition","Second original clip")
+        a.add("warning","aspect","Aspect A")
+        a.add("info","recovery_scope","Not technical count")
+        b=Report("New",timeline=(TimelineEntry(Path("a.mp4"),0,2.5,0,2.5),))
+        b.add("warning","short_transition","Remaining warning")
+        b.add("warning","near_peak","New warning")
+        b.add("info","ffmpeg","Test passed")
+        old=RecoveryTechnicalSnapshot.capture(a,1);new=RecoveryTechnicalSnapshot.capture(b,1)
+        comparison=RecoveryRepairComparison(500,200,old,new,"saved")
+        a.issues.clear();b.issues.clear()
+        text=comparison.text()
+        self.assertIn("Trước: 2 lỗi, 1 cảnh báo",text)
+        self.assertIn("Sau: 0 lỗi, 2 cảnh báo",text)
+        self.assertIn("short_transition: 2 lỗi, 0 cảnh báo → 0 lỗi, 1 cảnh báo",text)
+        self.assertIn("Aspect A",text)
+        self.assertIn("Mới ghi nhận trong lần sau",text)
+        self.assertIn("Không còn ghi nhận trong lần sau",text)
+        self.assertIn("Chênh thời lượng ước tính: +0.50s",text)
+        self.assertIn("Chưa ghi nhận chạy thử → Đã chạy thử đạt",text)
+        self.assertNotIn("Not technical count",text)
+        self.assertEqual(old.counts(),(2,1))
+        b.recovery_comparison=comparison
+        self.assertIn(text,b.text())
+        self.assertEqual(b.text("compare"),text)
+        self.assertNotIn("SO SÁNH",b.text("warning"))
+
+    def test_recovery_comparison_does_not_infer_missing_timing_or_encoder(self):
+        from quality_check import Report,TimelineEntry,RecoveryTechnicalSnapshot,RecoveryRepairComparison
+        old=RecoveryTechnicalSnapshot.capture(Report("Partial",timeline=(TimelineEntry(Path("a.mp4"),0,1,0,1),)),2)
+        failed=Report("Blocked");failed.add("error","ffmpeg","Encoder error")
+        new=RecoveryTechnicalSnapshot.capture(failed,2)
+        comparison=RecoveryRepairComparison(500,200,old,new,"blocked")
+        text=comparison.text()
+        self.assertIn("Chưa đủ dữ liệu → Chưa đủ dữ liệu",text)
+        self.assertIn("Chưa ghi nhận chạy thử → Không đạt",text)
+        self.assertNotIn("Chênh thời lượng",text)
+        self.assertIn("chưa lưu bản sửa",text)
+        with self.assertRaises(ValueError):Report("No comparison").text("compare")
+
+    def test_recovery_comparison_suppresses_stale_metrics(self):
+        from quality_check import Report,RecoveryTechnicalSnapshot,RecoveryRepairComparison
+        before=Report("Before");before.add("error","short_transition","Stale evidence")
+        a=RecoveryTechnicalSnapshot.capture(before,2)
+        b=RecoveryTechnicalSnapshot.capture(Report("After"),2)
+        comparison=RecoveryRepairComparison(500,200,a,b,"unverified")
+        self.assertIn("Không dùng số liệu so sánh cũ",comparison.text())
+        self.assertNotIn("Stale evidence",comparison.text())
+        self.assertNotIn("Trước: 1 lỗi",comparison.text())
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_recovery_transition_copy_real_preflight_and_original_preserved(self):
         from dataclasses import replace
@@ -1459,6 +1512,13 @@ with wave.open(a.f,'wb') as w:
             self.assertIn("Đã đọc lại bản sửa",new.text())
             self.assertIn("Đã lưu bản dự án mới",new.text())
             self.assertIn(str(dest),new.text("repair"))
+            compare=new.text("compare")
+            self.assertIn("short_transition",compare)
+            self.assertIn("Sau: 0 lỗi",compare)
+            self.assertIn("Chưa đủ dữ liệu → 2.60s",compare)
+            self.assertIn("Đã chạy thử đạt",compare)
+            self.assertEqual(new.recovery_comparison.state,"saved")
+            self.assertIn(str(dest),compare)
             self.assertEqual(load_edit_project(dest),replace(original,transition_ms=200))
             self.assertEqual(set(base.iterdir()),set(before)|{dest})
             self.assertEqual({p:p.read_bytes() for p in before},before)
@@ -1509,6 +1569,8 @@ with wave.open(a.f,'wb') as w:
                         result=cb.save_movie_recovery_transition_copy(proposal,dest,True,cancel)
                         self.assertIsNone(result.recovery_copy_path)
                         self.assertIn("chưa lưu tệp nào",result.text())
+                        self.assertEqual(result.recovery_comparison.state,"blocked")
+                        self.assertIn("ffmpeg",result.text("compare"))
                     else:
                         with self.assertRaises((ValueError,RuntimeError)):
                             cb.save_movie_recovery_transition_copy(proposal,dest,True,cancel)
@@ -1529,6 +1591,9 @@ with wave.open(a.f,'wb') as w:
             self.assertTrue(dest.exists());self.assertEqual(result.recovery_copy_path,dest)
             self.assertTrue(any(code=="repair_copy_unverified" for _,code,_ in result.issues))
             self.assertIn("Không dùng gợi ý cũ",result.text("repair"))
+            self.assertEqual(result.recovery_comparison.state,"unverified")
+            self.assertNotIn("Current timing",result.text("compare"))
+            self.assertIn(str(dest),result.text("compare"))
 
     def test_recovery_transition_copy_ui_requires_separate_confirm(self):
         from quality_gui import confirm_movie_recovery_transition_copy

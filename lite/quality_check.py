@@ -160,6 +160,75 @@ def timing_repair_suggestions(clips,durations,transition_ms,scene_lengths,full_l
     return timing_repair_plan(clips,durations,transition_ms,scene_lengths,full_lengths,incomplete=incomplete)[0]
 
 
+
+@dataclass(frozen=True)
+class RecoveryTechnicalSnapshot:
+    """Immutable observed preflight findings, never copied from a journal."""
+    findings: tuple
+    duration: float | None
+    encoder: str
+
+    @classmethod
+    def capture(cls,report,clip_count):
+        findings=tuple(tuple(issue) for issue in report.issues if issue[0] in ("error","warning"))
+        entries=report.timeline
+        duration=None
+        if entries and len(entries)==clip_count and math.isfinite(entries[-1].end) and entries[-1].end>0:
+            duration=entries[-1].end
+        if any(level=="error" and code=="ffmpeg" for level,code,_ in report.issues):encoder="Không đạt"
+        elif any(level=="info" and code=="ffmpeg" for level,code,_ in report.issues):encoder="Đã chạy thử đạt"
+        else:encoder="Chưa ghi nhận chạy thử"
+        return cls(findings,duration,encoder)
+
+    def counts(self,code=None):
+        return tuple(sum(level==severity and (code is None or current==code)
+                         for level,current,_ in self.findings) for severity in ("error","warning"))
+
+
+@dataclass(frozen=True)
+class RecoveryRepairComparison:
+    before_ms: int
+    after_ms: int
+    before: RecoveryTechnicalSnapshot
+    after: RecoveryTechnicalSnapshot
+    state: str
+
+    def text(self):
+        lines=["SO SÁNH TRƯỚC / SAU · Kiểm tra kỹ thuật",
+               f"Chuyển cảnh: {self.before_ms/1000:g}s → {self.after_ms/1000:g}s"]
+        if self.state=="unverified":
+            return "\n".join(lines+["Bản mới đã ghi nhưng dữ liệu thay đổi hoặc chưa xác minh được sau lưu. Không dùng số liệu so sánh cũ; kiểm tra lại."])
+        if self.state not in ("saved","blocked"):raise ValueError("Trạng thái so sánh không hợp lệ.")
+        lines.append("Đã lưu và đọc lại bản sửa riêng; chưa xuất phim." if self.state=="saved" else
+                     "Lần kiểm tra bản sửa còn lỗi; chưa lưu bản sửa.")
+        a,b=self.before,self.after
+        def count_text(counts):return f"{counts[0]} lỗi, {counts[1]} cảnh báo"
+        def seconds(value):return f"{value:.2f}s (ước tính)" if value is not None else "Chưa đủ dữ liệu"
+        lines.extend(("",f"Trước: {count_text(a.counts())}",f"Sau: {count_text(b.counts())}",
+            f"Thời lượng: {seconds(a.duration)} → {seconds(b.duration)}",
+            f"FFmpeg/H.264: {a.encoder} → {b.encoder}"))
+        if a.duration is not None and b.duration is not None:
+            lines.append(f"Chênh thời lượng ước tính: {b.duration-a.duration:+.2f}s")
+        lines.extend(("","ĐỐI CHIẾU THEO MÃ KIỂM TRA"))
+        codes=sorted({code for _,code,_ in a.findings+b.findings})
+        if not codes:lines.append("Hai báo cáo không ghi nhận lỗi/cảnh báo.")
+        for code in codes:
+            before,after=a.counts(code),b.counts(code)
+            if not any(after):label="Không còn ghi nhận trong lần sau"
+            elif not any(before):label="Mới ghi nhận trong lần sau"
+            elif before==after:label="Giữ số lượng theo mức độ"
+            else:label="Thay đổi số lượng hoặc mức độ"
+            lines.append(f"• {code}: {count_text(before)} → {count_text(after)} · {label}.")
+            for title,snapshot in (("Trước",a),("Sau",b)):
+                for severity,current,message in snapshot.findings:
+                    if current==code:lines.append(f"  {title} ({'Lỗi' if severity=='error' else 'Cảnh báo'}): {message}")
+        lines.extend(("","So sánh hai lần kiểm tra kỹ thuật trên nguồn đã đối chiếu; số lượng theo mã, không ghép từng lỗi hay kết luận nguyên nhân.",
+            "Phép kiểm tra có thể chưa chạy khi bị lỗi chặn. Không còn ghi nhận không chứng minh đã sửa toàn bộ.",
+            "Thời lượng tính từ metadata, chưa phải thời lượng MP4 thực. Cần xem/nghe thử, kiểm tra nội dung và khẩu hình.",
+            "Không tự xuất phim hoặc thay đổi bản gốc."))
+        return "\n".join(lines)
+
+
 @dataclass
 class Report:
     summary: str
@@ -170,6 +239,7 @@ class Report:
     recovery_phase: str | None = None
     recovery_transition: object | None = field(default=None,repr=False,compare=False)
     recovery_copy_path: Path | None = None
+    recovery_comparison: RecoveryRepairComparison | None = None
     def add(self, level, code, message):
         self.issues.append((level, code, message))
     def counts(self):
@@ -178,6 +248,13 @@ class Report:
         names={"error":"Lỗi","warning":"Cảnh báo","info":"Thông tin"}
         if level=="timeline":return timeline_text(self.timeline,self.timeline_notes)
         if level=="repair":return recovery_guidance_text(self)
+        if level=="compare":
+            if self.recovery_comparison is None:raise ValueError("Chưa có hai lần kiểm tra phục hồi.")
+            comparison=self.recovery_comparison.text()
+            if self.recovery_copy_path is not None:
+                comparison+=f"\n\nTệp dự án mới: {self.recovery_copy_path}"
+                if self.recovery_comparison.state=="saved":comparison+="\nMở dự án riêng khi cần; kiểm tra lại trước khi dựng."
+            return comparison
         if level is not None and level not in names:raise ValueError("Bộ lọc báo cáo không hợp lệ.")
         counts=self.counts()
         lines=[self.summary, f"{counts['error']} lỗi · {counts['warning']} cảnh báo · {counts['info']} thông tin", ""]
@@ -187,6 +264,7 @@ class Report:
             lines.append("Không có mục thuộc loại đã chọn.")
         for kind in (names if level is None else (level,)):
             lines.extend(f"[{names[kind]}] {message}" for current,_,message in self.issues if current==kind)
+        if level is None and self.recovery_comparison is not None:lines.extend(("",self.text("compare")))
         if level is None and self.timeline is not None:lines.extend(("",timeline_text(self.timeline,self.timeline_notes)))
         if level is None and self.recovery_phase is not None:lines.extend(("",recovery_guidance_text(self)))
         boundary="Đã lưu bản dự án mới; không ghi đè bản gốc." if self.recovery_copy_path is not None else "Không thay đổi dữ liệu."

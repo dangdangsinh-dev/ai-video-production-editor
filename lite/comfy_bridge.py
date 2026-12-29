@@ -709,6 +709,7 @@ class MovieRecoveryTransition:
     manifest: tuple = field(repr=False)
     before_ms: int
     after_ms: int
+    before_check: object = field(repr=False)
 
     def verify(self):
         from creative_studio_lite import load_edit_project,approved_transition_update
@@ -732,8 +733,9 @@ def save_movie_recovery_transition_copy(proposal,dest,confirmed,cancelled=None):
     """
     from dataclasses import replace
     from creative_studio_lite import audit_command_plan,save_edit_project,load_edit_project,verify_command_inputs
+    from quality_check import RecoveryTechnicalSnapshot,RecoveryRepairComparison
     if confirmed is not True:raise ValueError("Cần xác nhận tạo bản sửa mới.")
-    if not isinstance(proposal,MovieRecoveryTransition):raise ValueError("Chưa có gợi ý chuyển cảnh hợp lệ.")
+    if not isinstance(proposal,MovieRecoveryTransition) or not isinstance(proposal.before_check,RecoveryTechnicalSnapshot):raise ValueError("Chưa có gợi ý chuyển cảnh hợp lệ và kết quả kiểm tra gốc.")
     cancel=cancelled or threading.Event()
     def stop():
         if cancel.is_set():raise RuntimeError("Đã dừng tạo bản sửa.")
@@ -754,7 +756,11 @@ def save_movie_recovery_transition_copy(proposal,dest,confirmed,cancelled=None):
     report.recovery_phase="source"
     report.recovery_transition=None
     report.suggested_transition_ms=None
-    if report.counts()["error"]:
+    blocked=bool(report.counts()["error"])
+    comparison=RecoveryRepairComparison(proposal.before_ms,proposal.after_ms,proposal.before_check,
+        RecoveryTechnicalSnapshot.capture(report,len(proposed.clips)),"blocked" if blocked else "saved")
+    report.recovery_comparison=comparison
+    if blocked:
         report.add("info","repair_not_saved","Bản sửa vẫn có lỗi kỹ thuật; chưa lưu tệp nào. Giữ nguyên dự án gốc.")
         return report
     saved=save_edit_project(dest,proposed,before_publish=verify_current)
@@ -767,6 +773,7 @@ def save_movie_recovery_transition_copy(proposal,dest,confirmed,cancelled=None):
             raise ValueError("Bản sửa hoặc dữ liệu gốc đã thay đổi.")
         verify_command_inputs(proposed,dict(proposal.manifest))
     except (OSError,ValueError,TypeError,RuntimeError) as error:
+        report.recovery_comparison=replace(comparison,state="unverified")
         report.add("error","repair_copy_unverified","Đã lưu bản mới nhưng chưa xác minh được sau lưu: "+str(error)+". Không sử dụng kết quả kiểm tra này; mở bản mới và kiểm tra lại.")
     else:
         report.add("info","repair_verified","Đã đọc lại bản sửa và đối chiếu nguồn. Bản gốc không bị sửa. Có thể quay lại bản gốc bằng Mở dự án; chưa dựng hoặc nghiệm thu phim.")
@@ -782,7 +789,7 @@ def audit_movie_recovery_project(guard,cancelled=None):
     """
     from creative_studio_lite import (MissingProjectMedia,load_edit_project,command_input_manifest,
                                       audit_command_plan,verify_command_inputs)
-    from quality_check import Report,recovery_transition_recommendation
+    from quality_check import Report,recovery_transition_recommendation,RecoveryTechnicalSnapshot
     if not isinstance(guard,MovieRecoveryProjectGuard):raise ValueError("Chưa chọn dự án phục hồi hợp lệ.")
     cancel=cancelled or threading.Event()
     def stop():
@@ -827,7 +834,8 @@ def audit_movie_recovery_project(guard,cancelled=None):
     report.recovery_phase="source"
     recommended=recovery_transition_recommendation(report)
     if recommended is not None and recommended<project.transition_ms:
-        report.recovery_transition=MovieRecoveryTransition(guard,tuple(manifest.items()),project.transition_ms,recommended)
+        report.recovery_transition=MovieRecoveryTransition(guard,tuple(manifest.items()),project.transition_ms,recommended,
+            RecoveryTechnicalSnapshot.capture(report,len(project.clips)))
     report.add("info","recovery_scope","Dự án khớp SHA-256 của nhật ký; nguồn được đối chiếu bằng metadata và dấu vân tay lấy mẫu trong lần kiểm tra này. Không chứng minh đúng nguồn cũ hoặc nghiệm thu MP4.")
     if report.counts()["error"]:
         return next_step(report,"Bước tiếp theo: Mở dự án để sửa lỗi nếu cần dựng lại, lưu bản mới và kiểm tra lại trước khi dựng.")

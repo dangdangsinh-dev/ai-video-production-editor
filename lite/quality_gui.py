@@ -42,6 +42,9 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         if completed_report is not None and getattr(completed_report,"recovery_phase",None) is not None:
             options["Hướng xử lý"]="repair"
         else:options.pop("Hướng xử lý",None)
+        if completed_report is not None and getattr(completed_report,"recovery_comparison",None) is not None:
+            options["Trước / Sau"]="compare"
+        else:options.pop("Trước / Sau",None)
         selector.configure(values=list(options))
     def apply_filter(*_):
         if completed_report is not None:display(completed_report.text(options.get(selected.get())))
@@ -97,7 +100,9 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         update_filters()
         update_transition_action()
         update_repair_action()
-        display(value)
+        if completed_report is not None and getattr(completed_report,"recovery_comparison",None) is not None:
+            selected.set("Trước / Sau");apply_filter()
+        else:display(value)
         selector.configure(state="readonly" if completed_report is not None else "disabled")
         if on_report is not None:on_report(completed_report)
         button.configure(text="Đóng");copy_button.configure(state="normal")
@@ -133,6 +138,17 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         completed_report.recovery_phase=None
         update_filters()
         if "Hướng xử lý" in selector.cget("values"):raise RuntimeError("Recovery filter exposed on unrelated report")
+        from quality_check import RecoveryTechnicalSnapshot,RecoveryRepairComparison
+        snapshot=RecoveryTechnicalSnapshot.capture(completed_report,1)
+        completed_report.recovery_comparison=RecoveryRepairComparison(500,200,snapshot,snapshot,"blocked")
+        update_filters();selected.set("Trước / Sau");apply_filter()
+        content=text.get("1.0","end-1c")
+        if "Trước / Sau" not in selector.cget("values") or "SO SÁNH TRƯỚC / SAU" not in content or "chưa lưu bản sửa" not in content:
+            raise RuntimeError("Recovery comparison filter missing")
+        completed_report.recovery_comparison=None
+        update_filters()
+        if "Trước / Sau" in selector.cget("values"):raise RuntimeError("Comparison filter exposed on unrelated report")
+
         update_transition_action()
         window.update_idletasks()
         if apply_button.winfo_ismapped():raise RuntimeError("Transition action must be hidden without recommendation")
