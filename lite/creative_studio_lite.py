@@ -954,13 +954,14 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
 
 # Shared, high-contrast palette. Text and status labels never rely on colour alone.
 UI_COLORS = {
-    "bg": "#0B1220", "panel": "#142235", "field": "#0D1726", "text": "#F4F7FC",
-    "muted": "#B9C9DD", "border": "#74869D", "primary": "#67E8F9",
-    "primary_hover": "#A5F3FC", "primary_text": "#071B24",
-    "secondary": "#293B52", "secondary_hover": "#3A506D",
-    "selection": "#155E75", "success": "#86EFAC", "warning": "#FDE68A",
-    "error": "#FCA5A5", "stop_text": "#2B0D12", "disabled": "#29364A",
-    "disabled_text": "#BBC9DC",
+    # Cinematic charcoal and warm gold, aligned with the approved design concept.
+    "bg": "#15141B", "panel": "#22212C", "field": "#111016", "text": "#F4F1F8",
+    "muted": "#C3BFD0", "border": "#79758A", "primary": "#F2BA61",
+    "primary_hover": "#FFD58A", "primary_text": "#201509",
+    "secondary": "#302D3B", "secondary_hover": "#413C50",
+    "selection": "#5D4526", "success": "#86EFAC", "warning": "#FDE68A",
+    "error": "#FCA5A5", "stop_text": "#2B0D12", "disabled": "#302E3A",
+    "disabled_text": "#BFBACB",
 }
 
 
