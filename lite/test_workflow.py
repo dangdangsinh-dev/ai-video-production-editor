@@ -222,6 +222,40 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaises(ValueError):remember_recent_project(history,paths[0])
             self.assertEqual(history.read_bytes(),b"{broken")
 
+    def test_ambiguous_or_deep_history_never_blocks_saved_plan(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_command_recovery,load_recent_projects,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            history=root/"recent.json";project=EditProject((clip,))
+            malformed=(b'{"version":1,"version":1,"projects":[]}',b'['*2000+b'0'+b']'*2000)
+            with patch("creative_studio_lite.recent_projects_path",return_value=history):
+                for i,payload in enumerate(malformed):
+                    with self.subTest(i=i):
+                        history.write_bytes(payload)
+                        with self.assertRaises(ValueError):load_recent_projects(history)
+                        saved,warning=save_command_recovery(root/f"film-{i}.mp4",project)
+                        self.assertIn("Không cập nhật lịch sử",warning)
+                        self.assertEqual(history.read_bytes(),payload)
+                        self.assertEqual(load_edit_project(saved).clips,(clip,))
+                        self.assertEqual(clip.read_bytes(),b"source")
+
+    def test_ambiguous_or_deep_project_is_rejected_without_writes(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            saved=save_edit_project(root/"film.cstudio.json",EditProject((clip,)))
+            payload=saved.read_bytes()
+            self.assertEqual(load_edit_project(saved).clips,(clip,))
+            malformed=(payload.replace(b'"ratio":',b'"ratio":"16:9","ratio":',1),b'['*2000+b'0'+b']'*2000)
+            for i,raw in enumerate(malformed):
+                with self.subTest(i=i):
+                    bad=root/f"bad-{i}.cstudio.json";bad.write_bytes(raw)
+                    with self.assertRaises(ValueError):load_edit_project(bad)
+                    self.assertEqual(bad.read_bytes(),raw)
+                    self.assertEqual(saved.read_bytes(),payload)
+                    self.assertEqual(clip.read_bytes(),b"source")
+
     def test_project_round_trip_and_movable_folder(self):
         import json
         from creative_studio_lite import EditProject,LocalVoice,save_edit_project,load_edit_project

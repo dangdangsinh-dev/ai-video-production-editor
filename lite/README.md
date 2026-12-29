@@ -95,7 +95,7 @@ toàn bộ khung hình; các kiểm tra sau chuẩn hóa vẫn được giữ ng
 
 ## Lưu kế hoạch dựng tự động
 - Mẫu **Xuất MP4 và lưu kế hoạch** kiểm tra trước, lưu thiết lập, dựng phim và kiểm tra sau xuất. Có thể thêm cụm **lưu kế hoạch tự động** vào lệnh xuất MP4 bất kỳ.
-- Kế hoạch `Creative-Studio.cstudio.json` được lưu cạnh `Creative-Studio.mp4` trước khi mã hóa, sau kiểm tra bắt buộc (nếu có). Kế hoạch lưu thành công được thêm vào lịch sử **Mở dự án** trước khi dựng. Nếu mã hóa lỗi hoặc bị dừng sau khi lưu, chọn lại kế hoạch trong lịch sử hoặc mở trực tiếp tệp rồi dựng lại. Nếu lịch sử bị lỗi, phần mềm báo lưu ý và giữ nguyên kế hoạch; không ghi đè lịch sử lỗi.
+- Kế hoạch `Creative-Studio.cstudio.json` được lưu cạnh `Creative-Studio.mp4` trước khi mã hóa, sau kiểm tra bắt buộc (nếu có). Kế hoạch lưu thành công được thêm vào lịch sử **Mở dự án** trước khi dựng. Nếu mã hóa lỗi hoặc bị dừng sau khi lưu, chọn lại kế hoạch trong lịch sử hoặc mở trực tiếp tệp rồi dựng lại. Nếu lịch sử bị lỗi, phần mềm báo lưu ý và giữ nguyên kế hoạch; không ghi đè lịch sử lỗi. Các tệp JSON có trường trùng tên hoặc lồng quá sâu bị từ chối, không tự sửa hay ghi đè; vẫn mở được kế hoạch hợp lệ trực tiếp.
 - Tệp lưu thứ tự clip, tỷ lệ, chuyển cảnh, âm lượng, nguồn âm thanh/nhạc, SRT, Whisper và lời thoại đã chọn, không sao chép media hay mô hình. Giữ các tệp nguồn tại vị trí cũ hoặc dùng chức năng tìm lại nguồn khi di chuyển.
 - Không ghi đè MP4 hoặc kế hoạch. Lưu phim tự động bỏ qua cả tên MP4 đã tồn tại và tên kế hoạch đã có dù chưa có MP4. Nếu chọn đích thủ công đang có kế hoạch, chọn tên khác. Không dùng lệnh này với chế độ chỉ kiểm tra/xem thử.
 

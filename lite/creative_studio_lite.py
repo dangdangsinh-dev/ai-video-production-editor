@@ -1116,12 +1116,25 @@ def recent_project_reference(value):
     return path
 
 
+def strict_project_json(raw):
+    """Reject duplicate fields and excessive nesting rather than silently accepting ambiguity."""
+    def unique_fields(pairs):
+        data={}
+        for key,value in pairs:
+            if key in data:raise ValueError(f"Tệp JSON chứa trường trùng: {key}")
+            data[key]=value
+        return data
+    try:return json.loads(raw,object_pairs_hook=unique_fields)
+    except RecursionError as error:
+        raise ValueError("Tệp JSON lồng quá sâu; không thể mở an toàn.") from error
+
+
 def load_recent_projects(path):
     path=Path(path)
     if not path.exists():return []
     if not path.is_file() or path.stat().st_size>100_000:raise ValueError("Tệp lịch sử không hợp lệ.")
     try:
-        data=json.loads(path.read_text(encoding="utf-8-sig"))
+        data=strict_project_json(path.read_text(encoding="utf-8-sig"))
         if not isinstance(data,dict) or set(data)!={"version","projects"} or type(data["version"]) is not int or data["version"]!=1 or not isinstance(data["projects"],list) or len(data["projects"])>15:
             raise ValueError("Định dạng lịch sử dự án không hợp lệ.")
         entries=[recent_project_reference(x) for x in data["projects"]]
@@ -1246,7 +1259,7 @@ def load_edit_project(path,*,recovery_folder=None,recovery_folders=None,recovere
         raise ValueError("Chọn tệp dự án .cstudio.json.")
     with path.open("rb") as f:raw=f.read(1_000_001)
     if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
-    data=json.loads(raw.decode("utf-8-sig"))
+    data=strict_project_json(raw.decode("utf-8-sig"))
     fields={"schemaVersion","kind","clips","ratio","mute","reverse","transitionMs","audio","subtitles","music","musicVolume","asrModel","dialogue"}
     if (not isinstance(data,dict) or not fields <= set(data) <= fields|{"ambientVolume","voiceVolume","manualOrder"} or type(data["schemaVersion"]) is not int
         or data["schemaVersion"] not in (1,2)
