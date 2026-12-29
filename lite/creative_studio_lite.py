@@ -1683,7 +1683,8 @@ def audit_command_with_repair_guard(project,cancelled=None):
     report=audit_command_plan(project,cancelled)
     failed=bool(report.counts()["error"])
     recommended=getattr(report,"suggested_transition_ms",None)
-    if recommended is not None and any(level=="error" and code not in ("dialogue_timing","srt_end")
+    from quality_check import TIMING_REPAIR_ERRORS
+    if recommended is not None and any(level=="error" and code not in TIMING_REPAIR_ERRORS
                                       for level,code,_ in report.issues):
         report.suggested_transition_ms=recommended=None
     if failed and recommended is None:return report,None,None

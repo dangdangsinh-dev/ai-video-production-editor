@@ -1718,6 +1718,55 @@ class QualityTests(unittest.TestCase):
             self.assertIsNone(report.timeline[0].subtitle_count)
             self.assertNotIn("SRT xuất hiện",report.text("timeline"))
 
+    def test_timing_repair_when_current_overlap_is_too_long(self):
+        from quality_check import timing_repair_plan,estimate_timeline,Report
+        a,b=Path("a.mp4"),Path("b.mp4");clips=(a,b);durations={a:.8,b:2}
+        self.assertEqual(estimate_timeline(clips,durations,500),())
+        notes,choice=timing_repair_plan(clips,durations,500,{}, {})
+        self.assertEqual(choice,300)
+        report=Report("Kiểm tra",timeline=(),timeline_notes=notes)
+        self.assertIn("Chưa đủ thời lượng hợp lệ",report.text("timeline"))
+        self.assertIn("Thử chọn mờ chồng 0.3 giây",report.text("timeline"))
+        self.assertEqual(timing_repair_plan(clips,durations,500,{}, {"Phụ đề SRT":2.55})[1],200)
+        self.assertEqual(timing_repair_plan(clips,durations,500,{a:.75},{})[1],0)
+        notes,choice=timing_repair_plan(clips,durations,500,{}, {"Phụ đề SRT":3})
+        self.assertIsNone(choice);self.assertIn("cần thêm khoảng 0.20s"," ".join(notes))
+        self.assertIsNone(timing_repair_plan(clips,durations,500,{a:.75},{},incomplete=True)[1])
+        self.assertEqual(timing_repair_plan(clips,{a:.8},500,{},{}),((),None))
+        self.assertEqual(timing_repair_plan(clips,durations,100,{},{}),((),None))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_short_transition_guard_recheck_and_real_mp4(self):
+        from dataclasses import replace
+        from creative_studio_lite import (EditProject,audit_command_with_repair_guard,
+            approved_transition_update,save_edit_project,render_edit_project)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=(root/"shot-1.mp4",root/"shot-2.mp4")
+            for path,length in ((a,.8),(b,2)):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color=black:s=72x128:r=30:d={length}","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            srt=root/"film.srt";srt.write_text("1\n00:00:02,350 --> 00:00:02,550\nKiểm thử\n",encoding="utf-8")
+            project=EditProject((a,b),transition_ms=500,subtitles=srt)
+            before={p:p.read_bytes() for p in (a,b,srt)}
+            report,render_guard,repair_guard=audit_command_with_repair_guard(project)
+            self.assertIn("short_transition",[code for _,code,_ in report.issues])
+            self.assertTrue(report.counts()["error"]);self.assertIsNone(render_guard)
+            self.assertIsNotNone(repair_guard);self.assertEqual(report.suggested_transition_ms,200)
+            self.assertIn("Thử chọn mờ chồng 0.2 giây",report.text("timeline"))
+            self.assertEqual(set(root.iterdir()),set(before))
+            new=replace(project,transition_ms=approved_transition_update(project,project,repair_guard,200))
+            fresh,guard,repair=audit_command_with_repair_guard(new)
+            self.assertEqual(fresh.counts()["error"],0);self.assertIsNotNone(guard);self.assertIsNone(repair)
+            saved=save_edit_project(root/"film.cstudio.json",new)
+            movie=render_edit_project(saved,root/"film.mp4",progress=lambda _:None,verify=True)
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),2.6,delta=.12)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+            self.assertEqual(project.transition_ms,500)
+            # Missing or invalid SRT must not produce an actionable repair.
+            srt.write_text("invalid",encoding="utf-8")
+            bad,guard,repair=audit_command_with_repair_guard(project)
+            self.assertIn("srt",[code for _,code,_ in bad.issues]);self.assertIsNone(bad.suggested_transition_ms)
+            self.assertIsNone(guard);self.assertIsNone(repair)
+
     def test_timing_repair_selects_largest_feasible_overlap(self):
         from quality_check import timing_repair_suggestions
         a,b,c=map(Path,("shot-1.mp4","shot-2.mp4","shot-3.mp4"))
