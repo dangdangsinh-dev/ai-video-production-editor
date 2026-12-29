@@ -176,7 +176,9 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
     batch=uuid.uuid4().hex;folder="CreativeStudioLite/"+batch
     dest=outdir/("CreativeStudio-"+batch[:10]);dest.mkdir()
     clips=[]
+    from scene_progress import begin_scene_batch,record_scene_download
     try:
+        begin_scene_batch(dest,plan,sorted(selected))
         for index,(i,prompt) in enumerate(prompts,1):
             if cancelled.is_set():raise RuntimeError("Đã dừng.")
             stem=f"shot-{i:03}"
@@ -208,7 +210,8 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
                     raise ValueError("Tệp tải về không có video.")
                 if cancelled.is_set():raise RuntimeError("Đã dừng.")
                 path=dest/(stem+".mp4");publish_exclusive(tmp,path);clips.append(path)
-            progress(f"Đã lưu cảnh {i} ({index}/{len(prompts)}): {path.name}")
+            record_scene_download(dest,plan,i,cancelled)
+            progress(f"Đã lưu và ghi nhật ký cảnh {i} ({index}/{len(prompts)}): {path.name}")
     except Exception as error:
         raise BatchInterrupted(error,dest,[int(path.stem.split("-")[1]) for path in clips],sorted(selected)) from error
     return clips

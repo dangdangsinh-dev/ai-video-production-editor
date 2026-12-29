@@ -185,6 +185,108 @@ def scene_review_digest(folder,count,number,cancelled=None):
     return path,digest.hexdigest()
 
 
+SCENE_BATCH_FOLDER=".creative-scene-batch"
+
+
+def _batch_directory(folder):
+    from creative_studio_lite import project_path
+    folder=project_path(Path(folder).expanduser().absolute())
+    journal=folder/SCENE_BATCH_FOLDER
+    if journal.is_symlink() or not journal.is_dir() or project_path(journal)!=journal:
+        raise ValueError("Thư mục nhật ký cảnh không hợp lệ.")
+    return journal
+
+
+def _write_batch_record(folder,name,data):
+    from creative_studio_lite import publish_exclusive
+    journal=_batch_directory(folder)
+    with tempfile.TemporaryDirectory(prefix=".record-",dir=journal) as temp:
+        draft=Path(temp)/"record.json"
+        with draft.open("w",encoding="utf-8",newline="\n") as stream:
+            json.dump(data,stream,ensure_ascii=False,allow_nan=False);stream.flush();os.fsync(stream.fileno())
+        publish_exclusive(draft,journal/name)
+
+
+def _read_batch_record(folder,name):
+    from creative_studio_lite import strict_project_json
+    path=_batch_directory(folder)/name
+    if not os.path.lexists(path):return None
+    if path.is_symlink() or not path.is_file():raise ValueError("Mốc nhật ký cảnh không hợp lệ.")
+    with path.open("rb") as stream:raw=stream.read(16_385)
+    if len(raw)>16_384:raise ValueError("Mốc nhật ký cảnh quá lớn.")
+    return strict_project_json(raw.decode("utf-8"))
+
+
+def begin_scene_batch(folder,plan,selected):
+    """Create an immutable batch scope before sending any scene job."""
+    from creative_studio_lite import project_path
+    count=len(plan["shots"]);numbers=sorted(selected)
+    if not 1<=count<=30 or not numbers or len(set(numbers))!=len(numbers) or any(type(n) is not int or not 1<=n<=count for n in numbers):
+        raise ValueError("Danh sách cảnh nhật ký không hợp lệ.")
+    folder=project_path(Path(folder).expanduser().absolute())
+    (folder/SCENE_BATCH_FOLDER).mkdir()
+    _write_batch_record(folder,"batch.json",{"version":1,"planSha256":plan_digest(plan),"count":count,"selected":numbers})
+
+
+def _batch_scope(folder,plan):
+    data=_read_batch_record(folder,"batch.json")
+    count=len(plan["shots"])
+    if (not isinstance(data,dict) or set(data)!={"version","planSha256","count","selected"} or type(data["version"]) is not int
+            or data["version"]!=1 or type(data["count"]) is not int or data["count"]!=count or data["planSha256"]!=plan_digest(plan)
+            or not isinstance(data["selected"],list) or not data["selected"]
+            or any(type(n) is not int or not 1<=n<=count for n in data["selected"])
+            or sorted(set(data["selected"]))!=data["selected"]):
+        raise ValueError("Nhật ký batch không khớp kế hoạch cảnh đang mở; không nhập tự động.")
+    return data
+
+
+def record_scene_download(folder,plan,number,cancelled=None):
+    """Record only a published clip, using its full SHA-256 rather than filename."""
+    scope=_batch_scope(folder,plan)
+    if type(number) is not int or number not in scope["selected"]:raise ValueError("Cảnh không thuộc batch.")
+    path,digest=scene_review_digest(folder,scope["count"],number,cancelled)
+    if path.name!=f"shot-{number:03}.mp4":raise ValueError("Tên clip không khớp kết quả đã tải.")
+    _write_batch_record(folder,f"shot-{number:03}.json",
+                        {"version":1,"shot":number,"planSha256":scope["planSha256"],"sha256":digest})
+    return digest
+
+
+def inspect_scene_batch(folder,plan,cancelled=None):
+    """Verify downloaded scenes only; missing/changed files never inherit completion."""
+    folder=Path(folder).expanduser().resolve(strict=True)
+    if not os.path.lexists(folder/SCENE_BATCH_FOLDER):return None
+    scope=_batch_scope(folder,plan)
+    cancel=cancelled or threading.Event()
+    inventory=scan_scene_clips(folder,scope["count"])
+    result={"selected":scope["selected"],"verified":{},"pending":[],"unrecorded":[],"stale":[]}
+    for number in scope["selected"]:
+        if cancel.is_set():raise RuntimeError("Đã dừng xác minh batch.")
+        try:
+            row=_read_batch_record(folder,f"shot-{number:03}.json")
+            status=scene_file_status(inventory["rows"][number])
+            if row is None:
+                result["pending" if status=="missing" else "unrecorded"].append(number);continue
+            if (not isinstance(row,dict) or set(row)!={"version","shot","planSha256","sha256"} or type(row["version"]) is not int
+                    or row["version"]!=1 or type(row["shot"]) is not int or row["shot"]!=number or row["planSha256"]!=scope["planSha256"]
+                    or not isinstance(row["sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",row["sha256"])):
+                raise ValueError("Mốc cảnh không hợp lệ.")
+            path,actual=scene_review_digest(folder,scope["count"],number,cancel)
+            if path.name!=f"shot-{number:03}.mp4" or actual!=row["sha256"]:raise ValueError("Clip không còn khớp mốc.")
+            result["verified"][number]=actual
+        except (OSError,ValueError):
+            result["stale"].append(number)
+    if cancel.is_set():raise RuntimeError("Đã dừng xác minh batch.")
+    return result
+
+
+def scene_batch_summary(batch):
+    if batch is None:return ""
+    parts=[f"Batch: {len(batch['verified'])}/{len(batch['selected'])} cảnh đã tải và khớp SHA-256."]
+    for key,label in (("pending","Chưa ghi nhận tải"),("unrecorded","Có tệp nhưng thiếu mốc"),("stale","Mốc không còn khớp")):
+        if batch[key]:parts.append(label+": "+", ".join(map(str,batch[key]))+".")
+    return " ".join(parts)+" Chưa duyệt nội dung."
+
+
 def verify_approvals(folder,count,approvals,cancelled=None):
     """Return only exact-content matches; do not forget records for missing media."""
     cancel=cancelled or threading.Event()
@@ -243,6 +345,7 @@ class ClipImport:
     old: Path | None
     old_signature: tuple | None
     target: Path
+    source_digest: str | None = None
 
 
 def _clip_signature(path):
@@ -253,7 +356,7 @@ def _clip_signature(path):
     return info.st_size,info.st_mtime_ns,info.st_ino,info.st_dev
 
 
-def prepare_clip_import(folder,count,number,source):
+def prepare_clip_import(folder,count,number,source,*,source_digest=None):
     """Snapshot the explicit selection, never guess from download names."""
     if type(number) is not int or not 1<=number<=count:raise ValueError("Số cảnh không hợp lệ.")
     inventory=scan_scene_clips(folder,count);folder=inventory["folder"]
@@ -273,8 +376,10 @@ def prepare_clip_import(folder,count,number,source):
     old=row["files"][0] if status=="present" else None
     if old is not None and os.path.samefile(path,old):
         raise ValueError("Video mới và clip cũ là cùng một tệp.")
+    if source_digest is not None and (not isinstance(source_digest,str) or not re.fullmatch(r"[a-f0-9]{64}",source_digest)):
+        raise ValueError("Dấu vân tay clip nguồn không hợp lệ.")
     return ClipImport(folder,count,number,path,source_signature,old,_clip_signature(old) if old else None,
-                      folder/f"shot-{number:03}{path.suffix.lower()}")
+                      folder/f"shot-{number:03}{path.suffix.lower()}",source_digest)
 
 
 def import_scene_clip(prepared,*,cancelled=None,verify=None):
@@ -289,7 +394,7 @@ def import_scene_clip(prepared,*,cancelled=None,verify=None):
     def stop():
         if cancel.is_set():raise RuntimeError("Đã dừng nhập clip.")
     def check_target():
-        current=prepare_clip_import(prepared.folder,prepared.count,prepared.number,prepared.source)
+        current=prepare_clip_import(prepared.folder,prepared.count,prepared.number,prepared.source,source_digest=prepared.source_digest)
         if current!=prepared:raise ValueError("Clip nguồn hoặc thư mục đã thay đổi. Chọn lại trước khi nhập.")
     stop();check_target()
     if verify is None:
@@ -302,6 +407,7 @@ def import_scene_clip(prepared,*,cancelled=None,verify=None):
     backup=None
     with tempfile.TemporaryDirectory(prefix=".creative-studio-import-",dir=prepared.folder) as staging:
         staged=Path(staging)/prepared.target.name
+        digest=hashlib.sha256() if prepared.source_digest is not None else None
         with prepared.source.open("rb") as src,staged.open("xb") as dst:
             before=os.fstat(src.fileno())
             if (before.st_size,before.st_mtime_ns,before.st_ino,before.st_dev)!=prepared.source_signature:
@@ -310,12 +416,14 @@ def import_scene_clip(prepared,*,cancelled=None,verify=None):
                 stop();chunk=src.read(1024*1024)
                 if not chunk:break
                 dst.write(chunk)
+                if digest is not None:digest.update(chunk)
             dst.flush();os.fsync(dst.fileno())
             after=os.fstat(src.fileno())
             if (after.st_size,after.st_mtime_ns,after.st_ino,after.st_dev)!=prepared.source_signature:
                 raise ValueError("Tệp nguồn đã thay đổi trong lúc sao chép.")
         stop()
         if staged.stat().st_size!=prepared.source_signature[0]:raise ValueError("Sao chép clip chưa đầy đủ.")
+        if digest is not None and digest.hexdigest()!=prepared.source_digest:raise ValueError("Clip tải về không còn khớp SHA-256 của batch.")
         verify(staged)
         stop();check_target();stop()
         # Commit begins only after successful validation of the staged clip.
@@ -343,7 +451,7 @@ def import_scene_clip(prepared,*,cancelled=None,verify=None):
     return prepared.target,backup
 
  
-def prepare_numbered_import(plan,progress,folder,source):
+def prepare_numbered_import(plan,progress,folder,source,*,cancelled=None):
     """Plan a batch for missing/redo scenes only; skip conflicts on either side."""
     state=validate_progress(progress,plan)
     if state is None:raise ValueError("Chưa có danh sách cảnh.")
@@ -351,6 +459,7 @@ def prepare_numbered_import(plan,progress,folder,source):
     target=scan_scene_clips(folder,count);incoming=scan_scene_clips(source,count)
     if target["folder"]==incoming["folder"]:
         raise ValueError("Chọn thư mục bản clip mới khác thư mục clip đang dùng.")
+    batch=inspect_scene_batch(incoming["folder"],plan,cancelled)
     jobs=[];skipped={"conflict":[],"notNeeded":[],"noSource":[],"unavailable":[]}
     marked=set(state["redo"])
     for n in range(1,count+1):
@@ -361,10 +470,12 @@ def prepare_numbered_import(plan,progress,folder,source):
             if b=="present":skipped["notNeeded"].append(n)
             continue
         if b=="missing":skipped["noSource"].append(n);continue
-        try:jobs.append(prepare_clip_import(target["folder"],count,n,incoming["rows"][n]["files"][0]))
+        if batch is not None and n not in batch["verified"]:skipped["unavailable"].append(n);continue
+        try:jobs.append(prepare_clip_import(target["folder"],count,n,incoming["rows"][n]["files"][0],
+                                          source_digest=batch["verified"][n] if batch is not None else None))
         except (ValueError,OSError):skipped["unavailable"].append(n)
     return {"jobs":tuple(jobs),"skipped":skipped,"extra":len(incoming["extra"]),
-            "folder":target["folder"],"source":incoming["folder"]}
+            "folder":target["folder"],"source":incoming["folder"],"batch":batch}
 
 
 def import_numbered_batch(prepared,*,cancelled=None,verify=None):
@@ -381,7 +492,7 @@ def import_numbered_batch(prepared,*,cancelled=None,verify=None):
     for job in jobs:
         if cancel.is_set():break
         try:
-            if prepare_clip_import(job.folder,job.count,job.number,job.source)!=job:
+            if prepare_clip_import(job.folder,job.count,job.number,job.source,source_digest=job.source_digest)!=job:
                 raise ValueError("Clip nguồn hoặc đích đã thay đổi. Hãy chuẩn bị lại danh sách.")
         except (OSError,ValueError) as error:
             failure={"number":job.number,"message":str(error)};break

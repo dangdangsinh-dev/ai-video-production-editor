@@ -2,7 +2,7 @@
 from pathlib import Path
 from character_memory import CONTINUITY_BEGIN
 from production_planner import scan_scene_clips,scene_file_status,prompt_pack
-from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip,list_scene_backups,validate_scene_backup,prepare_backup_restore,prepare_numbered_import,import_numbered_batch
+from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip,list_scene_backups,validate_scene_backup,prepare_backup_restore,prepare_numbered_import,import_numbered_batch,inspect_scene_batch,scene_batch_summary,SCENE_BATCH_FOLDER
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
@@ -145,7 +145,12 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 message.set(str(error)+" Các dấu duyệt chưa xác minh.");redraw();return True
             redraw()
         extra=inventory["extra"]
-        message.set(("Có clip ngoài danh sách: "+", ".join(p.name for p in extra[:6])+("…" if len(extra)>6 else "")+". " if extra else "")+
+        journal_note=""
+        import os
+        if os.path.lexists(Path(folder)/SCENE_BATCH_FOLDER):
+            try:journal_note=scene_batch_summary(digest_task("Xác minh nhật ký batch",lambda cancel:inspect_scene_batch(folder,plan,cancel)))
+            except (OSError,ValueError,RuntimeError) as error:journal_note="Không xác minh được nhật ký batch: "+str(error)
+        message.set((journal_note+" " if journal_note else "")+("Có clip ngoài danh sách: "+", ".join(p.name for p in extra[:6])+("…" if len(extra)>6 else "")+". " if extra else "")+
                     (f"Xác minh {len(approved)}/{len(saved)} dấu duyệt đã lưu. " if saved else "")+
                     "Có tệp không đồng nghĩa đã duyệt nội dung. Xử lý tệp lỗi/trùng trước khi nhập cả bộ.")
         return True
@@ -186,8 +191,9 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         source=filedialog.askdirectory(parent=window,title="Chọn thư mục chứa bản clip mới đánh số",
                                        initialdir=str(folder))
         if not source:return
-        try:prepared=prepare_numbered_import(plan,progress_value(plan,redo,saved),folder,source)
-        except (ValueError,OSError) as error:
+        try:prepared=digest_task("Chuẩn bị nhập nhiều clip",lambda cancel:prepare_numbered_import(
+            plan,progress_value(plan,redo,saved),folder,source,cancelled=cancel),detail="Đối chiếu số cảnh và nhật ký SHA-256 nếu có.")
+        except (ValueError,OSError,RuntimeError) as error:
             messagebox.showwarning("Nhập nhiều clip",str(error),parent=window);return
         jobs=prepared["jobs"]
         def numbers(items):return ", ".join(map(str,items))
@@ -196,7 +202,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                           ("noSource","Chưa có bản mới"),("unavailable","Không thể chuẩn bị")):
             if prepared["skipped"][key]:skips.append(label+": "+numbers(prepared["skipped"][key]))
         if prepared["extra"]:skips.append(f"Tệp nguồn ngoài danh sách: {prepared['extra']}")
-        details="\n".join(skips)
+        details="\n".join(([scene_batch_summary(prepared["batch"])] if prepared["batch"] is not None else [])+skips)
         if not jobs:
             messagebox.showinfo("Nhập nhiều clip","Không có cảnh đủ điều kiện nhập.\n"+details,parent=window);return
         missing=[x.number for x in jobs if x.old is None];replacing=[x.number for x in jobs if x.old is not None]

@@ -1586,6 +1586,44 @@ class SceneProgressTests(unittest.TestCase):
             self.assertEqual({p.name:p.read_bytes() for p in source.iterdir()},before)
             with self.assertRaises(ValueError):prepare_numbered_import(plan,state,dest,dest)
 
+    def test_scene_batch_import_requires_matching_plan_and_download_bytes(self):
+        import os,threading,copy
+        from scene_progress import (begin_scene_batch,record_scene_download,inspect_scene_batch,prepare_numbered_import,
+                                    import_numbered_batch,new_progress,SCENE_BATCH_FOLDER)
+        plan=self.plan();state=new_progress(plan)
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();dest=base/"clips";dest.mkdir();source=base/"new";source.mkdir()
+            begin_scene_batch(source,plan,[1,2,3,4])
+            with self.assertRaises(FileExistsError):begin_scene_batch(source,plan,[1,2,3,4])
+            a=source/"shot-001.mp4";a.write_bytes(b"first")
+            b=source/"shot-002.mp4";b.write_bytes(b"second")
+            c=source/"shot-003.mp4";c.write_bytes(b"third")
+            record_scene_download(source,plan,1);record_scene_download(source,plan,2)
+            with self.assertRaises(FileExistsError):record_scene_download(source,plan,1)
+            b.write_bytes(b"edited")
+            status=inspect_scene_batch(source,plan)
+            self.assertEqual(list(status["verified"]),[1]);self.assertEqual(status["stale"],[2])
+            self.assertEqual(status["unrecorded"],[3]);self.assertEqual(status["pending"],[4])
+            proposed=prepare_numbered_import(plan,state,dest,source)
+            self.assertEqual([job.number for job in proposed["jobs"]],[1])
+            self.assertEqual(proposed["skipped"]["unavailable"],[2,3])
+            before=a.stat();a.write_bytes(b"other");os.utime(a,ns=(before.st_atime_ns,before.st_mtime_ns))
+            failed=import_numbered_batch(proposed["jobs"],verify=self.fail)
+            self.assertFalse(failed["completed"]);self.assertEqual(failed["remaining"],[1])
+            self.assertFalse(list(dest.iterdir()))
+            a.write_bytes(b"first")
+            proposed=prepare_numbered_import(plan,state,dest,source)
+            completed=import_numbered_batch(proposed["jobs"],verify=lambda _:None)
+            self.assertEqual([row["number"] for row in completed["completed"]],[1])
+            self.assertEqual((dest/a.name).read_bytes(),b"first")
+            self.assertEqual(a.read_bytes(),b"first")
+            changed=copy.deepcopy(plan);changed["shots"][0]["prompt"]+=" revised"
+            with self.assertRaisesRegex(ValueError,"không khớp"):prepare_numbered_import(changed,new_progress(changed),dest,source)
+            cancel=threading.Event();cancel.set()
+            with self.assertRaises(RuntimeError):inspect_scene_batch(source,plan,cancel)
+            (source/SCENE_BATCH_FOLDER/"shot-001.json").write_text("broken",encoding="utf-8")
+            self.assertEqual(inspect_scene_batch(source,plan)["stale"],[1,2])
+
     def test_numbered_batch_partial_failure_and_cancel_preserve_sources(self):
         from scene_progress import prepare_numbered_import,import_numbered_batch,new_progress
         import threading

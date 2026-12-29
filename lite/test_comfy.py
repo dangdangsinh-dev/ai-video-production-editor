@@ -71,7 +71,7 @@ class ComfyTests(unittest.TestCase):
 
     def test_interrupted_batch_reports_exact_completed_files_and_missing_only(self):
         from production_planner import validate_plan
-        from scene_progress import new_progress,generation_selection
+        from scene_progress import new_progress,generation_selection,inspect_scene_batch,SCENE_BATCH_FOLDER
         shot={"description":"Cảnh thử","prompt":"Original scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
         plan=validate_plan({"shots":[shot,shot,shot]},3,"9:16","general")
         submitted=[];record={}
@@ -96,7 +96,11 @@ class ComfyTests(unittest.TestCase):
             error=raised.exception
             self.assertEqual(error.completed,(1,));self.assertEqual(error.selected,(1,2,3))
             self.assertEqual(len(submitted),2)
-            self.assertEqual(sorted(x.name for x in error.folder.iterdir()),["shot-001.mp4"])
+            self.assertEqual(sorted(x.name for x in error.folder.iterdir()),[SCENE_BATCH_FOLDER,"shot-001.mp4"])
+            status=inspect_scene_batch(error.folder,plan)
+            self.assertEqual(list(status["verified"]),[1]);self.assertEqual(status["pending"],[2,3])
+            self.assertFalse(status["stale"] or status["unrecorded"])
+            self.assertEqual(set(x.name for x in (error.folder/SCENE_BATCH_FOLDER).iterdir()),{"batch.json","shot-001.json"})
             self.assertEqual((error.folder/"shot-001.mp4").read_bytes(),b"first complete")
             self.assertEqual(old.read_bytes(),b"old")
             next_batch=generation_selection(plan,new_progress(plan),error.folder)
@@ -144,6 +148,8 @@ class ComfyTests(unittest.TestCase):
                     clips=cb.generate_batch(PLAN,GRAPH,base,True,progress=lambda _:None,wait_seconds=0)
                 self.assertEqual([x.name for x in clips],["shot-001.mp4","shot-002.mp4"])
                 self.assertTrue(all(x.read_bytes()==data for x in clips))
+                from scene_progress import inspect_scene_batch
+                self.assertEqual(list(inspect_scene_batch(clips[0].parent,PLAN)["verified"]),[1,2])
                 self.assertEqual(len(downloads),2)
                 self.assertIn("Original scene one",submitted[0]["1"]["inputs"]["text"])
                 self.assertIn("Original scene two",submitted[1]["1"]["inputs"]["text"])
