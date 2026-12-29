@@ -483,3 +483,14 @@ cảnh đang hiện; chuyển bộ lọc sẽ bỏ chọn các cảnh bị ẩn.
 prompt** đưa prompt các cảnh đang chọn vào clipboard để dán vào Flow/Muse,
 không tự gửi qua mạng. Nút lưu prompt thiếu/làm lại vẫn xử lý toàn bộ
 danh sách, kể cả khi có bộ lọc đang bật.
+
+
+### Lập cảnh bằng câu lệnh tiếng Việt
+Trong AI lập cảnh, bấm **Lệnh lập cảnh**. Sửa 4 trường trên dòng đầu; từ dòng Ý tưởng trở đi là kịch bản tự do.
+
+```text
+Skill: Tự gợi ý; Số cảnh: 8; Tỷ lệ: 9:16; Nguồn: Clip có sẵn (Flow/Muse)
+Ý tưởng: Chuyện tình Đinh và Ninh tại quán cà phê.
+```
+
+Dùng tên hoặc mã của một trong 13 Skill, hoặc Tự gợi ý. Gợi ý cục bộ hiển thị từ khóa khớp; nếu hòa điểm hoặc không có dữ liệu thì chọn Đa chủ đề. Sau xác nhận, nạp ý tưởng, Skill cụ thể, số cảnh, tỷ lệ và nguồn video. Không thay danh sách cảnh đã mở, không sửa thư viện hay bộ nhớ, không tải mô hình hoặc gọi AI. Mở Trợ lý sản xuất để dùng quy trình tương ứng, hoặc bấm AI tạo cảnh sau khi kiểm tra kết nối và các thiết lập đã duyệt.

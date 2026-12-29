@@ -157,7 +157,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button,review_button,workspace_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button,review_button,workspace_button,planning_command_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
@@ -252,6 +252,47 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         experience_profile=dict(value) if value is not None else None
         assistant_button.configure(text="Trợ lý sản xuất ✓" if experience_profile is not None else "Trợ lý sản xuất")
         mark("Đã duyệt kinh nghiệm cho AI lập cảnh." if experience_profile is not None else "Đã bỏ kinh nghiệm khỏi yêu cầu AI.")
+    def apply_planning_command(command,owner):
+        from production_assistant import resolve_planning_command
+        if busy:return False
+        try:value=resolve_planning_command(command,skills)
+        except ValueError as error:
+            messagebox.showwarning("Lệnh lập cảnh",str(error),parent=owner);return False
+        summary=f"{value['skill_title']} · {value['count']} cảnh · {value['ratio']}\n{value['source']}\n{value['reason']}"
+        if plan is not None:summary+="\nDanh sách cảnh đang mở được giữ nguyên; tạo danh sách mới là bước riêng."
+        if style_profile is not None and style_skill not in (None,"general",value["skill"]):
+            summary+="\nPhong cách đã duyệt thuộc Skill khác; kiểm tra lại trong Trợ lý sản xuất."
+        if experience_profile is not None:
+            try:experience_context(experience_profile,value["count"],value["ratio"])
+            except ValueError:summary+="\nKinh nghiệm hậu kỳ hiện tại không tương thích; duyệt lại hoặc bỏ trước khi lập cảnh AI."
+        if not messagebox.askyesno("Nạp lệnh lập cảnh",summary+
+                "\nChỉ nạp ý tưởng và thiết lập, không gọi AI, không tải mô hình. Tiếp tục?",parent=owner):return False
+        idea.delete("1.0","end");idea.insert("1.0",value["idea"])
+        skill.set(value["skill_title"]);count.set(str(value["count"]));ratio.set(value["ratio"]);source_mode.set(value["source"])
+        update_movie_button()
+        mark("Đã nạp lệnh · "+value["skill_title"]+". Mở Trợ lý sản xuất hoặc AI tạo cảnh.","success")
+        return True
+    def planning_command_dialog():
+        from production_assistant import planning_command_text
+        if busy:return
+        dialog=tk.Toplevel(window);dialog.title("Lập cảnh bằng câu lệnh");dialog.geometry("650x390")
+        dialog.minsize(480,270);dialog.transient(window);dialog.grab_set()
+        area=ttk.Frame(dialog,padding=12);area.pack(fill="both",expand=True)
+        ttk.Label(area,text="Sửa 4 trường ở dòng đầu. Dòng Ý tưởng và phần sau là nội dung phim; Skill có thể dùng tên, mã hoặc Tự gợi ý.",
+                  wraplength=480).pack(anchor="w",pady=(0,8))
+        host=ttk.Frame(area);host.pack(fill="both",expand=True)
+        editor=tk.Text(host,wrap="word",width=1,height=7,padx=8,pady=5,bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
+        bar=ttk.Scrollbar(host,orient="vertical",command=editor.yview);editor.configure(yscrollcommand=bar.set)
+        bar.pack(side="right",fill="y");editor.pack(side="left",fill="both",expand=True)
+        editor.insert("1.0",planning_command_text(idea.get("1.0","end-1c"),skill.get(),count.get(),ratio.get(),source_mode.get()))
+        controls=ttk.Frame(area);controls.pack(fill="x",pady=(8,0))
+        def close_dialog():
+            dialog.destroy();window.grab_set()
+        def apply():
+            if apply_planning_command(editor.get("1.0","end-1c"),dialog):close_dialog()
+        ttk.Button(controls,text="Hủy",command=close_dialog).pack(side="left")
+        ttk.Button(controls,text="Kiểm tra và nạp",style="Primary.TButton",command=apply).pack(side="right")
+        dialog.protocol("WM_DELETE_WINDOW",close_dialog)
     def manual_assistant():
         if busy:return
         content=idea.get("1.0","end-1c")
@@ -410,6 +451,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         except OSError as error:mark("Không lưu được (không ghi đè): "+str(error),"error")
     detect=ttk.Button(row,text="Tìm mô hình",command=detect_models);detect.pack(side="left")
     assistant_button=ttk.Button(row,text="Trợ lý sản xuất",command=manual_assistant);assistant_button.pack(side="right")
+    planning_command_button=ttk.Button(row,text="Lệnh lập cảnh",command=planning_command_dialog);planning_command_button.pack(side="right",padx=5)
     generate=ttk.Button(actions,text="AI tạo cảnh",style="Primary.TButton",command=generate_plan);generate.pack(side="left")
     save_json=ttk.Button(actions,text="Lưu JSON",command=lambda:save("json"),state="disabled");save_json.pack(side="left",padx=8)
     save_prompts=ttk.Button(actions,text="Lưu prompt",command=lambda:save("txt"),state="disabled");save_prompts.pack(side="left")
@@ -907,6 +949,22 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         used_skill=skills[0]
         plan=validate_plan({"shots":[{"description":"Thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}]},
                            1,"9:16",used_skill["id"])
+        old_plan=plan
+        initial_command_state=capture_workspace()
+        command="Skill: Tự gợi ý; Số cảnh: 4; Tỷ lệ: 16:9; Nguồn: ComfyUI cục bộ\nÝ tưởng: MV ca nhạc mới"
+        with patch.object(messagebox,"askyesno",return_value=False):
+            if apply_planning_command(command,window) or capture_workspace()!=initial_command_state:
+                raise RuntimeError("Rejected planning command changed workspace")
+        with patch.object(messagebox,"showwarning"),patch.object(messagebox,"askyesno") as confirm:
+            if apply_planning_command("Lệnh không hợp lệ",window) or confirm.called:
+                raise RuntimeError("Invalid planning command reached confirmation")
+        with patch.object(messagebox,"askyesno",return_value=True):
+            if not apply_planning_command(command,window):
+                raise RuntimeError("Valid planning command rejected")
+        if (skill.get()!=next(x["title"] for x in skills if x["id"]=="music-video") or count.get()!="4" or ratio.get()!="16:9"
+                or source_mode.get()!=SOURCES[1] or idea.get("1.0","end-1c")!="MV ca nhạc mới" or plan is not old_plan):
+            raise RuntimeError("Planning command failed to resolve Skill or preserve storyboard")
+        restore_workspace(initial_command_state)
         count.set("3");source_mode.set(SOURCES[0])
         with patch.object(messagebox,"askyesno",return_value=False) as confirm,                 patch.object(filedialog,"askdirectory",side_effect=AssertionError("Rejected plan must not open source selection")):
             start_movie()

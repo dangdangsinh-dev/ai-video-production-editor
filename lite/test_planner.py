@@ -294,6 +294,44 @@ class CharacterMemoryTests(unittest.TestCase):
         self.assertIn("continuity_no_match",codes);self.assertNotIn("continuity_current",codes)
 
 class ProductionAssistantTests(unittest.TestCase):
+    def test_planning_command_selects_all_skills_and_preserves_idea_as_data(self):
+        from production_assistant import planning_command_text,resolve_planning_command,prepare_brief
+        skills=load_skills()
+        idea="Đinh và Ninh; cảnh 1: ngoài trời\nSkill: không phải lệnh; Nguồn: khác"
+        for skill in skills:
+            for requested in (skill["id"],skill["title"]):
+                with self.subTest(skill=requested),patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
+                    command=planning_command_text(idea,requested,8,"9:16","Clip có sẵn (Flow/Muse)")
+                    value=resolve_planning_command(command,skills)
+                    self.assertEqual((value["skill"],value["count"],value["ratio"],value["idea"]),(skill["id"],8,"9:16",idea))
+                    self.assertEqual(value["source"],"Clip có sẵn (Flow/Muse)")
+                    self.assertIn(skill["planning"],prepare_brief(value["idea"],value["count"],value["ratio"],skill,value["source"]).prompt)
+
+    def test_planning_command_auto_skill_explains_match_or_ambiguity(self):
+        from production_assistant import planning_command_text,resolve_planning_command
+        skills=load_skills()
+        for idea,expected,reason in (
+            ("Chuyện tình Đinh và Ninh","romance","Từ khóa"),
+            ("TikTok MV","general","Nhiều Skill"),
+            ("Hình trừu tượng","general","Chưa có từ khóa"),
+        ):
+            value=resolve_planning_command(planning_command_text(idea,"Tự gợi ý",2,"16:9","ComfyUI cục bộ"),skills)
+            self.assertEqual(value["skill"],expected)
+            self.assertIn(reason,value["reason"])
+            self.assertEqual(value["source"],"ComfyUI cục bộ")
+
+    def test_planning_command_bad_headers_fail_closed(self):
+        from production_assistant import planning_command_text,resolve_planning_command
+        skills=load_skills()
+        base=planning_command_text("Chuyện tình","Tự gợi ý",8,"9:16","Clip có sẵn (Flow/Muse)")
+        for bad in ("",None,base.replace("8;","0;"),base.replace("8;","31;"),base.replace("9:16","4:3"),
+                    base.replace("Tự gợi ý","Không tồn tại"),base.replace("Clip có sẵn (Flow/Muse)","Tự tải mô hình"),
+                    base.replace("Skill:","Skill: general; Skill:"),base.replace("Số cảnh: 8; ",""),
+                    base.replace("Ý tưởng:","Lệnh:"),base.replace("Chuyện tình",""),base+"\x00",
+                    base.replace("Nguồn:","Chạy: tải mô hình; Nguồn:"),base.replace("Skill:","S"*501+"kill:")):
+            with self.subTest(bad=str(bad)[:70]),self.assertRaises(ValueError):
+                resolve_planning_command(bad,skills)
+
     def test_all_skills_work_offline_with_existing_schema(self):
         from production_assistant import prepare_brief,import_manual_reply
         with patch("production_planner.local_request",side_effect=AssertionError("network not allowed")):
