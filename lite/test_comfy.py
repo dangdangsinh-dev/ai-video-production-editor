@@ -425,13 +425,25 @@ with wave.open(a.f,'wb') as w:
             subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
             srt.write_text("1\n00:00:00,000 --> 00:00:10,000\nXin chào!\n",encoding="utf-8")
             before=clip.read_bytes()
-            with self.assertRaisesRegex(RuntimeError,"Kiểm tra trước khi dựng có lỗi"):
+            with self.assertRaisesRegex(cb.MovieInterrupted,"Kiểm tra trước khi dựng có lỗi") as failure:
                 cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None,subtitles=srt)
             [project]=load_recent_projects(self.history)
+            self.assertEqual((failure.exception.project,failure.exception.movie,failure.exception.stage),(project,None,"before"))
+            self.assertEqual(failure.exception.source_folder,source)
             self.assertEqual(load_edit_project(project).subtitles,srt)
             self.assertIn("SRT kết thúc",(project.parent/"quality-before.txt").read_text(encoding="utf-8"))
             self.assertFalse((project.parent/"quality-after.txt").exists())
             self.assertFalse(output.exists())
+            self.assertEqual(clip.read_bytes(),before)
+            # Correct the saved project and render without any AI or new source clips.
+            from dataclasses import replace
+            from creative_studio_lite import save_edit_project,render_edit_project
+            original_project=project.read_bytes()
+            corrected=save_edit_project(root/"corrected.cstudio.json",replace(load_edit_project(project),subtitles=None))
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("Recovery must not generate clips")):
+                self.assertEqual(render_edit_project(corrected,output,progress=lambda _:None,verify=True),output)
+            self.assertTrue(output.is_file())
+            self.assertEqual(project.read_bytes(),original_project)
             self.assertEqual(clip.read_bytes(),before)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
@@ -445,11 +457,12 @@ with wave.open(a.f,'wb') as w:
             report=Report("Kiểm tra sau xuất");report.add("error","test","Lỗi mô phỏng")
             receipts=[]
             with patch("creative_studio_lite.command_output_review",return_value=report):
-                with self.assertRaisesRegex(RuntimeError,"MP4 đã lưu tại"):
+                with self.assertRaisesRegex(cb.MovieInterrupted,"MP4 đã lưu tại") as failure:
                     cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None,on_export=receipts.append)
             self.assertEqual(receipts,[])
 
             [project]=load_recent_projects(self.history)
+            self.assertEqual((failure.exception.project,failure.exception.movie,failure.exception.stage),(project,output,"after"))
             self.assertTrue(output.is_file())
             self.assertTrue(project.is_file())
             after=project.parent/"quality-after.txt";before=after.read_bytes()
@@ -492,12 +505,28 @@ with wave.open(a.f,'wb') as w:
             clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
             for x in clips:x.write_bytes(b"fixture")
             with patch.object(cb,"generate_batch",return_value=clips),patch("creative_studio_lite.render_edit_project",side_effect=RuntimeError("render failed")):
-                with self.assertRaisesRegex(RuntimeError,"Mở lại dự án"):
+                with self.assertRaisesRegex(cb.MovieInterrupted,"Mở lại dự án") as failure:
                     cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,progress=lambda _:None)
             self.assertTrue((folder/"film.cstudio.json").is_file())
+            self.assertEqual(failure.exception.project.resolve(),(folder/"film.cstudio.json").resolve())
+            self.assertIsNone(failure.exception.movie)
             from creative_studio_lite import load_recent_projects
             self.assertEqual(load_recent_projects(self.history),[(folder/"film.cstudio.json").resolve()])
             self.assertTrue(all(x.exists() for x in clips))
+            self.assertFalse((base/"movie.mp4").exists())
+
+    def test_movie_no_recovery_project_if_save_failed(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"batch";folder.mkdir()
+            clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
+            for x in clips:x.write_bytes(b"fixture")
+            with patch.object(cb,"generate_batch",return_value=clips),patch("creative_studio_lite.save_edit_project",side_effect=OSError("save failed")):
+                with self.assertRaisesRegex(cb.MovieInterrupted,"chưa lưu dự án") as failure:
+                    cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,progress=lambda _:None)
+            self.assertEqual((failure.exception.project,failure.exception.movie,failure.exception.stage),(None,None,"save-project"))
+            self.assertEqual(failure.exception.source_folder,folder)
+            self.assertTrue(all(x.read_bytes()==b"fixture" for x in clips))
+            self.assertFalse((folder/"film.cstudio.json").exists())
             self.assertFalse((base/"movie.mp4").exists())
 
     def test_stop_after_submit_does_not_retry(self):

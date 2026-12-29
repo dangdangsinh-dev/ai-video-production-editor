@@ -1314,7 +1314,7 @@ class ProjectVerificationError(RuntimeError):
     """The requested technical quality gate could not be completed successfully."""
 
 
-def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None):
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None):
     """Render the saved settings unchanged; optionally repeat the technical quality gates."""
     project=load_edit_project(path)
     cancelled=cancelled or threading.Event()
@@ -1332,6 +1332,7 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
     movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order,review_info=review_info)
+    if on_written is not None:on_written(movie)
     if verify:
         progress("Kiểm tra kỹ thuật sau khi xuất")
         from production_memory import snapshot
@@ -2107,7 +2108,7 @@ def gui(smoke=False):
             from production_memory import audio_context
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
-                         on_editor_settings=apply_experience,on_play=open_local_video)
+                         on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner:open_project_ui(path,owner=owner))
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -2358,11 +2359,12 @@ def gui(smoke=False):
         label=("• Chưa lưu thay đổi" if project_has_unsaved_changes(snapshot_project(),project_baseline)
                else project_display)
         if project_name.get()!=label:project_name.set(label)
-    def save_project_ui():
+    def save_project_ui(owner=None):
+        owner=owner or root
         nonlocal project_baseline,project_display
         if not files:
-            messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=root);return False
-        path=filedialog.asksaveasfilename(parent=root,defaultextension=".cstudio.json",initialfile="Creative-Studio.cstudio.json",
+            messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=owner);return False
+        path=filedialog.asksaveasfilename(parent=owner,defaultextension=".cstudio.json",initialfile="Creative-Studio.cstudio.json",
             filetypes=[("Dự án Creative Studio","*.cstudio.json")])
         if not path:return False
         try:
@@ -2372,21 +2374,23 @@ def gui(smoke=False):
             update_project_indicator();set_status("Đã lưu thiết lập dự án: "+str(saved)+record_recent_project(saved),"success")
             return True
         except Exception as error:
-            messagebox.showerror("Không lưu được dự án",str(error),parent=root);return False
-    def confirm_unsaved():
+            messagebox.showerror("Không lưu được dự án",str(error),parent=owner);return False
+    def confirm_unsaved(owner=None):
+        owner=owner or root
         return allow_project_replacement(snapshot_project(),project_baseline,
             lambda:messagebox.askyesnocancel("Dự án chưa lưu",
                 "Thiết lập dựng phim đã thay đổi. Lưu một bản dự án mới trước khi tiếp tục?\n"
-                "Có: lưu bản mới. Không: bỏ thay đổi chưa lưu. Hủy: giữ dự án đang mở.",parent=root),
-            save_project_ui)
-    def open_project_ui():
+                "Có: lưu bản mới. Không: bỏ thay đổi chưa lưu. Hủy: giữ dự án đang mở.",parent=owner),
+            lambda:save_project_ui(owner))
+    def open_project_ui(path=None,*,owner=None):
         nonlocal project_baseline,project_display
-        path=choose_recent_project(root,recent_projects_path())
-        if path is None:return
-        if not path:
-            path=filedialog.askopenfilename(parent=root,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
-        if not path:return
-        if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=root):return
+        owner=owner or root
+        if path is None:
+            path=choose_recent_project(owner,recent_projects_path())
+            if path is None:return False
+            if not path:path=filedialog.askopenfilename(parent=owner,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+        if not path:return False
+        if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=owner):return False
         recovered={}
         recovery_folders=[]
         while True:
@@ -2395,35 +2399,35 @@ def gui(smoke=False):
                 break
             except MissingProjectMedia as error:
                 if len(recovery_folders)>=MAX_RECOVERY_FOLDERS:
-                    messagebox.showerror("Không phục hồi được",str(error)+"\nĐã chọn tối đa thư mục nguồn. Giữ nguyên dự án đang mở.",parent=root);return
+                    messagebox.showerror("Không phục hồi được",str(error)+"\nĐã chọn tối đa thư mục nguồn. Giữ nguyên dự án đang mở.",parent=owner);return False
                 if not messagebox.askyesno("Thiếu tệp nguồn",str(error)+
-                    f"\nChọn thêm thư mục chứa đúng tên tệp? ({len(recovery_folders)}/{MAX_RECOVERY_FOLDERS} thư mục đã chọn) Chỉ tìm trực tiếp trong thư mục đã chọn.",parent=root):return
-                folder=filedialog.askdirectory(parent=root,title="Chọn thêm thư mục nguồn mới")
-                if not folder:return
+                    f"\nChọn thêm thư mục chứa đúng tên tệp? ({len(recovery_folders)}/{MAX_RECOVERY_FOLDERS} thư mục đã chọn) Chỉ tìm trực tiếp trong thư mục đã chọn.",parent=owner):return False
+                folder=filedialog.askdirectory(parent=owner,title="Chọn thêm thư mục nguồn mới")
+                if not folder:return False
                 try:canonical=project_path(Path(folder).expanduser().absolute())
                 except (ValueError,OSError) as invalid:
-                    messagebox.showerror("Không đọc được thư mục",str(invalid),parent=root);return
+                    messagebox.showerror("Không đọc được thư mục",str(invalid),parent=owner);return False
                 if canonical in recovery_folders:
-                    messagebox.showwarning("Đã chọn thư mục","Thư mục này đã được tìm. Hãy chọn thư mục khác chứa tệp còn thiếu.",parent=root)
+                    messagebox.showwarning("Đã chọn thư mục","Thư mục này đã được tìm. Hãy chọn thư mục khác chứa tệp còn thiếu.",parent=owner)
                     continue
                 recovery_folders.append(canonical)
             except Exception as error:
-                messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
+                messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=owner);return False
         if recovered:
             try:recovery_guard=command_input_manifest(p)
             except (OSError,ValueError) as error:
-                messagebox.showerror("Không xác minh được nguồn phục hồi",str(error),parent=root);return
+                messagebox.showerror("Không xác minh được nguồn phục hồi",str(error),parent=owner);return False
             description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh đúng nội dung nguồn cũ.\nCó thể kiểm tra kỹ thuật trước khi mở bản nháp; dữ liệu gốc không đổi. Lưu bản mới sau khi mở.\n\n"
             description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
             def review_recovery(cancel):
                 return audit_recovered_project(path,recovery_folders,p,recovered,recovery_guard,cancel)
-            if not confirm_assembly_plan(root,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn",
-                check_task=review_recovery,check_title="Kiểm tra nguồn phục hồi",allow_draft_open=True):return
-        if not confirm_unsaved():return
+            if not confirm_assembly_plan(owner,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn",
+                check_task=review_recovery,check_title="Kiểm tra nguồn phục hồi",allow_draft_open=True):return False
+        if not confirm_unsaved(owner):return False
         if recovered:
             try:verify_recovered_project(path,recovery_folders,p,recovered,recovery_guard)
             except ProjectVerificationError as error:
-                messagebox.showerror("Nguồn phục hồi đã thay đổi",str(error),parent=root);return
+                messagebox.showerror("Nguồn phục hồi đã thay đổi",str(error),parent=owner);return False
         files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse);manual_order.set(p.manual_order)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
         audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
@@ -2438,6 +2442,7 @@ def gui(smoke=False):
         update_project_indicator();refresh()
         if recovered:set_status(f"Đã nối lại {len(recovered)} nguồn. Kiểm tra nội dung và lưu dự án mới trước khi đóng.","success")
         else:set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4."+record_recent_project(path),"success")
+        return True
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
     save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
     project_label=ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=1)
@@ -3266,7 +3271,18 @@ def gui(smoke=False):
                     raise RuntimeError("Recovery confirmation did not list both source folders")
             if files!=[new_video/moved_clip.name] or Path(audio.get())!=new_voice/moved_voice.name or recovery_file.read_bytes()!=saved_bytes:
                 raise RuntimeError("Multi-folder recovery did not restore expected sources")
-            files.clear();audio.set("");ambient_level.set(before_recovery.ambient_volume)
+            direct_file=save_edit_project(Path(test_dir).resolve()/"direct.cstudio.json",EditProject((new_video/moved_clip.name,),ratio="16:9"))
+            before_direct=snapshot_project()
+            with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=False):
+                if open_project_ui(direct_file,owner=root):raise RuntimeError("Declined direct project open returned success")
+            if snapshot_project()!=before_direct:raise RuntimeError("Declined direct open modified current project")
+            with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=None):
+                if open_project_ui(direct_file,owner=root):raise RuntimeError("Cancelled unsaved changes prompt returned success")
+            if snapshot_project()!=before_direct:raise RuntimeError("Cancelled direct open modified current project")
+            with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
+                if not open_project_ui(direct_file,owner=root):raise RuntimeError("Direct recovery project failed to open")
+            if files!=[new_video/moved_clip.name] or ratio.get()!="16:9" or audio.get():raise RuntimeError("Direct recovery restored wrong settings")
+            files.clear();audio.set("");ratio.set(before_recovery.ratio);ambient_level.set(before_recovery.ambient_volume)
             project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator();refresh()
 
         from voice_bridge_gui import open_voice_bridge

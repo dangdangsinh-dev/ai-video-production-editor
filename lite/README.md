@@ -510,6 +510,11 @@ Mở **AI lập cảnh → Kiểm tra phim → Tiến độ sản xuất**. Màn
 
 Nút bước tiếp theo đề xuất mở đúng màn hình hiện có: lập cảnh, kiểm tra kế hoạch, chọn nguồn, quản lý từng cảnh hoặc chuẩn bị dựng. Không tự đổi nguồn, gọi ComfyUI, thay clip, lưu hồ sơ hoặc xuất phim; tất cả xác nhận và kiểm tra nguồn hiện có vẫn được giữ nguyên. Bản xuất trước trong phiên không xác nhận kế hoạch đang mở đã hoàn thành.
 
+### Phục hồi lần dựng/xuất phim chưa hoàn tất
+- Khi các clip đã có nhưng lưu dự án, kiểm tra trước dựng, mã hóa hoặc kiểm tra sau xuất gặp lỗi, chương trình chỉ báo các tệp đã thực sự lưu. Nếu dự án dựng đã lưu được, xác nhận mở trực tiếp trong trình dựng chính; hoặc chọn lại **Kiểm tra phim → Phục hồi lần dựng vừa lỗi…** trong phiên lập cảnh đang mở.
+- Mở bản phục hồi vẫn kiểm tra nguồn và hỏi xử lý thay đổi chưa lưu. Không tự tạo lại clip, tự xuất phim hay ghi đè nguồn. Nếu MP4 đã xuất nhưng kiểm tra sau xuất chưa đạt, cần sửa/kiểm tra và xuất bản mới; không coi MP4 đó là đã nghiệm thu.
+- Nếu chưa lưu được dự án, nhập lại bộ clip từ thư mục được thông báo. Sau khi đóng cửa sổ lập cảnh, dùng **Mở dự án** để tìm dự án đã lưu gần đây; nút phục hồi lần vừa lỗi chỉ lưu trạng thái trong phiên hiện tại.
+
 ### Điểm tiếp tục cục bộ và phục hồi bộ cảnh
 
 Trong **AI lập cảnh → Hồ sơ phim → Lưu điểm tiếp tục…**, lưu tệp `.cresume.json` mới. Tệp gồm hồ sơ kế hoạch, phong cách, bộ nhớ, dấu duyệt/cờ làm lại và tùy chọn gợi ý thư mục clip cục bộ. Không lưu API key, clip, mô hình hoặc lịch sử máy chủ. Tệp có đường dẫn thư mục khi chọn lưu kèm, nên giữ riêng trên máy; hồ sơ `.cplan.json` vẫn là định dạng di động không chứa đường dẫn.

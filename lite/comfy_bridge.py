@@ -131,6 +131,20 @@ class BatchInterrupted(RuntimeError):
         super().__init__(f"{error}\nĐã lưu {len(self.completed)}/{len(self.selected)} cảnh đã chọn tại {self.folder}. Không tự gửi lại.")
 
 
+class MovieInterrupted(RuntimeError):
+    """Known artifacts after the video source was prepared, never a success receipt."""
+    def __init__(self,error,source_folder,project,movie,stage):
+        self.source_folder=Path(source_folder)
+        self.project=Path(project) if project is not None else None
+        self.movie=Path(movie) if movie is not None else None
+        self.stage=stage
+        detail=(f"Mở lại dự án {self.project} để sửa và xuất lại." if self.project is not None else
+                "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")
+        if self.project is not None:detail+=f" Báo cáo kiểm tra (nếu đã hoàn tất): {self.project.parent}."
+        if self.movie is not None:detail+=f" MP4 đã lưu tại {self.movie}; chưa nghiệm thu, cần kiểm tra lại."
+        super().__init__(f"{error}\nCác clip đã tạo vẫn ở {self.source_folder}. {detail}")
+
+
 def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None):
     """Submit selected scenes with original numbering; never resubmit or overwrite."""
     if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
@@ -332,29 +346,34 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
                 raise ValueError("Bộ cảnh hoặc dấu duyệt đã thay đổi sau xác nhận. Mở lại bước tạo phim để kiểm tra.")
         # Do not place new files in the user's source folder.
         project_folder=parent/("CreativeStudio-"+uuid.uuid4().hex[:10])
-        project_folder.mkdir()
     project=project_folder/"film.cstudio.json"
+    saved_project=None;written_movie=None;stage="save-project"
     try:
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 2/4: lưu dự án dựng phim.")
+        if existing_folder is not None:project_folder.mkdir()
         # Main editor uses mute for original-only mode; speech replacement
         # deliberately mutes the original, then mixes the selected ambience.
         mute=bool(sound or lines) or not keep_original
-        save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=mute,transition_ms=transition_ms,
+        saved_project=save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=mute,transition_ms=transition_ms,
             audio=sound,subtitles=captions,asr_model=asr,dialogue={clips[i-1]:entry for i,entry in lines.items()},
             music=background,music_volume=music_volume,voice_volume=voice_volume,ambient_volume=ambient_volume))
+        stage="before"
         history_notice=record_recent_project(project)
         if history_notice:progress(history_notice.strip())
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
-        def store_report(stage,report):
-            report_path=save_movie_quality_report(project_folder,stage,report)
+        def store_report(phase,report):
+            nonlocal stage
+            report_path=save_movie_quality_report(project_folder,phase,report)
             counts=report.counts()
-            label="Trước dựng" if stage=="before" else "Bước 4/4: kiểm tra sau xuất"
+            if phase=="before" and not counts["error"]:stage="render"
+            label="Trước dựng" if phase=="before" else "Bước 4/4: kiểm tra sau xuất"
             progress(f"{label}: {counts['error']} lỗi · {counts['warning']} cảnh báo. Báo cáo: {report_path.name}")
         progress("Bước 3/4: kiểm tra, dựng và xuất MP4.")
-        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export)
+        def movie_written(path):
+            nonlocal written_movie,stage
+            written_movie=path;stage="after"
+        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export,on_written=movie_written)
         return movie,project
     except Exception as error:
-        detail=(f"Mở lại dự án {project} để sửa và xuất lại." if project.is_file() else "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")
-        if project.is_file():detail+=f" Báo cáo kiểm tra (nếu đã hoàn tất): {project_folder}."
-        raise RuntimeError(f"{error}\nCác clip đã tạo vẫn ở {source_folder}. {detail}") from error
+        raise MovieInterrupted(error,source_folder,saved_project,written_movie,stage) from error

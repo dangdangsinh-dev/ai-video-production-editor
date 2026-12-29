@@ -21,7 +21,7 @@ from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder
 
-def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None):
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None):
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -164,11 +164,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Cập nhật phong cách vào cảnh…",command=lambda:attach_style(),state="disabled")
     review_menu.add_command(label="ComfyUI: tạo cảnh thiếu/làm lại…",command=lambda:start_comfy(pending=True),state="disabled")
     review_menu.add_command(label="Kinh nghiệm phim vừa xuất…",command=lambda:review_last_movie(),state="disabled")
+    review_menu.add_command(label="Phục hồi lần dựng vừa lỗi…",command=lambda:review_movie_failure(),state="disabled")
     review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
     status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-12)))
-    scene_progress=None;progress_folder=None;last_movie_receipt=None
+    scene_progress=None;progress_folder=None;last_movie_receipt=None;last_movie_failure=None
     events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
@@ -183,6 +184,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         for label in ("Tiến độ từng cảnh…","Cập nhật phong cách vào cảnh…","ComfyUI: tạo cảnh thiếu/làm lại…"):
             review_menu.entryconfigure(label,state="disabled" if value or plan is None else "normal")
         review_menu.entryconfigure("Kinh nghiệm phim vừa xuất…",state="disabled" if value or last_movie_receipt is None else "normal")
+        review_menu.entryconfigure("Phục hồi lần dựng vừa lỗi…",state="disabled" if value or last_movie_failure is None else "normal")
         if not value and plan is None:
             save_json.configure(state="disabled");save_prompts.configure(state="disabled");comfy_button.configure(state="disabled");folder_button.configure(state="disabled")
         update_movie_button()
@@ -197,8 +199,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         def task():
             try:events.put((kind,fn()))
             except Exception as error:
-                from comfy_bridge import BatchInterrupted
-                events.put(("batch-interrupted",error) if isinstance(error,BatchInterrupted) else ("error",str(error)))
+                from comfy_bridge import BatchInterrupted,MovieInterrupted
+                events.put(("batch-interrupted",error) if isinstance(error,BatchInterrupted) else ("movie-interrupted",error) if isinstance(error,MovieInterrupted) else ("error",str(error)))
         threading.Thread(target=task,daemon=True).start()
     def current_provider():
         if provider_name.get()=="Ollama trực tiếp":
@@ -608,6 +610,22 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         from production_memory_gui import open_movie_receipt
         from creative_studio_lite import open_local_video
         open_movie_receipt(window,palette,last_movie_receipt,on_play or open_local_video)
+    def offer_movie_recovery(failure,callback=on_open_project):
+        if failure.project is None or callback is None:
+            messagebox.showwarning("Phục hồi lần dựng",str(failure),parent=window)
+            return False
+        if not messagebox.askyesno("Phục hồi lần dựng",str(failure)+
+            "\nMở dự án đã lưu trong trình dựng chính? Không tạo lại clip hoặc xuất phim tự động. "
+            "Thay đổi chưa lưu sẽ được xử lý trước.",parent=window):
+            return False
+        try:
+            return bool(callback(failure.project,window))
+        except Exception as error:
+            messagebox.showerror("Không mở được dự án phục hồi",str(error),parent=window)
+            return False
+    def review_movie_failure():
+        if not busy and last_movie_failure is not None and offer_movie_recovery(last_movie_failure):
+            close()
     def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
@@ -907,7 +925,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=start_movie);movie_button.pack(side="left")
     update_movie_button()
     def poll():
-        nonlocal plan,used_skill,poll_id,progress_folder,last_movie_receipt
+        nonlocal plan,used_skill,poll_id,progress_folder,last_movie_receipt,last_movie_failure
         if not active:return
         try:
             while True:
@@ -958,8 +976,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         progress_folder=value.folder
                         progress_dialog(folder_hint=value.folder)
                     continue
+                elif kind=="movie-interrupted":
+                    last_movie_failure=value
+                    stop_comfy.configure(state="disabled");set_busy(False)
+                    mark("Dựng phim chưa hoàn tất. Có thể phục hồi trong Kiểm tra phim.","warning")
+                    if offer_movie_recovery(value):close();return
+                    continue
                 elif kind=="movie":
                     movie,project,last_movie_receipt=value
+                    last_movie_failure=None
                     mark(f"Đã xuất MP4: {movie}","success")
                     stop_comfy.configure(state="disabled");set_busy(False)
                     detail=f"Video: {movie}\nDự án để sửa lại: {project}\nBáo cáo kỹ thuật trước/sau xuất: {project.parent}"
@@ -1088,12 +1113,30 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         import tempfile
         sync_scene_progress()
         with tempfile.TemporaryDirectory() as temp:
-            progress_folder=Path(temp);(progress_folder/"shot-001.mp4").write_bytes(b"fixture")
+            progress_folder=Path(temp).resolve();(progress_folder/"shot-001.mp4").write_bytes(b"fixture")
+            from comfy_bridge import MovieInterrupted
+            from unittest.mock import Mock
+            saved=progress_folder/"film.cstudio.json";saved.write_text("fixture",encoding="utf-8")
+            failure=MovieInterrupted(RuntimeError("render failed"),progress_folder,saved,None,"render")
+            opener=Mock(return_value=True)
+            with patch.object(messagebox,"askyesno",return_value=False):
+                if offer_movie_recovery(failure,opener):raise RuntimeError("Rejected recovery opened project")
+                opener.assert_not_called()
+            with patch.object(messagebox,"askyesno",return_value=True):
+                if not offer_movie_recovery(failure,opener):raise RuntimeError("Recovery did not open saved project")
+                opener.assert_called_once_with(saved,window)
+                opener.return_value=False
+                if offer_movie_recovery(failure,opener):raise RuntimeError("Cancelled project open closed planner")
+            with patch.object(messagebox,"showwarning") as warn:
+                opener.reset_mock()
+                if offer_movie_recovery(MovieInterrupted(RuntimeError("save failed"),progress_folder,None,None,"save-project"),opener):
+                    raise RuntimeError("Missing recovery project reported successful open")
+                warn.assert_called_once();opener.assert_not_called()
             from planning_workspace import make_resume
             checkpoint=make_resume(capture_workspace(),progress_folder,skills)
             before_checkpoint=capture_workspace()
             with patch.object(messagebox,"askyesnocancel",return_value=None):
-                if apply_checkpoint(checkpoint,window) or capture_workspace()!=before_checkpoint or progress_folder!=Path(temp):
+                if apply_checkpoint(checkpoint,window) or capture_workspace()!=before_checkpoint or progress_folder!=Path(temp).resolve():
                     raise RuntimeError("Cancel checkpoint modified workspace")
             with patch.object(messagebox,"askyesnocancel",return_value=False),patch("planner_gui.confirmed_resume_folder",side_effect=AssertionError("Unapproved hint accessed")):
                 if not apply_checkpoint(checkpoint,window) or progress_folder is not None:
@@ -1113,7 +1156,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             example_memory=parse_editor("Đinh | Tóc đen | Áo đen | ","Chiếc xe đỏ")
             open_memory_editor(window,example_memory,apply_memory,palette,on_attach=attach_memory,smoke=True)
             after=capture_workspace()
-            if "Chiếc xe đỏ" not in after["plan"]["shots"][0]["prompt"] or after["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp):
+            if "Chiếc xe đỏ" not in after["plan"]["shots"][0]["prompt"] or after["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp).resolve():
                 raise RuntimeError("Continuity attachment did not preserve progress, folder or prompt")
             apply_style(suggest_style(used_skill["id"]))
             remember_style_evidence([],used_skill["id"])
@@ -1128,7 +1171,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             attached=capture_workspace()
             if ("Approved visual direction" not in attached["plan"]["shots"][0]["prompt"] or
                     "Chiếc xe đỏ" not in attached["plan"]["shots"][0]["prompt"] or
-                    attached["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp)):
+                    attached["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp).resolve()):
                 raise RuntimeError("Style attachment failed")
             apply_style(None)
             with patch.object(messagebox,"askyesno",return_value=True):
@@ -1140,7 +1183,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 review_menu.invoke("ComfyUI: tạo cảnh thiếu/làm lại…")
                 if confirm.call_count!=1 or "Cảnh sẽ tạo: 1." not in confirm.call_args.args[1]:
                     raise RuntimeError("Pending generation confirmation missing original scene number")
-            if capture_workspace()["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp):
+            if capture_workspace()["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp).resolve():
                 raise RuntimeError("Rejected pending generation changed progress")
             review_state=sync_progress(scene_progress,plan)
             reviewed=review_existing_assembly(plan,review_state,progress_folder)
