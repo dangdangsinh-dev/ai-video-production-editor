@@ -1305,6 +1305,46 @@ with wave.open(a.f,'wb') as out:
             with self.assertRaises(ValueError):parse_command("Dựng 2 clip; "+command,2)
         with self.assertRaises(ValueError):parse_command("Dựng 2 clip",2,voice_volume=True)
 
+    def test_natural_mixing_absolute_targets_and_unicode(self):
+        import unicodedata
+        from assembly_workflow import parse_mix_command
+        natural="Hãy giảm nhạc nền xuống còn 20%, giữ tiếng môi trường ở mức 35% và đặt giọng đọc 90 phần trăm nhé."
+        expected={"music_volume":20,"ambient_volume":35,"voice_volume":90}
+        for command in (natural,unicodedata.normalize("NFD",natural)):
+            self.assertEqual(parse_mix_command(command,has_voice=True,has_music=True),expected)
+            plan=parse_command("Dựng 2 clip; "+unicodedata.normalize("NFC",command).removesuffix(" nhé.")+"; xem thử phim",2,audio=True,music=True)
+            self.assertEqual({key:getattr(plan,key) for key in expected},expected)
+            self.assertTrue(plan.preview_only and plan.use_audio and plan.use_music)
+        self.assertEqual(parse_mix_command("Tắt nhạc nền; tăng âm lượng lời thoại lên 100%",has_voice=True,has_music=True),{"music_volume":0,"voice_volume":100})
+        self.assertEqual(parse_mix_command("Chỉnh nền gốc về mức 18%",has_voice=True),{"ambient_volume":18})
+        self.assertTrue(parse_command("Dựng 2 clip; tắt nhạc nền",2,music=True).use_music)
+        self.assertEqual(parse_command("Dựng 2 clip; tắt nhạc nền",2,music=True).music_volume,0)
+
+    def test_mixing_rejects_relative_ambiguous_or_inactive_sources(self):
+        from assembly_workflow import parse_mix_command
+        for bad in ("giảm nhạc nền 20%","tăng lời thoại thêm 10%","giữ tiếng mưa 30%",
+                    "nhạc nền 101%","nhạc nền -10%","nhạc nền 10,5%","nhạc nền 20%; nhạc nền 30%",
+                    "giọng đọc 65%; lời thoại 40%","giọng đọc 70%; xuất MP4","giọng đọc 70%; xóa nguồn",
+                    "tắt tiếng gốc","tỷ lệ 9:16"," ; ", "nhạc nền 20%;"+"x"*500):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                parse_mix_command(bad,has_voice=True,has_music=True)
+        for command,context in (("tắt nhạc nền",{"has_voice":True}),
+                                ("lời thoại 90%",{"has_music":True}),
+                                ("tiếng nền gốc 30%",{})):
+            with self.subTest(command=command),self.assertRaises(ValueError):
+                parse_mix_command(command,**context)
+        with self.assertRaises(ValueError):
+            parse_command("Dựng 2 clip; giảm nhạc nền xuống 20%; không chèn nhạc nền",2,music=True)
+
+    def test_mix_only_movie_command_preserves_controls(self):
+        from assembly_workflow import parse_movie_settings_command
+        current=dict(audio=True,music=True,subtitles=True,transition_ms=300,ambient_volume=27,voice_volume=83,music_volume=45)
+        result=parse_movie_settings_command("Giảm nhạc nền xuống 17% và tắt giọng đọc",3,"9:16",**current)
+        self.assertEqual(result,{"keep_original":False,"transition_ms":300,"ambient_volume":27,"voice_volume":0,"music_volume":17})
+        with self.assertRaises(ValueError):parse_movie_settings_command("Tắt nhạc nền; xuất MP4",3,"9:16",**current)
+        with self.assertRaises(ValueError):parse_movie_settings_command("Tắt nhạc nền",3,"9:16")
+        self.assertEqual(parse_movie_settings_command("Giữ tiếng nền gốc ở 35%",2,"9:16",dialogue=True)["ambient_volume"],35)
+
     def test_music_command(self):
         self.assertTrue(parse_command("Dựng 2 clip; chèn nhạc nền",2,music=True).use_music)
         self.assertFalse(parse_command("Dựng 2 clip; không chèn nhạc nền",2,music=True).use_music)

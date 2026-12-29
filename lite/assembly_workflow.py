@@ -52,6 +52,55 @@ def command_parts(command):
         if part:yield part
 
 
+# Only three independently adjustable layers in the existing mixer. "Tiếng
+# môi trường" means the whole original track, not AI extraction of rain/noise.
+MIX_LABELS={"ambient_volume":"Tiếng nền gốc","voice_volume":"Lời thoại","music_volume":"Nhạc nền"}
+_MIX_ALIASES={
+    "nhac nen":"music_volume",
+    "tieng nen goc":"ambient_volume","nen goc":"ambient_volume","am thanh nen goc":"ambient_volume",
+    "tieng moi truong":"ambient_volume","am thanh moi truong":"ambient_volume",
+    "loi thoai":"voice_volume","giong doc":"voice_volume","giong noi":"voice_volume",
+}
+_MIX_LAYER="("+"|".join(re.escape(x) for x in sorted(_MIX_ALIASES,key=len,reverse=True))+")"
+_MIX_AMOUNT=r"(\d{1,3})\s*(?:%|phan tram)"
+_MIX_PATTERNS=tuple(re.compile(prefix+_MIX_LAYER+connector+_MIX_AMOUNT) for prefix,connector in (
+    (r"(?:am luong )?",r" (?:(?:o muc|o|muc|la|bang) )?"),
+    (r"(?:dat|chinh|de|giu)(?: am luong)? ",r" (?:(?:o muc|o|muc|la|bang|ve muc|ve|thanh) )?"),
+    (r"giam(?: am luong)? ",r" (?:xuong(?: con)?|con|ve muc|ve) "),
+    (r"tang(?: am luong)? ",r" (?:len(?: muc)?|den|toi|ve muc|ve) "),
+))
+def mix_level(part):
+    """Recognize an absolute target, never interpret 'giảm 20%' as a relative change."""
+    silent=re.fullmatch(r"tat (?:am luong )?"+_MIX_LAYER,part)
+    if silent:return _MIX_ALIASES[silent[1]],0
+    for pattern in _MIX_PATTERNS:
+        match=pattern.fullmatch(part)
+        if match:
+            amount=int(match[2])
+            if amount>100:raise ValueError("Âm lượng phải từ 0 đến 100%.")
+            return _MIX_ALIASES[match[1]],amount
+    return None
+
+def parse_mix_command(command,*,has_voice=False,has_music=False):
+    """Return only explicit slider updates; no source switch, file access or export."""
+    if not isinstance(command,str) or not command.strip() or len(command)>500:
+        raise ValueError("Nhập câu lệnh phối âm 1–500 ký tự.")
+    result={}
+    for part in command_parts(command):
+        level=mix_level(part)
+        if level is None:
+            raise ValueError("Chưa hỗ trợ phần lệnh: "+part+". Nêu mức đích, ví dụ ‘giảm nhạc nền xuống 20%’.")
+        key,amount=level
+        if key in result:raise ValueError("Lệnh âm lượng bị lặp: "+MIX_LABELS[key])
+        if key=="music_volume" and not has_music:
+            raise ValueError("Chưa chọn tệp nhạc nền.")
+        if key!="music_volume" and not has_voice:
+            raise ValueError("Cần âm thanh mới hoặc lồng tiếng theo cảnh để chỉnh lời thoại và tiếng nền gốc.")
+        result[key]=amount
+    if not result:raise ValueError("Chưa có mức âm lượng cần chỉnh.")
+    return result
+
+
 def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False, *, preserve_order=False, music_volume=25, ambient_volume=0, voice_volume=100, dialogue=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
@@ -132,11 +181,10 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             music=True
         elif part in ("khong chen nhac nen","khong ghep nhac nen"):
             once("nhạc nền");music=False
-        elif (level:=re.fullmatch(r"(?:am luong )?(nhac nen|tieng nen goc|loi thoai|giong doc) (\d{1,3})\s*%",part)):
-            kind=level[1];amount=int(level[2])
-            if amount>100:raise ValueError("Âm lượng phải từ 0 đến 100%.")
-            if kind=="nhac nen":once("âm lượng nhạc nền");music_volume=amount
-            elif kind=="tieng nen goc":once("âm lượng tiếng nền gốc");ambient_volume=amount
+        elif (level:=mix_level(part)) is not None:
+            kind,amount=level
+            if kind=="music_volume":once("âm lượng nhạc nền");music_volume=amount
+            elif kind=="ambient_volume":once("âm lượng tiếng nền gốc");ambient_volume=amount
             else:once("âm lượng lời thoại");voice_volume=amount
         elif (fade:=re.fullmatch(r"chuyen canh (?:mo chong )?(?:0[,.]([235]) giay|([235]00)\s*ms)",part)):
             once("chuyển cảnh");transition_ms=int(fade[1])*100 if fade[1] else int(fade[2])
@@ -198,6 +246,15 @@ def parse_movie_settings_command(command,count,ratio,*,keep_original=False,audio
     if asr and (not audio or subtitles):
         raise ValueError("Whisper cần âm thanh mới và không dùng cùng SRT.")
     voice=audio or dialogue
+    if (isinstance(command,str) and command.strip() and len(command)<=500 and
+            1<=count<=30 and ratio in ("9:16","16:9","1:1") and
+            transition_ms in (0,200,300,500) and (not transition_ms or count>=2) and
+            all(type(v) is int and 0<=v<=100 for v in (ambient_volume,voice_volume,music_volume))):
+        parts=list(command_parts(command))
+        if parts and all(mix_level(part) is not None for part in parts):
+            return {"keep_original":keep_original,"transition_ms":transition_ms,
+                    "ambient_volume":ambient_volume,"voice_volume":voice_volume,"music_volume":music_volume,
+                    **parse_mix_command(command,has_voice=voice,has_music=music)}
     parsed=parse_command(command,count,ratio,mute=voice or not keep_original,audio=audio,
         subtitles=subtitles,transition_ms=transition_ms,music=music,asr=asr,
         preserve_order=True,music_volume=music_volume,ambient_volume=ambient_volume,

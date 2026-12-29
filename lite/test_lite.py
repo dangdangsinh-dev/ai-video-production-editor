@@ -260,7 +260,7 @@ class LiteTests(unittest.TestCase):
         out=self.root/"quiet.mp4"
         cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
              str(self.a),str(self.b),"--out",str(out),"--audio",str(tone),"--command",
-             "Dựng 2 clip; tắt âm thanh gốc; lời thoại 0%; xuất MP4"]
+             "Dựng 2 clip; tắt âm thanh gốc; tắt giọng đọc; xuất MP4"]
         proc=subprocess.run(cmd,capture_output=True,timeout=60)
         self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace"))
         raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-vn","-ac","1","-ar","16000","-f","s16le","-"],timeout=30)
@@ -366,8 +366,11 @@ class LiteTests(unittest.TestCase):
             self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),1.2,delta=.1)
         bed=self.root/"bed-test.wav"
         subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1.2",str(bed)],check=True,timeout=30)
+        from assembly_workflow import parse_mix_command
+        levels=parse_mix_command("Giữ tiếng môi trường ở 37%; giảm giọng đọc xuống 50%; đặt nhạc nền 40%",
+                                 has_voice=True,has_music=True)
         reduced=assemble([clip],self.root/"quieter-preview.mp4",ratio="1:1",mute=True,audio=voice,
-            ambient_volume=37,voice_volume=50,music=bed,music_volume=40,preview=True,progress=lambda _:None)
+            music=bed,preview=True,progress=lambda _:None,**levels)
         silenced=assemble([clip],self.root/"silent-dub.mp4",ratio="1:1",mute=True,dialogue={clip:(voice,"Xin chào")},
             ambient_volume=37,voice_volume=0,music=bed,music_volume=40,preview=True,progress=lambda _:None)
         self.assertAlmostEqual(magnitude(reduced,900,.15,.35)/magnitude(mixed,900,.15,.35),.5,delta=.12)

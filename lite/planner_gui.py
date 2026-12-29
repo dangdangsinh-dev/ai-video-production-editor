@@ -884,7 +884,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             dialog=tk.Toplevel(settings);dialog.title("Thiết lập phim bằng câu lệnh");dialog.geometry("600x300")
             dialog.minsize(440,240);dialog.transient(settings);dialog.grab_set()
             area=ttk.Frame(dialog,padding=12);area.pack(fill="both",expand=True)
-            ttk.Label(area,text="Sửa lệnh để nạp chuyển cảnh và âm lượng. Nguồn video/tiếng chọn ở cửa sổ trước.",
+            ttk.Label(area,text="Sửa lệnh để nạp thiết lập, hoặc nhập riêng “giảm nhạc nền xuống 20%”. Không đổi nguồn.",
                       wraplength=480).pack(anchor="w",pady=(0,6))
             editor=tk.Text(area,height=5,width=1,wrap="word",padx=8,pady=5,bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
             editor.pack(fill="both",expand=True);editor.insert("1.0",initial)
