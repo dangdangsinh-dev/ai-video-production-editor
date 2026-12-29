@@ -291,15 +291,31 @@ def read_scene_jobs(folder,plan):
     for number in scope["selected"]:
         intent=_valid_intent(folder,scope,number)
         ack=_read_batch_record(folder,f"ack-{number:03}.json")
+        failed=_read_batch_record(folder,f"failed-{number:03}.json")
         if ack is None:
+            if failed is not None:raise ValueError("Mốc lỗi không có mã tác vụ xác nhận.")
             jobs[number]=("uncertain" if intent else "not-submitted",None);continue
         pid=ack.get("promptId") if isinstance(ack,dict) else None
         if (intent is None or not isinstance(pid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",pid)
                 or type(ack.get("version")) is not int or type(ack.get("shot")) is not int
                 or ack!={**intent,"promptId":pid} or pid in ids):
             raise ValueError("Mã xác nhận tác vụ không khớp batch hoặc bị trùng.")
-        ids.add(pid);jobs[number]=("acknowledged",pid)
+        if failed is not None and (not isinstance(failed,dict) or type(failed.get("version")) is not int
+                or type(failed.get("shot")) is not int or failed!={**ack,"status":"error"}):
+            raise ValueError("Mốc lỗi không khớp mã tác vụ.")
+        ids.add(pid);jobs[number]=("failed" if failed is not None else "acknowledged",pid)
     return scope,jobs
+
+
+def record_scene_failure(folder,plan,number,prompt_id):
+    """Persist only a bridge-observed, identity-checked terminal error; not permission to retry."""
+    scope,jobs=read_scene_jobs(folder,plan)
+    if type(number) is not int or jobs.get(number) not in (("acknowledged",prompt_id),("failed",prompt_id)):
+        raise ValueError("Mã lỗi không khớp tác vụ đã xác nhận.")
+    if jobs[number][0]=="failed":return False
+    marker={**_job_marker(scope,number),"promptId":prompt_id,"status":"error"}
+    _write_batch_record(folder,f"failed-{number:03}.json",marker)
+    return True
 
 
 def record_scene_download(folder,plan,number,cancelled=None,*,expected_sha256=None):
@@ -354,7 +370,7 @@ def scene_batch_summary(batch):
 
 
 def empty_scene_recovery():
-    return {"recoverable":[],"already":[],"awaiting":[],"unsubmitted":[],
+    return {"recoverable":[],"already":[],"awaiting":[],"unsubmitted":[],"failed":[],"failed_refs":[],
             "batch_hint":None,"batch_count":0,"job_hint":None,"job_numbers":[],"job_count":0,"uncertain":False}
 
 
@@ -369,13 +385,14 @@ def discover_scene_recovery(plan,progress,folder,cancelled=None,*,root_batch=Non
     pending={n for n in pending_numbers(inventory,state["redo"]) if scene_file_status(inventory["rows"][n]) in ("missing","present")}
     result=empty_scene_recovery()
     if not pending:return result
-    verified={};current={};waiting={};acknowledged={};unsubmitted=set()
+    verified={};current={};waiting={};acknowledged={};unsubmitted=set();failures=[]
     def classify(path,batch):
         if not batch["pending"]:return
         _,jobs=read_scene_jobs(path,plan)
         for number in batch["pending"]:
             if number not in pending:continue
-            kind,_=jobs[number]
+            kind,pid=jobs[number]
+            if kind=="failed":failures.append((path,number,pid));continue
             if kind=="not-submitted":unsubmitted.add(number);continue
             waiting.setdefault(path,set()).add(number)
             if kind=="acknowledged":acknowledged.setdefault(path,set()).add(number)
@@ -414,8 +431,12 @@ def discover_scene_recovery(plan,progress,folder,cancelled=None,*,root_batch=Non
     parents={path for rows in recoverable.values() for path,_ in rows}
     waiting={path:nums-set(verified) for path,nums in waiting.items() if nums-set(verified)}
     awaiting=set().union(*waiting.values())
+    failed_refs=sorted((path,n,pid) for path,n,pid in failures if n not in verified and n not in awaiting)
+    failed_numbers={n for _,n,_ in failed_refs}
+    if len(failed_refs)>30:result["uncertain"]=True
     result.update(recoverable=sorted(recoverable),already=sorted(already),awaiting=sorted(awaiting),
-                  unsubmitted=sorted(unsubmitted-set(verified)-awaiting),batch_count=len(parents),job_count=len(waiting))
+                  unsubmitted=sorted(unsubmitted-set(verified)-awaiting-failed_numbers),failed=sorted(failed_numbers),
+                  failed_refs=failed_refs,batch_count=len(parents),job_count=len(waiting))
     if len(parents)==1 and not result["uncertain"]:result["batch_hint"]=next(iter(parents))
     if len(waiting)==1 and not result["uncertain"]:
         path=next(iter(waiting));numbers=waiting[path]&acknowledged.get(path,set())
@@ -423,7 +444,7 @@ def discover_scene_recovery(plan,progress,folder,cancelled=None,*,root_batch=Non
     return result
 
 
-def guard_recommended_generation(plan,progress,selection,cancelled=None):
+def guard_recommended_generation(plan,progress,selection,cancelled=None,*,verify_failed=None):
     """Last read-only check after the user confirmed a recommended pending generation."""
     cancel=cancelled or threading.Event()
     if cancel.is_set():raise RuntimeError("Đã dừng.")
@@ -433,6 +454,11 @@ def guard_recommended_generation(plan,progress,selection,cancelled=None):
     evidence=discover_scene_recovery(plan,progress,folder,cancel)
     if evidence["uncertain"] or evidence["recoverable"] or evidence["already"] or evidence["awaiting"]:
         raise ValueError("Có bằng chứng phục hồi/chưa xác định mới; mở Tiến độ sản xuất trước khi gửi prompt.")
+    if evidence["failed_refs"]:
+        if verify_failed is None:raise ValueError("Cần xác minh lại lỗi máy chủ trước khi thử lại.")
+        if verify_failed(evidence["failed_refs"]) is not True:raise ValueError("Chưa xác minh được lỗi máy chủ; không thử lại.")
+        if discover_scene_recovery(plan,progress,folder,cancel)!=evidence:
+            raise ValueError("Nhật ký phục hồi thay đổi sau xác minh lỗi; kiểm tra lại.")
     if generation_selection(plan,progress,folder)!=selection:
         raise ValueError("Danh sách cảnh thay đổi khi kiểm tra; mở lại Tiến độ sản xuất.")
     if cancel.is_set():raise RuntimeError("Đã dừng.")

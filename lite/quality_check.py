@@ -495,6 +495,7 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
             if recovery["already"]:lines.append("Clip trùng SHA-256 đã ở bộ cảnh; xem/duyệt cảnh: "+", ".join(map(str,recovery["already"]))+".")
             if recovery["awaiting"]:lines.append("Batch chưa ghi nhận tải cảnh: "+", ".join(map(str,recovery["awaiting"]))+". Chưa biết tác vụ trên máy chủ đã dừng hay chưa.")
             if recovery["unsubmitted"]:lines.append("Chưa có mốc gửi ở batch v2 cho cảnh: "+", ".join(map(str,recovery["unsubmitted"]))+". Không xác nhận các thư mục khác.")
+            if recovery["failed"]:lines.append("Máy chủ từng xác nhận lỗi kết thúc, cảnh: "+", ".join(map(str,recovery["failed"]))+". Phải kiểm tra mới lịch sử và hàng đợi trước khi thử lại.")
             if recovery["job_numbers"]:lines.append("Có mã tác vụ đã lưu cho cảnh: "+", ".join(map(str,recovery["job_numbers"]))+". Chỉ kiểm tra máy chủ khi xác nhận.")
             if recovery["job_count"]>1:lines.append("Nhiều batch chưa hoàn tất; chọn batch thủ công.")
             if recovery["batch_count"]>1:lines.append("Nhiều thư mục kết quả; chọn thủ công, không tự đoán.")
@@ -553,6 +554,8 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     elif source==SOURCES[1] and plan is not None and counts is not None and pending:
         next_action="comfy-pending"
         next_detail="Chỉ đề xuất tạo cảnh số "+", ".join(map(str,pending))+". Quét lại và xác nhận trước khi gửi; không thay clip đang có."
+        if recovery is not None and recovery["failed"]:
+            next_detail+=" Cảnh đã ghi lỗi: "+", ".join(map(str,recovery["failed"]))+". Kiểm tra mới máy chủ trước khi thử lại; không tự lặp."
     elif redo:next_action="scene-review"
     elif counts is None:
         next_action="comfy" if source==SOURCES[1] else "scan"

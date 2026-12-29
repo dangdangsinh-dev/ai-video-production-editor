@@ -1603,6 +1603,48 @@ class PlanningReadinessTests(unittest.TestCase):
                 (third/SCENE_BATCH_FOLDER/"ack-003.json").write_text("{}",encoding="utf-8")
                 self.assertTrue(production_progress(state,folder=base)["recovery"]["uncertain"])
 
+    def test_progress_failed_attempt_needs_fresh_verification_before_retry(self):
+        from quality_check import production_progress,production_progress_text
+        from scene_progress import (begin_scene_batch,record_scene_intent,record_scene_ack,record_scene_failure,
+                                    progress_value,generation_selection,guard_recommended_generation)
+        from planning_workspace import SOURCES
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=self.draft(plan=plan,skillId="romance",source=SOURCES[1],schemaVersion=2,
+                         sceneProgress=progress_value(plan,[],{}))
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();bid="f"*32;batch=base/("CreativeStudio-"+bid[:10]);batch.mkdir()
+            begin_scene_batch(batch,plan,[1],batch_id=bid,save_node="3")
+            record_scene_intent(batch,plan,1);record_scene_ack(batch,plan,1,"job-1")
+            record_scene_failure(batch,plan,1,"job-1")
+            with patch("comfy_bridge.json_request",side_effect=AssertionError("Progress stays offline")):
+                report=production_progress(state,folder=base)
+            self.assertEqual(report["next_action"],"comfy-pending")
+            self.assertEqual(report["recovery"]["failed"],[1])
+            self.assertEqual(report["recovery"]["awaiting"],[])
+            self.assertIn("đã ghi lỗi",production_progress_text(report))
+            self.assertNotIn("job-1",production_progress_text(report))
+            selection=generation_selection(plan,state["sceneProgress"],base)
+            with self.assertRaisesRegex(ValueError,"xác minh lại lỗi"):
+                guard_recommended_generation(plan,state["sceneProgress"],selection)
+            with self.assertRaisesRegex(ValueError,"Chưa xác minh"):
+                guard_recommended_generation(plan,state["sceneProgress"],selection,verify_failed=lambda _:False)
+            checked=[]
+            def verify(refs):checked.extend(refs);return True
+            self.assertEqual(guard_recommended_generation(plan,state["sceneProgress"],selection,verify_failed=verify),selection)
+            self.assertEqual(checked,[(batch,1,"job-1")])
+            # Another unresolved attempt on the same scene takes priority over an old failure.
+            second_id="e"*32;other=base/("CreativeStudio-"+second_id[:10])
+            def changed(refs):
+                other.mkdir();begin_scene_batch(other,plan,[1],batch_id=second_id,save_node="3")
+                record_scene_intent(other,plan,1);record_scene_ack(other,plan,1,"job-2");return True
+            with self.assertRaisesRegex(ValueError,"thay đổi"):
+                guard_recommended_generation(plan,state["sceneProgress"],selection,verify_failed=changed)
+            report=production_progress(state,folder=base)
+            self.assertEqual(report["next_action"],"job-recover")
+            self.assertEqual(report["recovery"]["failed"],[])
+            self.assertEqual(report["recovery"]["awaiting"],[1])
+            self.assertEqual(report["recovery"]["job_hint"],other)
+
     def test_recommended_generation_checks_selection_again_after_recovery_scan(self):
         from scene_progress import (generation_selection,guard_recommended_generation,
                                     empty_scene_recovery,new_progress)

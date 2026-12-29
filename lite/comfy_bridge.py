@@ -171,6 +171,56 @@ def _observed_queue(queue,pid,save_id,prefix):
     return matches[0] if len(matches)==1 else "unknown"
 
 
+def _terminal_history_matches(record,pid,scope,number):
+    """Require the actual history prompt identity, terminal status and no SaveVideo output."""
+    if not isinstance(record,dict):return False
+    status=record.get("status");row=record.get("prompt");outputs=record.get("outputs")
+    if (not isinstance(status,dict) or status.get("status_str")!="error" or status.get("completed") is not False
+            or not isinstance(row,(list,tuple)) or len(row)<3 or row[1]!=pid
+            or not isinstance(outputs,dict) or outputs.get(scope["saveNode"],{})!={}):return False
+    graph=row[2]
+    node=graph.get(scope["saveNode"]) if isinstance(graph,dict) else None
+    inputs=node.get("inputs") if isinstance(node,dict) else None
+    prefix="CreativeStudioLite/"+scope["batchId"]+f"/shot-{number:03}"
+    return (isinstance(inputs,dict) and node.get("class_type")=="SaveVideo" and inputs.get("filename_prefix")==prefix)
+
+
+def _queue_absent(queue,ids):
+    """Absence is evidence only with both well-formed queue lists, no matching prompt ID."""
+    if not isinstance(queue,dict):return False
+    for key in ("queue_running","queue_pending"):
+        rows=queue.get(key)
+        if not isinstance(rows,list):return False
+        for row in rows:
+            if not isinstance(row,(list,tuple)) or len(row)<2 or not isinstance(row[1],str) or row[1] in ids:return False
+    return True
+
+
+def verify_failed_scene_jobs(plan,refs,confirmed,cancelled=None,*,request=json_request):
+    """Fresh, read-only recheck of all relevant failed attempts immediately before retry."""
+    from scene_progress import read_scene_jobs
+    if confirmed is not True:raise ValueError("Cần xác nhận kiểm tra ComfyUI cục bộ.")
+    if not refs or len(refs)>30:raise ValueError("Số mốc lỗi cần xác minh vượt phạm vi thử lại.")
+    cancel=cancelled or threading.Event();snapshots={};ids=set()
+    for path,number,pid in refs:
+        if cancel.is_set():raise RuntimeError("Đã dừng.")
+        if path not in snapshots:snapshots[path]=read_scene_jobs(path,plan)
+        scope,jobs=snapshots[path]
+        if jobs.get(number)!=("failed",pid) or pid in ids:raise ValueError("Mốc lỗi đã thay đổi hoặc trùng; không thử lại.")
+        history=request("/history/"+quote(pid,safe=""))
+        record=history.get(pid) if isinstance(history,dict) else None
+        if not _terminal_history_matches(record,pid,scope,number):
+            raise ValueError(f"Cảnh {number}: máy chủ không còn xác minh lỗi kết thúc; không thử lại.")
+        ids.add(pid)
+    if cancel.is_set():raise RuntimeError("Đã dừng.")
+    if not _queue_absent(request("/queue"),ids):
+        raise ValueError("Hàng đợi chưa xác minh được hoặc tác vụ vẫn hiện diện; không thử lại.")
+    if cancel.is_set():raise RuntimeError("Đã dừng.")
+    if any(read_scene_jobs(path,plan)!=snapshot for path,snapshot in snapshots.items()):
+        raise ValueError("Nhật ký thay đổi khi xác minh lỗi; không thử lại.")
+    return True
+
+
 def _reconcile_scene_marker(dest,plan,scope,jobs,number,pid,cancel,request,download):
     """Repair only a missing receipt for a verified, already published result."""
     from scene_progress import read_scene_jobs,record_scene_download,scene_review_clip
@@ -200,7 +250,7 @@ def _reconcile_scene_marker(dest,plan,scope,jobs,number,pid,cancel,request,downl
 def recover_scene_jobs(plan,folder,confirmed,cancelled=None,*,request=json_request,download=download_output):
     """One explicit read/download pass on the local server. Never POST or retry."""
     from creative_studio_lite import project_path
-    from scene_progress import read_scene_jobs,inspect_scene_batch
+    from scene_progress import read_scene_jobs,inspect_scene_batch,record_scene_failure
     if confirmed is not True:raise ValueError("Cần xác nhận kiểm tra ComfyUI cục bộ.")
     cancel=cancelled or threading.Event()
     if cancel.is_set():raise RuntimeError("Đã dừng.")
@@ -211,21 +261,32 @@ def recover_scene_jobs(plan,folder,confirmed,cancelled=None,*,request=json_reque
     for number,(state,pid) in jobs.items():
         if cancel.is_set():raise RuntimeError("Đã dừng.")
         if number in batch["verified"]:result[number]="verified";continue
-        if state=="acknowledged" and number in batch["unrecorded"]:
+        if state in ("acknowledged","failed") and number in batch["unrecorded"]:
             try:result[number]=_reconcile_scene_marker(dest,plan,scope,jobs,number,pid,cancel,request,download)
             except (OSError,ValueError,RuntimeError,http.client.HTTPException):
                 if cancel.is_set():raise
                 result[number]="conflict"
             continue
         if number not in batch["pending"]:result[number]="conflict";continue
-        if state!="acknowledged":result[number]=state;continue
+        if state not in ("acknowledged","failed"):result[number]=state;continue
         history=request("/history/"+quote(pid,safe=""))
         record=history.get(pid) if isinstance(history,dict) else None
         status=record.get("status",{}) if isinstance(record,dict) else {}
         namespace="CreativeStudioLite/"+scope["batchId"]
         stem=f"shot-{number:03}"
         if isinstance(status,dict) and status.get("status_str")=="error":
-            result[number]="failed";continue
+            result[number]="failed"
+            if _terminal_history_matches(record,pid,scope,number):
+                if cancel.is_set():raise RuntimeError("Đã dừng.")
+                queue=request("/queue");queue_read=True
+                if _queue_absent(queue,{pid}):
+                    if cancel.is_set():raise RuntimeError("Đã dừng.")
+                    if read_scene_jobs(dest,plan)!=(scope,jobs):raise ValueError("Nhật ký thay đổi; kiểm tra lại.")
+                    record_scene_failure(dest,plan,number,pid)
+                    jobs={**jobs,number:("failed",pid)}
+                    if read_scene_jobs(dest,plan)!=(scope,jobs):raise ValueError("Nhật ký thay đổi; kiểm tra lại.")
+                    result[number]="failed-confirmed"
+            continue
         if isinstance(status,dict) and status.get("completed") is True:
             try:name,sub=extract_output(record,scope["saveNode"],namespace,stem)
             except (ValueError,RuntimeError):result[number]="conflict";continue
@@ -267,7 +328,7 @@ class MovieInterrupted(RuntimeError):
         super().__init__(f"{error}\nCác clip đã tạo vẫn ở {self.source_folder}. {detail}")
 
 
-def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None,on_batch=None):
+def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None,on_batch=None,before_scene=None):
     """Submit selected scenes with original numbering; never resubmit or overwrite."""
     if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
     cancelled=cancelled or threading.Event()
@@ -305,6 +366,8 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
             g=copy.deepcopy(graph)
             g[prompt_id]["inputs"]["text"]=prompt
             g[save_id]["inputs"]["filename_prefix"]=folder+"/"+stem
+            if before_scene is not None:before_scene(i)
+            if cancelled.is_set():raise RuntimeError("Đã dừng.")
             progress(f"ComfyUI: đang gửi cảnh {i} ({index}/{len(prompts)})…")
             record_scene_intent(dest,plan,i)
             response=request("/prompt",{"prompt":g,"client_id":batch})

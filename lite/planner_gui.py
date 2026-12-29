@@ -712,7 +712,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             detail="Cảnh sẽ tạo: "+", ".join(map(str,selected))+". Thư mục bộ cảnh: "+str(dest)+"."
             if conflicts:detail+=" Bỏ qua cảnh trùng/lỗi: "+conflicts+"."
             if not guarded:detail+=" Kiểm tra tác vụ ComfyUI cũ và batch đã tải trước khi chủ động tạo lại; lệnh trực tiếp này không tự đối chiếu máy chủ."
-            else:detail+=" Kiểm tra lại nhật ký phục hồi trước khi gửi."
+            else:detail+=" Kiểm tra lại nhật ký phục hồi trước khi gửi; nếu có cảnh đã ghi lỗi, xác minh lịch sử/hàng đợi cục bộ rồi mới thử lại đúng cảnh đã chọn."
             if selection["extra"]:detail+=f" Có {selection['extra']} tệp ngoài danh sách; giữ nguyên."
             if not messagebox.askyesno("Chạy ComfyUI cục bộ",detail+" Chạy workflow core trên 127.0.0.1:8188; "
                 "xác nhận máy chủ tin cậy, chỉ mô hình cục bộ, không dịch vụ trả phí. "
@@ -725,11 +725,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             batch_cancel.clear()
             snapshot=plan;state=sync_progress(scene_progress,plan)
             def run_pending():
+                failed_refs=[]
                 if guarded:
                     from scene_progress import guard_recommended_generation
+                    from comfy_bridge import verify_failed_scene_jobs
                     events.put(("progress","Kiểm tra lại nhật ký phục hồi trước khi gửi…"))
-                    guard_recommended_generation(snapshot,state,selection,batch_cancel)
-                return generate_batch(snapshot,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),scene_numbers=selected)
+                    def verify_retry(refs):
+                        result=verify_failed_scene_jobs(snapshot,refs,True,batch_cancel)
+                        failed_refs.extend(refs)
+                        return result
+                    guard_recommended_generation(snapshot,state,selection,batch_cancel,verify_failed=verify_retry)
+                def before_retry(number):
+                    # An earlier scene may have taken minutes. Check the exact failed attempts again.
+                    relevant=[ref for ref in failed_refs if ref[1]==number]
+                    if relevant:
+                        events.put(("progress",f"Xác minh lại tác vụ lỗi cảnh {number} trước khi gửi…"))
+                        verify_failed_scene_jobs(snapshot,relevant,True,batch_cancel)
+                return generate_batch(snapshot,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),scene_numbers=selected,
+                    **({"before_scene":before_retry} if failed_refs else {}))
             launch("comfy-pending",run_pending)
             return
         dest=filedialog.askdirectory(parent=window,title="Chọn thư mục lưu clip")

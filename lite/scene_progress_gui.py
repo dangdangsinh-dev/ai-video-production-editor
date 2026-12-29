@@ -199,7 +199,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             if folder:scan()
             messagebox.showwarning("Chưa khôi phục hết",str(error)+"\nCác clip đã ghi vẫn giữ nguyên. Quét lại batch trước khi làm tiếp.",parent=window);return
         labels={"verified":"Đã có và khớp nhật ký","downloaded":"Vừa tải và xác minh","running":"Đang chạy (tại lúc kiểm tra)",
-                "queued":"Đang chờ (tại lúc kiểm tra)","failed":"Máy chủ báo lỗi","unknown":"Chưa xác định trạng thái",
+                "queued":"Đang chờ (tại lúc kiểm tra)","failed":"Máy chủ báo lỗi, chưa đủ bằng chứng thử lại",
+                "failed-confirmed":"Đã ghi lỗi kết thúc; kiểm tra lại trước khi thử", "unknown":"Chưa xác định trạng thái",
                 "uncertain":"Đã ghi ý định gửi, chưa có mã xác nhận","not-submitted":"Chưa có mốc gửi",
                 "legacy":"Batch cũ chưa lưu mã tác vụ","conflict":"Tệp hoặc kết quả xung đột"}
         lines=[label+": "+", ".join(str(n) for n,v in outcome.items() if v==key)+"." for key,label in labels.items() if key in outcome.values()]
@@ -211,6 +212,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 batch_hint=source;batch_import_button.configure(text="Nhập batch")
                 lines.append("Có thể bấm Nhập batch để xem đề xuất nhập riêng.")
             else:lines.append("Chọn thư mục clip để dùng batch này hoặc nhập vào bộ cảnh chính.")
+        if "failed-confirmed" in outcome.values():lines.append("Mở Tiếp tục phim để xem đề xuất thử lại; sẽ kiểm tra mới máy chủ sau xác nhận.")
         lines.append("Không tự tạo lại hoặc duyệt cảnh. Trạng thái có thể thay đổi sau khi kiểm tra.")
         messagebox.showinfo("Kết quả kiểm tra tác vụ","\n".join(lines),parent=window)
     recover_button=ttk.Button(source_row,text="Khôi phục batch" if job_hint is not None else "Khôi phục ComfyUI",command=recover_jobs)
@@ -486,6 +488,10 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             recover_button.invoke();recover.assert_called_once()
             if recover.call_args.args[:3]!=(plan,Path.cwd().resolve(),True) or "Đang chờ" not in info.call_args.args[1]:
                 raise RuntimeError("Confirmed recovery did not display exact queued state")
+        with patch.object(filedialog,"askdirectory",return_value=str(Path.cwd())),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"showinfo") as info,patch("comfy_bridge.recover_scene_jobs",return_value={1:"failed-confirmed"}) as recover:
+            recover_button.invoke();recover.assert_called_once()
+            if "Đã ghi lỗi kết thúc" not in info.call_args.args[1] or "Tiếp tục phim" not in info.call_args.args[1]:
+                raise RuntimeError("Confirmed error did not show controlled retry route")
         job_hint=Path.cwd().resolve();recover_button.configure(text="Khôi phục batch")
         with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Suggested batch must not reopen chooser")),patch.object(messagebox,"askyesno",return_value=False) as confirm,patch("comfy_bridge.recover_scene_jobs") as recover:
             recover_button.invoke();recover.assert_not_called()
