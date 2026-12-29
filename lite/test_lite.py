@@ -426,6 +426,9 @@ class PaletteTests(unittest.TestCase):
         for foreground,background in [
             ("text","bg"),("text","field"),("text","panel"),("muted","bg"),
             ("primary_text","primary"),("primary_text","primary_hover"),("text","secondary"),
+            ("muted","field"),("muted","panel"),("text","secondary_hover"),
+            ("text","selection"),("disabled_text","disabled"),("stop_text","error"),
+            ("success","panel"),("warning","panel"),("error","panel"),
             ("text","secondary_hover"),("text","selection"),("disabled_text","disabled"),
             ("success","panel"),("warning","panel"),("error","panel"),("stop_text","error"),
         ]:
