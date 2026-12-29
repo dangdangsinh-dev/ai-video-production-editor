@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import http.client
 import json
 from pathlib import Path
@@ -125,6 +126,13 @@ def download_output(name,folder,target,cancelled):
             if not total or (size and size!=total):raise ValueError("Tệp MP4 chưa tải đủ.")
     finally:conn.close()
 
+def _validate_scene_mp4(path):
+    data=probe(path,executable("ffprobe"))
+    if "mp4" not in data.get("format",{}).get("format_name","").split(",") or float(data.get("format",{}).get("duration",0))<=0:
+        raise ValueError("Tệp tải về không phải MP4 có thời lượng hợp lệ.")
+    if not any(s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic") for s in data["streams"]):
+        raise ValueError("Tệp tải về không có video.")
+
 def _publish_scene_output(dest,plan,number,name,folder,cancelled,download,*,before_publish=None):
     """Validate downloaded bytes and refuse to replace any numbered source."""
     from production_planner import scan_scene_clips,scene_file_status
@@ -138,11 +146,7 @@ def _publish_scene_output(dest,plan,number,name,folder,cancelled,download,*,befo
     with tempfile.TemporaryDirectory(prefix=".download-",dir=dest) as work:
         tmp=Path(work)/"clip.mp4"
         download(name,folder,tmp,cancelled)
-        data=probe(tmp,executable("ffprobe"))
-        if "mp4" not in data.get("format",{}).get("format_name","").split(",") or float(data.get("format",{}).get("duration",0))<=0:
-            raise ValueError("Tệp tải về không phải MP4 có thời lượng hợp lệ.")
-        if not any(s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic") for s in data["streams"]):
-            raise ValueError("Tệp tải về không có video.")
+        _validate_scene_mp4(tmp)
         if before_publish is not None:before_publish()
         check_missing()
         path=dest/(stem+".mp4");publish_exclusive(tmp,path)
@@ -167,6 +171,32 @@ def _observed_queue(queue,pid,save_id,prefix):
     return matches[0] if len(matches)==1 else "unknown"
 
 
+def _reconcile_scene_marker(dest,plan,scope,jobs,number,pid,cancel,request,download):
+    """Repair only a missing receipt for a verified, already published result."""
+    from scene_progress import read_scene_jobs,record_scene_download,scene_review_clip
+    count=scope["count"]
+    stem=f"shot-{number:03}"
+    path,signature=scene_review_clip(dest,count,number)
+    if path.name!=stem+".mp4" or signature[0]>MAX_VIDEO:return "conflict"
+    lookup=request("/history/"+quote(pid,safe=""))
+    record=lookup.get(pid) if isinstance(lookup,dict) else None
+    if not isinstance(record,dict):return "conflict"
+    name,sub=extract_output(record,scope["saveNode"],"CreativeStudioLite/"+scope["batchId"],stem)
+    with tempfile.TemporaryDirectory(prefix=".download-",dir=dest) as work:
+        candidate=Path(work)/"clip.mp4"
+        download(name,sub,candidate,cancel)
+        _validate_scene_mp4(candidate)
+        digest=hashlib.sha256()
+        with candidate.open("rb") as stream:
+            for chunk in iter(lambda:stream.read(1024*1024),b""):
+                if cancel.is_set():raise RuntimeError("Đã dừng.")
+                digest.update(chunk)
+        if read_scene_jobs(dest,plan)!=(scope,jobs) or scene_review_clip(dest,count,number)!=(path,signature):
+            return "conflict"
+        record_scene_download(dest,plan,number,cancel,expected_sha256=digest.hexdigest())
+    return "verified"
+
+
 def recover_scene_jobs(plan,folder,confirmed,cancelled=None,*,request=json_request,download=download_output):
     """One explicit read/download pass on the local server. Never POST or retry."""
     from creative_studio_lite import project_path
@@ -181,6 +211,12 @@ def recover_scene_jobs(plan,folder,confirmed,cancelled=None,*,request=json_reque
     for number,(state,pid) in jobs.items():
         if cancel.is_set():raise RuntimeError("Đã dừng.")
         if number in batch["verified"]:result[number]="verified";continue
+        if state=="acknowledged" and number in batch["unrecorded"]:
+            try:result[number]=_reconcile_scene_marker(dest,plan,scope,jobs,number,pid,cancel,request,download)
+            except (OSError,ValueError,RuntimeError,http.client.HTTPException):
+                if cancel.is_set():raise
+                result[number]="conflict"
+            continue
         if number not in batch["pending"]:result[number]="conflict";continue
         if state!="acknowledged":result[number]=state;continue
         history=request("/history/"+quote(pid,safe=""))

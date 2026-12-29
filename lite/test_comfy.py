@@ -147,6 +147,7 @@ class ComfyTests(unittest.TestCase):
                 if path=="/history/job-3":return {}
                 if path=="/history/job-4":return {"job-4":{"status":{"status_str":"error"}}}
                 if path=="/history/job-5":return {"job-5":row(5,"foreign")}
+                if path=="/history/job-7":return {}
                 if path=="/queue":return {"queue_running":[[0,"job-2",graph(2)]],"queue_pending":[[1,"job-3",graph(3)]]}
                 self.fail("unexpected request "+path)
             def download(name,sub,target,cancel):
@@ -164,6 +165,61 @@ class ComfyTests(unittest.TestCase):
             with self.assertRaises(ValueError):cb.recover_scene_jobs(plan,folder,True,request=self.fail)
             revised=copy.deepcopy(plan);revised["shots"][0]["prompt"]="changed"
             with self.assertRaises(ValueError):cb.recover_scene_jobs(revised,folder,True,request=self.fail)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_recovery_reconciles_publish_without_marker_only_on_identical_bytes(self):
+        from scene_progress import (begin_scene_batch, record_scene_intent, record_scene_ack, record_scene_download,
+                                    inspect_scene_batch, SCENE_BATCH_FOLDER)
+        plan={"ratio":"9:16","shots":[{"shot":i,"prompt":"Scene "+str(i)} for i in range(1,4)]}
+        bid="c"*32; namespace="CreativeStudioLite/"+bid
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);fixture=base/"sample.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=2",
+                            "-c:v","libx264","-pix_fmt","yuv420p",str(fixture)],check=True)
+            data=fixture.read_bytes()
+            for case in ("match","different","offline","changed"):
+                with self.subTest(case=case):
+                    parent=base/case;parent.mkdir()
+                    folder=parent/("CreativeStudio-"+bid[:10]);folder.mkdir()
+                    begin_scene_batch(folder,plan,[1,2,3],batch_id=bid,save_node="3")
+                    for n in (1,2):
+                        record_scene_intent(folder,plan,n);record_scene_ack(folder,plan,n,"job-"+str(n))
+                    (folder/"shot-001.mp4").write_bytes(data)
+                    record_scene_download(folder,plan,1)
+                    def download(name,sub,target,cancel):
+                        self.assertEqual((name,sub),("shot-002_001.mp4",namespace))
+                        target.write_bytes(data)
+                    with patch("scene_progress.record_scene_download",side_effect=KeyboardInterrupt):
+                        with self.assertRaises(KeyboardInterrupt):
+                            cb._publish_scene_output(folder,plan,2,"shot-002_001.mp4",namespace,threading.Event(),download)
+                    marker=folder/SCENE_BATCH_FOLDER/"shot-002.json"
+                    clip=folder/"shot-002.mp4"
+                    self.assertEqual(clip.read_bytes(),data)
+                    self.assertFalse(marker.exists())
+                    before={p:p.read_bytes() for p in (folder/SCENE_BATCH_FOLDER).iterdir()}
+                    calls=[];transfer=[]
+                    def request(path,payload=None):
+                        self.assertIsNone(payload);self.assertEqual(path,"/history/job-2");calls.append(path)
+                        if case=="offline":raise ConnectionRefusedError()
+                        return {"job-2":{"status":{"completed":True},"outputs":{"3":{"videos":[
+                            {"filename":"shot-002_001.mp4","subfolder":namespace,"type":"output"}]}}}}
+                    def recovery_download(name,sub,target,cancel):
+                        transfer.append((name,sub));download(name,sub,target,cancel)
+                        if case=="different":target.write_bytes(data+b"changed server bytes")
+                        if case=="changed":clip.write_bytes(data+b"changed local bytes")
+                    with patch.object(cb,"publish_exclusive",side_effect=AssertionError("must not publish MP4")):
+                        self.assertEqual(cb.recover_scene_jobs(plan,folder,True,request=request,download=recovery_download),
+                                         {1:"verified",2:"verified" if case=="match" else "conflict",3:"not-submitted"})
+                    self.assertEqual(len(calls),1)
+                    self.assertEqual(len(transfer),0 if case=="offline" else 1)
+                    self.assertEqual(clip.read_bytes(),data+(b"changed local bytes" if case=="changed" else b""))
+                    self.assertEqual((folder/"shot-001.mp4").read_bytes(),data)
+                    self.assertFalse((folder/"shot-003.mp4").exists())
+                    self.assertEqual(set(folder.iterdir()),{folder/SCENE_BATCH_FOLDER,folder/"shot-001.mp4",clip})
+                    actual={p:p.read_bytes() for p in (folder/SCENE_BATCH_FOLDER).iterdir()}
+                    self.assertEqual(set(actual)-set(before),{marker} if case=="match" else set())
+                    self.assertTrue(all(actual[p]==v for p,v in before.items()))
+                    self.assertEqual(set(inspect_scene_batch(folder,plan)["verified"]),{1,2} if case=="match" else {1})
 
     def test_recovery_rechecks_job_markers_after_download(self):
         from scene_progress import begin_scene_batch,record_scene_intent,record_scene_ack,SCENE_BATCH_FOLDER

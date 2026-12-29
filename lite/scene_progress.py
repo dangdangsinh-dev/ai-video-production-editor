@@ -302,12 +302,15 @@ def read_scene_jobs(folder,plan):
     return scope,jobs
 
 
-def record_scene_download(folder,plan,number,cancelled=None):
+def record_scene_download(folder,plan,number,cancelled=None,*,expected_sha256=None):
     """Record only a published clip, using its full SHA-256 rather than filename."""
     scope=_batch_scope(folder,plan)
     if type(number) is not int or number not in scope["selected"]:raise ValueError("Cảnh không thuộc batch.")
     path,digest=scene_review_digest(folder,scope["count"],number,cancelled)
     if path.name!=f"shot-{number:03}.mp4":raise ValueError("Tên clip không khớp kết quả đã tải.")
+    if expected_sha256 is not None and digest!=expected_sha256:
+        raise ValueError("Clip không khớp kết quả đã xác minh.")
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng xác minh clip.")
     _write_batch_record(folder,f"shot-{number:03}.json",
                         {"version":1,"shot":number,"planSha256":scope["planSha256"],"sha256":digest})
     return digest
