@@ -101,6 +101,40 @@ def parse_mix_command(command,*,has_voice=False,has_music=False):
     return result
 
 
+def transition_level(part):
+    """Explicit supported fade target, never a relative change or an inferred value."""
+    if part in ("khong chuyen canh","bo chuyen canh","bo mo chong","khong mo chong","tat chuyen canh"):
+        return 0
+    if part=="chuyen canh nhe":return 300
+    amount=r"(?:0[,.]([235]) giay|([235]00)\s*ms)"
+    subject=r"(?:thoi luong )?(?:chuyen canh(?: mo chong)?|mo chong)"
+    patterns=(r"chuyen canh (?:mo chong )?",r"(?:dat|chinh) "+subject+r" (?:ve(?: muc)?|thanh|o(?: muc)?|la) ",
+              r"giam "+subject+r" (?:xuong(?: con)?|con|ve(?: muc)?) ",
+              r"tang "+subject+r" (?:len(?: muc)?|den|toi|ve(?: muc)?) ")
+    for prefix in patterns:
+        match=re.fullmatch(prefix+amount,part)
+        if match:return int(match[1])*100 if match[1] else int(match[2])
+    return None
+
+
+def parse_edit_settings_command(command,count,*,has_voice=False,has_music=False):
+    """Prepare settings-only updates; never open files, render or change sources."""
+    if type(count) is not int or not 1<=count<=30 or not isinstance(command,str) or not command.strip() or len(command)>500:
+        raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
+    result={}
+    for part in command_parts(command):
+        fade=transition_level(part)
+        if fade is not None:
+            if fade and count<2:raise ValueError("Chuyển cảnh cần ít nhất 2 clip.")
+            updates={"transition_ms":fade}
+        else:updates=parse_mix_command(part,has_voice=has_voice,has_music=has_music)
+        for key,value in updates.items():
+            if key in result:raise ValueError("Lệnh bị lặp: "+(MIX_LABELS.get(key) or "Chuyển cảnh"))
+            result[key]=value
+    if not result:raise ValueError("Chưa có thiết lập cần chỉnh.")
+    return result
+
+
 def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=False, subtitles=False, transition_ms=0, music=False, asr=False, *, preserve_order=False, music_volume=25, ambient_volume=0, voice_volume=100, dialogue=False):
     if not isinstance(command,str) or not command.strip() or len(command)>500 or not 1<=count<=30:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
@@ -186,11 +220,8 @@ def parse_command(command, count, ratio="9:16", mute=True, reverse=False, audio=
             if kind=="music_volume":once("âm lượng nhạc nền");music_volume=amount
             elif kind=="ambient_volume":once("âm lượng tiếng nền gốc");ambient_volume=amount
             else:once("âm lượng lời thoại");voice_volume=amount
-        elif (fade:=re.fullmatch(r"chuyen canh (?:mo chong )?(?:0[,.]([235]) giay|([235]00)\s*ms)",part)):
-            once("chuyển cảnh");transition_ms=int(fade[1])*100 if fade[1] else int(fade[2])
-        elif part in ("chuyen canh nhe","khong chuyen canh"):
-            once("chuyển cảnh")
-            transition_ms=0 if part.startswith("khong") else 300
+        elif (fade:=transition_level(part)) is not None:
+            once("chuyển cảnh");transition_ms=fade
         elif part in ("nhap loi thoai tu dong","ghep loi thoai tu dong","nhap loi thoai tu thu muc"):
             once("lời thoại tự động");auto_dialogue=True;choose_dialogue_folder=part.endswith("tu thu muc")
         elif part in ("tao giong piper theo kich ban","tao giong piper tu thu muc"):
@@ -251,10 +282,10 @@ def parse_movie_settings_command(command,count,ratio,*,keep_original=False,audio
             transition_ms in (0,200,300,500) and (not transition_ms or count>=2) and
             all(type(v) is int and 0<=v<=100 for v in (ambient_volume,voice_volume,music_volume))):
         parts=list(command_parts(command))
-        if parts and all(mix_level(part) is not None for part in parts):
+        if parts and all(mix_level(part) is not None or transition_level(part) is not None for part in parts):
             return {"keep_original":keep_original,"transition_ms":transition_ms,
                     "ambient_volume":ambient_volume,"voice_volume":voice_volume,"music_volume":music_volume,
-                    **parse_mix_command(command,has_voice=voice,has_music=music)}
+                    **parse_edit_settings_command(command,count,has_voice=voice,has_music=music)}
     parsed=parse_command(command,count,ratio,mute=voice or not keep_original,audio=audio,
         subtitles=subtitles,transition_ms=transition_ms,music=music,asr=asr,
         preserve_order=True,music_volume=music_volume,ambient_volume=ambient_volume,

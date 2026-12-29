@@ -1336,6 +1336,52 @@ with wave.open(a.f,'wb') as out:
         with self.assertRaises(ValueError):
             parse_command("Dựng 2 clip; giảm nhạc nền xuống 20%; không chèn nhạc nền",2,music=True)
 
+    def test_natural_transition_settings_and_mixer_without_render(self):
+        from assembly_workflow import parse_edit_settings_command,parse_movie_settings_command
+        for phrase,expected in (("Giảm chuyển cảnh xuống 0,2 giây",200),("Tăng thời lượng mờ chồng lên 500 ms",500),
+                                ("Đặt chuyển cảnh về mức 300ms",300),("Bỏ mờ chồng",0),("chuyen canh nhe",300)):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_edit_settings_command(phrase,2),{"transition_ms":expected})
+                self.assertEqual(parse_command("Dựng 2 clip; "+phrase+"; xuất MP4",2).transition_ms,expected)
+        phrase="Giảm chuyển cảnh xuống 0,2 giây và đặt giọng đọc 90%; tắt nhạc nền"
+        updates=parse_edit_settings_command(phrase,2,has_voice=True,has_music=True)
+        self.assertEqual(updates,{"transition_ms":200,"voice_volume":90,"music_volume":0})
+        actual=parse_movie_settings_command(phrase,2,"9:16",audio=True,music=True,transition_ms=500,ambient_volume=37)
+        self.assertEqual(actual,{"keep_original":False,"transition_ms":200,"voice_volume":90,"music_volume":0,"ambient_volume":37})
+        self.assertEqual(parse_edit_settings_command("Bỏ chuyển cảnh",1),{"transition_ms":0})
+
+    def test_natural_transition_settings_reject_entire_ambiguous_request(self):
+        from assembly_workflow import parse_edit_settings_command
+        for phrase in ("giảm chuyển cảnh 0,2 giây","tăng chuyển cảnh lên 0,4 giây","chuyển cảnh 100ms",
+                       "bỏ mờ chồng; chuyển cảnh 200ms","chỉnh giọng đọc 90%; xuất MP4",
+                       "bỏ mờ chồng; tự tìm nhạc nền","đặt chuyển cảnh về 200ms; đặt giọng đọc 20%; giọng đọc 30%"):
+            with self.subTest(phrase=phrase),self.assertRaises(ValueError):
+                parse_edit_settings_command(phrase,2,has_voice=True,has_music=True)
+        for count,phrase in ((1,"chuyển cảnh 300ms"),(0,"bỏ mờ chồng"),(2,"nhạc nền 20%; bỏ mờ chồng")):
+            with self.subTest(count=count,phrase=phrase),self.assertRaises(ValueError):parse_edit_settings_command(phrase,count)
+        with self.assertRaises(ValueError):parse_command("Dựng 2 clip; giảm chuyển cảnh xuống 200ms; bỏ mờ chồng",2)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_natural_transition_settings_real_mp4(self):
+        from dataclasses import replace
+        from assembly_workflow import parse_edit_settings_command
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clips=(root/"shot-1.mp4",root/"shot-2.mp4")
+            for path in clips:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            srt=root/"film.srt";srt.write_text("1\n00:00:01,300 --> 00:00:01,700\nKiểm thử\n",encoding="utf-8")
+            source=EditProject(clips,transition_ms=500,subtitles=srt)
+            before={p:p.read_bytes() for p in (*clips,srt)}
+            updates=parse_edit_settings_command("Giảm chuyển cảnh xuống 0,2 giây",2)
+            revised=replace(source,**updates)
+            self.assertEqual(source.transition_ms,500);self.assertEqual(revised.transition_ms,200)
+            self.assertEqual(set(root.iterdir()),set(before))
+            saved=save_edit_project(root/"film.cstudio.json",revised)
+            movie=render_edit_project(saved,root/"film.mp4",progress=lambda _:None,verify=True)
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),1.8,delta=.1)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+
     def test_mix_only_movie_command_preserves_controls(self):
         from assembly_workflow import parse_movie_settings_command
         current=dict(audio=True,music=True,subtitles=True,transition_ms=300,ambient_volume=27,voice_volume=83,music_volume=45)

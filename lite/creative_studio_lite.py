@@ -2009,16 +2009,16 @@ def choose_assembly_command(parent,initial,library_path,*,smoke=False):
 
 
 def choose_mix_command(parent,initial,summary,*,smoke=False):
-    """Small, word-wrapped editor dedicated to slider-only commands."""
+    """Small, word-wrapped editor dedicated to settings-only commands."""
     import tkinter as tk
     from tkinter import ttk,messagebox
-    window=tk.Toplevel(parent);window.title("Phối âm bằng lệnh");window.transient(parent)
+    window=tk.Toplevel(parent);window.title("Phối âm và chuyển cảnh bằng lệnh");window.transient(parent)
     window.geometry("560x300");window.minsize(420,285);window.configure(bg=UI_COLORS["bg"])
     frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
     label=ttk.Label(frame,text=summary,wraplength=510,style="Section.TLabel");label.pack(fill="x",anchor="w")
-    ttk.Label(frame,text="Nhập mức âm lượng đích (0–100%).",style="Muted.TLabel").pack(anchor="w",pady=(8,4))
+    ttk.Label(frame,text="Nhập âm lượng đích (0–100%) hoặc thời lượng chuyển cảnh.",style="Muted.TLabel").pack(anchor="w",pady=(8,4))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
-    hint=ttk.Label(frame,text="Ví dụ: Giảm nhạc nền xuống 20%, giữ tiếng nền gốc ở 35%. Tắt nhạc nền = 0%, không bỏ tệp.",wraplength=510,style="Muted.TLabel")
+    hint=ttk.Label(frame,text="Ví dụ: Giảm chuyển cảnh xuống 0,2 giây và đặt nhạc nền 20%. Tắt nhạc nền = 0%, không bỏ tệp.",wraplength=510,style="Muted.TLabel")
     hint.pack(side="bottom",fill="x",pady=(6,0))
     body=ttk.Frame(frame);body.pack(fill="both",expand=True)
     text=tk.Text(body,height=4,wrap="word",bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
@@ -3102,38 +3102,44 @@ def gui(smoke=False):
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
     def mix_command_dialog():
-        from assembly_workflow import MIX_LABELS,parse_mix_command
+        from assembly_workflow import MIX_LABELS,parse_edit_settings_command
         if worker and worker.is_alive():return
         source=snapshot_project()
         has_voice=bool(source.audio or source.dialogue);has_music=bool(source.music)
         active=([k for k in MIX_LABELS if k!="music_volume"] if has_voice else [])+(["music_volume"] if has_music else [])
-        if not active:
-            messagebox.showinfo("Phối âm","Chọn âm thanh mới, lời thoại theo cảnh hoặc nhạc nền trước. Nếu chỉ dùng tiếng gốc, dùng ô Tắt gốc.",parent=root);return
-        initial="; ".join(f"{MIX_LABELS[k]} {getattr(source,k)}%" for k in active)
+        if not source.clips:
+            messagebox.showinfo("Thiết lập dựng","Chọn ít nhất một clip trước.",parent=root);return
+        parts=[f"{MIX_LABELS[k]} {getattr(source,k)}%" for k in active]
+        if len(source.clips)>=2 or source.transition_ms:
+            parts.append(f"chuyển cảnh {source.transition_ms}ms" if source.transition_ms else "không chuyển cảnh")
+        initial="; ".join(parts) or "Không chuyển cảnh"
         summary="Mức hiện tại: "+initial
         while True:
             command=choose_mix_command(root,initial,summary)
             if command is None:return
             initial=command
-            try:updates=parse_mix_command(command,has_voice=has_voice,has_music=has_music)
+            try:updates=parse_edit_settings_command(command,len(source.clips),has_voice=has_voice,has_music=has_music)
             except ValueError as error:
-                messagebox.showwarning("Chưa áp dụng phối âm",str(error),parent=root);continue
+                messagebox.showwarning("Chưa áp dụng thiết lập",str(error),parent=root);continue
             details="\n".join(f"{MIX_LABELS[k]}: {getattr(source,k)}% → {updates[k]}%" for k in active if k in updates)
-            if not messagebox.askyesno("Xác nhận phối âm",details+
-                    "\n\nChỉ chỉnh thanh âm lượng. Nguồn không được thay đổi; 0% không xóa tệp. Chưa dựng hoặc xuất phim. Áp dụng?",parent=root):
+            if "transition_ms" in updates:
+                details+=("\n" if details else "")+f"Chuyển cảnh: {source.transition_ms}ms → {updates['transition_ms']}ms"
+            if not messagebox.askyesno("Xác nhận thiết lập dựng",details+
+                    "\n\nChỉ chỉnh thiết lập. Nguồn không đổi; 0% không xóa tệp. Nếu đổi chuyển cảnh, hãy kiểm tra lại mốc lời thoại/SRT. Chưa dựng hoặc xuất phim. Áp dụng?",parent=root):
                 return
             if (worker and worker.is_alive()) or snapshot_project()!=source:
-                messagebox.showwarning("Chưa áp dụng phối âm","Dự án đã thay đổi. Mở lại lệnh và xác nhận mức mới.",parent=root);return
+                messagebox.showwarning("Chưa áp dụng thiết lập","Dự án đã thay đổi. Mở lại lệnh và xác nhận mức mới.",parent=root);return
             for key,variable in (("ambient_volume",ambient_level),("voice_volume",voice_level),("music_volume",music_volume)):
                 if key in updates:variable.set(updates[key])
-            update_project_indicator();set_status("Đã chỉnh phối âm; giữ nguyên nguồn. Có thể bấm Xem thử phim.","success")
+            if "transition_ms" in updates:transition.set(next(k for k,v in TRANSITIONS.items() if v==updates["transition_ms"]))
+            update_project_indicator();set_status("Đã chỉnh thiết lập; giữ nguyên nguồn. Kiểm tra lại trước khi dựng.","success")
             return
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
     command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
         activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])
     command_menu.add_command(label="Từ dự án đang mở",command=command_dialog)
     command_menu.add_command(label="Từ thư mục clip riêng…",command=lambda:command_dialog(True))
-    command_menu.add_command(label="Chỉ chỉnh phối âm…",command=mix_command_dialog)
+    command_menu.add_command(label="Chỉ chỉnh phối âm / chuyển cảnh…",command=mix_command_dialog)
     command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
@@ -3301,6 +3307,15 @@ def gui(smoke=False):
             if snapshot_project()!=replace(editor_before,ambient_volume=37,voice_volume=84):
                 raise RuntimeError("Approved mix command changed unrelated project state")
             ambient_level.set(editor_before.ambient_volume);voice_level.set(editor_before.voice_volume)
+            files.append(a);before_transition=snapshot_project()
+            with patch.object(engine,"choose_mix_command",return_value="Giảm chuyển cảnh xuống 0,2 giây và đặt giọng đọc 90%"),patch.object(messagebox,"askyesno",return_value=False),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=before_transition:raise RuntimeError("Declined transition command modified project")
+            with patch.object(engine,"choose_mix_command",return_value="Giảm chuyển cảnh xuống 0,2 giây và đặt giọng đọc 90%"),patch.object(messagebox,"askyesno",return_value=True) as approve,patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+                if "0ms → 200ms" not in approve.call_args.args[1]:raise RuntimeError("Transition confirmation missing")
+            if snapshot_project()!=replace(before_transition,transition_ms=200,voice_volume=90):raise RuntimeError("Settings command changed unrelated project state")
+            files.pop();transition.set(next(k for k,v in TRANSITIONS.items() if v==editor_before.transition_ms));voice_level.set(editor_before.voice_volume)
             with patch.object(filedialog,"askdirectory",return_value=""), patch.object(engine,"choose_assembly_command") as chooser:
                 command_menu.invoke(1);chooser.assert_not_called()
             def fail_dialog(_title,message,**_kwargs):raise RuntimeError(message)
