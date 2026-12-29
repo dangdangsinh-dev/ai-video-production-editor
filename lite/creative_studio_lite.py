@@ -1066,7 +1066,7 @@ def plan_timeline_settings(command,source):
     from assembly_workflow import parse_timeline_settings_command
     updates=parse_timeline_settings_command(command,len(source.clips),
         has_voice=bool(source.audio or source.dialogue),has_music=bool(source.music))
-    changes={k:v for k,v in updates.items() if k!="order"}
+    changes={k:v for k,v in updates.items() if k not in ("order","order_steps")}
     old_order=()
     if "order" in updates:
         old_order=tuple(ordered_inputs(source.clips,source.reverse,preserve_order=source.manual_order))
@@ -2067,7 +2067,7 @@ def choose_mix_command(parent,initial,summary,*,smoke=False):
     label=ttk.Label(frame,text=summary,wraplength=510,style="Section.TLabel");label.pack(fill="x",anchor="w")
     ttk.Label(frame,text="Nhập vị trí clip, chuyển cảnh hoặc mức âm lượng đích.",style="Muted.TLabel").pack(anchor="w",pady=(8,4))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
-    hint=ttk.Label(frame,text="Ví dụ: Đưa vị trí 3 về vị trí 1 và đặt nhạc nền 20%. Vị trí theo danh sách hiện tại, không theo tên cảnh.",wraplength=510,style="Muted.TLabel")
+    hint=ttk.Label(frame,text="Ví dụ: Đưa vị trí 3 về vị trí 1. Dùng “Chuỗi Timeline:” cho 2–6 lần đổi thứ tự; vị trí theo kết quả bước trước.",wraplength=510,style="Muted.TLabel")
     hint.pack(side="bottom",fill="x",pady=(6,0))
     body=ttk.Frame(frame);body.pack(fill="both",expand=True)
     text=tk.Text(body,height=4,wrap="word",bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
@@ -3212,7 +3212,11 @@ def gui(smoke=False):
             if old_order:
                 before="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(old_order,1))
                 after="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(proposed.clips,1))
-                description=(details+"\n\n" if details else "")+"Thứ tự hiện tại:\n"+before+"\n\nThứ tự mới:\n"+after+note
+                intermediate=""
+                if "order_steps" in updates:
+                    intermediate="\n\nChuỗi thao tác (vị trí theo kết quả bước trước):\n"+"\n".join(
+                        f"Bước {i}: "+" → ".join(old_order[j].name for j in step) for i,step in enumerate(updates["order_steps"],1))
+                description=(details+"\n\n" if details else "")+"Thứ tự hiện tại:\n"+before+intermediate+"\n\nThứ tự mới:\n"+after+note
                 if not confirm_assembly_plan(root,"Áp dụng thiết lập",description,title="Xác nhận thứ tự Timeline"):return
             elif not messagebox.askyesno("Xác nhận thiết lập dựng",details+note,parent=root):return
             if (worker and worker.is_alive()) or snapshot_project()!=source:
@@ -3434,6 +3438,19 @@ def gui(smoke=False):
                 command_menu.invoke(2);render.assert_not_called()
             if snapshot_project()!=before_order:raise RuntimeError("Timeline undo did not restore exact draft")
             with patch.object(messagebox,"showwarning") as warn:command_menu.invoke(3);warn.assert_called_once()
+            files.append(b);before_sequence=snapshot_project()
+            sequence="Chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; giọng đọc 85%"
+            with patch.object(engine,"choose_mix_command",return_value=sequence),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+                details=review.call_args.args[2]
+                if "Bước 1: scene-10.mp4 → old.mp4 → scene-2.mp4" not in details or "Bước 2: scene-10.mp4 → scene-2.mp4 → old.mp4" not in details:raise RuntimeError("Sequence review missing")
+            if snapshot_project()!=before_sequence:raise RuntimeError("Cancelled sequence changed project")
+            with patch.object(engine,"choose_mix_command",return_value=sequence),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=replace(before_sequence,clips=(b,a,old),manual_order=True,reverse=False,voice_volume=85):raise RuntimeError("Timeline sequence changed unrelated state")
+            with patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(3);render.assert_not_called()
+            if snapshot_project()!=before_sequence:raise RuntimeError("Sequence undo did not restore original draft")
             files[:]=before_order.clips;manual_order.set(before_order.manual_order);reverse.set(before_order.reverse)
             files.pop();transition.set(next(k for k,v in TRANSITIONS.items() if v==editor_before.transition_ms));voice_level.set(editor_before.voice_volume)
             refresh()

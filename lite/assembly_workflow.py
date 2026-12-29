@@ -136,10 +136,13 @@ def parse_edit_settings_command(command,count,*,has_voice=False,has_music=False)
 
 
 def parse_timeline_settings_command(command,count,*,has_voice=False,has_music=False):
-    """One explicit permutation of displayed positions plus independent setting targets."""
+    """Plan one permutation, or an explicitly opted-in sequence of up to six."""
     if type(count) is not int or not 1<=count<=30 or not isinstance(command,str) or not command.strip() or len(command)>500:
         raise ValueError("Chọn 1–30 clip và nhập câu lệnh tối đa 500 ký tự.")
-    result={}
+    prefix,separator,body=command.partition(":")
+    sequential=bool(separator and fold(prefix)=="chuoi timeline")
+    if sequential:command=body
+    result={};steps=[]
     for part in command_parts(command):
         move=re.fullmatch(r"(?:di chuyen|dua) (?:clip o )?vi tri (\d{1,2}) (?:den|ve|sang) vi tri (\d{1,2})",part)
         swap=re.fullmatch(r"doi cho (?:clip o )?vi tri (\d{1,2}) voi vi tri (\d{1,2})",part)
@@ -154,11 +157,20 @@ def parse_timeline_settings_command(command,count,*,has_voice=False,has_music=Fa
                 if move:order.insert(b,order.pop(a))
                 else:order[a],order[b]=order[b],order[a]
             else:order.reverse()
+            if sequential:
+                previous=steps[-1] if steps else tuple(range(count))
+                steps.append(tuple(previous[i] for i in order))
+                if len(steps)>6:raise ValueError("Chuỗi Timeline tối đa 6 thao tác thứ tự.")
+                continue
             updates={"order":tuple(order)}
         else:updates=parse_edit_settings_command(part,count,has_voice=has_voice,has_music=has_music)
         for key,value in updates.items():
             if key in result:raise ValueError("Lệnh bị lặp: "+(MIX_LABELS.get(key) or {"transition_ms":"Chuyển cảnh","order":"Thứ tự"}[key]))
             result[key]=value
+    if sequential:
+        if len(steps)<2:raise ValueError("Chuỗi Timeline cần ít nhất hai thao tác thứ tự; dùng lệnh thường cho một thao tác.")
+        if steps[-1]==tuple(range(count)):raise ValueError("Chuỗi đưa thứ tự về trạng thái cũ; kiểm tra lại yêu cầu.")
+        result.update(order=steps[-1],order_steps=tuple(steps))
     if not result:raise ValueError("Chưa có thiết lập cần chỉnh.")
     return result
 
