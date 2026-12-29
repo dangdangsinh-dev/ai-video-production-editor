@@ -9,6 +9,7 @@
 - Không ghi đè file đã có. Không thay đổi video nguồn. Chọn tên mới cho phim xuất.
 - Khi cửa sổ rộng, ô **Lệnh cục bộ · dựng / Timeline** trong khung xem trước nhận lệnh dựng như trước, hoặc `Chỉ chỉnh Timeline: đặt giọng đọc 84%` để mở trình chỉnh thiết lập, và `Hoàn tác lệnh Timeline` để mở xác nhận hoàn tác. Lệnh chỉnh/hoàn tác chỉ tác động dự án đang mở khi xác nhận; không dựng, không xuất, không gọi AI. Hủy giữ nguyên nội dung ô lệnh và dự án. Cửa sổ hẹp vẫn có các mục tương ứng trong nút Dựng theo lệnh.
 - Kiểm thử: `python -m unittest -v test_lite.py test_planner.py test_workflow.py test_comfy.py test_windows_preview.py` (cần FFmpeg/FFprobe trong PATH).
+- Các ca tích hợp trong `test_lite.py` cô lập dữ liệu ứng dụng của tiến trình kiểm thử và CLI con trong thư mục tạm riêng, gồm lịch sử dự án. Không cần đổi thư mục dữ liệu hoặc cấu hình Creative Studio của người đang sử dụng.
 
 ## Ràng buộc tính liên tục trong prompt
 - Trong **Bộ nhớ nhân vật**, nhập tên, ngoại hình, trang phục và tính cách. Ghi các đạo cụ và bối cảnh dài hạn vào Ghi chú dự án (ví dụ xe Hyundai nhỏ màu đỏ, ánh sáng chiều, không sân khấu). Dùng đúng tên ở trường nhân vật từng cảnh.
