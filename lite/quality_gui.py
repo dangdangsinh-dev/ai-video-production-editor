@@ -255,6 +255,121 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
     return opened
 
 
+
+def choose_recent_movie_recovery(parent,palette,history,*,smoke=False):
+    """Return a selected snapshot, "" for manual browse, or None for cancel."""
+    from comfy_bridge import recent_movie_recoveries,movie_recovery_candidate_label
+    window=tk.Toplevel(parent);window.title("Nhật ký hậu kỳ gần đây")
+    window.geometry("720x450");window.minsize(480,330);window.transient(parent);window.configure(bg=palette["bg"])
+    previous=parent.grab_current();window.grab_set()
+    body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
+    # Fixed-height, scrollable path detail: long Windows paths cannot push
+    # the list or footer below the bottom edge.
+    path_area=ttk.Frame(body);path_area.pack(side="bottom",fill="x",pady=(6,0))
+    path_view=tk.Text(path_area,height=2,width=1,wrap="char",bg=palette["field"],fg=palette["text"],
+                      relief="flat",state="disabled")
+    path_scroll=ttk.Scrollbar(path_area,command=path_view.yview);path_scroll.pack(side="right",fill="y")
+    path_view.configure(yscrollcommand=path_scroll.set);path_view.pack(fill="x",expand=True)
+    status=tk.StringVar(value="Đang tìm trong tối đa 15 dự án đã mở/lưu gần đây…")
+    status_label=ttk.Label(body,textvariable=status,wraplength=430,style="Muted.TLabel")
+    status_label.pack(fill="x",pady=(0,8))
+    area=ttk.Frame(body);area.pack(fill="both",expand=True)
+    box=tk.Listbox(area,exportselection=False,bg=palette["field"],fg=palette["text"],selectbackground=palette["selection"],
+                   selectforeground=palette["text"],highlightthickness=0,activestyle="dotbox")
+    scroll=ttk.Scrollbar(area,command=box.yview);scroll.pack(side="right",fill="y")
+    box.configure(yscrollcommand=scroll.set);box.pack(fill="both",expand=True)
+    body.bind("<Configure>",lambda e:status_label.configure(wraplength=max(200,e.width-12)))
+    result=[];entries=();events=queue.Queue();cancel=threading.Event();timer=None
+    def close(value=None):
+        result.append(value);cancel.set()
+        if timer is not None:window.after_cancel(timer)
+        window.grab_release();window.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    def selected():
+        indices=box.curselection()
+        return entries[indices[0]] if indices and indices[0]<len(entries) else None
+    def update_selection(*_):
+        entry=selected()
+        path_view.configure(state="normal");path_view.delete("1.0","end")
+        if entry:path_view.insert("1.0",str(entry.path))
+        path_view.configure(state="disabled");path_view.yview_moveto(0)
+        open_button.configure(state="normal" if entry else "disabled")
+    def open_selected():
+        entry=selected()
+        if entry is not None:close(entry)
+    browse_button=ttk.Button(actions,text="Chọn tệp khác…",command=lambda:close(""))
+    browse_button.pack(side="left")
+    ttk.Button(actions,text="Hủy",command=close).pack(side="right")
+    open_button=ttk.Button(actions,text="Xem nhật ký",style="Primary.TButton",command=open_selected,state="disabled")
+    open_button.pack(side="right",padx=6)
+    box.bind("<<ListboxSelect>>",update_selection);box.bind("<Double-Button-1>",lambda _:open_selected())
+    window.protocol("WM_DELETE_WINDOW",close);window.bind("<Escape>",lambda _:close())
+    def finish(found,error=None):
+        nonlocal entries
+        if error is not None:
+            status.set("Không đọc được lịch sử dự án. Chọn tệp nhật ký khác; lịch sử không đổi.")
+            return
+        entries,invalid,unavailable=found
+        for entry in entries:
+            box.insert("end",entry.path.parent.name+" · "+movie_recovery_candidate_label(entry))
+        detail=(f"{len(entries)} nhật ký · theo lịch sử mở/lưu dự án (không phải thời điểm dựng)."
+                if entries else "Không tìm thấy nhật ký trong lịch sử gần đây. Có thể chọn tệp khác.")
+        if invalid or unavailable:detail+=f" Bỏ qua {invalid} nhật ký không đọc được và {unavailable} thư mục không truy cập được."
+        detail+=" Chỉ xem nhật ký; chưa xác nhận MP4."
+        status.set(detail)
+        if entries:box.selection_set(0)
+        update_selection()
+    def poll():
+        nonlocal timer
+        timer=None
+        try:found,error=events.get_nowait()
+        except queue.Empty:timer=window.after(100,poll);return
+        finish(found,error)
+    def worker():
+        try:events.put((recent_movie_recoveries(history,cancel),None))
+        except Exception as error:events.put((None,error))
+    if smoke:
+        finish(recent_movie_recoveries(history,cancel))
+        window.geometry("480x330");window.update_idletasks();window.update()
+        if not all(w.winfo_ismapped() for w in (box,scroll,browse_button,open_button,status_label,path_view,path_scroll)):
+            raise RuntimeError("Recent movie recovery controls clipped")
+        if open_button.winfo_rooty()+open_button.winfo_height()>window.winfo_rooty()+window.winfo_height():
+            raise RuntimeError("Recent movie recovery footer clipped")
+        if entries:
+            if path_view.get("1.0","end-1c")!=str(entries[0].path):raise RuntimeError("Recent journal path missing")
+            open_button.invoke()
+        else:
+            if not open_button.instate(["disabled"]):raise RuntimeError("Missing recovery cannot be selected")
+            browse_button.invoke()
+    else:
+        threading.Thread(target=worker,daemon=True).start();poll();parent.wait_window(window)
+    return result[0] if result else None
+
+
+def open_recent_movie_recovery(parent,palette,history,on_open_project=None,*,initialdir=None):
+    """Shared planner/editor entry: discovery or manual browse, no automatic open."""
+    from tkinter import filedialog,messagebox
+    from pathlib import Path
+    from comfy_bridge import (MovieRecoveryCandidate,reopen_recent_movie_recovery,load_movie_recovery,
+                              load_movie_run,MOVIE_RUN_NAME)
+    choice=choose_recent_movie_recovery(parent,palette,history)
+    if choice is None:return False
+    try:
+        if isinstance(choice,MovieRecoveryCandidate):
+            value=reopen_recent_movie_recovery(choice);kind=choice.kind
+        elif choice=="":
+            path=filedialog.askopenfilename(parent=parent,title="Chọn nhật ký phục hồi dựng phim đã lưu",
+                initialdir=initialdir,filetypes=[("Nhật ký phục hồi dựng phim","*.crecovery.json")])
+            if not path:return False
+            kind="run" if Path(path).name==MOVIE_RUN_NAME else "interrupted"
+            value=load_movie_run(path) if kind=="run" else load_movie_recovery(path)
+        else:raise ValueError("Chưa chọn nhật ký hợp lệ.")
+    except (OSError,ValueError,TypeError) as error:
+        messagebox.showwarning("Không mở được nhật ký hậu kỳ",str(error),parent=parent);return False
+    if kind=="run":return open_movie_run_recovery(parent,palette,value,on_open_project)
+    return open_movie_recovery(parent,palette,value,on_open_project)
+
 def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False,smoke_dispatch=False):
     """Show an ephemeral snapshot; only an explicit click opens the next existing workflow."""
     from tkinter import filedialog

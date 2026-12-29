@@ -40,7 +40,7 @@ _ACTION_ALIASES={
     "tao canh thieu lam lai":"pending","tao canh thieu":"pending","tao lai canh thieu":"pending",
     "dung clip da co":"reuse","dung tu clip da co":"reuse","dung phim tu clip da co":"reuse",
     "phuc hoi lan dung":"recover","phuc hoi lan dung vua loi":"recover",
-    "mo nhat ky hau ky":"run-recovery","mo nhat ky phuc hoi dung phim":"run-recovery",
+    "mo nhat ky hau ky":"run-recovery","mo nhat ky hau ky gan day":"run-recovery","mo nhat ky phuc hoi dung phim":"run-recovery",
 }
 
 
@@ -253,7 +253,7 @@ def production_action_route(action,*,has_idea,model_selected,local_confirmed,pla
         "load":("load","Chỉ nạp thiết lập; không chạy AI."),
         "continue":("progress","Mở Tiến độ sản xuất và chọn bước phù hợp với trạng thái phim."),
         "review":("review","Kiểm tra kế hoạch hiện tại, không dựng hoặc tạo clip."),
-        "run-recovery":("movie-run-recovery","Chọn nhật ký hậu kỳ cục bộ; không đổi kế hoạch, không tự dựng hay gọi AI."),
+        "run-recovery":("movie-run-recovery","Tìm nhật ký hậu kỳ từ lịch sử dự án cục bộ hoặc chọn tệp khác; không đổi kế hoạch, không tự dựng hay gọi AI."),
         "reuse":("movie-existing","Chuẩn bị dựng clip có sẵn; kiểm tra nguồn và xác nhận trước khi xuất. Không gọi ComfyUI."),
     }
     if action in ("plan","assistant"):

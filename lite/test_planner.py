@@ -402,6 +402,7 @@ class ProductionAssistantTests(unittest.TestCase):
         for text,action in (("Tiếp tục phim","continue"),("tiep tuc","continue"),("Lập cảnh","plan"),
                             ("Kiểm tra phim","review"),("Dựng clip đã có","reuse"),("Tạo cảnh thiếu/làm lại","pending"),
                             ("Phục hồi lần dựng","recover"),("Mở nhật ký hậu kỳ","run-recovery"),
+                            ("Mở nhật ký hậu kỳ gần đây","run-recovery"),
                             ("Mở nhật ký phục hồi dựng phim","run-recovery"),("Mở Trợ lý sản xuất","assistant")):
             with self.subTest(text=text):
                 self.assertEqual(resolve_production_command(text,skills),{"action":action,"settings":None})

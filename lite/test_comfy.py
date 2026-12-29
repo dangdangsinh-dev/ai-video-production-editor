@@ -1176,6 +1176,148 @@ with wave.open(a.f,'wb') as w:
                     p:v for p,v in originals.items() if not change_at or p.name!="movie-prepared.crecovery.json"})
                 self.assertFalse((base/"movie-reviewed.crecovery.json").exists())
 
+    def test_recent_movie_recovery_discovery_is_bounded_read_only_and_ordered(self):
+        from creative_studio_lite import write_recent_projects
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            def make(name):
+                folder=base/name;folder.mkdir()
+                project=folder/"film.cstudio.json";project.write_bytes(b"saved project")
+                run=cb.begin_movie_run(project,folder/"film.mp4",cb.movie_project_digest(project))
+                return project,run
+            older,older_run=make("older");latest,latest_run=make("latest")
+            failure=cb.MovieInterrupted(RuntimeError("private diagnostic"),latest.parent,latest,None,"before")
+            latest_error=cb.save_movie_recovery(failure,cb.movie_project_digest(latest))
+            # Discovery reports historical evidence even if the draft has moved.
+            latest.unlink()
+            broken,broken_run=make("broken");broken_run.write_text("{",encoding="utf-8")
+            unrelated,unrelated_run=make("unrelated")
+            untracked,untracked_run=make("untracked")
+            missing=base/"missing"/"film.cstudio.json"
+            write_recent_projects(self.history,[latest,broken,older,missing,unrelated.with_name("other.cstudio.json")])
+            before=self.history.read_bytes()
+            with patch.object(cb,"movie_project_digest",side_effect=AssertionError("Must not read project")), \
+                 patch.object(cb,"_movie_run_identity",side_effect=AssertionError("Must not read MP4")), \
+                 patch("creative_studio_lite.load_edit_project",side_effect=AssertionError("Must not open project")), \
+                 patch.object(Path,"iterdir",side_effect=AssertionError("Must not scan directory")):
+                entries,invalid,unavailable=cb.recent_movie_recoveries(self.history)
+                self.assertEqual([x.path for x in entries],[latest_error,latest_run,older_run])
+                self.assertEqual([(x.kind,x.stage) for x in entries],[("interrupted","before"),("run","saved"),("run","saved")])
+                self.assertEqual((invalid,unavailable),(1,1))
+                self.assertIn("Dừng trước dựng",cb.movie_recovery_candidate_label(entries[0]))
+                self.assertEqual(cb.reopen_recent_movie_recovery(entries[0]).project,latest)
+                self.assertEqual(cb.reopen_recent_movie_recovery(entries[1])["output"],latest.parent/"film.mp4")
+            self.assertEqual(self.history.read_bytes(),before)
+            self.assertFalse(latest.exists())
+            self.assertNotIn(unrelated_run,[x.path for x in entries])
+            self.assertNotIn(untracked_run,[x.path for x in entries])
+
+    def test_recent_movie_recovery_rechecks_selected_evidence_and_never_promotes_it(self):
+        from creative_studio_lite import write_recent_projects
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d).resolve();project=folder/"film.cstudio.json";project.write_bytes(b"saved project")
+            output=folder/"film.mp4";digest=cb.movie_project_digest(project)
+            run=cb.begin_movie_run(project,output,digest)
+            error=cb.save_movie_recovery(cb.MovieInterrupted(RuntimeError("first error"),folder,project,None,"before"),digest)
+            write_recent_projects(self.history,[project])
+            (old_error,old_run),_,_=cb.recent_movie_recoveries(self.history)
+            cb.record_movie_run_stage(run,"prepared")
+            with self.assertRaisesRegex(ValueError,"thay đổi"):
+                cb.reopen_recent_movie_recovery(old_run)
+            content=json.loads(error.read_text(encoding="utf-8"));content["cause"]="other error"
+            error.write_text(json.dumps(content),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"thay đổi"):
+                cb.reopen_recent_movie_recovery(old_error)
+            (new_error,new_run),_,_=cb.recent_movie_recoveries(self.history)
+            self.assertEqual(cb.reopen_recent_movie_recovery(new_run)["stage"],"prepared")
+            self.assertEqual(cb.reopen_recent_movie_recovery(new_error).cause,"other error")
+            error.unlink()
+            with self.assertRaisesRegex(ValueError,"không còn đọc được"):
+                cb.reopen_recent_movie_recovery(new_error)
+            self.assertFalse(output.exists())
+            self.assertFalse((folder/"movie-reviewed.crecovery.json").exists())
+
+    def test_recent_movie_recovery_handles_cancellation_corrupt_history_and_links(self):
+        from creative_studio_lite import write_recent_projects
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d).resolve();project=folder/"film.cstudio.json";project.write_bytes(b"saved project")
+            run=cb.begin_movie_run(project,folder/"film.mp4",cb.movie_project_digest(project))
+            write_recent_projects(self.history,[project]);before=self.history.read_bytes()
+            cancel=threading.Event();cancel.set()
+            with patch("creative_studio_lite.load_recent_projects",side_effect=AssertionError("Cancelled scan read history")):
+                with self.assertRaisesRegex(RuntimeError,"Đã dừng"):
+                    cb.recent_movie_recoveries(self.history,cancel)
+            cancel.clear();load=cb.load_movie_run
+            def interrupt(path):
+                cancel.set();return load(path)
+            with patch.object(cb,"load_movie_run",side_effect=interrupt):
+                with self.assertRaisesRegex(RuntimeError,"Đã dừng"):
+                    cb.recent_movie_recoveries(self.history,cancel)
+            self.assertEqual(self.history.read_bytes(),before)
+            # If the filesystem supports links, replacing the journal with one
+            # must never cause us to parse an unrelated file.
+            moved=folder/"other.json";run.rename(moved)
+            try:run.symlink_to(moved)
+            except (OSError,NotImplementedError):
+                moved.rename(run)
+            else:
+                with patch.object(cb,"load_movie_run",side_effect=AssertionError("Linked journal was loaded")):
+                    entries,invalid,unavailable=cb.recent_movie_recoveries(self.history)
+                self.assertEqual((entries,invalid,unavailable),((),1,0))
+            self.history.write_bytes(b"{broken")
+            original=self.history.read_bytes()
+            with self.assertRaises(ValueError):cb.recent_movie_recoveries(self.history)
+            self.assertEqual(self.history.read_bytes(),original)
+
+    def test_recent_movie_recovery_ui_choice_is_explicit_and_stale_choice_is_blocked(self):
+        from creative_studio_lite import write_recent_projects
+        from quality_gui import open_recent_movie_recovery
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d).resolve();project=folder/"film.cstudio.json";project.write_bytes(b"saved project")
+            run=cb.begin_movie_run(project,folder/"film.mp4",cb.movie_project_digest(project))
+            write_recent_projects(self.history,[project])
+            [entry],_,_=cb.recent_movie_recoveries(self.history)
+            parent=Mock();palette={};opener=Mock()
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=None), \
+                 patch("tkinter.filedialog.askopenfilename",side_effect=AssertionError("Cancelled chooser")), \
+                 patch("quality_gui.open_movie_run_recovery",side_effect=AssertionError("No selection")):
+                self.assertFalse(open_recent_movie_recovery(parent,palette,self.history,opener))
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=""), \
+                 patch("tkinter.filedialog.askopenfilename",return_value=str(run)) as browse, \
+                 patch("quality_gui.open_movie_run_recovery",return_value=False) as review:
+                self.assertFalse(open_recent_movie_recovery(parent,palette,self.history,opener))
+                browse.assert_called_once();review.assert_called_once_with(parent,palette,cb.load_movie_run(run),opener)
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=entry), \
+                 patch("tkinter.filedialog.askopenfilename",side_effect=AssertionError("Selected list entry")), \
+                 patch("quality_gui.open_movie_run_recovery",return_value=False) as review:
+                self.assertFalse(open_recent_movie_recovery(parent,palette,self.history,opener))
+                review.assert_called_once_with(parent,palette,cb.load_movie_run(run),opener)
+            cb.record_movie_run_stage(run,"prepared")
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=entry), \
+                 patch("quality_gui.open_movie_run_recovery",side_effect=AssertionError("Stale choice")), \
+                 patch("tkinter.messagebox.showwarning") as warn:
+                self.assertFalse(open_recent_movie_recovery(parent,palette,self.history,opener))
+                warn.assert_called_once();self.assertIn("đã thay đổi",warn.call_args.args[1])
+            opener.assert_not_called()
+
+    def test_saved_movie_draft_is_in_recent_history_before_first_run_marker(self):
+        from creative_studio_lite import load_recent_projects
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();source=base/"source";source.mkdir();outdir=base/"exports";outdir.mkdir()
+            (source/"shot-001.mp4").write_bytes(b"fixture");output=outdir/"movie.mp4"
+            def interrupted(project,out,digest):
+                self.assertEqual(load_recent_projects(self.history),[project])
+                raise KeyboardInterrupt("simulate interruption before marker")
+            with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
+                 patch("creative_studio_lite.verify_h264_engine"),patch.object(cb,"begin_movie_run",side_effect=interrupted):
+                with self.assertRaises(KeyboardInterrupt):
+                    cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None)
+            [project]=load_recent_projects(self.history)
+            self.assertTrue(project.is_file());self.assertFalse((project.parent/cb.MOVIE_RUN_NAME).exists())
+            self.assertFalse(output.exists())
+            self.assertEqual(cb.recent_movie_recoveries(self.history),((),0,0))
+
     def test_stop_after_submit_does_not_retry(self):
         cancel=threading.Event();posts=[]
         def request(path,payload=None):

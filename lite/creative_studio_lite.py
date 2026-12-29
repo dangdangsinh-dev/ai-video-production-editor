@@ -3510,6 +3510,11 @@ def gui(smoke=False):
             start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
                   initial_output_name="Creative-Studio-tiep-tuc.mp4",resume_receipt=receipt)
         except Exception as error:messagebox.showerror("Không tiếp tục được",str(error)+"\nNếu thiếu nguồn, dùng Mở dự án để nối lại tệp.",parent=root)
+    def recent_movie_recovery_ui():
+        if worker and worker.is_alive():return
+        from quality_gui import open_recent_movie_recovery
+        open_recent_movie_recovery(root,UI_COLORS,recent_projects_path(),
+            lambda path,owner:open_project_ui(path,owner=owner))
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
     command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
         activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])
@@ -3518,6 +3523,7 @@ def gui(smoke=False):
     command_menu.add_command(label="Chỉ chỉnh Timeline…",command=mix_command_dialog)
     command_menu.add_command(label="Hoàn tác lệnh Timeline…",command=undo_timeline_command)
     command_menu.add_command(label="Tiếp tục bản dựng đã lưu…",command=resume_saved_render_ui)
+    command_menu.add_command(label="Nhật ký hậu kỳ gần đây…",command=recent_movie_recovery_ui)
     command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
@@ -3664,6 +3670,11 @@ def gui(smoke=False):
             # confirmed worker arguments, while an unrelated edit is unsaved.
             from unittest.mock import patch
             engine=sys.modules[__name__]
+            before_journal=snapshot_project()
+            with patch("quality_gui.open_recent_movie_recovery",return_value=False) as journal,patch.object(engine,"assemble",side_effect=AssertionError("Journal must not render")):
+                command_menu.invoke(5)
+                journal.assert_called_once()
+                if snapshot_project()!=before_journal:raise RuntimeError("Cancel journal changed editor")
             separate=Path(test_dir).resolve()/"new-clips";separate.mkdir()
             a=separate/"scene-2.mp4";b=separate/"scene-10.mp4"
             for path in (a,b):path.write_bytes(b"fixture")

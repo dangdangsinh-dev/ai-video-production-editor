@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import dataclass,field
 import hashlib
 import http.client
 import json
@@ -561,6 +562,94 @@ def verify_movie_run_project(state):
     return state["project"]
 
 
+
+@dataclass(frozen=True)
+class MovieRecoveryCandidate:
+    """A read-only, session-local snapshot of a validated journal."""
+    path: Path
+    kind: str
+    stage: str
+    evidence: tuple = field(repr=False)
+
+
+def _inspect_recent_movie_recovery(path):
+    from creative_studio_lite import project_path
+    # History was canonical when saved. Do not follow newly redirected folders
+    # or journal links to discover unrelated files.
+    path=Path(path)
+    if project_path(path.parent)!=path.parent or path.is_symlink() or project_path(path)!=path:
+        raise ValueError("Đường dẫn nhật ký đã đổi hoặc là liên kết.")
+    if path.name==MOVIE_RUN_NAME:
+        value=load_movie_run(path)
+        # Compare all validated semantic fields, including the complete stage identity.
+        evidence=(value["project"],value["output"],value["projectSha256"],value["runId"],
+                  tuple(value["movieIdentity"] or ()),value["warnings"])
+        return MovieRecoveryCandidate(path,"run",value["stage"],evidence),value
+    if path.name==MOVIE_RECOVERY_NAME:
+        value=load_movie_recovery(path)
+        evidence=(value.project,value.source_folder,value.movie,value.project_digest,
+                  value.cancelled,value.cause,value.checks)
+        return MovieRecoveryCandidate(path,"interrupted",value.stage,evidence),value
+    raise ValueError("Không phải tên nhật ký hậu kỳ đã hỗ trợ.")
+
+
+def recent_movie_recoveries(history,cancelled=None):
+    """Discover only known journal names beside the latest 15 history entries.
+
+    The history order is last opened/saved project, not inferred render time.
+    No project, media or report contents are opened and no history is changed.
+    """
+    from creative_studio_lite import load_recent_projects,project_path
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng tìm nhật ký hậu kỳ.")
+    stop()
+    projects=load_recent_projects(history)
+    candidates=[];unavailable=0;invalid=0
+    for project in projects:
+        stop()
+        if project.name!="film.cstudio.json":continue
+        folder=project.parent
+        try:
+            if project_path(folder)!=folder or not folder.is_dir():
+                unavailable+=1;continue
+        except (OSError,ValueError,TypeError,RuntimeError):
+            unavailable+=1;continue
+        # Both forms may coexist: the interruption explains the error, and the
+        # run markers show durable stages. Do not merge or prefer one as truth.
+        for name in (MOVIE_RECOVERY_NAME,MOVIE_RUN_NAME):
+            stop()
+            path=folder/name
+            try:path.lstat()
+            except FileNotFoundError:continue
+            except OSError:
+                invalid+=1;continue
+            try:
+                entry,_=_inspect_recent_movie_recovery(path)
+            except (OSError,ValueError,TypeError,RuntimeError):
+                invalid+=1;continue
+            candidates.append(entry)
+    stop()
+    return tuple(candidates),invalid,unavailable
+
+
+def reopen_recent_movie_recovery(candidate):
+    """Reject changed/deleted/corrupt evidence between listing and selection."""
+    if not isinstance(candidate,MovieRecoveryCandidate):raise ValueError("Chưa chọn nhật ký hợp lệ.")
+    try:current,value=_inspect_recent_movie_recovery(candidate.path)
+    except (OSError,ValueError,TypeError,RuntimeError) as error:
+        raise ValueError("Nhật ký không còn đọc được; mở lại danh sách: "+str(error)) from error
+    if current!=candidate:
+        raise ValueError("Nhật ký đã thay đổi sau khi tìm; mở lại danh sách để xem mốc mới.")
+    return value
+
+
+def movie_recovery_candidate_label(candidate):
+    labels={"run":{"saved":"Đã lưu dự án","prepared":"Qua kiểm tra trước dựng",
+                   "encoded":"Đã ghi MP4, chưa có mốc đạt","reviewed":"Đã ghi nhận kiểm tra kỹ thuật đạt"},
+            "interrupted":{"before":"Dừng trước dựng","render":"Dừng khi dựng","after":"Dừng sau xuất"}}
+    return ("Mốc dựng · " if candidate.kind=="run" else "Lần dừng · ")+labels[candidate.kind][candidate.stage]
+
 def movie_run_output_route(state):
     """Select the safe next action from a fresh lightweight output identity check."""
     import os
@@ -898,6 +987,11 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         stage="before"
         try:saved_digest=movie_project_digest(saved_project)
         except (OSError,ValueError) as error:digest_notice=str(error)
+        # Register the saved draft before publishing a run marker, so a crash
+        # between those steps does not hide an already-written marker from the
+        # recent-project discovery path. A history failure remains advisory.
+        history_notice=record_recent_project(saved_project)
+        if history_notice:progress(history_notice.strip())
         try:
             if saved_digest is None:raise ValueError(digest_notice or "Chưa có dấu vân tay dự án.")
             run_path=begin_movie_run(saved_project,dest,saved_digest)
@@ -908,8 +1002,6 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
             try:record_movie_run_stage(run_path,stage,**fields)
             except (OSError,ValueError,TypeError) as error:
                 progress("Không lưu được mốc dựng phim: "+str(error));run_path=None
-        history_notice=record_recent_project(project)
-        if history_notice:progress(history_notice.strip())
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         def store_report(phase,report):
             nonlocal stage

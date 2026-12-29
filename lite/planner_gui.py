@@ -797,20 +797,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             close()
     def open_movie_recovery_file():
         if busy:return
-        from comfy_bridge import load_movie_recovery,load_movie_run,MOVIE_RUN_NAME
-        path=filedialog.askopenfilename(parent=window,title="Chọn nhật ký phục hồi dựng phim đã lưu",
-            initialdir=str(last_movie_failure.recovery_path.parent) if last_movie_failure is not None and last_movie_failure.recovery_path is not None else None,
-            filetypes=[("Nhật ký phục hồi dựng phim","*.crecovery.json")])
-        if not path:return
-        if Path(path).name==MOVIE_RUN_NAME:
-            from quality_gui import open_movie_run_recovery
-            try:state=load_movie_run(path)
-            except (OSError,ValueError,TypeError) as error:messagebox.showerror("Không mở được mốc dựng phim",str(error),parent=window);return
-            if open_movie_run_recovery(window,palette,state,on_open_project):close()
-            return
-        try:failure=load_movie_recovery(path)
-        except (OSError,ValueError,TypeError) as error:messagebox.showerror("Không mở được nhật ký phục hồi",str(error),parent=window);return
-        if offer_movie_recovery(failure):close()
+        from creative_studio_lite import recent_projects_path
+        from quality_gui import open_recent_movie_recovery
+        initialdir=str(last_movie_failure.recovery_path.parent) if last_movie_failure is not None and last_movie_failure.recovery_path is not None else None
+        if open_recent_movie_recovery(window,palette,recent_projects_path(),on_open_project,initialdir=initialdir):close()
     def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
@@ -1438,8 +1428,21 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True):
                 raise RuntimeError("Independent audit smoke must not open project")
             candidate.unlink()
-            with patch.object(filedialog,"askopenfilename",return_value=""),patch("comfy_bridge.load_movie_recovery",side_effect=AssertionError("Cancelled journal selection")):
+            from creative_studio_lite import write_recent_projects
+            from quality_gui import choose_recent_movie_recovery
+            history=progress_folder/"recent-fixture.json"
+            write_recent_projects(history,[saved])
+            entry=choose_recent_movie_recovery(window,palette,history,smoke=True)
+            if entry.path!=journal:raise RuntimeError("Recent journal selection failed")
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=None),patch.object(filedialog,"askopenfilename",side_effect=AssertionError("Cancelled chooser opened browse")):
                 open_movie_recovery_file()
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=""),patch.object(filedialog,"askopenfilename",return_value=""),patch("comfy_bridge.load_movie_recovery",side_effect=AssertionError("Cancelled journal selection")):
+                open_movie_recovery_file()
+            with patch("quality_gui.choose_recent_movie_recovery",return_value=entry),patch("quality_gui.open_movie_recovery",return_value=False) as reviewed:
+                before_journal=capture_workspace()
+                open_movie_recovery_file()
+                if reviewed.call_count!=1 or reviewed.call_args.args[2].recovery_path!=journal or capture_workspace()!=before_journal:
+                    raise RuntimeError("Recent journal changed workspace or opened wrong evidence")
             opener=Mock(return_value=False)
             if offer_movie_recovery(failure,opener,smoke=True):raise RuntimeError("Cancelled project open closed planner")
             opener.assert_called_once()
