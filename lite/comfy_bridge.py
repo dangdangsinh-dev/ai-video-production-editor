@@ -425,6 +425,63 @@ def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress
         transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,existing_folder=folder,review_guard=review_guard,keep_original=keep_original,ambient_volume=ambient_volume,on_export=on_export)
 
 
+def movie_edit_project(clips,ratio,*,audio,subtitles,transition_ms,dialogue,asr_model,music,
+                       music_volume,voice_volume,keep_original,ambient_volume):
+    """The same numbered-clip mapping for a draft and an automatic render."""
+    from creative_studio_lite import EditProject
+    return EditProject(tuple(clips),ratio=ratio,mute=bool(audio or dialogue) or not keep_original,
+        transition_ms=transition_ms,audio=audio,subtitles=subtitles,asr_model=asr_model,
+        dialogue={clips[i-1]:entry for i,entry in dialogue.items()},music=music,
+        music_volume=music_volume,voice_volume=voice_volume,ambient_volume=ambient_volume)
+
+
+def save_existing_movie_draft(plan,folder,output,confirmed,cancelled=None,*,audio=None,subtitles=None,
+        transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,
+        keep_original=False,ambient_volume=0,review_guard=None):
+    """Save an editable local project, not a render, approval, or quality receipt."""
+    from creative_studio_lite import (RATIOS,TRANSITIONS,VOLUME_LEVELS,LocalVoice,
+        checked_project,project_path,save_edit_project,record_recent_project)
+    from production_planner import find_scene_clips
+    from scene_progress import review_existing_assembly
+    cancel=cancelled or threading.Event()
+    if confirmed is not True:raise ValueError("Cần xác nhận lưu bản nháp cục bộ.")
+    if not isinstance(plan,dict) or not isinstance(plan.get("shots"),list) or not 1<=len(plan["shots"])<=30 or plan.get("ratio") not in RATIOS:
+        raise ValueError("Danh sách cảnh hoặc tỷ lệ không hợp lệ.")
+    count=len(plan["shots"])
+    if (type(transition_ms) is not int or transition_ms not in TRANSITIONS.values() or (transition_ms and count<2)
+        or type(keep_original) is not bool or any(type(v) is not int or v not in VOLUME_LEVELS for v in (music_volume,voice_volume,ambient_volume))):
+        raise ValueError("Thiết lập hậu kỳ không hợp lệ.")
+    if cancel.is_set():raise RuntimeError("Đã dừng lưu bản nháp.")
+    if dialogue is None:dialogue={}
+    if not isinstance(dialogue,dict) or any(type(i) is not int or not 1<=i<=count or
+        not isinstance(entry,(tuple,list)) or len(entry)!=2 or not isinstance(entry[0],LocalVoice) for i,entry in dialogue.items()):
+        raise ValueError("Lời thoại phải gắn với số cảnh và giọng Piper cục bộ.")
+    if (dialogue and (audio or subtitles or asr_model)) or (asr_model and (not audio or subtitles)):
+        raise ValueError("Chọn một kiểu âm thanh/phụ đề tương thích.")
+    def asset(value):
+        return project_path(Path(value).expanduser().absolute()) if value else None
+    sound,background=asset(audio),asset(music)
+    if sound is not None and sound==background:raise ValueError("Âm thanh chính và nhạc nền phải là hai tệp khác nhau.")
+    source=project_path(Path(folder).expanduser().absolute())
+    clips=find_scene_clips(source,count)
+    lines={i:(LocalVoice(asset(voice.model),voice.speaker),words) for i,(voice,words) in dialogue.items()}
+    project=checked_project(movie_edit_project(clips,plan["ratio"],audio=sound,subtitles=asset(subtitles),
+        transition_ms=transition_ms,dialogue=lines,asr_model=asset(asr_model),music=background,
+        music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume))
+    if review_guard is not None:
+        state,expected=review_guard
+        actual=review_existing_assembly(plan,state,source,cancel)
+        if actual!=expected or tuple(project.clips)!=tuple(p for p,_ in actual["files"]):
+            raise ValueError("Bộ cảnh đã thay đổi sau xác nhận. Mở lại bước tạo phim để kiểm tra.")
+    elif tuple(find_scene_clips(source,count))!=tuple(project.clips):
+        raise ValueError("Bộ cảnh đã thay đổi. Hãy kiểm tra lại.")
+    dest=Path(output).expanduser().absolute()
+    dest=project_path(dest.parent)/dest.name
+    if cancel.is_set():raise RuntimeError("Đã dừng lưu bản nháp.")
+    saved=save_edit_project(dest,project)
+    return saved,record_recent_project(saved)
+
+
 def save_movie_quality_report(folder,stage,report):
     """Publish technical evidence beside the saved project without replacing files."""
     names={"before":"quality-before.txt","after":"quality-after.txt"}
@@ -440,7 +497,7 @@ def save_movie_quality_report(folder,stage,report):
 
 def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None,keep_original=False,ambient_volume=0,on_export=None,on_batch=None):
     """Common validation, project persistence and render for both source modes."""
-    from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
+    from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,
         project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command,
         VOLUME_LEVELS,record_recent_project,verify_h264_engine)
     from assembly_workflow import read_subtitles
@@ -540,10 +597,9 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         if existing_folder is not None:project_folder.mkdir()
         # Main editor uses mute for original-only mode; speech replacement
         # deliberately mutes the original, then mixes the selected ambience.
-        mute=bool(sound or lines) or not keep_original
-        saved_project=save_edit_project(project,EditProject(tuple(clips),ratio=ratio,mute=mute,transition_ms=transition_ms,
-            audio=sound,subtitles=captions,asr_model=asr,dialogue={clips[i-1]:entry for i,entry in lines.items()},
-            music=background,music_volume=music_volume,voice_volume=voice_volume,ambient_volume=ambient_volume))
+        saved_project=save_edit_project(project,movie_edit_project(clips,ratio,audio=sound,subtitles=captions,
+            transition_ms=transition_ms,dialogue=lines,asr_model=asr,music=background,
+            music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume))
         stage="before"
         history_notice=record_recent_project(project)
         if history_notice:progress(history_notice.strip())

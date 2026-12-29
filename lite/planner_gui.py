@@ -990,9 +990,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             dialog.protocol("WM_DELETE_WINDOW",close_dialog)
         final_hint=ttk.Label(body,text="Mờ chồng làm phim ngắn hơn. Tự lưu dự án, kiểm tra trước và sau khi xuất; giữ nguồn gốc. "+("Không cần AI tạo clip." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=450,style="Muted.TLabel")
         final_hint.pack(anchor="w",pady=6)
+        draft_saving=False
         def dismiss():
+            if draft_saving:return
             settings.destroy();window.grab_set()
-        def execute():
+        def collect_options():
             if dialogue and (sound.get() or captions.get() or whisper.get()):
                 messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng Piper tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
             if whisper.get() and (not sound.get() or captions.get()):
@@ -1002,6 +1004,54 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if not all(0<=v<=100 for v in (voice_level,music_level,ambient)):raise ValueError
             except ValueError:
                 messagebox.showwarning("Âm lượng chưa hợp lệ","Nhập số nguyên từ 0 đến 100%.",parent=settings);return
+            options={"audio":sound.get() or None,"subtitles":captions.get() or None,
+                "transition_ms":fades[fade.get()],"dialogue":dict(dialogue),
+                "asr_model":whisper.get() or None,"music":music.get() or None,
+                "music_volume":music_level,"voice_volume":voice_level,
+                "keep_original":keep_original.get(),"ambient_volume":ambient}
+            if review_guard is not None:options["review_guard"]=review_guard
+            return options
+        def save_draft():
+            nonlocal draft_saving
+            if not existing_folder or draft_saving:return
+            options=collect_options()
+            if options is None:return
+            dest=filedialog.asksaveasfilename(parent=settings,title="Lưu nháp hậu kỳ mới",defaultextension=".cstudio.json",
+                initialfile="Creative-Studio-nhap.cstudio.json",filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+            if not dest:return
+            if not messagebox.askyesno("Lưu nháp hậu kỳ",
+                "Lưu bộ clip và thiết lập hiện tại vào dự án cục bộ mới. Có thể chứa đường dẫn và lời thoại riêng tư. "
+                "Không tạo MP4, không gọi AI, không cấp dấu duyệt. Mở lại bằng Mở dự án ở trình dựng chính. Lưu?",parent=settings):return
+            from comfy_bridge import save_existing_movie_draft
+            cancel=threading.Event();results=queue.Queue()
+            draft_saving=True
+            wait=tk.Toplevel(settings);wait.title("Lưu nháp hậu kỳ");wait.transient(settings);wait.grab_set()
+            area=ttk.Frame(wait,padding=16);area.pack(fill="both",expand=True)
+            ttk.Label(area,text="Đang kiểm tra bộ clip và lưu dự án…",wraplength=330).pack(anchor="w",pady=(0,8))
+            stop=ttk.Button(area,text="Dừng lưu",command=cancel.set);stop.pack(anchor="e")
+            wait.protocol("WM_DELETE_WINDOW",cancel.set)
+            def worker():
+                try:results.put((True,save_existing_movie_draft(movie_plan,existing_folder,dest,True,cancel,**options)))
+                except Exception as error:results.put((False,str(error)))
+            def poll_draft():
+                nonlocal draft_saving
+                try:ok,value=results.get_nowait()
+                except queue.Empty:
+                    wait.after(100,poll_draft);return
+                draft_saving=False;wait.destroy();settings.grab_set()
+                if not ok:messagebox.showwarning("Chưa lưu bản nháp",value,parent=settings);return
+                path,notice=value
+                messagebox.showinfo("Đã lưu nháp hậu kỳ",f"{path}\nMở lại trong trình dựng chính (Mở dự án/Dự án gần đây). "
+                    "Chưa xuất phim; cần kiểm tra lại nguồn và chất lượng."+notice,parent=settings)
+            threading.Thread(target=worker,daemon=True).start();wait.after(100,poll_draft)
+        if existing_folder:
+            draft_button=ttk.Button(body,text="Lưu nháp hậu kỳ…",command=save_draft)
+            draft_button.pack(anchor="w",before=final_hint,pady=(4,0))
+        def execute():
+            if draft_saving:return
+            options=collect_options()
+            if options is None:return
+            voice_level=options["voice_volume"];music_level=options["music_volume"];ambient=options["ambient_volume"]
             dest=filedialog.asksaveasfilename(parent=settings,defaultextension=".mp4",initialfile="Creative-Studio.mp4",filetypes=[("MP4","*.mp4")])
             if not dest:return
             confirmation=(f"Dựng {len(movie_plan['shots'])} clip từ {existing_folder} và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn." if existing_folder else
@@ -1015,12 +1065,6 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if music.get():confirmation+=f"\nNhạc nền: {Path(music.get()).name} · {music_level}%"
             confirmation+="\nTự lưu kế hoạch và kiểm tra kỹ thuật trước/sau xuất. Tiếp tục?"
             if not messagebox.askyesno("Xác nhận tạo phim",confirmation,parent=settings):return
-            options={"audio":sound.get() or None,"subtitles":captions.get() or None,
-                "transition_ms":fades[fade.get()],"dialogue":dict(dialogue),
-                "asr_model":whisper.get() or None,"music":music.get() or None,
-                "music_volume":music_level,"voice_volume":voice_level,
-                "keep_original":keep_original.get(),"ambient_volume":ambient}
-            if review_guard is not None:options["review_guard"]=review_guard
             if existing_folder is None:
                 try:options["on_batch"]=new_batch_checkpoint()
                 except (ValueError,TypeError,OSError) as error:messagebox.showwarning("Điểm tự lưu",str(error),parent=settings);return
@@ -1053,6 +1097,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if ambient_level.get()!=42 or voice_volume.get()!="76" or fades[fade.get()]!=(500 if len(movie_plan["shots"])>1 else 0) or sound.get()!="mock.wav":
                 raise RuntimeError("Compatible production experience not applied to movie controls")
             if not command_button.winfo_ismapped():raise RuntimeError("Movie command control clipped")
+            if existing_folder:
+                with patch.object(filedialog,"asksaveasfilename",return_value="mock.cstudio.json"),patch.object(messagebox,"askyesno",return_value=False),patch("comfy_bridge.save_existing_movie_draft",side_effect=AssertionError("Declined draft save")):
+                    draft_button.invoke()
             with patch.object(messagebox,"askyesno",return_value=False):
                 if apply_movie_command("Dựng tất cả cảnh; tiếng nền gốc 31%; lời thoại 72%; xuất MP4",settings):
                     raise RuntimeError("Rejected movie command was applied")

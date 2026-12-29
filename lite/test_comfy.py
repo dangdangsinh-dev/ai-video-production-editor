@@ -464,6 +464,53 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual(sum("SHA-256 toàn bộ" in msg for msg in messages),3)
             self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
 
+    def test_save_existing_movie_draft_roundtrip_and_no_processing(self):
+        from creative_studio_lite import LocalVoice,load_edit_project,load_recent_projects
+        from production_planner import validate_plan
+        from scene_progress import new_progress,review_existing_assembly
+        import os
+        shot={"description":"Cảnh thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
+        plan=validate_plan({"shots":[shot,dict(shot,prompt="Other scene")]},2,"9:16","romance")
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();source=base/"source";source.mkdir()
+            clips=[source/"shot-001.mp4",source/"shot-002.mp4"]
+            for clip in clips:clip.write_bytes(b"fixture")
+            audio=base/"voice.wav";audio.write_bytes(b"audio")
+            music=base/"music.wav";music.write_bytes(b"music")
+            srt=base/"voice.srt";srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nXin chào\n",encoding="utf-8")
+            model=base/"voice.onnx";model.write_bytes(b"model")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            state=new_progress(plan);reviewed=review_existing_assembly(plan,state,source)
+            dest=base/"draft.cstudio.json";piper=base/"piper.cstudio.json"
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("no AI")),patch.object(cb,"executable",side_effect=AssertionError("no FFmpeg")), \
+                 patch.object(cb,"probe",side_effect=AssertionError("no probe")),patch("creative_studio_lite.render_edit_project",side_effect=AssertionError("no render")), \
+                 patch.object(cb.http.client,"HTTPConnection",side_effect=AssertionError("no network")),patch("creative_studio_lite.piper_command",side_effect=AssertionError("no synthesis")):
+                options=dict(audio=audio,subtitles=srt,music=music,transition_ms=300,voice_volume=74,music_volume=18,ambient_volume=33,review_guard=(state,reviewed))
+                with self.assertRaises(ValueError):cb.save_existing_movie_draft(plan,source,dest,False,**options)
+                self.assertFalse(dest.exists())
+                saved,notice=cb.save_existing_movie_draft(plan,source,dest,True,**options)
+                self.assertEqual(saved,dest);self.assertEqual(notice,"")
+                checked=load_edit_project(saved)
+                self.assertEqual(checked.clips,tuple(clips));self.assertEqual(checked.audio,audio);self.assertEqual(checked.subtitles,srt)
+                self.assertEqual((checked.transition_ms,checked.music,checked.voice_volume,checked.music_volume,checked.ambient_volume),(300,music,74,18,33))
+                self.assertTrue(checked.mute)
+                original=saved.read_bytes()
+                with self.assertRaises(FileExistsError):cb.save_existing_movie_draft(plan,source,dest,True,**options)
+                self.assertEqual(saved.read_bytes(),original)
+                saved,_=cb.save_existing_movie_draft(plan,source,piper,True,dialogue={2:(LocalVoice(model,1),"Xin chào")},
+                    music=music,review_guard=(state,reviewed))
+                reopened=load_edit_project(saved)
+                self.assertEqual(reopened.dialogue,{clips[1]:(LocalVoice(model,1),"Xin chào")})
+                self.assertEqual(load_recent_projects(self.history),[piper,dest]);self.assertEqual(state,new_progress(plan))
+                cancel=threading.Event();cancel.set()
+                with self.assertRaises(RuntimeError):cb.save_existing_movie_draft(plan,source,base/"cancelled.cstudio.json",True,cancel,**options)
+                with self.assertRaises(ValueError):cb.save_existing_movie_draft(plan,source,base/"conflict.cstudio.json",True,audio=audio,dialogue={1:(LocalVoice(model,0),"Xin chào")})
+                st=clips[1].stat();clips[1].write_bytes(b"changed");os.utime(clips[1],ns=(st.st_atime_ns,st.st_mtime_ns))
+                with self.assertRaisesRegex(ValueError,"đã thay đổi sau xác nhận"):
+                    cb.save_existing_movie_draft(plan,source,base/"stale.cstudio.json",True,**options)
+                self.assertEqual(set(base.glob("*.cstudio.json")),{dest,piper})
+                self.assertEqual(list(base.glob("*.mp4")),[])
+
     def test_review_guard_rejects_changed_approved_clip_before_project_creation(self):
         import hashlib,os
         from production_planner import validate_plan
