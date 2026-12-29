@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
+import stat
+from dataclasses import dataclass
 from pathlib import Path
 import tempfile
 
@@ -154,6 +157,11 @@ def load_resume(path,skills=None):
     if not path.name.lower().endswith(RESUME_SUFFIX) or path.is_symlink() or not path.is_file() or path.stat().st_size>RESUME_MAX_BYTES:
         raise ValueError("Chọn tệp .cresume.json hợp lệ.")
     with path.open("rb") as file:raw=file.read(RESUME_MAX_BYTES+1)
+    return decode_resume(raw,skills)
+
+
+def decode_resume(raw,skills=None):
+    """Validate the exact captured bytes without following folder hints."""
     if len(raw)>RESUME_MAX_BYTES:raise ValueError("Điểm tiếp tục quá lớn.")
     try:value=json.loads(raw.decode("utf-8-sig"),object_pairs_hook=_unique_pairs)
     except (UnicodeError,json.JSONDecodeError,RecursionError):raise ValueError("Điểm tiếp tục không phải JSON UTF-8 hợp lệ.") from None
@@ -185,6 +193,110 @@ def autosave_folder():
     """Private local app data, separate from user-selected portable files."""
     from creative_studio_lite import voice_library_path
     return voice_library_path().parent/"planning-recovery"
+
+
+AUTOSAVE_LIST_LIMIT=12
+AUTOSAVE_SCAN_LIMIT=256
+AUTOSAVE_NAME=re.compile(r"Tu-luu-\d{8}-\d{6}-[0-9a-f]{32}\.cresume\.json")
+
+
+@dataclass(frozen=True)
+class AutosaveRecord:
+    path: Path
+    digest: str
+    modified_ns: int
+    idea: str
+    count: int
+    saved_scenes: int
+    ratio: str
+    source: str
+    has_folder: bool
+
+
+@dataclass(frozen=True)
+class AutosaveListing:
+    records: tuple[AutosaveRecord,...]
+    invalid: int=0
+    older: int=0
+    limited: bool=False
+
+
+def _autosave_regular(info,*,directory=False):
+    if getattr(info,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0):
+        return False
+    return stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)
+
+
+def _autosave_identity(info):
+    # Windows path-stat and file-handle-stat can report different creation
+    # timestamps for the same file. Use file ID, size and modification time
+    # here; the selection itself is also bound to the exact SHA-256 bytes.
+    return (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_mode)
+
+
+def _autosave_root(folder):
+    folder=Path(folder).expanduser().absolute()
+    checked_resume_hint(str(folder))
+    if not _autosave_regular(folder.lstat(),directory=True):raise ValueError("Thư mục tự lưu không được là liên kết.")
+    return folder
+
+
+def _read_autosave(folder,path,skills=None):
+    folder=_autosave_root(folder)
+    path=Path(path).absolute()
+    if path.parent!=folder or not AUTOSAVE_NAME.fullmatch(path.name):
+        raise ValueError("Chỉ nhận bản tự lưu trực tiếp trong thư mục cục bộ.")
+    info=path.lstat()
+    if not _autosave_regular(info) or not 1<=info.st_size<=RESUME_MAX_BYTES:
+        raise ValueError("Bản tự lưu không hợp lệ.")
+    identity=_autosave_identity(info)
+    with path.open("rb") as file:
+        if _autosave_identity(os.fstat(file.fileno()))!=identity:raise ValueError("Bản tự lưu vừa thay đổi.")
+        raw=file.read(RESUME_MAX_BYTES+1)
+        if _autosave_identity(os.fstat(file.fileno()))!=identity:raise ValueError("Bản tự lưu vừa thay đổi.")
+    if _autosave_identity(path.lstat())!=identity or len(raw)!=info.st_size:
+        raise ValueError("Bản tự lưu vừa thay đổi.")
+    return decode_resume(raw,skills),hashlib.sha256(raw).hexdigest(),info.st_mtime_ns
+
+
+def list_autosave_records(folder=None,skills=None):
+    """Bounded read-only catalog; never resolve hints, inspect clips or select automatically."""
+    folder=autosave_folder() if folder is None else folder
+    try:folder=_autosave_root(folder)
+    except FileNotFoundError:return AutosaveListing(())
+    candidates=[];invalid=0
+    with os.scandir(folder) as entries:
+        for i,entry in enumerate(entries):
+            if i>=AUTOSAVE_SCAN_LIMIT:return AutosaveListing((),limited=True)
+            if not AUTOSAVE_NAME.fullmatch(entry.name):continue
+            try:info=entry.stat(follow_symlinks=False)
+            except OSError:invalid+=1;continue
+            if not _autosave_regular(info) or not 1<=info.st_size<=RESUME_MAX_BYTES:
+                invalid+=1;continue
+            candidates.append((info.st_mtime_ns,entry.name))
+    records=[]
+    for _,name in sorted(candidates,reverse=True)[:AUTOSAVE_LIST_LIMIT]:
+        try:
+            path=folder/name;value,digest,modified=_read_autosave(folder,path,skills)
+            state=value["workspace"]
+            excerpt=" ".join(state["idea"].split())
+            if len(excerpt)>120:excerpt=excerpt[:120]+"…"
+            records.append(AutosaveRecord(path,digest,modified,excerpt,state["count"],
+                len(state["plan"]["shots"]) if state["plan"] is not None else 0,
+                state["ratio"],state["source"],value["folderHint"] is not None))
+        except (OSError,ValueError,TypeError,KeyError):invalid+=1
+    records.sort(key=lambda x:(x.modified_ns,x.path.name),reverse=True)
+    return AutosaveListing(tuple(records),invalid,max(0,len(candidates)-AUTOSAVE_LIST_LIMIT))
+
+
+def load_autosave_record(folder,record,skills=None):
+    """Refuse a stale selection instead of loading different content after preview."""
+    if not isinstance(record,AutosaveRecord):raise ValueError("Chọn một bản tự lưu hợp lệ.")
+    try:value,digest,modified=_read_autosave(folder,record.path,skills)
+    except (TypeError,KeyError,RecursionError) as error:raise ValueError("Bản tự lưu hiện không hợp lệ.") from error
+    if digest!=record.digest or modified!=record.modified_ns:
+        raise ValueError("Bản tự lưu đã thay đổi; mở lại danh sách và chọn lại.")
+    return value
 
 
 class AutoResume:

@@ -1326,6 +1326,56 @@ class PlanningWorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):load_resume(path)
             with self.assertRaises(ValueError):save_resume(Path(d)/"wrong.cplan.json",self.draft())
 
+    def test_autosave_catalog_is_bounded_sorted_and_never_touches_hint(self):
+        import os
+        from planning_workspace import AutoResume,list_autosave_records,load_autosave_record,save_resume
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);store=base/"recovery";missing=base/"missing-clips"
+            older,newer=AutoResume(store),AutoResume(store)
+            draft=self.draft()
+            older.write({**draft,"idea":"Phim cũ"},missing)
+            newer.write({**draft,"idea":"Phim mới"},None)
+            os.utime(older.path,ns=(1_700_000_000_000_000_000,1_700_000_000_000_000_000))
+            os.utime(newer.path,ns=(1_700_000_001_000_000_000,1_700_000_001_000_000_000))
+            bad=AutoResume(store).path;bad.write_bytes(b"broken")
+            save_resume(store/"manual.cresume.json",draft)
+            nested=AutoResume(store).path;nested.mkdir()
+            with patch("creative_studio_lite.project_path",side_effect=AssertionError("Must not resolve hints")),patch("production_planner.local_request",side_effect=AssertionError("No AI")):
+                listing=list_autosave_records(store)
+                self.assertEqual([x.path for x in listing.records],[newer.path,older.path])
+                self.assertEqual(listing.invalid,2)
+                self.assertFalse(listing.records[0].has_folder)
+                self.assertTrue(listing.records[1].has_folder)
+                self.assertEqual(listing.records[1].idea,"Phim cũ")
+                self.assertEqual(listing.records[1].saved_scenes,2)
+                self.assertEqual(load_autosave_record(store,listing.records[1])["folderHint"],str(missing))
+                with patch("planning_workspace.AUTOSAVE_LIST_LIMIT",2):
+                    limited=list_autosave_records(store)
+                    self.assertEqual(len(limited.records),1)
+                    self.assertEqual(limited.older,1)
+                with patch("planning_workspace.AUTOSAVE_SCAN_LIMIT",2):
+                    overflow=list_autosave_records(store)
+                    self.assertTrue(overflow.limited);self.assertEqual(overflow.records,())
+            self.assertFalse(missing.exists())
+            self.assertEqual(list_autosave_records(base/"absent").records,())
+
+    def test_autosave_catalog_rejects_stale_content_even_with_same_mtime(self):
+        import os
+        from planning_workspace import AutoResume,list_autosave_records,load_autosave_record
+        with tempfile.TemporaryDirectory() as d:
+            store=Path(d)/"recovery";slot=AutoResume(store)
+            slot.write({**self.draft(),"idea":"Old scene"})
+            record=list_autosave_records(store).records[0]
+            old=slot.path.read_bytes();changed=old.replace(b"Old scene",b"New scene")
+            self.assertEqual(len(old),len(changed))
+            before=slot.path.stat();slot.path.write_bytes(changed)
+            os.utime(slot.path,ns=(before.st_atime_ns,before.st_mtime_ns))
+            with self.assertRaises(ValueError):load_autosave_record(store,record)
+            fresh=list_autosave_records(store).records[0]
+            self.assertEqual(load_autosave_record(store,fresh)["workspace"]["idea"],"New scene")
+            slot.path.unlink()
+            with self.assertRaises(OSError):load_autosave_record(store,fresh)
+
     def test_roundtrip_offline_exclusive(self):
         from planning_workspace import save_workspace,load_workspace
         with tempfile.TemporaryDirectory() as d:

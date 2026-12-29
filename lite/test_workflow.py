@@ -20,6 +20,8 @@ class WorkflowTests(unittest.TestCase):
             ("Hoàn tác Timeline; xuất MP4",("render","Hoàn tác Timeline; xuất MP4")),
             ("Mở lập cảnh",("planner",None)),
             ("mo ai lap canh!",("planner",None)),
+            ("Tiếp tục hồ sơ phim",("planning_resume",None)),
+            ("khoi phuc ban tu luu!",("planning_resume",None)),
             ("Mở dự án",("open_project",None)),
             ("Kiểm tra kỹ thuật dự án",("source_check",None)),
             ("Kiểm tra MP4",("movie_check",None)),

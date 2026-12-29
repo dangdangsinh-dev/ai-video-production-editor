@@ -1638,6 +1638,7 @@ def route_quick_local_command(command):
     actions={
         "hoan tac lenh timeline":"undo","hoan tac timeline":"undo",
         "mo lap canh":"planner","mo ai lap canh":"planner",
+        "tiep tuc ho so phim":"planning_resume","khoi phuc ban tu luu":"planning_resume",
         "mo du an":"open_project",
         "kiem tra ky thuat du an":"source_check",
         "kiem tra mp4":"movie_check",
@@ -2360,7 +2361,7 @@ def choose_quick_local_command(parent,initial,*,smoke=False):
     heading.pack(anchor="w",pady=(0,5))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
     hint=ttk.Label(frame,text="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow\n"
-        "Mở lập cảnh · Mở dự án · Kiểm tra kỹ thuật dự án · Kiểm tra MP4\n"
+        "Mở lập cảnh · Tiếp tục hồ sơ phim · Mở dự án · Kiểm tra MP4\n"
         "Mở nhật ký hậu kỳ · Tiếp tục bản dựng đã lưu · Chỉ chỉnh Timeline: …",
         wraplength=540,style="Muted.TLabel",justify="left")
     hint.pack(side="bottom",fill="x",pady=(6,0))
@@ -2491,7 +2492,7 @@ def gui(smoke=False):
     header=ttk.Frame(panel)
     header.pack(fill="x",pady=(0,6))
     ttk.Label(header,text="Công cụ",style="Section.TLabel").pack(side="left")
-    def planner(*,initial_command=None):
+    def planner(*,initial_command=None,initial_recovery=False):
         try:
             from planner_gui import open_planner
             def import_clips(paths,new_ratio):
@@ -2506,7 +2507,7 @@ def gui(smoke=False):
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
                          on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard),
-                         initial_command=initial_command)
+                         initial_command=initial_command,initial_recovery=initial_recovery)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -3498,6 +3499,7 @@ def gui(smoke=False):
         elif route=="undo":undo_timeline_command()
         elif route=="planner":planner()
         elif route=="planning":planner(initial_command=draft)
+        elif route=="planning_resume":planner(initial_recovery=True)
         elif route=="open_project":open_project_ui()
         elif route=="source_check":quality_dialog()
         elif route=="movie_check":postflight_dialog()
@@ -3842,6 +3844,10 @@ def gui(smoke=False):
             with patch("planner_gui.open_planner") as launch:
                 quick_button.invoke();launch.assert_called_once()
                 if launch.call_args.kwargs["initial_command"] is not None:raise RuntimeError("Plain planner route changed draft")
+            quick_text.set("Tiếp tục hồ sơ phim")
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if launch.call_args.kwargs["initial_recovery"] is not True:raise RuntimeError("Planning resume did not open checkpoint selection")
             for text in ("Mở dự án","Tiếp tục bản dựng đã lưu"):
                 quick_text.set(text)
                 with patch.object(engine,"choose_recent_project",return_value=None) as recent,patch.object(engine,"assemble") as render:

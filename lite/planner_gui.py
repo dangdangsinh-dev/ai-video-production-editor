@@ -19,9 +19,70 @@ from quality_gui import open_quality,open_production_progress
 from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
-from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder
+from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder,list_autosave_records,load_autosave_record
 
-def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None,initial_command=None):
+def choose_autosave_record(parent,palette,listing,*,smoke=False):
+    """Display actual checkpoint summaries, never auto-select a production workspace."""
+    from datetime import datetime
+    dialog=tk.Toplevel(parent);dialog.title("Tiếp tục hồ sơ phim");dialog.geometry("700x440")
+    dialog.minsize(480,330);dialog.transient(parent);dialog.configure(bg=palette["bg"])
+    frame=ttk.Frame(dialog,padding=12);frame.pack(fill="both",expand=True)
+    if listing.limited:note="Thư mục tự lưu vượt giới hạn quét. Chọn tệp thủ công."
+    elif not listing.records:note="Chưa có bản tự lưu hợp lệ trong nhóm được kiểm tra. Có thể chọn tệp khác."
+    else:note="Chọn một bản tự lưu để xem thông tin và xác nhận. Chưa đọc thư mục clip."
+    if listing.invalid:note+=f" Bỏ qua {listing.invalid} mục lỗi."
+    if listing.older:note+=f" Còn {listing.older} mục cũ chưa đọc; có thể chọn tệp khác."
+    ttk.Label(frame,text=note,wraplength=620).pack(fill="x",pady=(0,8))
+    actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
+    detail=tk.StringVar(value="Chưa chọn bản tự lưu.")
+    detail_label=ttk.Label(frame,textvariable=detail,wraplength=620,style="Muted.TLabel",justify="left")
+    detail_label.pack(side="bottom",fill="x",pady=(8,0))
+    host=ttk.Frame(frame);host.pack(fill="both",expand=True)
+    tree=ttk.Treeview(host,columns=("time","idea"),show="headings",selectmode="browse",height=6)
+    tree.heading("time",text="Cập nhật");tree.heading("idea",text="Ý tưởng / số cảnh")
+    tree.column("time",width=150,minwidth=130,stretch=False);tree.column("idea",width=360,minwidth=180)
+    scroll=ttk.Scrollbar(host,orient="vertical",command=tree.yview)
+    tree.configure(yscrollcommand=scroll.set);scroll.pack(side="right",fill="y");tree.pack(side="left",fill="both",expand=True)
+    for i,record in enumerate(listing.records):
+        try:when=datetime.fromtimestamp(record.modified_ns/1_000_000_000).strftime("%d/%m/%Y %H:%M:%S")
+        except (ValueError,OverflowError,OSError):when="Không rõ"
+        tree.insert("","end",iid=str(i),values=(when,f"{record.idea or 'Chưa có ý tưởng'} · {record.saved_scenes}/{record.count} cảnh"))
+    result=[]
+    def selected():
+        ids=tree.selection()
+        return listing.records[int(ids[0])] if len(ids)==1 else None
+    def selection_changed(_event=None):
+        record=selected()
+        if record is None:detail.set("Chưa chọn bản tự lưu.");open_button.configure(state="disabled");return
+        detail.set(f"{record.idea or 'Chưa có ý tưởng'}\n{record.saved_scenes} cảnh đã lưu / {record.count} cảnh thiết lập · {record.ratio} · {record.source}\n"
+                   +("Có gợi ý thư mục bộ clip; chỉ kiểm tra nếu bạn đồng ý." if record.has_folder else "Không lưu gợi ý thư mục bộ clip."))
+        open_button.configure(state="normal")
+    def go():
+        record=selected()
+        if record is not None:result.append(("record",record));dialog.destroy()
+    def browse():
+        result.append(("browse",None));dialog.destroy()
+    ttk.Button(actions,text="Hủy",command=dialog.destroy).pack(side="left")
+    ttk.Button(actions,text="Chọn tệp khác…",command=browse).pack(side="left",padx=5)
+    open_button=ttk.Button(actions,text="Mở bản đã chọn",command=go,style="Primary.TButton",state="disabled")
+    open_button.pack(side="right")
+    tree.bind("<<TreeviewSelect>>",selection_changed)
+    frame.bind("<Configure>",lambda e:detail_label.configure(wraplength=max(200,e.width-24)))
+    dialog.bind("<Escape>",lambda _e:dialog.destroy());dialog.update_idletasks();dialog.grab_set()
+    if smoke:
+        dialog.update()
+        if tree.selection() or not open_button.instate(["disabled"]):
+            dialog.destroy();raise RuntimeError("Autosave catalog implicitly chose a project")
+        if listing.records:
+            tree.selection_set("0");selection_changed();open_button.invoke()
+        else:browse()
+    else:parent.wait_window(dialog)
+    if parent.winfo_exists():parent.grab_set()
+    return result[0] if result else None
+
+
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None,initial_command=None,initial_recovery=False):
+    if initial_command is not None and initial_recovery:raise ValueError("Chọn soạn lệnh hoặc khôi phục hồ sơ, không thực hiện cùng lúc.")
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -517,14 +578,19 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def open_autosave():
         if busy:return
         folder=autosave_folder()
-        if not folder.is_dir():
-            messagebox.showinfo("Khôi phục tự lưu","Chưa có điểm tự lưu trên máy này.",parent=window);return
-        path=filedialog.askopenfilename(parent=window,title="Chọn bản tự lưu (xem ngày sửa đổi)",initialdir=str(folder),
-            filetypes=[("Điểm tiếp tục cục bộ","*.cresume.json")])
-        if not path:return
-        try:value=load_resume(path,skills)
-        except (ValueError,OSError) as error:messagebox.showerror("Không mở được điểm tự lưu",str(error),parent=window);return
-        apply_checkpoint(value,window)
+        try:listing=list_autosave_records(folder,skills)
+        except (ValueError,OSError) as error:
+            if messagebox.askyesno("Không đọc được danh sách tự lưu",str(error)+"\nChọn tệp điểm tiếp tục thủ công?",parent=window):
+                return open_checkpoint()
+            return False
+        chosen=choose_autosave_record(window,palette,listing)
+        if chosen is None:return False
+        mode,record=chosen
+        if mode=="browse":return open_checkpoint(initialdir=folder if folder.is_dir() else None)
+        def verify():return load_autosave_record(folder,record,skills)
+        try:value=verify()
+        except (ValueError,OSError) as error:messagebox.showwarning("Không mở được bản tự lưu",str(error),parent=window);return False
+        return apply_checkpoint(value,window,snapshot_guard=verify)
     def new_batch_checkpoint():
         # A separate slot is written by the worker before any prompt is sent.
         # Its captured state contains no Tk variables or API credentials.
@@ -589,31 +655,40 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         try:save_resume(path,value,folder,skills)
         except (ValueError,OSError) as error:messagebox.showerror("Không lưu được điểm tiếp tục",str(error),parent=window);return
         mark("Đã lưu điểm tiếp tục: "+Path(path).name,"success")
-    def apply_checkpoint(value,owner):
+    def apply_checkpoint(value,owner,*,snapshot_guard=None):
         nonlocal progress_folder
+        def unchanged():
+            if snapshot_guard is None:return True
+            try:snapshot_guard();return True
+            except (OSError,ValueError) as error:
+                messagebox.showwarning("Bản tự lưu đã thay đổi",str(error)+"\nGiữ hồ sơ đang mở.",parent=owner);return False
         hint=value["folderHint"];folder=None
         if hint is not None:
             choice=messagebox.askyesnocancel("Mở điểm tiếp tục",
                 "Thay hồ sơ đang mở và kiểm tra thư mục cục bộ đã lưu?\n"+hint+
                 "\nCó: nạp hồ sơ và dùng gợi ý thư mục. Không: nạp hồ sơ không dùng thư mục. Hủy: giữ nguyên.",parent=owner)
             if choice is None:return False
+            if not unchanged():return False
             if choice:
                 try:folder=confirmed_resume_folder(hint)
                 except (ValueError,OSError):
                     if not messagebox.askyesno("Thư mục không còn dùng được","Mở hồ sơ mà không dùng gợi ý thư mục? Chọn thư mục mới trong Tiến độ sản xuất.",parent=owner):return False
         elif not messagebox.askyesno("Mở điểm tiếp tục","Thay hồ sơ đang mở? Không thay clip nguồn hoặc gọi AI.",parent=owner):return False
+        if not unchanged():return False
         if not rotate_autosave():return False
+        if not unchanged():return False
         restore_workspace(value["workspace"]);progress_folder=folder
         mark("Đã mở điểm tiếp tục. "+("Đã chọn thư mục gợi ý; chưa xác minh clip." if folder else "Chọn thư mục clip khi cần.")+
              " Mở Tiến độ sản xuất để tiếp tục.","success")
         return True
-    def open_checkpoint():
+    def open_checkpoint(*,initialdir=None):
         if busy:return
-        path=filedialog.askopenfilename(parent=window,title="Mở điểm tiếp tục",filetypes=[("Điểm tiếp tục cục bộ","*.cresume.json")])
+        options={"initialdir":str(initialdir)} if initialdir is not None else {}
+        path=filedialog.askopenfilename(parent=window,title="Mở điểm tiếp tục",filetypes=[("Điểm tiếp tục cục bộ","*.cresume.json")],**options)
         if not path:return
         try:value=load_resume(path,skills)
         except (ValueError,OSError) as error:messagebox.showerror("Không mở được điểm tiếp tục",str(error),parent=window);return
-        apply_checkpoint(value,window)
+        return apply_checkpoint(value,window)
     def open_saved():
         nonlocal plan,used_skill
         path=filedialog.askopenfilename(parent=window,title="Mở danh sách cảnh đã lưu",filetypes=[("JSON","*.json")])
@@ -1466,6 +1541,17 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             from planning_workspace import make_resume
             checkpoint=make_resume(capture_workspace(),progress_folder,skills)
             before_checkpoint=capture_workspace()
+            catalog_folder=Path(temp)/"catalog"
+            slot=AutoResume(catalog_folder);slot.write(before_checkpoint,progress_folder,skills)
+            listing=list_autosave_records(catalog_folder,skills)
+            chosen=choose_autosave_record(window,palette,listing,smoke=True)
+            if chosen!=("record",listing.records[0]):raise RuntimeError("Autosave catalog selected wrong record")
+            def stale_checkpoint():raise ValueError("Changed fixture")
+            with patch.object(messagebox,"askyesnocancel",return_value=True),patch.object(messagebox,"showwarning") as warn,patch("planner_gui.confirmed_resume_folder",side_effect=AssertionError("Stale hint accessed")):
+                if apply_checkpoint(checkpoint,window,snapshot_guard=stale_checkpoint):raise RuntimeError("Stale checkpoint was accepted")
+                warn.assert_called_once()
+            if capture_workspace()!=before_checkpoint or progress_folder!=Path(temp).resolve():
+                raise RuntimeError("Stale checkpoint changed planner")
             with patch.object(messagebox,"askyesnocancel",return_value=None):
                 if apply_checkpoint(checkpoint,window) or capture_workspace()!=before_checkpoint or progress_folder!=Path(temp).resolve():
                     raise RuntimeError("Cancel checkpoint modified workspace")
@@ -1644,3 +1730,5 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         # Prefill only after the new planner is initialized. The existing
         # dialog retains its validation and explicit production confirmation.
         planning_command_dialog(initial_command=initial_command)
+    elif initial_recovery:
+        open_autosave()

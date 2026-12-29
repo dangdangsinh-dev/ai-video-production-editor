@@ -69,9 +69,13 @@ Nút Lệnh ở thanh trên cùng mở ô soạn lệnh cả khi cửa sổ hẹ
 Timeline không dựng hay xuất phim.
 Ví dụ "Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow"
 sẽ mở hộp điều phối với bản nháp, chưa gọi AI hoặc tạo phim.
-Lệnh ngắn: Mở lập cảnh, Mở dự án, Kiểm tra kỹ thuật dự án,
+Lệnh ngắn: Mở lập cảnh, Tiếp tục hồ sơ phim, Mở dự án, Kiểm tra kỹ thuật dự án,
 Kiểm tra MP4, Mở nhật ký hậu kỳ, Tiếp tục bản dựng đã lưu.
 Mỗi lệnh giữ nguyên bước xác nhận và lựa chọn nguồn tương ứng.
+Tiếp tục hồ sơ phim mở danh sách điểm tự lưu gần đây; xem ngày,
+ý tưởng, số cảnh, tỷ lệ và nguồn rồi chọn bản cần mở. Chọn tệp khác
+nếu không thấy bản cần dùng. Không tự đọc thư mục clip, gọi AI
+hoặc tạo lại cảnh khi mới mở danh sách. Bản đã thay đổi cần chọn lại.
 Bấm Xem thử phim để kiểm tra cả lời thoại, tiếng nền, nhạc nền và
 phụ đề trước khi xuất MP4. Bản tạm có độ phân giải thấp hơn và mở
 bằng trình phát mặc định. Sau khi xuất MP4, chọn mở phim vừa xuất. 
