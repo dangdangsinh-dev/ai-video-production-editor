@@ -416,6 +416,7 @@ PROGRESS_ACTIONS={
     "scan":"Chọn thư mục clip", "scene-review":"Mở tiến độ từng cảnh", "comfy":"Chuẩn bị tạo clip ComfyUI",
     "source":"Xem lựa chọn nguồn video", "movie":"Chuẩn bị dựng phim",
     "comfy-pending":"Tạo cảnh thiếu/làm lại", "movie-existing":"Dựng clip đã có",
+    "batch-recover":"Nhập cảnh đã tải",
 }
 PROGRESS_STATUS={
     "available":"Đã có dữ liệu", "optional":"Tùy chọn", "attention":"Cần xử lý",
@@ -427,7 +428,7 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     """Read-only production snapshot. File presence and saved approvals are not validation."""
     from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch
     from production_planner import load_skills,suggest_skill,scan_scene_clips,scene_file_status
-    from scene_progress import sync_progress,approval_map
+    from scene_progress import sync_progress,approval_map,discover_scene_recovery,inspect_scene_batch,scene_batch_summary
     from production_memory import experience_context,verify_movie_receipt
     cancel=cancelled or threading.Event()
     def stop():
@@ -481,6 +482,26 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
             if counts[key]:lines.append(label+": "+", ".join(map(str,counts[key]))+".")
         if counts["extra"]:lines.append(f"{counts['extra']} tệp ngoài danh sách; cần xử lý trước khi dựng.")
         add("Bộ clip","attention" if problems else "checked"," ".join(lines))
+    recovery=None
+    if plan is not None and counts is not None and not mismatch:
+        try:
+            batch=inspect_scene_batch(inventory["folder"],plan,cancel)
+            if batch is not None:add("Nhật ký batch đang dùng","attention" if batch["pending"] or batch["stale"] or batch["unrecorded"] else "available",scene_batch_summary(batch))
+            recovery=discover_scene_recovery(plan,progress,inventory["folder"],cancel)
+            if batch is not None:
+                recovery["awaiting"]=sorted((set(recovery["awaiting"])|set(batch["pending"]))-set(recovery["recoverable"])-set(recovery["already"]))
+            if batch is not None and (batch["stale"] or batch["unrecorded"]):
+                recovery["uncertain"]=True;recovery["batch_hint"]=None
+            lines=[]
+            if recovery["recoverable"]:lines.append("Có bản đã tải chưa nhập cho cảnh: "+", ".join(map(str,recovery["recoverable"]))+".")
+            if recovery["already"]:lines.append("Clip trùng SHA-256 đã ở bộ cảnh; xem/duyệt cảnh: "+", ".join(map(str,recovery["already"]))+".")
+            if recovery["awaiting"]:lines.append("Batch chưa ghi nhận tải cảnh: "+", ".join(map(str,recovery["awaiting"]))+". Chưa biết tác vụ trên máy chủ đã dừng hay chưa.")
+            if recovery["batch_count"]>1:lines.append("Nhiều thư mục kết quả; chọn thủ công, không tự đoán.")
+            if recovery["uncertain"]:lines.append("Có nhật ký thiếu/lỗi, tệp đổi hoặc quá nhiều batch; kiểm tra thủ công trước khi tạo lại.")
+            if lines:add("Phục hồi cảnh đã tải","attention"," ".join(lines))
+        except (OSError,ValueError):
+            recovery={"recoverable":[],"already":[],"awaiting":[],"batch_hint":None,"batch_count":0,"uncertain":True}
+            add("Phục hồi cảnh đã tải","attention","Không xác minh được nhật ký; kiểm tra thủ công trước khi tạo lại.")
     if plan is None:add("Duyệt cảnh","optional","Không có danh sách cảnh để lưu dấu duyệt; vẫn cần xem thử clip.")
     else:
         text=f"{saved}/{count} dấu duyệt đã lưu, chưa xác minh nội dung tệp."
@@ -513,6 +534,18 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     elif conflicts:
         next_action="scene-review" if plan is not None else "scan"
         next_detail="Xử lý tệp trùng, lỗi hoặc ngoài danh sách trước khi tạo hay dựng phim."
+    elif recovery is not None and (recovery["uncertain"] or recovery["batch_count"]>1):
+        next_action="scene-review"
+        next_detail="Kiểm tra các batch và chọn bản clip phù hợp trước khi tạo/dựng; không chọn tự động."
+    elif recovery is not None and recovery["batch_hint"] is not None:
+        next_action="batch-recover"
+        next_detail="Ưu tiên nhập cảnh đã tải: "+", ".join(map(str,recovery["recoverable"]))+". Xác minh lại và xác nhận trước khi nhập, không gọi AI."
+    elif recovery is not None and recovery["already"]:
+        next_action="scene-review"
+        next_detail="Cảnh đã có đúng clip tải về; xem/duyệt thay vì nhập hoặc tạo lại."
+    elif recovery is not None and recovery["awaiting"]:
+        next_action="scene-review"
+        next_detail="Có batch chưa ghi nhận tải; kiểm tra tác vụ ComfyUI trước khi quyết định tạo lại."
     elif source==SOURCES[1] and plan is not None and counts is not None and pending:
         next_action="comfy-pending"
         next_detail="Chỉ đề xuất tạo cảnh số "+", ".join(map(str,pending))+". Quét lại và xác nhận trước khi gửi; không thay clip đang có."
@@ -534,7 +567,7 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     stop()
     return {"title":f"{title} · {count} cảnh · {ratio}","source":source,"steps":rows,
             "next_action":next_action,"next_detail":next_detail,"inventory":counts,
-            "saved_approvals":saved,"redo":redo,"pending":pending}
+            "saved_approvals":saved,"redo":redo,"pending":pending,"recovery":recovery}
 
 
 

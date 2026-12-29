@@ -1453,6 +1453,70 @@ class PlanningReadinessTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in folder.iterdir()),["shot-001.mp4","shot-002.mp4","shot-003.mp4"])
         self.assertEqual(state,before)
 
+    def test_production_progress_recovers_verified_child_batch_before_generation(self):
+        from quality_check import production_progress,production_progress_text
+        from scene_progress import begin_scene_batch,record_scene_download,progress_value,prepare_numbered_import,import_numbered_batch
+        from planning_workspace import SOURCES
+        plan=validate_plan({"shots":[SHOT,SHOT,SHOT]},3,"9:16","romance")
+        state=self.draft(count=3,plan=plan,skillId="romance",source=SOURCES[1],schemaVersion=2,
+                         sceneProgress=progress_value(plan,[2],{}))
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d).resolve();(folder/"shot-001.mp4").write_bytes(b"first")
+            (folder/"shot-002.mp4").write_bytes(b"old")
+            batch=folder/"CreativeStudio-abcdef1234";batch.mkdir()
+            begin_scene_batch(batch,plan,[2,3])
+            (batch/"shot-002.mp4").write_bytes(b"replacement");record_scene_download(batch,plan,2)
+            (batch/"shot-003.mp4").write_bytes(b"new");record_scene_download(batch,plan,3)
+            with patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")),patch("subprocess.Popen",side_effect=AssertionError("Must not render")):
+                report=production_progress(state,folder=folder)
+                self.assertEqual(report["next_action"],"batch-recover")
+                self.assertEqual(report["recovery"]["recoverable"],[2,3])
+                self.assertEqual(report["recovery"]["batch_hint"],batch)
+                self.assertIn("Nhập cảnh đã tải",production_progress_text(report))
+                self.assertNotIn(str(folder),production_progress_text(report))
+                other=folder/"CreativeStudio-0000000000";other.mkdir()
+                begin_scene_batch(other,plan,[2]);(other/"shot-002.mp4").write_bytes(b"alternative");record_scene_download(other,plan,2)
+                ambiguous=production_progress(state,folder=folder)
+                self.assertEqual(ambiguous["next_action"],"scene-review")
+                self.assertIsNone(ambiguous["recovery"]["batch_hint"])
+                self.assertEqual(ambiguous["recovery"]["batch_count"],2)
+                # Select one explicitly; after import, identical redo clip is review work only.
+                jobs=prepare_numbered_import(plan,state["sceneProgress"],folder,batch)["jobs"]
+                outcome=import_numbered_batch(jobs,verify=lambda _:None)
+                self.assertEqual([x["number"] for x in outcome["completed"]],[2,3])
+                review=production_progress(state,folder=folder)
+                self.assertEqual(review["next_action"],"scene-review")
+                self.assertEqual(review["recovery"]["already"],[2])
+                again=prepare_numbered_import(plan,state["sceneProgress"],folder,batch)
+                self.assertFalse(again["jobs"]);self.assertIn(2,again["skipped"]["notNeeded"])
+                self.assertEqual((folder/"shot-002.mp4").read_bytes(),b"replacement")
+
+    def test_production_progress_stale_batch_is_not_a_generation_instruction(self):
+        from quality_check import production_progress,production_progress_text
+        from scene_progress import begin_scene_batch,record_scene_download,progress_value
+        from planning_workspace import SOURCES
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=self.draft(plan=plan,skillId="romance",source=SOURCES[1],schemaVersion=2,sceneProgress=progress_value(plan,[],{}))
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d).resolve()
+            batch=folder/"CreativeStudio-1234567890";batch.mkdir()
+            begin_scene_batch(batch,plan,[1])
+            waiting=production_progress(state,folder=folder)
+            self.assertEqual(waiting["next_action"],"scene-review")
+            self.assertEqual(waiting["recovery"]["awaiting"],[1])
+            self.assertEqual(production_progress(state,folder=batch)["next_action"],"scene-review")
+            video=batch/"shot-001.mp4";video.write_bytes(b"good");record_scene_download(batch,plan,1)
+            video.write_bytes(b"changed")
+            report=production_progress(state,folder=folder)
+            self.assertEqual(report["next_action"],"scene-review")
+            self.assertTrue(report["recovery"]["uncertain"])
+            self.assertIn("kiểm tra thủ công",production_progress_text(report))
+            self.assertEqual(production_progress(state,folder=batch)["next_action"],"scene-review")
+            # A different valid plan journal is not a candidate for this plan.
+            revised=copy.deepcopy(plan);revised["shots"][0]["prompt"]+=" revision"
+            different={**state,"plan":revised,"sceneProgress":progress_value(revised,[],{})}
+            self.assertEqual(production_progress(different,folder=folder)["next_action"],"comfy-pending")
+
     def test_production_progress_old_export_never_proves_current_project_and_cancel(self):
         from quality_check import production_progress,production_progress_text
         from production_memory import make_movie_receipt,snapshot

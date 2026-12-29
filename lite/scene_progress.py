@@ -251,15 +251,16 @@ def record_scene_download(folder,plan,number,cancelled=None):
     return digest
 
 
-def inspect_scene_batch(folder,plan,cancelled=None):
+def inspect_scene_batch(folder,plan,cancelled=None,*,numbers=None):
     """Verify downloaded scenes only; missing/changed files never inherit completion."""
     folder=Path(folder).expanduser().resolve(strict=True)
     if not os.path.lexists(folder/SCENE_BATCH_FOLDER):return None
     scope=_batch_scope(folder,plan)
     cancel=cancelled or threading.Event()
     inventory=scan_scene_clips(folder,scope["count"])
-    result={"selected":scope["selected"],"verified":{},"pending":[],"unrecorded":[],"stale":[]}
-    for number in scope["selected"]:
+    selected=scope["selected"] if numbers is None else [n for n in scope["selected"] if n in numbers]
+    result={"selected":selected,"verified":{},"pending":[],"unrecorded":[],"stale":[]}
+    for number in selected:
         if cancel.is_set():raise RuntimeError("Đã dừng xác minh batch.")
         try:
             row=_read_batch_record(folder,f"shot-{number:03}.json")
@@ -285,6 +286,54 @@ def scene_batch_summary(batch):
     for key,label in (("pending","Chưa ghi nhận tải"),("unrecorded","Có tệp nhưng thiếu mốc"),("stale","Mốc không còn khớp")):
         if batch[key]:parts.append(label+": "+", ".join(map(str,batch[key]))+".")
     return " ".join(parts)+" Chưa duyệt nội dung."
+
+
+def discover_scene_recovery(plan,progress,folder,cancelled=None):
+    """Find matching downloaded candidates in bounded, direct generated subfolders.
+
+    Never open sibling/parent folders, follow links, submit jobs or choose between
+    multiple batches. Existing identical bytes are a review task, not a new import.
+    """
+    state=validate_progress(progress,plan)
+    if state is None:raise ValueError("Chưa có danh sách cảnh.")
+    cancel=cancelled or threading.Event()
+    count=len(plan["shots"]);inventory=scan_scene_clips(folder,count);folder=inventory["folder"]
+    pending={n for n in pending_numbers(inventory,state["redo"]) if scene_file_status(inventory["rows"][n]) in ("missing","present")}
+    result={"recoverable":[],"already":[],"awaiting":[],"batch_hint":None,"batch_count":0,"uncertain":False}
+    if not pending:return result
+    candidates=[]
+    for child in folder.iterdir():
+        if cancel.is_set():raise RuntimeError("Đã dừng tìm batch.")
+        if not re.fullmatch(r"CreativeStudio-[a-f0-9]{10}",child.name) or child.is_symlink() or not child.is_dir():continue
+        if not os.path.lexists(child/SCENE_BATCH_FOLDER):continue
+        candidates.append(child)
+        if len(candidates)>16:
+            result["uncertain"]=True;return result
+    verified={};current={};awaiting=set()
+    for child in sorted(candidates):
+        if cancel.is_set():raise RuntimeError("Đã dừng tìm batch.")
+        try:
+            raw=_read_batch_record(child,"batch.json")
+            # A different valid plan digest is unrelated, not evidence for this plan.
+            if isinstance(raw,dict) and isinstance(raw.get("planSha256"),str) and re.fullmatch(r"[a-f0-9]{64}",raw["planSha256"]) and raw["planSha256"]!=plan_digest(plan):continue
+            batch=inspect_scene_batch(child,plan,cancel,numbers=pending)
+            if batch is None:continue
+            if batch["stale"] or batch["unrecorded"]:result["uncertain"]=True
+            awaiting.update(batch["pending"])
+            for number,digest in batch["verified"].items():
+                if number not in current:
+                    current[number]=None
+                    if scene_file_status(inventory["rows"][number])=="present":
+                        _,current[number]=scene_review_digest(folder,count,number,cancel)
+                verified.setdefault(number,[]).append((child,digest))
+        except (OSError,ValueError):
+            result["uncertain"]=True
+    already={number for number,rows in verified.items() if any(digest==current[number] for _,digest in rows)}
+    recoverable={number:rows for number,rows in verified.items() if number not in already}
+    parents={path for rows in recoverable.values() for path,_ in rows}
+    result.update(recoverable=sorted(recoverable),already=sorted(already),awaiting=sorted(awaiting-set(verified)),batch_count=len(parents))
+    if len(parents)==1 and not result["uncertain"]:result["batch_hint"]=next(iter(parents))
+    return result
 
 
 def verify_approvals(folder,count,approvals,cancelled=None):
@@ -471,7 +520,11 @@ def prepare_numbered_import(plan,progress,folder,source,*,cancelled=None):
             continue
         if b=="missing":skipped["noSource"].append(n);continue
         if batch is not None and n not in batch["verified"]:skipped["unavailable"].append(n);continue
-        try:jobs.append(prepare_clip_import(target["folder"],count,n,incoming["rows"][n]["files"][0],
+        try:
+            if batch is not None and a=="present":
+                _,current=scene_review_digest(target["folder"],count,n,cancelled)
+                if current==batch["verified"][n]:skipped["notNeeded"].append(n);continue
+            jobs.append(prepare_clip_import(target["folder"],count,n,incoming["rows"][n]["files"][0],
                                           source_digest=batch["verified"][n] if batch is not None else None))
         except (ValueError,OSError):skipped["unavailable"].append(n)
     return {"jobs":tuple(jobs),"skipped":skipped,"extra":len(incoming["extra"]),

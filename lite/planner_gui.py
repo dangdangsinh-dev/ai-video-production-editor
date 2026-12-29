@@ -138,7 +138,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         selected=bool(model.get());confirmed=consent.get()
         open_quality(window,palette,lambda cancel:audit_planning(snapshot,model_selected=selected,
                      local_confirmed=confirmed,source_path=path,cancelled=cancel),title="Kiểm tra kế hoạch phim",smoke=smoke)
-    def perform_production_step(action,folder=None):
+    def perform_production_step(action,folder=None,batch_hint=None):
         """One shared dispatcher for the progress screen and explicit commands."""
         if busy:return
         if action=="idea":idea.focus_set();mark("Nhập ý tưởng hoặc mở Lệnh sản xuất rồi lập danh sách cảnh.")
@@ -146,6 +146,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action=="local-plan":generate_plan()
         elif action in ("plan-review","review"):review()
         elif action=="scene-review":progress_dialog(folder_hint=folder)
+        elif action=="batch-recover":progress_dialog(folder_hint=folder,batch_hint=batch_hint)
         elif action=="comfy":start_comfy()
         elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder)
         elif action=="source":
@@ -450,7 +451,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         updated=sync_progress(scene_progress,plan)
         if updated!=scene_progress:progress_folder=None
         scene_progress=updated
-    def progress_dialog(*,smoke=False,folder_hint=None):
+    def progress_dialog(*,smoke=False,folder_hint=None,batch_hint=None):
         nonlocal scene_progress,progress_folder
         if plan is None or busy:return
         sync_scene_progress()
@@ -462,7 +463,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             nonlocal plan,scene_progress,progress_folder
             plan,scene_progress,progress_folder=new_plan,new_progress,folder
             show_plan()
-        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke)
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke,batch_hint=batch_hint)
     def show_plan():
         sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")
@@ -1326,6 +1327,20 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     raise RuntimeError("Pending generation confirmation missing original scene number")
             if capture_workspace()["sceneProgress"]["redo"]!=[1] or progress_folder!=Path(temp).resolve():
                 raise RuntimeError("Rejected pending generation changed progress")
+            # Verify the explicit recovery route reaches scene progress, without AI or import.
+            from scene_progress import begin_scene_batch,record_scene_download
+            suggested=progress_folder/"CreativeStudio-abcdef1234";suggested.mkdir()
+            begin_scene_batch(suggested,plan,[1])
+            (suggested/"shot-001.mp4").write_bytes(b"new downloaded scene")
+            record_scene_download(suggested,plan,1)
+            from quality_check import production_progress
+            if production_progress(capture_workspace(),folder=progress_folder)["next_action"]!="batch-recover":
+                raise RuntimeError("Production overview did not prioritize downloaded clip")
+            with patch(__name__+".open_scene_progress") as opener:
+                perform_production_step("batch-recover",progress_folder,suggested)
+                opener.assert_called_once()
+                if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["batch_hint"]!=suggested:
+                    raise RuntimeError("Recovery route lost the verified batch or target")
             review_state=sync_progress(scene_progress,plan)
             reviewed=review_existing_assembly(plan,review_state,progress_folder)
             if reviewed["redo"]!=(1,) or reviewed["approved"]:

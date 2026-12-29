@@ -230,7 +230,10 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
         if action=="scan":choose_folder();return
         if on_action is not None:
             current_folder=folder
-            close();on_action(action,current_folder)
+            batch_hint=(report.get("recovery") or {}).get("batch_hint") if action=="batch-recover" else None
+            close()
+            if batch_hint is not None:on_action(action,current_folder,batch_hint)
+            else:on_action(action,current_folder)
     scan_button=ttk.Button(top,text="Chọn thư mục",command=choose_folder);scan_button.pack(side="right")
     reload_button=ttk.Button(footer,text="Quét lại",command=lambda:refresh());reload_button.pack(side="left")
     ttk.Button(footer,text="Đóng",command=close).pack(side="right")
@@ -273,5 +276,7 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
             raise RuntimeError("Production progress actions or report missing")
         if next_button.winfo_rooty()+next_button.winfo_height()>window.winfo_rooty()+window.winfo_height():
             raise RuntimeError("Next production action clipped")
+        if str(next_button.cget("text"))!=PROGRESS_ACTIONS[report["next_action"]]:
+            raise RuntimeError("Next action label does not match the reported route")
         close();return
     refresh()

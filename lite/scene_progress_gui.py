@@ -8,7 +8,7 @@ LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
 
 
-def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False):
+def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False,batch_hint=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     window=tk.Toplevel(parent);window.title("Tiến độ từng cảnh")
@@ -150,7 +150,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if os.path.lexists(Path(folder)/SCENE_BATCH_FOLDER):
             try:journal_note=scene_batch_summary(digest_task("Xác minh nhật ký batch",lambda cancel:inspect_scene_batch(folder,plan,cancel)))
             except (OSError,ValueError,RuntimeError) as error:journal_note="Không xác minh được nhật ký batch: "+str(error)
-        message.set((journal_note+" " if journal_note else "")+("Có clip ngoài danh sách: "+", ".join(p.name for p in extra[:6])+("…" if len(extra)>6 else "")+". " if extra else "")+
+        message.set(("Có batch đề xuất: "+Path(batch_hint).name+". Bấm Nhập batch để kiểm tra và xác nhận. " if batch_hint is not None else "")+
+                    (journal_note+" " if journal_note else "")+("Có clip ngoài danh sách: "+", ".join(p.name for p in extra[:6])+("…" if len(extra)>6 else "")+". " if extra else "")+
                     (f"Xác minh {len(approved)}/{len(saved)} dấu duyệt đã lưu. " if saved else "")+
                     "Có tệp không đồng nghĩa đã duyệt nội dung. Xử lý tệp lỗi/trùng trước khi nhập cả bộ.")
         return True
@@ -172,9 +173,11 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             on_copy=lambda number:copy_numbers([number]),
             on_edit=(lambda number,owner,changed:revise_scene(number,owner=owner,changed=changed)) if on_edit else None)
     def choose():
-        nonlocal folder
+        nonlocal folder,batch_hint
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục clip shot-001…",initialdir=str(folder) if folder else None)
-        if path:folder=Path(path);scan();publish()
+        if path:
+            folder=Path(path);batch_hint=None;batch_import_button.configure(text="Nhập nhiều clip")
+            scan();publish()
     def replace_selected():
         ids=selected()
         if len(ids)!=1 or not folder:return
@@ -186,9 +189,9 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         except (ValueError,OSError) as error:
             messagebox.showwarning("Nhập/thay clip",str(error),parent=window);return
         commit_import(prepared)
-    def import_batch():
+    def import_batch(source_hint=None):
         if not folder or inventory is None:return
-        source=filedialog.askdirectory(parent=window,title="Chọn thư mục chứa bản clip mới đánh số",
+        source=source_hint if source_hint is not None else filedialog.askdirectory(parent=window,title="Chọn thư mục chứa bản clip mới đánh số",
                                        initialdir=str(folder))
         if not source:return
         try:prepared=digest_task("Chuẩn bị nhập nhiều clip",lambda cancel:prepare_numbered_import(
@@ -202,7 +205,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                           ("noSource","Chưa có bản mới"),("unavailable","Không thể chuẩn bị")):
             if prepared["skipped"][key]:skips.append(label+": "+numbers(prepared["skipped"][key]))
         if prepared["extra"]:skips.append(f"Tệp nguồn ngoài danh sách: {prepared['extra']}")
-        details="\n".join(([scene_batch_summary(prepared["batch"])] if prepared["batch"] is not None else [])+skips)
+        details="\n".join(["Thư mục nguồn: "+str(prepared["source"])]+([scene_batch_summary(prepared["batch"])] if prepared["batch"] is not None else [])+skips)
         if not jobs:
             messagebox.showinfo("Nhập nhiều clip","Không có cảnh đủ điều kiện nhập.\n"+details,parent=window);return
         missing=[x.number for x in jobs if x.old is None];replacing=[x.number for x in jobs if x.old is not None]
@@ -383,7 +386,12 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     play_button=ttk.Button(toolbar,text="Xem clip",command=play_selected);play_button.pack(side="left")
     approve_button=ttk.Button(toolbar,text="Duyệt clip",command=approve_selected);approve_button.pack(side="left",padx=5)
     audit_button=ttk.Button(toolbar,text="Kiểm tra clip",command=audit_clips);audit_button.pack(side="left")
-    batch_import_button=ttk.Button(toolbar,text="Nhập nhiều clip",command=import_batch);batch_import_button.pack(side="left",padx=5)
+    def import_batch_action():
+        nonlocal batch_hint
+        hint=batch_hint;batch_hint=None
+        batch_import_button.configure(text="Nhập nhiều clip")
+        import_batch(hint)
+    batch_import_button=ttk.Button(toolbar,text="Nhập batch" if batch_hint is not None else "Nhập nhiều clip",command=import_batch_action);batch_import_button.pack(side="left",padx=5)
     select_all_button=ttk.Button(filter_row,text="Chọn tất cả",command=select_all);select_all_button.pack(side="left")
     boundary_button=ttk.Button(filter_row,text="So sánh nối cảnh",command=compare_boundaries);boundary_button.pack(side="left",padx=5)
     ttk.Label(filter_row,textvariable=selection_label,style="Muted.TLabel").pack(side="right")
