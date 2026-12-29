@@ -1128,6 +1128,8 @@ with wave.open(a.f,'wb') as w:
                 self.assertNotIn("settings",audit.call_args.kwargs)
                 self.assertTrue(any(level=="warning" and code=="run_candidate" for level,code,_ in report.issues))
                 self.assertIn("chưa nghiệm thu",report.text())
+                self.assertEqual(report.recovery_phase,"output")
+                self.assertIn("chưa xác nhận thuộc lần dựng này",report.text("repair"))
             self.assertEqual(path.read_bytes(),original);self.assertFalse((base/"movie-reviewed.crecovery.json").exists())
             output.write_bytes(b"replacement")
             with patch("postflight.audit_export",side_effect=AssertionError("Stale confirmation cannot decode")):
@@ -1353,6 +1355,69 @@ with wave.open(a.f,'wb') as w:
             project.write_bytes(b"replacement project")
             with self.assertRaisesRegex(ValueError,"đã thay đổi"):fresh.verify()
 
+    def test_recovery_guidance_prioritizes_deduplicates_and_preserves_findings(self):
+        from quality_check import Report
+        report=Report("Current",recovery_phase="source")
+        report.add("warning","aspect","Aspect sample")
+        for i in range(5):report.add("error","media",f"Scene {i+1}")
+        report.add("error","unrecognized","Unknown fixture")
+        report.add("info","silent_movie","Silent fixture")
+        before=(list(report.issues),report.counts())
+        guide=report.text("repair")
+        self.assertLess(guide.index("Ưu tiên 1"),guide.index("Ưu tiên 2"))
+        self.assertLess(guide.index("Ưu tiên 2"),guide.index("Ưu tiên 3"))
+        self.assertIn("5 mục",guide)
+        self.assertIn("Còn 2 mục",guide)
+        self.assertNotIn("Scene 5",guide)
+        self.assertIn("Scene 5",report.text())
+        self.assertIn("unrecognized",guide)
+        self.assertIn("không suy đoán nguyên nhân",guide)
+        self.assertEqual((report.issues,report.counts()),before)
+        self.assertNotIn("HƯỚNG XỬ LÝ",report.text("error"))
+
+    def test_recovery_guidance_timing_only_when_supported_by_current_report(self):
+        from quality_check import Report
+        for phase,other,ms,expected in (("source",False,200,True),("source",False,0,True),
+                ("source",True,200,False),("source",False,999,False),("output",False,200,False)):
+            with self.subTest(phase=phase,other=other,ms=ms):
+                report=Report("Current",suggested_transition_ms=ms,recovery_phase=phase)
+                report.add("error","srt_end","Current timing")
+                if other:report.add("error","ffmpeg","Missing encoder")
+                self.assertEqual("Gợi ý thời lượng đã tính" in report.text("repair"),expected)
+        report=Report("No timing evidence",suggested_transition_ms=200,recovery_phase="source")
+        self.assertNotIn("Gợi ý thời lượng đã tính",report.text("repair"))
+
+    def test_recovery_guidance_differs_by_phase_and_never_promotes_warnings(self):
+        from quality_check import Report
+        source=Report("Source",recovery_phase="source")
+        source.add("error","media","Unreadable")
+        output=Report("Output",recovery_phase="output")
+        output.add("error","media","Unreadable")
+        output.add("warning","dark_sample","at 0.00–1.00s")
+        output.add("info","no_audio","No audio")
+        self.assertIn("luồng hình hoặc tiếng",source.text("repair"))
+        self.assertIn("trình phát",output.text("repair"))
+        self.assertIn("chuyển cảnh có chủ ý",output.text("repair"))
+        self.assertIn("không biết cấu hình xuất cũ",output.text("repair"))
+        self.assertNotIn("Ưu tiên 1",Report("No errors",issues=[("warning","dark_sample","dark")],recovery_phase="output").text("repair"))
+        self.assertEqual(output.counts(),{"error":1,"warning":1,"info":1})
+
+    def test_recovery_guidance_rejects_stale_or_unrelated_reports(self):
+        from quality_check import Report
+        for code in ("changed","changed_during"):
+            report=Report("Stale",recovery_phase="output")
+            report.add("error","media","Old evidence")
+            report.add("warning",code,"Changed")
+            guide=report.text("repair")
+            self.assertIn("Không dùng gợi ý cũ",guide)
+            self.assertNotIn("Old evidence",guide)
+        ordinary=Report("Not recovery")
+        with self.assertRaises(ValueError):ordinary.text("repair")
+        self.assertNotIn("HƯỚNG XỬ LÝ",ordinary.text())
+        clean=Report("Current",recovery_phase="source")
+        self.assertIn("Không có lỗi/cảnh báo",clean.text("repair"))
+        self.assertIn("không xác nhận nội dung",clean.text("repair"))
+
     def test_recovery_source_review_is_independent_for_errors_and_valid_drafts(self):
         from creative_studio_lite import EditProject,save_edit_project
         from quality_check import Report
@@ -1376,6 +1441,8 @@ with wave.open(a.f,'wb') as w:
                     self.assertTrue(any(code=="recovery_next" for _,code,_ in result.issues))
                     self.assertEqual({x.name:x.read_bytes() for x in base.iterdir()},originals)
                     self.assertNotIn("old failure",result.text())
+                    self.assertEqual(result.recovery_phase,"source")
+                    self.assertIn("Giữ nguyên dự án",result.text("repair"))
 
     def test_recovery_source_review_discards_stale_journal_project_or_source(self):
         from creative_studio_lite import EditProject,save_edit_project,ProjectVerificationError
@@ -1412,6 +1479,7 @@ with wave.open(a.f,'wb') as w:
                 result=cb.audit_movie_recovery_project(guard)
             self.assertTrue(any(level=="error" and code=="recovery_missing_media" for level,code,_ in result.issues))
             self.assertIn("chọn thư mục",result.text())
+            self.assertIn("đối chiếu từng tệp thay thế",result.text("repair"))
             cancel=threading.Event();cancel.set()
             with patch.object(cb,"movie_project_digest",side_effect=AssertionError("Cancelled must not read")):
                 with self.assertRaisesRegex(RuntimeError,"Đã dừng"):cb.audit_movie_recovery_project(guard,cancel)

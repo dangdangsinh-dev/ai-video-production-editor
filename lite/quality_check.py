@@ -167,6 +167,7 @@ class Report:
     timeline: tuple | None = None
     timeline_notes: tuple = ()
     suggested_transition_ms: int | None = None
+    recovery_phase: str | None = None
     def add(self, level, code, message):
         self.issues.append((level, code, message))
     def counts(self):
@@ -174,6 +175,7 @@ class Report:
     def text(self,level=None):
         names={"error":"Lỗi","warning":"Cảnh báo","info":"Thông tin"}
         if level=="timeline":return timeline_text(self.timeline,self.timeline_notes)
+        if level=="repair":return recovery_guidance_text(self)
         if level is not None and level not in names:raise ValueError("Bộ lọc báo cáo không hợp lệ.")
         counts=self.counts()
         lines=[self.summary, f"{counts['error']} lỗi · {counts['warning']} cảnh báo · {counts['info']} thông tin", ""]
@@ -184,6 +186,7 @@ class Report:
         for kind in (names if level is None else (level,)):
             lines.extend(f"[{names[kind]}] {message}" for current,_,message in self.issues if current==kind)
         if level is None and self.timeline is not None:lines.extend(("",timeline_text(self.timeline,self.timeline_notes)))
+        if level is None and self.recovery_phase is not None:lines.extend(("",recovery_guidance_text(self)))
         return "\n".join(lines)+"\n\nKhông thay đổi dữ liệu. Kiểm tra kỹ thuật không thay thế việc xem thử phim."
 
 
@@ -229,6 +232,95 @@ _RECOVERY_ADVICE = {
     "resolution": "Kiểm tra tỷ lệ và kích thước xuất; xuất bản MP4 mới nếu không khớp.",
     "missing_audio": "Kiểm tra nguồn tiếng và chế độ phối âm; nghe thử trước khi xuất lại.",
 }
+
+
+# Specific actions for a fresh independent review, not historical failure
+# evidence. Conclusions and remedies are intentionally separate.
+_SOURCE_REPAIR = {
+    **_RECOVERY_ADVICE,
+    "recovery_missing_media": "Chọn Mở dự án, chỉ rõ thư mục nguồn đã di chuyển, đối chiếu từng tệp thay thế; lưu bản dự án mới.",
+    "recovery_project": "Chọn bản dự án hợp lệ hoặc bản sao lưu; không chỉnh trực tiếp JSON gốc hay bỏ qua xác minh nhật ký.",
+    "recovery_source": "Kiểm tra quyền đọc, đường dẫn và mô hình được báo; nếu cần thay nguồn, thực hiện trong bản dự án mới.",
+    "ffmpeg": "Kiểm tra FFmpeg hỗ trợ H.264 trên máy, chạy lại kiểm tra nguồn sau khi xử lý. Không tự cài đặt hay đổi bộ mã hóa.",
+    "aspect": "Xem thử bố cục cảnh theo tỷ lệ đích; viền đen có thể có chủ ý. Không tự cắt khung.",
+    "duration": "Xác minh thời lượng tệp bằng trình phát hoặc bản nguồn khác; chưa đủ mốc để kết luận thời lượng phim.",
+    "voice_trim": "Nghe và đối chiếu phần cuối lời thoại; điều chỉnh thời lượng hình hoặc dùng bản thu phù hợp trên bản sao.",
+    "muted_voice": "Kiểm tra mức âm lượng giọng đọc và nghe thử; chỉ tăng nếu không phải tắt tiếng có chủ ý.",
+    "silent_clips": "Xem lại các cảnh không có tiếng gốc nếu cần nền âm thanh; không tự chèn âm.",
+    "silent_movie": "Xác nhận phim không tiếng là chủ ý, nếu không thì chọn nguồn tiếng và mức âm lượng.",
+    "piper_timing": "Chưa đo giọng Piper; sau khi tạo lời thoại theo xác nhận riêng, kiểm tra lại thời lượng trước khi dựng.",
+}
+_OUTPUT_REPAIR = {
+    "media": "Thử mở MP4 trong trình phát và kiểm tra quyền đọc, FFmpeg/FFprobe. Nếu cần xuất lại, kiểm tra nguồn và dùng tên MP4 mới.",
+    "resolution": _RECOVERY_ADVICE["resolution"],
+    "missing_audio": _RECOVERY_ADVICE["missing_audio"],
+    "codec": "Thử phát trên thiết bị đích; nếu không tương thích, xuất H.264 thành tệp mới.",
+    "fps": "Xem thử chuyển động và đối chiếu FPS mong muốn; nếu cần dựng lại, dùng bản MP4 mới.",
+    "unexpected_audio": "Nghe và xác nhận luồng tiếng có chủ ý trước khi chỉnh phối âm.",
+    "duration_change": "Đối chiếu đoạn kết, SRT và thời lượng với bản dựng; không tự kéo giãn.",
+    "av_duration": "Xem và nghe các đoạn đầu, giữa, cuối; chênh thời lượng không chứng minh lệch khẩu hình.",
+    "duration_unknown": "Kiểm tra khả năng phát và thời lượng MP4; chưa có mẫu đủ để đánh giá.",
+    "sample_video": "Xem thử các khoảng thời gian được báo; nếu lỗi đọc lặp lại, kiểm tra đầu ra và nguồn tương ứng trước khi xuất mới.",
+    "sample_audio": "Nghe các khoảng thời gian được báo; nếu lỗi đọc lặp lại, kiểm tra đường tiếng và nguồn trước khi xuất mới.",
+    "dark_sample": "Xem các đoạn gần đen; phân biệt chuyển cảnh có chủ ý với cảnh lỗi trước khi thay clip.",
+    "near_peak": "Nghe thử đoạn to và kiểm tra mức phối âm; đỉnh mẫu cao chưa chứng minh méo tiếng.",
+    "quiet_sample": "Nghe các đoạn gần im lặng và xác nhận có chủ ý; không tự tăng âm lượng.",
+    "still_sample": "Xem các đoạn gần tĩnh; cảnh tĩnh có thể đúng ý đồ. Không tự tạo lại.",
+    "no_audio": "Xác nhận MP4 không tiếng là chủ ý; lần kiểm tra độc lập không biết cấu hình xuất cũ.",
+    "run_candidate": "Đối chiếu MP4 với tệp người dùng định sử dụng; chưa xác nhận thuộc lần dựng này.",
+}
+_OPTIONAL_REPAIR_INFO = frozenset(("silent_clips","silent_movie","piper_timing","quiet_sample","still_sample","no_audio"))
+
+
+def recovery_guidance_text(report):
+    """Prioritized read-only action list based only on the current report.
+
+    No inference from free-form error messages, no execution, and no new
+    technical findings. Preserve evidence counts including repeated scenes.
+    """
+    if report.recovery_phase not in ("source","output"):
+        raise ValueError("Chưa có báo cáo phục hồi độc lập.")
+    source=report.recovery_phase=="source"
+    lines=["HƯỚNG XỬ LÝ · "+("Nguồn dự án" if source else "MP4 hiện tại"),
+           "Dựa trên kết quả kiểm tra mới tại thời điểm đọc tệp; không phải kết quả nghiệm thu."]
+    if any(code in ("changed","changed_during") for _,code,_ in report.issues):
+        return "\n".join(lines+["Dữ liệu đã đổi hoặc chưa xác minh được. Không dùng gợi ý cũ; kiểm tra lại trước khi xử lý."])
+    rules=_SOURCE_REPAIR if source else _OUTPUT_REPAIR
+    groups={}
+    for level,code,message in report.issues:
+        if level not in ("error","warning") and not (level=="info" and code in _OPTIONAL_REPAIR_INFO and code in rules):
+            continue
+        action=rules.get(code)
+        if action is None:
+            action="Chưa có hướng xử lý cụ thể cho mã này. Xem thông báo gốc và kiểm tra thủ công; không suy đoán nguyên nhân."
+        key=(level,action,code if code not in rules else None)
+        groups.setdefault(key,[]).append(message)
+    titles={"error":"Ưu tiên 1 · Lỗi cần xử lý trước khi sử dụng kết quả",
+            "warning":"Ưu tiên 2 · Cảnh báo cần đối chiếu",
+            "info":"Ưu tiên 3 · Xác nhận theo ý đồ"}
+    for level,title in titles.items():
+        subset=[(key,messages) for key,messages in groups.items() if key[0]==level]
+        if not subset:continue
+        lines.extend(("",title))
+        for (_,action,unknown),messages in subset:
+            label=f" ({unknown})" if unknown else ""
+            lines.append(f"• {len(messages)} mục{label}: {action}")
+            lines.extend("  - "+message for message in messages[:3])
+            if len(messages)>3:lines.append(f"  - Còn {len(messages)-3} mục; xem báo cáo đầy đủ.")
+    if not groups:lines.extend(("","Không có lỗi/cảnh báo cần hướng xử lý trong phạm vi kiểm tra này."))
+    errors={code for level,code,_ in report.issues if level=="error"}
+    timing=any(level in ("error","warning") and code in TIMING_REPAIR_ERRORS|{"voice_trim"} for level,code,_ in report.issues)
+    ms=report.suggested_transition_ms
+    if source and timing and not errors-TIMING_REPAIR_ERRORS and type(ms) is int and ms in (0,200,300,500):
+        choice=f"mờ chồng {ms/1000:g}s" if ms else "bỏ mờ chồng"
+        lines.extend(("",f"Gợi ý thời lượng đã tính: thử {choice} trong bản dự án mới. Chỉ là ước tính; kiểm tra lại lời thoại/SRT."))
+    lines.extend(("", "THỰC HIỆN AN TOÀN",
+        "Nếu cần sửa: mở dự án bằng chức năng có xác minh, lưu bản mới, chỉnh theo từng mục rồi chạy lại Kiểm tra trước khi dựng." if source else
+        "Nếu cần sửa: kiểm tra nguồn dự án độc lập trước, lưu bản dự án mới và kiểm tra lại trước khi xuất MP4 tên mới.",
+        "Giữ nguyên dự án, nguồn, MP4 và nhật ký gốc. Hướng dẫn không tự áp dụng, không ghi biên nhận, không gửi AI.",
+        "Xem và nghe toàn bộ phim; kiểm tra kỹ thuật không xác nhận nội dung, nhân vật hoặc khớp khẩu hình."))
+    return "\n".join(lines)
+
 
 def movie_recovery_text(failure):
     """Explain only the known stage and real quality findings; never perform a repair."""

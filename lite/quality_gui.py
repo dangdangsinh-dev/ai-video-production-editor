@@ -39,6 +39,9 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         if completed_report is not None and getattr(completed_report,"timeline",None) is not None:
             options["Timeline"]="timeline"
         else:options.pop("Timeline",None)
+        if completed_report is not None and getattr(completed_report,"recovery_phase",None) is not None:
+            options["Hướng xử lý"]="repair"
+        else:options.pop("Hướng xử lý",None)
         selector.configure(values=list(options))
     def apply_filter(*_):
         if completed_report is not None:display(completed_report.text(options.get(selected.get())))
@@ -112,6 +115,15 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         content=text.get("1.0","end-1c")
         if "shot-001.mp4" not in content or "00:08.00" not in content or "Lỗi mẫu" in content:
             raise RuntimeError("Timeline filter content unavailable")
+        completed_report.recovery_phase="source"
+        update_filters()
+        selected.set("Hướng xử lý");apply_filter()
+        content=text.get("1.0","end-1c")
+        if "Hướng xử lý" not in selector.cget("values") or "Ưu tiên 1" not in content or "Giữ nguyên dự án" not in content:
+            raise RuntimeError("Independent recovery guidance filter missing")
+        completed_report.recovery_phase=None
+        update_filters()
+        if "Hướng xử lý" in selector.cget("values"):raise RuntimeError("Recovery filter exposed on unrelated report")
         update_transition_action()
         window.update_idletasks()
         if apply_button.winfo_ismapped():raise RuntimeError("Transition action must be hidden without recommendation")
@@ -256,7 +268,7 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
         if not messagebox.askyesno("Kiểm tra kỹ thuật MP4",decision["detail"]+"\n\n"+str(state["output"])+
             "\nChỉ đọc metadata và lấy mẫu hình/tiếng, không đổi dự án, nhật ký hay MP4. Kiểm tra ngay?",parent=window):return
         open_quality(window,palette,lambda cancel:audit_movie_run_output(state,decision,cancel),
-            title="Kiểm tra MP4 phục hồi (độc lập)")
+            title="Kiểm tra MP4 phục hồi (độc lập)",allow_lessons=False)
     def open_project():
         nonlocal opened
         if on_open_project is None:return
@@ -287,7 +299,8 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
                 output_button.invoke();no.assert_called_once()
             with patch.object(messagebox,"askyesno",return_value=True) as yes,patch("quality_gui.open_quality") as audit:
                 output_button.invoke();yes.assert_called_once();audit.assert_called_once()
-                if not callable(audit.call_args.args[2]) or audit.call_args.kwargs.get("on_report") is not None:
+                if (not callable(audit.call_args.args[2]) or audit.call_args.kwargs.get("on_report") is not None
+                    or audit.call_args.kwargs.get("allow_lessons") is not False):
                     raise RuntimeError("Independent audit must not attach an original-run report")
         close()
         return False

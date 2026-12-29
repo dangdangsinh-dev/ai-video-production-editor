@@ -716,6 +716,7 @@ def audit_movie_recovery_project(guard,cancelled=None):
     def stop():
         if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
     def next_step(report,message):
+        report.recovery_phase="source"
         report.add("info","recovery_next",message)
         if guard.output_recorded:
             report.add("info","recovery_output_hint","Nhật ký đã ghi nhận MP4 nhưng không xác nhận tệp hiện còn nguyên. Kiểm tra MP4 độc lập và xem/nghe thử trước khi quyết định có dựng lại hay không.")
@@ -804,6 +805,7 @@ def audit_movie_run_output(state,approved,cancelled=None):
         raise ValueError("MP4 hoặc nhật ký thay đổi trong lúc kiểm tra; không dùng kết quả này: "+str(error)) from error
     if checked!=current or any(code in ("changed","changed_during") for _,code,_ in report.issues):
         raise ValueError("MP4 hoặc chuỗi mốc thay đổi trong lúc kiểm tra; không dùng kết quả này.")
+    report.recovery_phase="output"
     if current["status"]=="matching":
         report.add("info","run_identity","MP4 khớp dấu vân tay lấy mẫu ở mốc xuất; kiểm tra độc lập, không đối chiếu cấu hình dự án cũ.")
     else:
