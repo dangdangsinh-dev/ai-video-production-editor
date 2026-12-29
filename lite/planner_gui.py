@@ -147,14 +147,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if busy:return
             if action=="idea":idea.focus_set();mark("Nhập ý tưởng hoặc mở Lệnh lập cảnh rồi lập danh sách cảnh.")
             elif action=="assistant":manual_assistant()
+            elif action=="local-plan":generate_plan()
             elif action=="plan-review":review()
             elif action=="scene-review":progress_dialog(folder_hint=folder)
             elif action=="comfy":start_comfy()
+            elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder)
             elif action=="source":
                 source_combo.focus_set();mark("Nếu dùng bộ clip đã có, chọn nguồn Clip có sẵn (Flow/Muse); không cần tạo lại bằng ComfyUI.","warning")
-            elif action=="movie":start_movie(folder_hint=folder)
+            elif action in ("movie","movie-existing"):start_movie(folder_hint=folder,existing_only=True)
         open_production_progress(window,palette,snapshot,folder=progress_folder,receipt=last_movie_receipt,
-                                 on_action=follow,smoke=smoke)
+                                 model_selected=bool(model.get()),local_confirmed=consent.get(),on_action=follow,smoke=smoke)
     review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
     review_menu=tk.Menu(review_button,tearoff=False)
     review_menu.add_command(label="Tiến độ sản xuất…",command=production_overview)
@@ -163,6 +165,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Tiến độ từng cảnh…",command=lambda:progress_dialog(),state="disabled")
     review_menu.add_command(label="Cập nhật phong cách vào cảnh…",command=lambda:attach_style(),state="disabled")
     review_menu.add_command(label="ComfyUI: tạo cảnh thiếu/làm lại…",command=lambda:start_comfy(pending=True),state="disabled")
+    review_menu.add_command(label="Dựng từ clip đã có…",command=lambda:start_movie(existing_only=True))
     review_menu.add_command(label="Kinh nghiệm phim vừa xuất…",command=lambda:review_last_movie(),state="disabled")
     review_menu.add_command(label="Phục hồi lần dựng vừa lỗi…",command=lambda:review_movie_failure(),state="disabled")
     review_button.configure(menu=review_menu);review_button.pack(side="right")
@@ -541,12 +544,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     workspace_menu.add_command(label="Lưu điểm tiếp tục…",command=save_checkpoint)
     workspace_menu.add_command(label="Mở điểm tiếp tục…",command=open_checkpoint)
     workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
-    def start_comfy(movie=False,*,pending=False):
+    def start_comfy(movie=False,*,pending=False,folder_hint=None):
         nonlocal progress_folder
         if busy or not plan or not confirm_saved_plan():return
         selection=None
         if pending:
-            source=filedialog.askdirectory(parent=window,title="Chọn thư mục bộ cảnh đang làm",
+            source=folder_hint if folder_hint is not None else filedialog.askdirectory(parent=window,title="Chọn thư mục bộ cảnh đang làm",
                                            initialdir=str(progress_folder) if progress_folder else None)
             if not source:return
             try:selection=generation_selection(plan,sync_progress(scene_progress,plan),source)
@@ -567,7 +570,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if pending:
             dest=selection["folder"]
             selected=selection["selected"]
-            detail="Cảnh sẽ tạo: "+", ".join(map(str,selected))+"."
+            detail="Cảnh sẽ tạo: "+", ".join(map(str,selected))+". Thư mục bộ cảnh: "+str(dest)+"."
             if conflicts:detail+=" Bỏ qua cảnh trùng/lỗi: "+conflicts+"."
             if selection["extra"]:detail+=f" Có {selection['extra']} tệp ngoài danh sách; giữ nguyên."
             if not messagebox.askyesno("Chạy ComfyUI cục bộ",detail+" Chạy workflow core trên 127.0.0.1:8188; "
@@ -588,18 +591,28 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             f"Tạo {len(plan['shots'])} clip bằng ComfyUI tại 127.0.0.1:8188. Cần workflow và mô hình đã cài, máy có thể xử lý lâu. Tỷ lệ, độ phân giải và thời lượng do workflow quyết định. Chỉ gửi node core đã hỗ trợ; xác nhận bạn tin cậy máy chủ cục bộ và không bật dịch vụ trả phí. Tiếp tục?",parent=window):return
         batch_cancel.clear()
         launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v))))
-    def start_movie(*,folder_hint=None):
-        if source_mode.get()=="ComfyUI cục bộ":
+    def start_movie(*,folder_hint=None,existing_only=False):
+        if busy:return
+        if source_mode.get()=="ComfyUI cục bộ" and not existing_only:
+            if progress_folder is not None:
+                reuse=messagebox.askyesnocancel("Đã có bộ clip",
+                    f"Bộ clip đang làm: {progress_folder}\nCó: dùng clip đã có để dựng, không gọi ComfyUI. "
+                    "Không: chuẩn bị tạo mới toàn bộ cảnh. Hủy: giữ nguyên.",parent=window)
+                if reuse is None:return
+                if reuse:return start_movie(folder_hint=progress_folder,existing_only=True)
             start_comfy(True);return
         if not confirm_saved_plan() or not confirm_redo():return
         from comfy_bridge import assemble_existing_movie
         movie_plan=plan if plan is not None else {"ratio":ratio.get(),"shots":[{"shot":i} for i in range(1,int(count.get())+1)]}
         suggested_folder=folder_hint if folder_hint is not None else progress_folder
-        folder=filedialog.askdirectory(parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)",
-                                       initialdir=str(suggested_folder) if suggested_folder else None)
+        # The overview already showed the selected folder and asked for an explicit next-step click.
+        folder=folder_hint if existing_only and folder_hint is not None else filedialog.askdirectory(
+            parent=window,title="Chọn thư mục clip đã tạo (shot-001.mp4, shot-002.mp4…)",
+            initialdir=str(suggested_folder) if suggested_folder else None)
         if not folder:return
         try:find_scene_clips(folder,len(movie_plan["shots"]))
-        except Exception as error:messagebox.showerror("Kiểm tra thư mục cảnh",str(error),parent=window);return
+        except Exception as error:
+            messagebox.showerror("Kiểm tra thư mục cảnh",str(error)+"\nMở Tiến độ từng cảnh để xử lý clip thiếu/trùng/lỗi.",parent=window);return
         if plan is not None:
             state=sync_progress(scene_progress,plan)
             batch_cancel.clear()
@@ -633,6 +646,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         settings.bind("<Button-4>",lambda _:canvas.yview_scroll(-1,"units"))
         settings.bind("<Button-5>",lambda _:canvas.yview_scroll(1,"units"))
         ttk.Label(body,text=f"{len(movie_plan['shots'])} cảnh · {movie_plan['ratio']} · "+("Clip có sẵn" if existing_folder else "ComfyUI cục bộ"),style="Heading.TLabel").pack(anchor="w")
+        if existing_folder:
+            ttk.Label(body,text="Thư mục clip: "+str(existing_folder),wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=(4,0))
         ttk.Label(body,text="Chọn tiếng gốc, lời thoại, nhạc nền và phụ đề nếu cần.",wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=8)
         review_text=assembly_review_summary(review_guard[1]) if review_guard is not None else ""
         if review_text:
@@ -825,7 +840,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 messagebox.showwarning("Âm lượng chưa hợp lệ","Nhập số nguyên từ 0 đến 100%.",parent=settings);return
             dest=filedialog.asksaveasfilename(parent=settings,defaultextension=".mp4",initialfile="Creative-Studio.mp4",filetypes=[("MP4","*.mp4")])
             if not dest:return
-            confirmation=(f"Dựng {len(movie_plan['shots'])} clip có sẵn và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn." if existing_folder else
+            confirmation=(f"Dựng {len(movie_plan['shots'])} clip từ {existing_folder} và lưu phim tại {dest}. Không gọi ComfyUI, không đổi file nguồn." if existing_folder else
                 f"Tạo {len(movie_plan['shots'])} clip và ghép phim tại {dest}. Xác nhận workflow và máy chủ ComfyUI cục bộ tin cậy, không bật dịch vụ trả phí.")
             confirmation+="\nChuyển cảnh: "+fade.get()
             if review_text:confirmation+="\n"+review_text+"\nTiếp tục với trạng thái duyệt hiện tại? Không tự duyệt cảnh."
@@ -1179,6 +1194,38 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             reviewed=review_existing_assembly(plan,review_state,progress_folder)
             if reviewed["redo"]!=(1,) or reviewed["approved"]:
                 raise RuntimeError("Assembly review did not use current scene states")
+            # Reuse the already selected ComfyUI folder without changing the saved source
+            # or opening a new generation workflow. Re-run the exact review worker.
+            before_route=capture_workspace()
+            source_mode.set(SOURCES[1])
+            with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Known folder must not re-open chooser")), \
+                    patch.object(filedialog,"askopenfilename",side_effect=AssertionError("Reuse must not select AI workflow")), \
+                    patch("comfy_bridge.generate_batch",side_effect=AssertionError("Reuse must not generate clips")), \
+                    patch.object(messagebox,"askyesnocancel",return_value=None),patch("planner_gui.threading.Thread") as thread:
+                start_movie()
+                thread.assert_not_called()
+            with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Known folder must not re-open chooser")), \
+                    patch.object(filedialog,"askopenfilename",side_effect=AssertionError("Reuse must not select AI workflow")), \
+                    patch("comfy_bridge.generate_batch",side_effect=AssertionError("Reuse must not generate clips")), \
+                    patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=True), \
+                    patch("planner_gui.threading.Thread") as thread:
+                start_movie()
+                thread.assert_called_once()
+                thread.call_args.kwargs["target"]()
+                kind,data=events.get_nowait()
+                if kind!="review-existing" or data[2]["folder"]!=progress_folder or data[2]["redo"]!=(1,):
+                    raise RuntimeError("Reuse did not verify selected local clips")
+                if source_mode.get()!=SOURCES[1]:raise RuntimeError("Reuse changed future video source")
+            stop_comfy.configure(state="disabled");set_busy(False)
+            # Direct pending action keeps its selected folder; decline before submitting.
+            with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Known folder must not re-open chooser")), \
+                    patch.object(filedialog,"askopenfilename",return_value="mock.json"),patch("comfy_bridge.load_workflow",return_value=({},None,None)), \
+                    patch.object(messagebox,"askyesno",return_value=False) as confirm,patch("comfy_bridge.generate_batch",side_effect=AssertionError("Declined generation")):
+                start_comfy(pending=True,folder_hint=progress_folder)
+                if confirm.call_count!=1 or "Cảnh sẽ tạo: 1." not in confirm.call_args.args[1] or str(progress_folder) not in confirm.call_args.args[1]:
+                    raise RuntimeError("Pending route did not confirm the intended folder and scene")
+            source_mode.set(before_route["source"])
+            if capture_workspace()!=before_route:raise RuntimeError("Routing changed planning settings")
             setup_movie(None,lambda *_,**__:None,plan,existing_folder=progress_folder,
                         review_guard=(review_state,reviewed),check_layout=True)
 

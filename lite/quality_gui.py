@@ -191,7 +191,7 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
     return opened
 
 
-def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,on_action=None,smoke=False):
+def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False):
     """Show an ephemeral snapshot; only an explicit click opens the next existing workflow."""
     from tkinter import filedialog
     from quality_check import production_progress,production_progress_text,PROGRESS_ACTIONS
@@ -256,18 +256,18 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
         nonlocal running,report
         if running:return
         running=True;report=None
-        source_text.set("Đã chọn thư mục clip; quét tên/tình trạng tệp." if folder else "Chưa chọn thư mục clip.")
+        source_text.set("Thư mục clip: "+str(folder) if folder else "Chưa chọn thư mục clip.")
         scan_button.configure(state="disabled");reload_button.configure(state="disabled");next_button.configure(state="disabled")
         display("Đang kiểm tra dữ liệu kế hoạch…")
         selected_folder=folder
         def worker():
-            try:events.put((production_progress(workspace,folder=selected_folder,receipt=receipt,cancelled=cancel),None))
+            try:events.put((production_progress(workspace,folder=selected_folder,receipt=receipt,model_selected=model_selected,local_confirmed=local_confirmed,cancelled=cancel),None))
             except Exception as error:events.put((None,error))
         threading.Thread(target=worker,daemon=True).start();poll()
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         source_text.set("Kiểm thử giao diện")
-        finish(production_progress(workspace,folder=folder,receipt=receipt))
+        finish(production_progress(workspace,folder=folder,receipt=receipt,model_selected=model_selected,local_confirmed=local_confirmed))
         window.geometry("480x350");window.update_idletasks();window.update()
         if not scan_button.winfo_ismapped() or not next_button.winfo_ismapped() or "Bước tiếp theo đề xuất" not in text.get("1.0","end-1c"):
             raise RuntimeError("Production progress actions or report missing")

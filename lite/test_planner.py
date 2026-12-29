@@ -1314,12 +1314,59 @@ class PlanningReadinessTests(unittest.TestCase):
             ready=production_progress(all_saved,folder=folder)
             self.assertEqual(ready["next_action"],"movie")
             self.assertEqual(next(r for r in ready["steps"] if r["stage"]=="Duyệt cảnh")["status"],"unknown")
-            self.assertEqual(production_progress({**all_saved,"source":SOURCES[1]},folder=folder)["next_action"],"source")
+            self.assertEqual(production_progress({**all_saved,"source":SOURCES[1]},folder=folder)["next_action"],"movie-existing")
             self.assertEqual(production_progress({**state,"count":3},folder=folder)["next_action"],"plan-review")
             (folder/"shot-001.mov").write_bytes(b"duplicate")
             self.assertEqual(production_progress(all_saved,folder=folder)["inventory"]["duplicate"],[1])
             (folder/"shot-002.mp4").write_bytes(b"")
             self.assertEqual(production_progress(all_saved,folder=folder)["inventory"]["invalid"],[2])
+        self.assertEqual(state,before)
+
+    def test_production_progress_local_plan_requires_model_and_confirmation(self):
+        from quality_check import production_progress,production_progress_text
+        from planning_workspace import SOURCES
+        state=self.draft(source=SOURCES[1],idea="Chuyện tình")
+        for model,confirmed in ((False,False),(False,True),(True,False)):
+            self.assertEqual(production_progress(state,model_selected=model,local_confirmed=confirmed)["next_action"],"assistant")
+        with patch("production_planner.local_request",side_effect=AssertionError("Suggestion must not contact AI")):
+            ready=production_progress(state,model_selected=True,local_confirmed=True)
+        self.assertEqual(ready["next_action"],"local-plan")
+        self.assertIn("Chưa xác minh máy chủ",production_progress_text(ready))
+        self.assertEqual(production_progress({**state,"idea":""},model_selected=True,local_confirmed=True)["next_action"],"idea")
+        with self.assertRaises(ValueError):production_progress(state,model_selected="yes")
+
+    def test_production_progress_comfy_reuses_ready_clips_and_only_suggests_pending(self):
+        from quality_check import production_progress,production_progress_text
+        from scene_progress import progress_value
+        from planning_workspace import SOURCES
+        plan=validate_plan({"shots":[SHOT,SHOT,SHOT]},3,"9:16","romance")
+        state=self.draft(count=3,plan=plan,skillId="romance",source=SOURCES[1],schemaVersion=3,
+                         sceneProgress=progress_value(plan,[2],{1:"a"*64}))
+        before=copy.deepcopy(state)
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            (folder/"shot-001.mp4").write_bytes(b"fixture")
+            (folder/"shot-002.mp4").write_bytes(b"fixture")
+            with patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")),patch("subprocess.Popen",side_effect=AssertionError("Must not render")):
+                missing=production_progress(state,folder=folder)
+                self.assertEqual((missing["next_action"],missing["pending"]),("comfy-pending",[2,3]))
+                self.assertIn("cảnh số 2, 3",production_progress_text(missing))
+                # Conflicting files should be resolved before suggesting new generation.
+                duplicate=folder/"shot-002.mov";duplicate.write_bytes(b"duplicate")
+                self.assertEqual(production_progress(state,folder=folder)["next_action"],"scene-review")
+                duplicate.unlink()
+                extra=folder/"shot-004.mp4";extra.write_bytes(b"extra")
+                self.assertEqual(production_progress(state,folder=folder)["next_action"],"scene-review")
+                extra.unlink()
+                (folder/"shot-003.mp4").write_bytes(b"fixture")
+                still_redo=production_progress(state,folder=folder)
+                self.assertEqual((still_redo["next_action"],still_redo["pending"]),("comfy-pending",[2]))
+                all_saved={**state,"sceneProgress":progress_value(plan,[],{i:"a"*64 for i in (1,2,3)})}
+                ready=production_progress(all_saved,folder=folder)
+                self.assertEqual((ready["next_action"],ready["pending"]),("movie-existing",[]))
+                self.assertIn("không gọi lại ComfyUI",production_progress_text(ready))
+                self.assertEqual(next(row for row in ready["steps"] if row["stage"]=="Duyệt cảnh")["status"],"unknown")
+            self.assertEqual(sorted(p.name for p in folder.iterdir()),["shot-001.mp4","shot-002.mp4","shot-003.mp4"])
         self.assertEqual(state,before)
 
     def test_production_progress_old_export_never_proves_current_project_and_cancel(self):

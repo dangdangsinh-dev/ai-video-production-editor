@@ -378,9 +378,10 @@ def audit_planning(workspace,*,model_selected=False,local_confirmed=False,source
 
 
 PROGRESS_ACTIONS={
-    "idea":"Nhập ý tưởng", "assistant":"Mở Trợ lý sản xuất", "plan-review":"Kiểm tra kế hoạch",
+    "idea":"Nhập ý tưởng", "assistant":"Mở Trợ lý sản xuất", "local-plan":"AI lập danh sách cảnh", "plan-review":"Kiểm tra kế hoạch",
     "scan":"Chọn thư mục clip", "scene-review":"Mở tiến độ từng cảnh", "comfy":"Chuẩn bị tạo clip ComfyUI",
     "source":"Xem lựa chọn nguồn video", "movie":"Chuẩn bị dựng phim",
+    "comfy-pending":"Tạo cảnh thiếu/làm lại", "movie-existing":"Dựng clip đã có",
 }
 PROGRESS_STATUS={
     "available":"Đã có dữ liệu", "optional":"Tùy chọn", "attention":"Cần xử lý",
@@ -388,7 +389,7 @@ PROGRESS_STATUS={
 }
 
 
-def production_progress(workspace,*,folder=None,receipt=None,cancelled=None):
+def production_progress(workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,cancelled=None):
     """Read-only production snapshot. File presence and saved approvals are not validation."""
     from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch
     from production_planner import load_skills,suggest_skill,scan_scene_clips,scene_file_status
@@ -397,6 +398,8 @@ def production_progress(workspace,*,folder=None,receipt=None,cancelled=None):
     cancel=cancelled or threading.Event()
     def stop():
         if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra tiến độ.")
+    if type(model_selected) is not bool or type(local_confirmed) is not bool:
+        raise ValueError("Trạng thái bộ não AI không hợp lệ.")
     stop()
     skills=load_skills();state=validate_workspace(workspace,skills)
     plan=state["plan"];source=state["source"];has_idea=bool(state["idea"].strip())
@@ -462,28 +465,50 @@ def production_progress(workspace,*,folder=None,receipt=None,cancelled=None):
         else:detail="Có bản MP4 đã xuất gần nhất trong phiên. Chưa xác nhận thuộc kế hoạch hiện tại."
     else:detail="Chưa có bằng chứng bản xuất trong phiên hiện tại."
     add("Xuất MP4","unknown",detail+" Kiểm tra kỹ thuật và xem thử là bước riêng.")
-    # Prioritize the earliest blocking/advisory action. Never dispatch a render.
+    # Prioritize blockers, then use existing work before proposing new generation.
+    # A name scan never approves content; the selected workflow must recheck.
+    pending=sorted(set(redo)|set(counts["missing"] if counts else ()))
+    conflicts=bool(counts and (counts["invalid"] or counts["duplicate"] or counts["extra"]))
+    next_detail=""
     if mismatch:next_action="plan-review"
-    elif plan is None and source==SOURCES[1]:next_action="assistant" if has_idea else "idea"
+    elif plan is None and source==SOURCES[1]:
+        next_action=("local-plan" if model_selected and local_confirmed else "assistant") if has_idea else "idea"
+        if next_action=="local-plan":
+            next_detail="Đã có mô hình được chọn và xác nhận cục bộ; mở bước lập cảnh hiện có. Chưa xác minh máy chủ chạy được."
     elif scan_error:next_action="scan"
+    elif conflicts:
+        next_action="scene-review" if plan is not None else "scan"
+        next_detail="Xử lý tệp trùng, lỗi hoặc ngoài danh sách trước khi tạo hay dựng phim."
+    elif source==SOURCES[1] and plan is not None and counts is not None and pending:
+        next_action="comfy-pending"
+        next_detail="Chỉ đề xuất tạo cảnh số "+", ".join(map(str,pending))+". Quét lại và xác nhận trước khi gửi; không thay clip đang có."
     elif redo:next_action="scene-review"
     elif counts is None:
         next_action="comfy" if source==SOURCES[1] else "scan"
-    elif counts["missing"] or counts["invalid"] or counts["duplicate"] or counts["extra"]:
+        if next_action=="comfy":next_detail="Có thể chọn thư mục clip đang làm trước để tránh tạo lại cảnh."
+    elif counts["missing"]:
         next_action="scene-review" if plan is not None else "scan"
-    elif plan is not None and saved<count:next_action="scene-review"
-    elif source==SOURCES[1]:next_action="source"
-    else:next_action="movie"
+    elif plan is not None and saved<count:
+        next_action="scene-review"
+        next_detail="Đủ tệp theo tên nhưng chưa đủ dấu duyệt lưu; kiểm tra từng cảnh."
+    elif source==SOURCES[1]:
+        next_action="movie-existing"
+        next_detail="Sử dụng bộ clip đã chọn, không gọi lại ComfyUI và không đổi nguồn video đã lưu. Vẫn phải xác minh dấu duyệt và kiểm tra kỹ thuật."
+    else:
+        next_action="movie"
+        next_detail="Dựng bộ clip hiện có sau khi xác nhận và kiểm tra kỹ thuật."
     stop()
     return {"title":f"{title} · {count} cảnh · {ratio}","source":source,"steps":rows,
-            "next_action":next_action,"inventory":counts,"saved_approvals":saved,"redo":redo}
+            "next_action":next_action,"next_detail":next_detail,"inventory":counts,
+            "saved_approvals":saved,"redo":redo,"pending":pending}
+
 
 
 def production_progress_text(report):
     lines=[report["title"],report["source"],""]
     for row in report["steps"]:
         lines.extend((row["stage"]+" — "+PROGRESS_STATUS[row["status"]],row["detail"],""))
-    return "\n".join(lines)+"Bước tiếp theo đề xuất: "+PROGRESS_ACTIONS[report["next_action"]]+"."
+    return "\n".join(lines)+"Bước tiếp theo đề xuất: "+PROGRESS_ACTIONS[report["next_action"]]+"."+("\n"+report["next_detail"] if report.get("next_detail") else "")
 
 
 def local_probe(path, ffprobe):

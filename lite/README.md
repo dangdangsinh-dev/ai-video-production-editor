@@ -507,6 +507,10 @@ Mở **AI lập cảnh → Trợ lý sản xuất → Công cụ**. Danh sách �
 ### Theo dõi tiến độ sản xuất
 
 Mở **AI lập cảnh → Kiểm tra phim → Tiến độ sản xuất**. Màn hình tổng hợp ý tưởng/Skill, danh sách cảnh, bộ nhớ/phong cách, tình trạng bộ clip, dấu duyệt, hậu kỳ và bằng chứng bản xuất trong phiên. Có thể chọn thư mục clip để quét chỉ tên/tình trạng tệp (không giải mã, không băm nội dung). Thư mục không được ghi vào hồ sơ phim chỉ vì đã quét. Dấu duyệt đã lưu vẫn phải xác minh nội dung ở Tiến độ từng cảnh hoặc khi chuẩn bị dựng.
+- Nếu chưa có danh sách cảnh cho ComfyUI, Tiến độ sản xuất gợi ý AI lập cảnh khi đã chọn mô hình và xác nhận cục bộ; nếu thiếu điều kiện, mở Trợ lý sản xuất. Chưa xác minh máy chủ chạy được.
+- Khi quét bộ cảnh ComfyUI, ưu tiên xử lý tệp trùng/lỗi/ngoài danh sách; nếu chỉ thiếu cảnh hoặc có cờ làm lại, **Tạo cảnh thiếu/làm lại** dùng đúng thư mục đã chọn, quét lại và xác nhận số cảnh. Không tự gửi lại tác vụ hoặc ghi đè.
+- Khi bộ cảnh đã đủ và có đủ dấu duyệt lưu, **Dựng clip đã có** đi thẳng vào xác minh dấu duyệt và chuẩn bị dựng, không gọi lại ComfyUI hay đổi nguồn video. Có thể chọn riêng **Kiểm tra phim → Dựng từ clip đã có…**. Nếu bấm tạo phim với nguồn ComfyUI khi đã có thư mục bộ cảnh đang làm, chọn dùng lại clip, tạo mới toàn bộ hoặc hủy.
+
 
 Nút bước tiếp theo đề xuất mở đúng màn hình hiện có: lập cảnh, kiểm tra kế hoạch, chọn nguồn, quản lý từng cảnh hoặc chuẩn bị dựng. Không tự đổi nguồn, gọi ComfyUI, thay clip, lưu hồ sơ hoặc xuất phim; tất cả xác nhận và kiểm tra nguồn hiện có vẫn được giữ nguyên. Bản xuất trước trong phiên không xác nhận kế hoạch đang mở đã hoàn thành.
 
