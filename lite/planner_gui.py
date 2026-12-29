@@ -19,7 +19,7 @@ from quality_gui import open_quality,open_production_progress
 from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
-from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder
+from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None):
     skills=load_skills()
@@ -203,6 +203,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def launch(kind,fn):
         nonlocal busy_kind
         if busy:return
+        if kind!="models" and not checkpoint_now(force=True):
+            messagebox.showwarning("Tự lưu chưa thành công","Chưa bắt đầu tác vụ. Lưu điểm tiếp tục thủ công hoặc tắt tự lưu trong Hồ sơ phim rồi thử lại.",parent=window);return
         busy_kind=kind
         set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang chuẩn bị phim…" if kind=="movie" else "Đang xác minh dấu duyệt clip…" if kind=="review-existing" else "Đang kiểm tra workflow ComfyUI…","warning")
         stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","comfy-pending","movie","review-existing") else "disabled")
@@ -478,8 +480,58 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             "skillId":selected,"count":int(count.get()),"ratio":ratio.get(),"source":source_mode.get(),
             "memory":memory,"reference":reference_profile,"style":style_profile,"styleReferences":style_references,
             "styleSkill":style_skill,"experience":experience_profile,"plan":plan,**extra},skills)
+    auto_enabled=tk.BooleanVar(value=True)
+    auto_slot=AutoResume();auto_baseline=None;auto_failed=False;auto_id=None
+    def checkpoint_now(*,force=False):
+        nonlocal auto_failed,auto_baseline
+        if smoke or not auto_enabled.get():return True
+        try:
+            state=capture_workspace()
+            current=(state,progress_folder)
+            if not force and current==auto_baseline:return True
+            if progress_folder is None and state["plan"] is None and not state["idea"].strip() and not state["memory"]["characters"] and not state["memory"]["notes"] and not state["style"] and not state["reference"] and not state["experience"]:return True
+            auto_slot.write(state,progress_folder,skills)
+            from copy import deepcopy
+            auto_baseline=deepcopy(current);auto_failed=False
+            return True
+        except (OSError,ValueError,TypeError) as error:
+            if not auto_failed:mark("Tự lưu chưa thành công: "+str(error),"warning")
+            auto_failed=True
+            return False
+    def rotate_autosave():
+        nonlocal auto_slot,auto_baseline,auto_failed
+        if not checkpoint_now():
+            messagebox.showwarning("Tự lưu chưa thành công","Giữ hồ sơ đang mở. Lưu thủ công hoặc tắt tự lưu trước khi mở hồ sơ khác.",parent=window);return False
+        auto_slot=AutoResume();auto_baseline=None;auto_failed=False
+        return True
+    def auto_tick():
+        nonlocal auto_id
+        if not active:return
+        if not busy:checkpoint_now()
+        auto_id=window.after(5000,auto_tick)
+    def open_autosave():
+        if busy:return
+        folder=autosave_folder()
+        if not folder.is_dir():
+            messagebox.showinfo("Khôi phục tự lưu","Chưa có điểm tự lưu trên máy này.",parent=window);return
+        path=filedialog.askopenfilename(parent=window,title="Chọn bản tự lưu (xem ngày sửa đổi)",initialdir=str(folder),
+            filetypes=[("Điểm tiếp tục cục bộ","*.cresume.json")])
+        if not path:return
+        try:value=load_resume(path,skills)
+        except (ValueError,OSError) as error:messagebox.showerror("Không mở được điểm tự lưu",str(error),parent=window);return
+        apply_checkpoint(value,window)
+    def new_batch_checkpoint():
+        # A separate slot is written by the worker before any prompt is sent.
+        # Its captured state contains no Tk variables or API credentials.
+        if smoke or not auto_enabled.get():return None
+        snapshot=capture_workspace()
+        slot=AutoResume()
+        def created(folder):
+            slot.write(snapshot,folder,skills)
+            events.put(("batch-location",folder))
+        return created
     def restore_workspace(value):
-        nonlocal plan,used_skill,style_references,style_skill,scene_progress,progress_folder
+        nonlocal plan,used_skill,style_references,style_skill,scene_progress,progress_folder,last_movie_receipt,last_movie_failure
         value=validate_workspace(value,skills)
         idea.delete("1.0","end");idea.insert("1.0",value["idea"])
         skill.set(next((x["title"] for x in skills if x["id"]==value["skillId"]),values[0]))
@@ -489,6 +541,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         set_experience(value["experience"])
         provider_name.set("Ollama trực tiếp");token.set("");port.set("8080");reset_provider()
         plan=value["plan"];scene_progress=sync_progress(value.get("sceneProgress"),plan);progress_folder=None
+        last_movie_receipt=last_movie_failure=None
         used_skill=next((x for x in skills if plan is not None and x["id"]==plan["skillId"]),None)
         if plan is not None:show_plan()
         else:
@@ -511,6 +564,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         try:value=load_workspace(path,skills)
         except Exception as error:messagebox.showerror("Không mở được hồ sơ phim",str(error),parent=window);return
         if not messagebox.askyesno("Mở hồ sơ phim","Thay phần lập phim đang mở? Thư viện chung và clip gốc không thay đổi.",parent=window):return
+        if not rotate_autosave():return
         restore_workspace(value)
     def save_checkpoint():
         if busy:return
@@ -543,6 +597,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 except (ValueError,OSError):
                     if not messagebox.askyesno("Thư mục không còn dùng được","Mở hồ sơ mà không dùng gợi ý thư mục? Chọn thư mục mới trong Tiến độ sản xuất.",parent=owner):return False
         elif not messagebox.askyesno("Mở điểm tiếp tục","Thay hồ sơ đang mở? Không thay clip nguồn hoặc gọi AI.",parent=owner):return False
+        if not rotate_autosave():return False
         restore_workspace(value["workspace"]);progress_folder=folder
         mark("Đã mở điểm tiếp tục. "+("Đã chọn thư mục gợi ý; chưa xác minh clip." if folder else "Chọn thư mục clip khi cần.")+
              " Mở Tiến độ sản xuất để tiếp tục.","success")
@@ -562,6 +617,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         except Exception as error:
             messagebox.showerror("Không mở được danh sách cảnh",str(error),parent=window);return
         if plan is not None and not messagebox.askyesno("Mở danh sách khác","Thay danh sách cảnh đang mở?",parent=window):return
+        if not rotate_autosave():return
         plan,used_skill=new_plan,new_skill
         apply_memory(empty_memory())  # A saved plan can contain prompt blocks, not the separate editable memory.
         apply_reference(None)
@@ -622,6 +678,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     workspace_menu.add_separator()
     workspace_menu.add_command(label="Lưu điểm tiếp tục…",command=save_checkpoint)
     workspace_menu.add_command(label="Mở điểm tiếp tục…",command=open_checkpoint)
+    workspace_menu.add_separator()
+    workspace_menu.add_checkbutton(label="Tự lưu cục bộ (5 giây)",variable=auto_enabled)
+    workspace_menu.add_command(label="Khôi phục bản tự lưu…",command=open_autosave)
     workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
     def start_comfy(movie=False,*,pending=False,folder_hint=None):
         nonlocal progress_folder
@@ -669,8 +728,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if not messagebox.askyesno("Chạy ComfyUI cục bộ",
             f"Tạo {len(plan['shots'])} clip bằng ComfyUI tại 127.0.0.1:8188. Cần workflow và mô hình đã cài, máy có thể xử lý lâu. Tỷ lệ, độ phân giải và thời lượng do workflow quyết định. Chỉ gửi node core đã hỗ trợ; xác nhận bạn tin cậy máy chủ cục bộ và không bật dịch vụ trả phí. Tiếp tục?",parent=window):return
         batch_cancel.clear()
-        launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v))))
+        try:callback=new_batch_checkpoint()
+        except (ValueError,TypeError,OSError) as error:messagebox.showwarning("Điểm tự lưu",str(error),parent=window);return
+        launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),on_batch=callback))
     def start_movie(*,folder_hint=None,existing_only=False):
+        nonlocal progress_folder
         if busy:return
         if source_mode.get()=="ComfyUI cục bộ" and not existing_only:
             if progress_folder is not None:
@@ -692,6 +754,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         try:find_scene_clips(folder,len(movie_plan["shots"]))
         except Exception as error:
             messagebox.showerror("Kiểm tra thư mục cảnh",str(error)+"\nMở Tiến độ từng cảnh để xử lý clip thiếu/trùng/lỗi.",parent=window);return
+        progress_folder=Path(folder).resolve()
         if plan is not None:
             state=sync_progress(scene_progress,plan)
             batch_cancel.clear()
@@ -936,6 +999,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 "music_volume":music_level,"voice_volume":voice_level,
                 "keep_original":keep_original.get(),"ambient_volume":ambient}
             if review_guard is not None:options["review_guard"]=review_guard
+            if existing_folder is None:
+                try:options["on_batch"]=new_batch_checkpoint()
+                except (ValueError,TypeError,OSError) as error:messagebox.showwarning("Điểm tự lưu",str(error),parent=settings);return
             dismiss();batch_cancel.clear()
             def run():
                 receipt=[]
@@ -1016,6 +1082,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 kind,value=events.get_nowait()
                 if kind=="progress":
                     mark(value,"warning");continue
+                if kind=="batch-location":
+                    progress_folder=value;continue
                 if kind=="models":
                     model.configure(values=value)
                     model.set(value[0] if value else "")
@@ -1098,8 +1166,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 batch_cancel.set();mark("Đang dừng quy trình…","warning")
             return
         if busy and not messagebox.askyesno("AI đang xử lý","Đóng cửa sổ? Tác vụ hiện tại trên máy chủ có thể vẫn chạy.",parent=window):return
+        if not checkpoint_now(force=True) and not messagebox.askyesno("Tự lưu chưa thành công","Đóng mà không lưu được điểm tiếp tục mới? Bản tự lưu trước vẫn giữ nguyên.",parent=window):return
         if busy_kind in ("comfy","comfy-pending","movie","review-existing"):batch_cancel.set()
         active=False
+        if auto_id is not None:window.after_cancel(auto_id)
         if poll_id is not None:window.after_cancel(poll_id)
         window.destroy()
     window.protocol("WM_DELETE_WINDOW",close)
@@ -1421,6 +1491,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         restore_workspace(draft)
         if not workspace_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")
+        if not auto_enabled.get() or workspace_menu.entrycget("Khôi phục bản tự lưu…","state")=="disabled":
+            raise RuntimeError("Automatic checkpoint controls unavailable")
         window.destroy();return
     poll_id=window.after(100,poll)
-
+    auto_baseline=(capture_workspace(),progress_folder)
+    auto_id=window.after(5000,auto_tick)

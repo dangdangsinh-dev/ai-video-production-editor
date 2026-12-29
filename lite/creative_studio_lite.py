@@ -2385,7 +2385,7 @@ def gui(smoke=False):
     preview_image=tk.Label(image_holder,bg=UI_COLORS["field"],fg=UI_COLORS["muted"],text="Chưa có hình xem trước")
     preview_image.pack(fill="both",expand=True)
     ttk.Label(preview_panel,textvariable=preview_info,wraplength=300,style="Muted.TLabel").pack(anchor="w",pady=8)
-    preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None
+    preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None;preview_thread=None
     last_movie=None;last_review=None
     preview_dirs=[]
     def layout_preview(width):
@@ -2824,13 +2824,13 @@ def gui(smoke=False):
         try:open_local_video(last_movie)
         except Exception as error:messagebox.showerror("Không mở được phim",str(error),parent=root)
     def launch_preview():
-        nonlocal preview_busy,preview_pending
+        nonlocal preview_busy,preview_pending,preview_thread
         if preview_busy or preview_pending is None or (worker and worker.is_alive()):return
         path=preview_pending;preview_pending=None;preview_busy=True
         def task():
             try:preview_events.put((path,clip_preview(path),None))
             except Exception as error:preview_events.put((path,None,str(error)))
-        threading.Thread(target=task,daemon=True).start()
+        preview_thread=threading.Thread(target=task,daemon=True);preview_thread.start()
     def request_preview(*_):
         nonlocal preview_current,preview_pending
         path=selected_clip();preview_current=path;preview_pending=None
@@ -3825,6 +3825,12 @@ def gui(smoke=False):
             if files!=[new_video/moved_clip.name] or ratio.get()!="16:9" or audio.get():raise RuntimeError("Direct recovery restored wrong settings")
             files.clear();audio.set("");ratio.set(before_recovery.ratio);ambient_level.set(before_recovery.ambient_volume)
             project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator();refresh()
+            # On Windows ffprobe may still hold a fixture open after refresh.
+            # Drain the actual preview thread before TemporaryDirectory deletes it.
+            if preview_thread is not None:
+                preview_thread.join(timeout=50)
+                if preview_thread.is_alive():raise RuntimeError("Preview worker did not release smoke media")
+            poll_preview()
 
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)

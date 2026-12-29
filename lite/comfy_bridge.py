@@ -148,7 +148,7 @@ class MovieInterrupted(RuntimeError):
         super().__init__(f"{error}\nCác clip đã tạo vẫn ở {self.source_folder}. {detail}")
 
 
-def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None):
+def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None,on_batch=None):
     """Submit selected scenes with original numbering; never resubmit or overwrite."""
     if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
     cancelled=cancelled or threading.Event()
@@ -179,6 +179,7 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
     from scene_progress import begin_scene_batch,record_scene_download
     try:
         begin_scene_batch(dest,plan,sorted(selected))
+        if on_batch is not None:on_batch(dest)  # persist the exact folder before the first prompt
         for index,(i,prompt) in enumerate(prompts,1):
             if cancelled.is_set():raise RuntimeError("Đã dừng.")
             stem=f"shot-{i:03}"
@@ -237,10 +238,10 @@ def parse_movie_dialogue(text,count,profiles):
     return result
 
 
-def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0,on_export=None):
+def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0,on_export=None,on_batch=None):
     """Create clips with ComfyUI, then assemble a recoverable local movie."""
     return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
-        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume,on_export=on_export)
+        transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume,on_export=on_export,on_batch=on_batch)
 
 
 def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,review_guard=None,keep_original=False,ambient_volume=0,on_export=None):
@@ -263,7 +264,7 @@ def save_movie_quality_report(folder,stage,report):
     return dest
 
 
-def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None,keep_original=False,ambient_volume=0,on_export=None):
+def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None,keep_original=False,ambient_volume=0,on_export=None,on_batch=None):
     """Common validation, project persistence and render for both source modes."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,EditProject,
         project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command,
@@ -326,7 +327,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
     if existing_folder is None:
         validate_workflow(workflow)
         progress("Bước 1/4: tạo clip cục bộ bằng ComfyUI.")
-        clips=generate_batch(plan,workflow,parent,True,cancelled,progress)
+        clips=generate_batch(plan,workflow,parent,True,cancelled,progress,**({"on_batch":on_batch} if on_batch is not None else {}))
         # generate_batch returns only once all verified output clips are published.
         if len(clips)!=len(shots):raise RuntimeError("Chưa đủ clip; không dựng phim.")
         source_folder=clips[0].parent

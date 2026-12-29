@@ -1281,6 +1281,35 @@ class PlanningWorkspaceTests(unittest.TestCase):
             self.assertIsNone(load_resume(nohint)["folderHint"])
         self.assertEqual(draft,before)
 
+    def test_autosave_atomic_isolated_and_inert(self):
+        from planning_workspace import AutoResume,load_resume
+        from scene_progress import progress_value
+        draft=self.draft()
+        draft={**draft,"schemaVersion":3,"sceneProgress":progress_value(draft["plan"],[2],{1:"a"*64})}
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);folder=base/"missing-clips";store=base/"recovery"
+            first=AutoResume(store);second=AutoResume(store)
+            self.assertNotEqual(first.path,second.path)
+            self.assertFalse(store.exists())
+            with patch("creative_studio_lite.project_path",side_effect=AssertionError("Must not resolve hint")),patch("production_planner.local_request",side_effect=AssertionError("No AI")):
+                self.assertTrue(first.write(draft,folder))
+                original=first.path.read_bytes()
+                self.assertFalse(first.write(draft,folder))
+                self.assertEqual(load_resume(first.path)["folderHint"],str(folder))
+                self.assertNotIn(b"private.wav",original)
+                changed={**draft,"idea":"Sửa kịch bản"}
+                with patch("planning_workspace.os.replace",side_effect=OSError("interrupted")),self.assertRaises(OSError):
+                    first.write(changed,folder)
+                self.assertEqual(first.path.read_bytes(),original)
+                self.assertTrue(first.write(changed,folder))
+                self.assertTrue(second.write(draft,None))
+                self.assertEqual(load_resume(first.path)["workspace"],changed)
+                self.assertEqual(load_resume(second.path)["workspace"],draft)
+                first.path.write_bytes(b"external")
+                with self.assertRaises(ValueError):first.write(draft,folder)
+                self.assertEqual(first.path.read_bytes(),b"external")
+                self.assertFalse(folder.exists())
+
     def test_resume_rejects_bad_schema_network_paths_and_duplicate_keys(self):
         from planning_workspace import make_resume,validate_resume,load_resume,save_resume
         state=make_resume(self.draft())

@@ -180,3 +180,39 @@ def save_resume(path,workspace,folder=None,skills=None):
     with tempfile.TemporaryDirectory(prefix=".cresume-",dir=path.parent) as temp:
         draft=Path(temp)/"draft.json";draft.write_bytes(data);publish_exclusive(draft,path)
     return path
+
+def autosave_folder():
+    """Private local app data, separate from user-selected portable files."""
+    from creative_studio_lite import voice_library_path
+    return voice_library_path().parent/"planning-recovery"
+
+
+class AutoResume:
+    """One independently named, atomically replaced checkpoint per editing session."""
+    def __init__(self,folder=None):
+        import uuid
+        from datetime import datetime
+        self.folder=Path(folder) if folder is not None else autosave_folder()
+        self.path=self.folder/("Tu-luu-"+datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex+RESUME_SUFFIX)
+        self._data=None
+
+    def write(self,workspace,folder_hint=None,skills=None):
+        # The hint is already user-selected; keep it inert even if the drive is gone.
+        hint=checked_resume_hint(str(folder_hint)) if folder_hint is not None else None
+        value=validate_resume({"schemaVersion":1,"kind":RESUME_KIND,"workspace":workspace,"folderHint":hint},skills)
+        data=(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
+        if len(data)>RESUME_MAX_BYTES:raise ValueError("Điểm tự lưu quá lớn.")
+        if data==self._data:return False
+        self.folder.mkdir(parents=True,exist_ok=True)
+        if self.folder.is_symlink() or self.path.is_symlink():raise ValueError("Không tự lưu qua liên kết.")
+        if self.path.exists():
+            if self._data is None or self.path.stat().st_size!=len(self._data) or self.path.read_bytes()!=self._data:
+                raise ValueError("Tệp tự lưu đã thay đổi bên ngoài; giữ nguyên.")
+        elif self._data is not None:raise ValueError("Tệp tự lưu đã bị chuyển/xóa.")
+        with tempfile.TemporaryDirectory(prefix=".autosave-",dir=self.folder) as temp:
+            draft=Path(temp)/"draft.json"
+            with draft.open("wb") as file:
+                file.write(data);file.flush();os.fsync(file.fileno())
+            os.replace(draft,self.path)
+        self._data=data
+        return True

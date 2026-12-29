@@ -69,6 +69,24 @@ class ComfyTests(unittest.TestCase):
             self.assertTrue(calls[1]["1"]["inputs"]["text"].startswith("Scene 4\n"))
             self.assertEqual(GRAPH["1"]["inputs"]["text"],"{{PROMPT}}")
 
+    def test_batch_checkpoint_failure_stops_before_prompt(self):
+        from scene_progress import inspect_scene_batch
+        submitted=[];folders=[]
+        def request(path,payload=None):
+            if path.startswith("/object_info/"):
+                cls=path.rsplit("/",1)[1];return {cls:{"python_module":"nodes"}}
+            submitted.append(path);raise AssertionError("Must not submit")
+        def checkpoint(folder):
+            folders.append(folder)
+            self.assertEqual(inspect_scene_batch(folder,PLAN)["pending"],[1,2])
+            raise OSError("checkpoint unavailable")
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(cb.BatchInterrupted,"checkpoint unavailable"):
+                cb.generate_batch(PLAN,GRAPH,d,True,request=request,on_batch=checkpoint,progress=lambda _:None)
+            self.assertEqual(submitted,[])
+            self.assertEqual(len(folders),1)
+            self.assertTrue(folders[0].is_dir())
+
     def test_interrupted_batch_reports_exact_completed_files_and_missing_only(self):
         from production_planner import validate_plan
         from scene_progress import new_progress,generation_selection,inspect_scene_batch,SCENE_BATCH_FOLDER
@@ -160,8 +178,14 @@ class ComfyTests(unittest.TestCase):
                 subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=450:duration=1",str(voice)],check=True)
                 subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=210:duration=1",str(music)],check=True)
                 captions.write_text("1\n00:00:00,000 --> 00:00:00,600\nXin chào!\n",encoding="utf-8")
+                checkpoints=[]
+                def on_batch(folder):
+                    self.assertEqual(len(submitted),2)
+                    self.assertEqual(inspect_scene_batch(folder,PLAN)["pending"],[1,2])
+                    checkpoints.append(folder)
                 with patch.object(cb,"PORT",server.server_port):
-                    movie,project=cb.generate_movie(PLAN,GRAPH,output,True,progress=lambda _:None,audio=voice,subtitles=captions,transition_ms=200,music=music,music_volume=30,voice_volume=85)
+                    movie,project=cb.generate_movie(PLAN,GRAPH,output,True,progress=lambda _:None,audio=voice,subtitles=captions,transition_ms=200,music=music,music_volume=30,voice_volume=85,on_batch=on_batch)
+                self.assertEqual(checkpoints,[project.parent])
                 self.assertEqual(movie,output.resolve())
                 self.assertTrue(project.is_file())
                 from creative_studio_lite import load_edit_project,load_recent_projects
