@@ -126,6 +126,71 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()
 
+def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=False):
+    """Review the failed run in a scrollable modal; opening a draft is always explicit."""
+    from tkinter import messagebox
+    from quality_check import movie_recovery_text
+    content=movie_recovery_text(failure)
+    window=tk.Toplevel(parent);window.title("Phục hồi lần dựng phim")
+    window.geometry("690x500");window.minsize(460,300);window.transient(parent)
+    window.configure(bg=palette["bg"])
+    previous=parent.grab_current();window.grab_set()
+    body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
+    ttk.Label(body,text="Quy trình phim chưa hoàn tất",style="Heading.TLabel").pack(anchor="w",pady=(0,4))
+    ttk.Label(body,text="Kiểm tra lỗi và tệp đã lưu trước khi tiếp tục.",style="Muted.TLabel").pack(anchor="w",pady=(0,8))
+    area=ttk.Frame(body);area.pack(fill="both",expand=True)
+    text=tk.Text(area,wrap="word",bg=palette["field"],fg=palette["text"],font=("Segoe UI",11),borderwidth=0,padx=10,pady=8)
+    scrollbar=ttk.Scrollbar(area,command=text.yview);scrollbar.pack(side="right",fill="y")
+    text.configure(yscrollcommand=scrollbar.set);text.pack(fill="both",expand=True)
+    text.tag_configure("heading",font=("Segoe UI",11,"bold"))
+    text.tag_configure("error",foreground=palette.get("error","#FCA5A5"))
+    text.tag_configure("warning",foreground=palette.get("warning","#FDE68A"))
+    for line in content.splitlines(keepends=True):
+        label=line.strip()
+        tag=("heading" if label in ("TỆP ĐÃ GHI NHẬN KHI DỪNG","VIỆC NÊN LÀM","THÔNG BÁO GỐC") or label.startswith("Giai đoạn:") else
+             "error" if label.startswith("[Lỗi]") else "warning" if label.startswith("[Cảnh báo]") else ())
+        text.insert("end",line,tag)
+    text.configure(state="disabled");text.yview_moveto(0)
+    opened=False
+    def close():
+        window.grab_release();window.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    def copy_details():
+        window.clipboard_clear();window.clipboard_append(content)
+    def open_draft():
+        nonlocal opened
+        if failure.project is None or on_open_project is None:return
+        try:
+            if not on_open_project(failure.project,window):return
+        except Exception as error:
+            messagebox.showerror("Không mở được dự án phục hồi",str(error),parent=window);return
+        opened=True;close()
+    copy_button=ttk.Button(actions,text="Sao chép chẩn đoán",command=copy_details);copy_button.pack(side="left")
+    close_button=ttk.Button(actions,text="Đóng",command=close);close_button.pack(side="right")
+    open_button=ttk.Button(actions,text="Mở dự án để sửa",style="Primary.TButton",command=open_draft,
+                           state="normal" if failure.project is not None and on_open_project is not None else "disabled")
+    open_button.pack(side="right",padx=6)
+    window.protocol("WM_DELETE_WINDOW",close)
+    if smoke:
+        from unittest.mock import patch
+        window.update_idletasks();window.update()
+        if not all(widget.winfo_ismapped() for widget in (text,scrollbar,copy_button,close_button,open_button)):
+            raise RuntimeError("Movie recovery dialog controls are not visible")
+        if text.get("1.0","end-1c")!=content or not text.tag_ranges("heading"):
+            raise RuntimeError("Movie recovery lost diagnostic details")
+        with patch.object(window,"clipboard_clear"),patch.object(window,"clipboard_append") as copied:
+            copy_button.invoke();copied.assert_called_once_with(content)
+        if failure.project is None or on_open_project is None:
+            if not open_button.instate(["disabled"]):raise RuntimeError("Missing recovery draft must not be opened")
+        elif open_button.instate(["disabled"]):raise RuntimeError("Recovery draft action unavailable")
+        else:open_button.invoke()
+        if not opened:close_button.invoke()
+        return opened
+    parent.wait_window(window)
+    return opened
+
+
 def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,on_action=None,smoke=False):
     """Show an ephemeral snapshot; only an explicit click opens the next existing workflow."""
     from tkinter import filedialog

@@ -133,11 +133,14 @@ class BatchInterrupted(RuntimeError):
 
 class MovieInterrupted(RuntimeError):
     """Known artifacts after the video source was prepared, never a success receipt."""
-    def __init__(self,error,source_folder,project,movie,stage):
+    def __init__(self,error,source_folder,project,movie,stage,*,checks=(),cancelled=False):
         self.source_folder=Path(source_folder)
         self.project=Path(project) if project is not None else None
         self.movie=Path(movie) if movie is not None else None
         self.stage=stage
+        self.checks=tuple(checks)
+        self.cancelled=bool(cancelled)
+        self.cause=str(error)
         detail=(f"Mở lại dự án {self.project} để sửa và xuất lại." if self.project is not None else
                 "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")
         if self.project is not None:detail+=f" Báo cáo kiểm tra (nếu đã hoàn tất): {self.project.parent}."
@@ -347,7 +350,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         # Do not place new files in the user's source folder.
         project_folder=parent/("CreativeStudio-"+uuid.uuid4().hex[:10])
     project=project_folder/"film.cstudio.json"
-    saved_project=None;written_movie=None;stage="save-project"
+    saved_project=None;written_movie=None;stage="save-project";checks=[]
     try:
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 2/4: lưu dự án dựng phim.")
@@ -364,7 +367,12 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         def store_report(phase,report):
             nonlocal stage
+            from quality_check import MovieCheckEvidence
+            from dataclasses import replace
+            # Keep findings even if writing the report fails, but never invent a saved path.
+            checks.append(MovieCheckEvidence.capture(phase,report))
             report_path=save_movie_quality_report(project_folder,phase,report)
+            checks[-1]=replace(checks[-1],path=report_path)
             counts=report.counts()
             if phase=="before" and not counts["error"]:stage="render"
             label="Trước dựng" if phase=="before" else "Bước 4/4: kiểm tra sau xuất"
@@ -376,4 +384,4 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export,on_written=movie_written)
         return movie,project
     except Exception as error:
-        raise MovieInterrupted(error,source_folder,saved_project,written_movie,stage) from error
+        raise MovieInterrupted(error,source_folder,saved_project,written_movie,stage,checks=checks,cancelled=cancelled.is_set()) from error

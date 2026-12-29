@@ -610,19 +610,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         from production_memory_gui import open_movie_receipt
         from creative_studio_lite import open_local_video
         open_movie_receipt(window,palette,last_movie_receipt,on_play or open_local_video)
-    def offer_movie_recovery(failure,callback=on_open_project):
-        if failure.project is None or callback is None:
-            messagebox.showwarning("Phục hồi lần dựng",str(failure),parent=window)
-            return False
-        if not messagebox.askyesno("Phục hồi lần dựng",str(failure)+
-            "\nMở dự án đã lưu trong trình dựng chính? Không tạo lại clip hoặc xuất phim tự động. "
-            "Thay đổi chưa lưu sẽ được xử lý trước.",parent=window):
-            return False
-        try:
-            return bool(callback(failure.project,window))
-        except Exception as error:
-            messagebox.showerror("Không mở được dự án phục hồi",str(error),parent=window)
-            return False
+    def offer_movie_recovery(failure,callback=on_open_project,*,smoke=False):
+        from quality_gui import open_movie_recovery
+        return open_movie_recovery(window,palette,failure,callback,smoke=smoke)
     def review_movie_failure():
         if not busy and last_movie_failure is not None and offer_movie_recovery(last_movie_failure):
             close()
@@ -1115,23 +1105,23 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         with tempfile.TemporaryDirectory() as temp:
             progress_folder=Path(temp).resolve();(progress_folder/"shot-001.mp4").write_bytes(b"fixture")
             from comfy_bridge import MovieInterrupted
+            from quality_check import MovieCheckEvidence,Report
             from unittest.mock import Mock
             saved=progress_folder/"film.cstudio.json";saved.write_text("fixture",encoding="utf-8")
-            failure=MovieInterrupted(RuntimeError("render failed"),progress_folder,saved,None,"render")
-            opener=Mock(return_value=True)
-            with patch.object(messagebox,"askyesno",return_value=False):
-                if offer_movie_recovery(failure,opener):raise RuntimeError("Rejected recovery opened project")
-                opener.assert_not_called()
-            with patch.object(messagebox,"askyesno",return_value=True):
-                if not offer_movie_recovery(failure,opener):raise RuntimeError("Recovery did not open saved project")
-                opener.assert_called_once_with(saved,window)
-                opener.return_value=False
-                if offer_movie_recovery(failure,opener):raise RuntimeError("Cancelled project open closed planner")
-            with patch.object(messagebox,"showwarning") as warn:
-                opener.reset_mock()
-                if offer_movie_recovery(MovieInterrupted(RuntimeError("save failed"),progress_folder,None,None,"save-project"),opener):
-                    raise RuntimeError("Missing recovery project reported successful open")
-                warn.assert_called_once();opener.assert_not_called()
+            report=Report("Lỗi trước dựng");report.add("error","srt_end","SRT dài hơn phim")
+            failure=MovieInterrupted(RuntimeError("preflight failed"),progress_folder,saved,None,"before",
+                                     checks=(MovieCheckEvidence.capture("before",report),))
+            opener=Mock(return_value=False)
+            if offer_movie_recovery(failure,opener,smoke=True):raise RuntimeError("Cancelled project open closed planner")
+            opener.assert_called_once()
+            if opener.call_args.args[0]!=saved:raise RuntimeError("Recovery opened wrong project")
+            opener.reset_mock();opener.return_value=True
+            if not offer_movie_recovery(failure,opener,smoke=True):raise RuntimeError("Recovery did not open saved project")
+            opener.assert_called_once()
+            opener.reset_mock()
+            if offer_movie_recovery(MovieInterrupted(RuntimeError("save failed"),progress_folder,None,None,"save-project"),opener,smoke=True):
+                raise RuntimeError("Missing recovery project reported successful open")
+            opener.assert_not_called()
             from planning_workspace import make_resume
             checkpoint=make_resume(capture_workspace(),progress_folder,skills)
             before_checkpoint=capture_workspace()

@@ -512,6 +512,7 @@ Nút bước tiếp theo đề xuất mở đúng màn hình hiện có: lập c
 
 ### Phục hồi lần dựng/xuất phim chưa hoàn tất
 - Khi các clip đã có nhưng lưu dự án, kiểm tra trước dựng, mã hóa hoặc kiểm tra sau xuất gặp lỗi, chương trình chỉ báo các tệp đã thực sự lưu. Nếu dự án dựng đã lưu được, xác nhận mở trực tiếp trong trình dựng chính; hoặc chọn lại **Kiểm tra phim → Phục hồi lần dựng vừa lỗi…** trong phiên lập cảnh đang mở.
+- Cửa sổ phục hồi có thể cuộn và sao chép chẩn đoán: phân biệt lỗi lưu dự án, kiểm tra trước dựng, mã hóa và kiểm tra sau xuất. Gợi ý sửa dựa trên mã lỗi kỹ thuật thực tế (SRT quá dài, lời thoại vượt cảnh, nguồn lỗi, chuyển cảnh, thiếu tiếng…). Nếu báo cáo chưa ghi được, vẫn hiển thị kết quả đã đo trong phiên nhưng không báo có tệp. Không tự sửa hoặc đổi thiết lập.
 - Mở bản phục hồi vẫn kiểm tra nguồn và hỏi xử lý thay đổi chưa lưu. Không tự tạo lại clip, tự xuất phim hay ghi đè nguồn. Nếu MP4 đã xuất nhưng kiểm tra sau xuất chưa đạt, cần sửa/kiểm tra và xuất bản mới; không coi MP4 đó là đã nghiệm thu.
 - Nếu chưa lưu được dự án, nhập lại bộ clip từ thư mục được thông báo. Sau khi đóng cửa sổ lập cảnh, dùng **Mở dự án** để tìm dự án đã lưu gần đây; nút phục hồi lần vừa lỗi chỉ lưu trạng thái trong phiên hiện tại.
 

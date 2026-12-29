@@ -154,6 +154,87 @@ class Report:
 
 
 
+@dataclass(frozen=True)
+class MovieCheckEvidence:
+    """Snapshot of an actual completed check, not an inference from an exception."""
+    phase: str
+    summary: str
+    issues: tuple
+    path: Path | None = None
+    suggested_transition_ms: int | None = None
+
+    @classmethod
+    def capture(cls,phase,report):
+        return cls(phase,report.summary,tuple(tuple(issue) for issue in report.issues),
+                   suggested_transition_ms=report.suggested_transition_ms)
+
+
+_RECOVERY_STAGE = {
+    "save-project": ("Lưu dự án", "Kiểm tra thư mục đích còn chỗ trống và có quyền ghi. Dùng tên dự án mới; không ghi đè."),
+    "before": ("Kiểm tra trước khi dựng", "Mở dự án đã lưu, kiểm tra nguồn và chạy Kiểm tra trước khi dựng. Sửa các lỗi được báo trước khi xuất."),
+    "render": ("Dựng hoặc mã hóa MP4", "Kiểm tra thông báo lỗi, dung lượng ổ đĩa, bộ mã hóa FFmpeg và tệp nguồn. Xuất thử bằng tên MP4 mới."),
+    "after": ("Kiểm tra sau khi xuất", "MP4 đã được ghi nhưng chưa nghiệm thu. Kiểm tra MP4, xem và nghe thử; chỉ xuất lại khi cần."),
+}
+
+_RECOVERY_ADVICE = {
+    "clips": "Kiểm tra danh sách và đường dẫn clip. Nếu clip đã di chuyển, dùng phục hồi nguồn khi mở dự án.",
+    "ffprobe": "Kiểm tra FFmpeg/FFprobe cục bộ rồi chạy lại kiểm tra kỹ thuật.",
+    "media": "Kiểm tra đúng tệp/luồng hình hoặc tiếng được nêu trong lỗi. Dùng nguồn hợp lệ thay thế nếu cần.",
+    "transition": "Chọn một mức chuyển cảnh hợp lệ; nếu chỉ có một clip thì chọn Không.",
+    "short_transition": "Giảm hoặc bỏ mờ chồng, hoặc dùng clip dài hơn.",
+    "ratio": "Chọn lại tỷ lệ xuất hợp lệ.",
+    "same_audio": "Chọn hai tệp khác nhau cho âm thanh chính và nhạc nền.",
+    "srt": "Kiểm tra định dạng và đường dẫn của SRT; sửa bản sao phụ đề.",
+    "srt_end": "Rút ngắn mốc kết thúc SRT cho khớp phim, hoặc tăng thời lượng phim/giảm chuyển cảnh nếu phù hợp.",
+    "dialogue_timing": "Rút ngắn lời thoại hoặc điều chỉnh độ dài cảnh/chuyển cảnh; kiểm tra lại mốc thời gian.",
+    "dialogue_conflict": "Chọn một cách lồng tiếng: lời thoại từng cảnh hoặc âm thanh/SRT chung; kiểm tra nền gốc riêng.",
+    "dialogue": "Kiểm tra lại nguồn lời thoại và ánh xạ đúng cảnh.",
+    "piper": "Kiểm tra Piper và giọng đã cài; có thể nhập tệp giọng đọc có sẵn.",
+    "asr": "Kiểm tra mô hình Whisper cục bộ và công cụ nhận dạng.",
+    "asr_conflict": "Chọn phụ đề tự động hoặc SRT/lồng tiếng theo cảnh tương thích; tránh dùng đồng thời các chế độ xung đột.",
+    "resolution": "Kiểm tra tỷ lệ và kích thước xuất; xuất bản MP4 mới nếu không khớp.",
+    "missing_audio": "Kiểm tra nguồn tiếng và chế độ phối âm; nghe thử trước khi xuất lại.",
+}
+
+def movie_recovery_text(failure):
+    """Explain only the known stage and real quality findings; never perform a repair."""
+    title,default=_RECOVERY_STAGE.get(failure.stage,("Chưa xác định","Đối chiếu thông báo lỗi và các tệp còn lưu trước khi tiếp tục."))
+    lines=["Giai đoạn: "+title]
+    if failure.cancelled:
+        lines.append("Có yêu cầu dừng. Không tự gửi lại tác vụ AI hay chạy lại quá trình dựng.")
+    lines.extend(["","TỆP ĐÃ GHI NHẬN KHI DỪNG",
+                  "Thư mục clip: "+str(failure.source_folder),
+                  "Dự án: "+(str(failure.project) if failure.project is not None else "Chưa lưu được"),
+                  "MP4: "+(str(failure.movie)+" (chưa nghiệm thu)" if failure.movie is not None else "Chưa xác nhận đã ghi"),
+                  "Các đường dẫn trên cần được kiểm tra lại khi mở.","","VIỆC NÊN LÀM",default])
+    phase={"before":"before","after":"after"}.get(failure.stage)
+    check=next((x for x in reversed(failure.checks) if x.phase==phase),None)
+    advised=[]
+    if check is not None:
+        for level,code,_ in check.issues:
+            if level=="error" and code in _RECOVERY_ADVICE and _RECOVERY_ADVICE[code] not in advised:
+                advised.append(_RECOVERY_ADVICE[code])
+        lines.extend("• "+item for item in advised)
+        if check.suggested_transition_ms is not None and check.phase=="before":
+            lines.append(f"• Kiểm tra trước dựng đề xuất chuyển cảnh {check.suggested_transition_ms/1000:g}s; chỉ áp dụng sau khi xác nhận và kiểm tra lại.")
+    if not advised and (check is None or any(level=="error" for level,_,_ in check.issues)):
+        lines.append("Chưa có gợi ý sửa cụ thể từ mã lỗi kỹ thuật; xem thông báo và báo cáo bên dưới, không suy đoán nguyên nhân.")
+    if failure.project is None:
+        lines.append("Nếu không có dự án đã lưu, chọn lại bộ clip từ thư mục nguồn; kiểm tra lại các thiết lập âm thanh/phụ đề.")
+    else:
+        lines.append("Có thể mở dự án trong trình dựng chính; không tự tạo lại clip hay xuất MP4.")
+    lines.extend(["","THÔNG BÁO GỐC",failure.cause])
+    for evidence in failure.checks:
+        name="Trước dựng" if evidence.phase=="before" else "Sau xuất"
+        errors=sum(level=="error" for level,_,_ in evidence.issues)
+        warnings=sum(level=="warning" for level,_,_ in evidence.issues)
+        lines.extend(["",f"{name}: {errors} lỗi · {warnings} cảnh báo",evidence.summary,
+                      "Báo cáo: "+(str(evidence.path) if evidence.path else "Chưa xác nhận đã lưu tệp báo cáo")])
+        lines.extend(f"[{'Lỗi' if level=='error' else 'Cảnh báo'}] {message}"
+                     for level,_,message in evidence.issues if level in ("error","warning"))
+    lines.extend(["","Không thay đổi clip, âm thanh hoặc cài đặt. Gợi ý này không thay thế việc xem thử phim."])
+    return "\n".join(lines)
+
 def audit_storyboard(plan, selected_count, selected_ratio):
     from character_memory import continuity_base
     shots=plan["shots"]

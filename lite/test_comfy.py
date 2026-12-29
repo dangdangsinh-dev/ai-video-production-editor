@@ -430,6 +430,13 @@ with wave.open(a.f,'wb') as w:
             [project]=load_recent_projects(self.history)
             self.assertEqual((failure.exception.project,failure.exception.movie,failure.exception.stage),(project,None,"before"))
             self.assertEqual(failure.exception.source_folder,source)
+            from quality_check import movie_recovery_text
+            [evidence]=failure.exception.checks
+            self.assertEqual((evidence.phase,evidence.path),("before",project.parent/"quality-before.txt"))
+            self.assertTrue(any(level=="error" and code=="srt_end" for level,code,_ in evidence.issues))
+            diagnosis=movie_recovery_text(failure.exception)
+            self.assertIn("Rút ngắn mốc kết thúc SRT",diagnosis)
+            self.assertIn("Chưa xác nhận đã ghi",diagnosis)
             self.assertEqual(load_edit_project(project).subtitles,srt)
             self.assertIn("SRT kết thúc",(project.parent/"quality-before.txt").read_text(encoding="utf-8"))
             self.assertFalse((project.parent/"quality-after.txt").exists())
@@ -454,7 +461,7 @@ with wave.open(a.f,'wb') as w:
             root=Path(d).resolve();source=root/"source";source.mkdir()
             clip=source/"shot-001.mp4";output=root/"film.mp4"
             subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=0.5","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
-            report=Report("Kiểm tra sau xuất");report.add("error","test","Lỗi mô phỏng")
+            report=Report("Kiểm tra sau xuất");report.add("error","missing_audio","Lỗi mô phỏng")
             receipts=[]
             with patch("creative_studio_lite.command_output_review",return_value=report):
                 with self.assertRaisesRegex(cb.MovieInterrupted,"MP4 đã lưu tại") as failure:
@@ -463,6 +470,12 @@ with wave.open(a.f,'wb') as w:
 
             [project]=load_recent_projects(self.history)
             self.assertEqual((failure.exception.project,failure.exception.movie,failure.exception.stage),(project,output,"after"))
+            from quality_check import movie_recovery_text
+            self.assertEqual([x.phase for x in failure.exception.checks],["before","after"])
+            self.assertEqual(failure.exception.checks[-1].path,project.parent/"quality-after.txt")
+            diagnosis=movie_recovery_text(failure.exception)
+            self.assertIn("Kiểm tra nguồn tiếng và chế độ phối âm",diagnosis)
+            self.assertIn("chưa nghiệm thu",diagnosis)
             self.assertTrue(output.is_file())
             self.assertTrue(project.is_file())
             after=project.parent/"quality-after.txt";before=after.read_bytes()
@@ -527,6 +540,47 @@ with wave.open(a.f,'wb') as w:
             self.assertEqual(failure.exception.source_folder,folder)
             self.assertTrue(all(x.read_bytes()==b"fixture" for x in clips))
             self.assertFalse((folder/"film.cstudio.json").exists())
+            self.assertFalse((base/"movie.mp4").exists())
+
+    def test_movie_recovery_guidance_unknown_error_or_cancel(self):
+        from quality_check import MovieCheckEvidence,Report,movie_recovery_text
+        report=Report("Before");report.add("error","unrecognized","Chi tiết lỗi gốc")
+        evidence=MovieCheckEvidence.capture("before",report)
+        report.add("warning","srt_end","Later mutation")
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            failure=cb.MovieInterrupted(RuntimeError("Lỗi ghi báo cáo"),base,base/"film.cstudio.json",
+                                        None,"before",checks=(evidence,),cancelled=True)
+            result=movie_recovery_text(failure)
+            self.assertIn("Có yêu cầu dừng",result)
+            self.assertIn("Chi tiết lỗi gốc",result)
+            self.assertIn("Chưa có gợi ý sửa cụ thể",result)
+            self.assertIn("Chưa xác nhận đã lưu tệp báo cáo",result)
+            self.assertNotIn("Later mutation",result)
+            self.assertNotIn("Rút ngắn mốc kết thúc SRT",result)
+            self.assertEqual(list(base.iterdir()),[])
+
+    def test_movie_report_write_failure_retains_findings_without_report_path(self):
+        from quality_check import Report,movie_recovery_text
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"batch";folder.mkdir()
+            clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
+            for x in clips:x.write_bytes(b"fixture")
+            report=Report("Before");report.add("error","dialogue_timing","Cảnh 1 dài quá")
+            def simulated_render(*args,**kwargs):
+                kwargs["on_report"]("before",report)
+                self.fail("Failed report write should stop render")
+            with patch.object(cb,"generate_batch",return_value=clips),patch("creative_studio_lite.render_edit_project",side_effect=simulated_render),patch.object(cb,"save_movie_quality_report",side_effect=OSError("cannot write report")):
+                with self.assertRaises(cb.MovieInterrupted) as failure:
+                    cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,progress=lambda _:None)
+            error=failure.exception
+            self.assertEqual(error.stage,"before")
+            self.assertIsNotNone(error.project);self.assertIsNone(error.movie)
+            [evidence]=error.checks
+            self.assertIsNone(evidence.path)
+            self.assertIn("Rút ngắn lời thoại",movie_recovery_text(error))
+            self.assertFalse((folder/"quality-before.txt").exists())
+            self.assertTrue(all(x.read_bytes()==b"fixture" for x in clips))
             self.assertFalse((base/"movie.mp4").exists())
 
     def test_stop_after_submit_does_not_retry(self):
