@@ -401,7 +401,8 @@ class ProductionAssistantTests(unittest.TestCase):
         skills=load_skills()
         for text,action in (("Tiếp tục phim","continue"),("tiep tuc","continue"),("Lập cảnh","plan"),
                             ("Kiểm tra phim","review"),("Dựng clip đã có","reuse"),("Tạo cảnh thiếu/làm lại","pending"),
-                            ("Phục hồi lần dựng","recover"),("Mở Trợ lý sản xuất","assistant")):
+                            ("Phục hồi lần dựng","recover"),("Mở nhật ký hậu kỳ","run-recovery"),
+                            ("Mở nhật ký phục hồi dựng phim","run-recovery"),("Mở Trợ lý sản xuất","assistant")):
             with self.subTest(text=text):
                 self.assertEqual(resolve_production_command(text,skills),{"action":action,"settings":None})
         import unicodedata
@@ -416,7 +417,8 @@ class ProductionAssistantTests(unittest.TestCase):
         self.assertEqual(resolve_production_command(legacy,skills)["action"],"load")
         for bad in ("Lập cảnh; gọi API", "Tiếp tục &&", "Tạo tất cả clip trả phí", "Phục hồi lần dựng\x00",
                     text.replace("Bước: Lập cảnh","Bước: chạy shell"),text.replace("Bước: Lập cảnh","Bước: Lập cảnh; Bước: Dựng clip đã có"),
-                    text.replace("Bước: Lập cảnh","Bước: Phục hồi lần dựng")):
+                    text.replace("Bước: Lập cảnh","Bước: Phục hồi lần dựng"),
+                    text.replace("Bước: Lập cảnh","Bước: Mở nhật ký hậu kỳ")):
             with self.subTest(bad=bad),self.assertRaises(ValueError):resolve_production_command(bad,skills)
 
     def test_natural_planning_uses_explicit_settings_and_inherits_missing_fields(self):
@@ -466,7 +468,7 @@ class ProductionAssistantTests(unittest.TestCase):
         from planning_workspace import SOURCES
         state={"has_idea":True,"model_selected":True,"local_confirmed":True,"plan_open":True,"source":SOURCES[1],"has_failure":True}
         expected={"load":"load","continue":"progress","plan":"local-plan","assistant":"assistant","review":"review",
-                  "pending":"comfy-pending","reuse":"movie-existing","recover":"recover"}
+                  "pending":"comfy-pending","reuse":"movie-existing","recover":"recover","run-recovery":"movie-run-recovery"}
         with patch("production_planner.local_request",side_effect=AssertionError("Must not call AI")),patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")):
             for action in COMMAND_ACTIONS:
                 self.assertEqual(production_action_route(action,**state)[0],expected[action])
@@ -476,6 +478,7 @@ class ProductionAssistantTests(unittest.TestCase):
             self.assertEqual(production_action_route("pending",**{**state,"plan_open":False})[0],"blocked")
             self.assertEqual(production_action_route("pending",**{**state,"source":SOURCES[0]})[0],"blocked")
             self.assertEqual(production_action_route("recover",**{**state,"has_failure":False})[0],"blocked")
+            self.assertEqual(production_action_route("run-recovery",**{**state,"has_failure":False,"plan_open":False,"has_idea":False})[0],"movie-run-recovery")
             self.assertEqual(production_action_route("reuse",**{**state,"plan_open":False,"source":SOURCES[0]})[0],"movie-existing")
         with self.assertRaises(ValueError):production_action_route("shell",**state)
 

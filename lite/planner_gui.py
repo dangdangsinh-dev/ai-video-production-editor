@@ -155,6 +155,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action in ("movie","movie-existing"):start_movie(folder_hint=folder,existing_only=True)
         elif action=="progress":production_overview()
         elif action=="recover":review_movie_failure()
+        elif action=="movie-run-recovery":open_movie_recovery_file()
     def selected_local_model():
         return bool(model.get()) and model.get() in model.cget("values")
     def production_overview(*,smoke=False):
@@ -1337,6 +1338,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if capture_workspace()!=before_short:raise RuntimeError("Quick command changed planning settings")
         handler.reset_mock()
         with patch.object(messagebox,"askyesno",return_value=True):
+            action=apply_planning_command("Mở nhật ký hậu kỳ",window)
+            if not action or action[:2]!=("run-recovery","movie-run-recovery") or not dispatch_planning_command(action,handler):
+                raise RuntimeError("Persistent recovery command did not dispatch")
+        handler.assert_called_once_with("movie-run-recovery",None)
+        if capture_workspace()!=before_short:raise RuntimeError("Persistent recovery changed workspace")
+        handler.reset_mock()
+        with patch.object(messagebox,"askyesno",return_value=True):
             action=apply_planning_command(command.replace("\nÝ tưởng:","; Bước: Dựng clip đã có\nÝ tưởng:"),window)
             if not action or action[:2]!=("reuse","movie-existing") or not dispatch_planning_command(action,handler):
                 raise RuntimeError("Explicit reuse command failed")
@@ -1426,6 +1434,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             run=begin_movie_run(saved,progress_folder/"unwritten.mp4",movie_project_digest(saved))
             if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True):
                 raise RuntimeError("Run journal smoke must not open project")
+            candidate=progress_folder/"unwritten.mp4";candidate.write_bytes(b"independent audit candidate")
+            if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True):
+                raise RuntimeError("Independent audit smoke must not open project")
+            candidate.unlink()
             with patch.object(filedialog,"askopenfilename",return_value=""),patch("comfy_bridge.load_movie_recovery",side_effect=AssertionError("Cancelled journal selection")):
                 open_movie_recovery_file()
             opener=Mock(return_value=False)

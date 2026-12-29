@@ -441,6 +441,13 @@ class ComfyTests(unittest.TestCase):
             run=cb.load_movie_run(project.parent/cb.MOVIE_RUN_NAME)
             self.assertEqual(run["stage"],"reviewed")
             self.assertIn("khớp dấu vân tay",cb.verify_movie_run_output(run))
+            decision=cb.movie_run_output_route(run)
+            self.assertEqual(decision["status"],"matching")
+            before_movie=movie.read_bytes()
+            audit=cb.audit_movie_run_output(run,decision)
+            self.assertFalse(audit.counts()["error"])
+            self.assertTrue(any(code=="run_next" for _,code,_ in audit.issues))
+            self.assertEqual(movie.read_bytes(),before_movie);self.assertEqual(cb.load_movie_run(run["path"]),run)
             self.assertEqual(cb.verify_movie_run_project(run),project)
             self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
             info=cb.probe(movie,cb.executable("ffprobe"))
@@ -1093,6 +1100,81 @@ with wave.open(a.f,'wb') as w:
             self.assertEqual(state["stage"],"saved")
             self.assertIn("chưa có mốc xuất",cb.verify_movie_run_output(state))
             self.assertTrue(any("test marker write error" in n for n in notices))
+
+    def test_movie_run_routes_and_independent_audit_require_fresh_confirmation(self):
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();project=base/"film.cstudio.json";project.write_bytes(b"saved project")
+            output=base/"film.mp4";path=cb.begin_movie_run(project,output,cb.movie_project_digest(project));state=cb.load_movie_run(path)
+            missing=cb.movie_run_output_route(state);self.assertEqual(missing["action"],"open-project")
+            with patch("postflight.audit_export",side_effect=AssertionError("No MP4")):
+                with self.assertRaises(ValueError):cb.audit_movie_run_output(state,missing)
+            output.write_bytes(b"candidate")
+            decision=cb.movie_run_output_route(state);self.assertEqual((decision["status"],decision["action"]),("unrecorded","audit-output"))
+            original=path.read_bytes()
+            # Independent checking must not read the project, even while the project is missing.
+            project.unlink()
+            with patch.object(cb,"movie_project_digest",side_effect=AssertionError("No project read")),patch("postflight.audit_export",return_value=Report("Independent")) as audit:
+                report=cb.audit_movie_run_output(state,decision)
+                self.assertEqual(audit.call_args.args,(output,))
+                self.assertNotIn("settings",audit.call_args.kwargs)
+                self.assertTrue(any(level=="warning" and code=="run_candidate" for level,code,_ in report.issues))
+                self.assertIn("chưa nghiệm thu",report.text())
+            self.assertEqual(path.read_bytes(),original);self.assertFalse((base/"movie-reviewed.crecovery.json").exists())
+            output.write_bytes(b"replacement")
+            with patch("postflight.audit_export",side_effect=AssertionError("Stale confirmation cannot decode")):
+                with self.assertRaisesRegex(ValueError,"thay đổi sau xác nhận"):cb.audit_movie_run_output(state,decision)
+            decision=cb.movie_run_output_route(state)
+            def mutate(*args,**kwargs):
+                output.write_bytes(b"changed in audit");return Report("Stale")
+            with patch("postflight.audit_export",side_effect=mutate):
+                with self.assertRaisesRegex(ValueError,"thay đổi trong lúc kiểm tra"):cb.audit_movie_run_output(state,decision)
+            cancel=threading.Event();cancel.set()
+            with patch("postflight.audit_export",side_effect=AssertionError("Cancelled audit")):
+                with self.assertRaises(RuntimeError):cb.audit_movie_run_output(state,cb.movie_run_output_route(state),cancel)
+            self.assertEqual(path.read_bytes(),original)
+
+    def test_independent_audit_discards_changed_run_chain_and_keeps_old_markers(self):
+        from quality_check import Report
+        for change_at in ("before","during","identity-check",None):
+            with self.subTest(change_at=change_at),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();project=base/"film.cstudio.json";project.write_bytes(b"saved project")
+                output=base/"film.mp4";path=cb.begin_movie_run(project,output,cb.movie_project_digest(project))
+                cb.record_movie_run_stage(path,"prepared");output.write_bytes(b"completed movie")
+                cb.record_movie_run_stage(path,"encoded",movie=output)
+                state=cb.load_movie_run(path)
+                output.write_bytes(b"replacement movie")
+                decision=cb.movie_run_output_route(state)
+                self.assertEqual(decision["status"],"changed")
+                originals={p:p.read_bytes() for p in base.glob("*.crecovery.json")}
+                def invalidate():
+                    # Simulate another process removing a required marker.
+                    (base/"movie-prepared.crecovery.json").unlink()
+                def audit(*args,**kwargs):
+                    if change_at=="during":invalidate()
+                    return Report("Independent")
+                if change_at=="before":invalidate()
+                if change_at=="identity-check":
+                    original_identity=cb._movie_run_identity
+                    def identity(p):
+                        result=original_identity(p);invalidate();return result
+                    with patch.object(cb,"_movie_run_identity",side_effect=identity),patch("postflight.audit_export",side_effect=AssertionError("Must not decode")):
+                        with self.assertRaisesRegex(ValueError,"thay đổi sau xác nhận"):
+                            cb.audit_movie_run_output(state,decision)
+                else:
+                    with patch("postflight.audit_export",side_effect=audit) as check:
+                        if change_at:
+                            with self.assertRaisesRegex(ValueError,"sau xác nhận" if change_at=="before" else "trong lúc kiểm tra"):
+                                cb.audit_movie_run_output(state,decision)
+                            self.assertEqual(check.call_count,0 if change_at=="before" else 1)
+                        else:
+                            report=cb.audit_movie_run_output(state,decision)
+                            self.assertTrue(any(level=="warning" and code=="run_candidate" for level,code,_ in report.issues))
+                            self.assertEqual(cb.load_movie_run(path),state)
+                self.assertEqual(output.read_bytes(),b"replacement movie")
+                self.assertEqual({p:p.read_bytes() for p in base.glob("*.crecovery.json")},{
+                    p:v for p,v in originals.items() if not change_at or p.name!="movie-prepared.crecovery.json"})
+                self.assertFalse((base/"movie-reviewed.crecovery.json").exists())
 
     def test_stop_after_submit_does_not_retry(self):
         cancel=threading.Event();posts=[]

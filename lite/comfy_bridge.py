@@ -561,16 +561,66 @@ def verify_movie_run_project(state):
     return state["project"]
 
 
-def verify_movie_run_output(state):
-    """Explicit lightweight identity check, never render or decode the movie."""
+def movie_run_output_route(state):
+    """Select the safe next action from a fresh lightweight output identity check."""
     import os
     if load_movie_run(state["path"])!=state:raise ValueError("Chuỗi mốc đã thay đổi; mở lại nhật ký.")
     path=state["output"]
-    if not os.path.lexists(path):return "Chưa tìm thấy MP4 tại đích đã lưu. Không tự dựng lại."
+    if not os.path.lexists(path):
+        return {"status":"missing","action":"open-project","identity":None,
+                "detail":"Chưa tìm thấy MP4 tại đích đã lưu. Không tự dựng lại. Kiểm tra dự án và nguồn trước khi quyết định xuất."}
     actual=_movie_run_identity(path)
-    if state["movieIdentity"] is None:return "Có MP4 tại đích nhưng chưa có mốc xuất để đối chiếu; chỉ kiểm tra độc lập."
-    if actual!=state["movieIdentity"]:return "MP4 đã đổi hoặc không khớp mốc xuất; chỉ kiểm tra độc lập."
-    return "MP4 khớp dấu vân tay lấy mẫu của mốc xuất. Cần kiểm tra chất lượng và xem thử; chưa nghiệm thu."
+    if load_movie_run(state["path"])!=state:
+        raise ValueError("Chuỗi mốc đã thay đổi khi đối chiếu MP4; mở lại nhật ký.")
+    if state["movieIdentity"] is None:
+        status="unrecorded";detail="Có MP4 tại đích nhưng chưa có mốc xuất để đối chiếu; chỉ kiểm tra độc lập."
+    elif actual!=state["movieIdentity"]:
+        status="changed";detail="MP4 đã đổi hoặc không khớp mốc xuất; chỉ kiểm tra độc lập."
+    else:
+        status="matching";detail="MP4 khớp dấu vân tay lấy mẫu của mốc xuất. Cần kiểm tra chất lượng và xem thử; chưa nghiệm thu."
+    return {"status":status,"action":"audit-output","identity":actual,"detail":detail}
+
+
+def verify_movie_run_output(state):
+    """Compatibility: a lightweight identity check, never render or decode."""
+    return movie_run_output_route(state)["detail"]
+
+
+def audit_movie_run_output(state,approved,cancelled=None):
+    """Explicit independent technical recheck of exactly the confirmed MP4.
+
+    Historical markers are never promoted to a successful original render or
+    rewritten, and no project settings or source media are opened.
+    """
+    from postflight import audit_export
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra phim.")
+    stop()
+    try:current=movie_run_output_route(state)
+    except (OSError,ValueError,TypeError) as error:
+        raise ValueError("MP4 hoặc nhật ký đã thay đổi sau xác nhận; đối chiếu lại: "+str(error)) from error
+    if current!=approved or current["action"]!="audit-output":
+        raise ValueError("MP4 hoặc trạng thái đã thay đổi sau xác nhận; đối chiếu lại.")
+    report=audit_export(state["output"],expected_signature=tuple(current["identity"][:2]),cancelled=cancel)
+    stop()
+    try:checked=movie_run_output_route(state)
+    except (OSError,ValueError,TypeError) as error:
+        raise ValueError("MP4 hoặc nhật ký thay đổi trong lúc kiểm tra; không dùng kết quả này: "+str(error)) from error
+    if checked!=current or any(code in ("changed","changed_during") for _,code,_ in report.issues):
+        raise ValueError("MP4 hoặc chuỗi mốc thay đổi trong lúc kiểm tra; không dùng kết quả này.")
+    if current["status"]=="matching":
+        report.add("info","run_identity","MP4 khớp dấu vân tay lấy mẫu ở mốc xuất; kiểm tra độc lập, không đối chiếu cấu hình dự án cũ.")
+    else:
+        report.add("warning","run_candidate",current["detail"]+" Không xác nhận được phim thuộc lần dựng này.")
+    counts=report.counts()
+    if counts["error"]:
+        report.add("info","run_next","Bước tiếp theo: xử lý lỗi kỹ thuật; mở dự án đã lưu nếu phù hợp hoặc chọn nguồn khác. Không tự dựng lại.")
+    elif counts["warning"]:
+        report.add("info","run_next","Bước tiếp theo: xem và nghe thử MP4, rà soát cảnh báo và nguồn nếu cần; chưa nghiệm thu.")
+    else:
+        report.add("info","run_next","Bước tiếp theo: xem và nghe thử toàn phim trước khi quyết định sử dụng; chưa nghiệm thu.")
+    return report
 
 
 def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None,on_batch=None,before_scene=None):

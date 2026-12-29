@@ -195,7 +195,7 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
 def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=False):
     """Show durable run evidence without reading media until an explicit action."""
     from tkinter import messagebox
-    from comfy_bridge import movie_run_text,verify_movie_run_project,verify_movie_run_output
+    from comfy_bridge import movie_run_text,verify_movie_run_project,movie_run_output_route,audit_movie_run_output
     window=tk.Toplevel(parent);window.title("Mốc phục hồi dựng phim")
     window.geometry("660x430");window.minsize(460,300);window.transient(parent);window.configure(bg=palette["bg"])
     previous=parent.grab_current();window.grab_set()
@@ -210,9 +210,14 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
         window.grab_release();window.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
     def inspect_output():
-        try:result=verify_movie_run_output(state)
+        try:decision=movie_run_output_route(state)
         except (OSError,ValueError,TypeError) as error:messagebox.showwarning("Chưa xác minh được MP4",str(error),parent=window);return
-        messagebox.showinfo("Đối chiếu MP4",result,parent=window)
+        if decision["action"]=="open-project":
+            messagebox.showinfo("Đối chiếu MP4",decision["detail"],parent=window);return
+        if not messagebox.askyesno("Kiểm tra kỹ thuật MP4",decision["detail"]+"\n\n"+str(state["output"])+
+            "\nChỉ đọc metadata và lấy mẫu hình/tiếng, không đổi dự án, nhật ký hay MP4. Kiểm tra ngay?",parent=window):return
+        open_quality(window,palette,lambda cancel:audit_movie_run_output(state,decision,cancel),
+            title="Kiểm tra MP4 phục hồi (độc lập)")
     def open_project():
         nonlocal opened
         if on_open_project is None:return
@@ -220,7 +225,7 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
             if not on_open_project(verify_movie_run_project(state),window):return
         except Exception as error:messagebox.showerror("Không mở được dự án",str(error),parent=window);return
         opened=True;close()
-    output_button=ttk.Button(actions,text="Đối chiếu MP4",command=inspect_output);output_button.pack(side="left")
+    output_button=ttk.Button(actions,text="Kiểm tra MP4",command=inspect_output);output_button.pack(side="left")
     ttk.Button(actions,text="Đóng",command=close).pack(side="right")
     project_button=ttk.Button(actions,text="Mở dự án",command=open_project,style="Primary.TButton",
         state="normal" if on_open_project is not None else "disabled");project_button.pack(side="right",padx=6)
@@ -230,6 +235,20 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
         if not all(w.winfo_ismapped() for w in (text,scroll,output_button,project_button)):
             raise RuntimeError("Movie run recovery controls clipped")
         if text.get("1.0","end-1c")!=movie_run_text(state):raise RuntimeError("Movie run evidence lost")
+        from unittest.mock import patch
+        from pathlib import Path
+        if not Path(state["output"]).exists():
+            with patch.object(messagebox,"showinfo") as info,patch.object(messagebox,"askyesno",side_effect=AssertionError("No candidate")),patch(
+                    "quality_gui.open_quality",side_effect=AssertionError("Missing MP4 cannot be audited")):
+                output_button.invoke();info.assert_called_once()
+        else:
+            with patch.object(messagebox,"askyesno",return_value=False) as no,patch(
+                    "quality_gui.open_quality",side_effect=AssertionError("Unconfirmed recovery audit")):
+                output_button.invoke();no.assert_called_once()
+            with patch.object(messagebox,"askyesno",return_value=True) as yes,patch("quality_gui.open_quality") as audit:
+                output_button.invoke();yes.assert_called_once();audit.assert_called_once()
+                if not callable(audit.call_args.args[2]) or audit.call_args.kwargs.get("on_report") is not None:
+                    raise RuntimeError("Independent audit must not attach an original-run report")
         close()
         return False
     parent.wait_window(window)
@@ -281,6 +300,13 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
             if batch_hint is not None:on_action(action,current_folder,batch_hint)
             else:on_action(action,current_folder)
     scan_button=ttk.Button(top,text="Chọn thư mục",command=choose_folder);scan_button.pack(side="right")
+    def open_recovery():
+        if on_action is None:return
+        close();on_action("movie-run-recovery",None)
+    recovery_row=ttk.Frame(body);recovery_row.pack(fill="x",before=area,pady=(0,5))
+    recovery_button=ttk.Button(recovery_row,text="Mở nhật ký hậu kỳ…",command=open_recovery,
+        state="normal" if on_action is not None else "disabled")
+    recovery_button.pack(side="left")
     reload_button=ttk.Button(footer,text="Quét lại",command=lambda:refresh());reload_button.pack(side="left")
     ttk.Button(footer,text="Đóng",command=close).pack(side="right")
     next_button=ttk.Button(footer,text="Bước tiếp theo",style="Primary.TButton",command=next_step,state="disabled")
@@ -318,7 +344,7 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
         source_text.set("Kiểm thử giao diện")
         finish(production_progress(workspace,folder=folder,receipt=receipt,model_selected=model_selected,local_confirmed=local_confirmed))
         window.geometry("480x350");window.update_idletasks();window.update()
-        if not scan_button.winfo_ismapped() or not next_button.winfo_ismapped() or "Bước tiếp theo đề xuất" not in text.get("1.0","end-1c"):
+        if not scan_button.winfo_ismapped() or not recovery_button.winfo_ismapped() or not next_button.winfo_ismapped() or "Bước tiếp theo đề xuất" not in text.get("1.0","end-1c"):
             raise RuntimeError("Production progress actions or report missing")
         if next_button.winfo_rooty()+next_button.winfo_height()>window.winfo_rooty()+window.winfo_height():
             raise RuntimeError("Next production action clipped")
