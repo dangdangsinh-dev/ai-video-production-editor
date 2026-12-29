@@ -498,6 +498,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
     # Check the encoder before any potentially expensive AI generation.
     if cancelled.is_set():raise RuntimeError("Đã dừng.")
     verify_h264_engine(ffmpeg)
+    verify_reviewed_source=None
     if existing_folder is None:
         validate_workflow(workflow)
         progress("Bước 1/4: tạo clip cục bộ bằng ComfyUI.")
@@ -521,10 +522,14 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         if review_guard is not None:
             from scene_progress import review_existing_assembly
             state,expected=review_guard
-            progress("Kiểm tra lại dấu duyệt và bộ cảnh đã xác nhận.")
-            actual=review_existing_assembly(plan,state,source_folder,cancelled)
-            if actual!=expected or tuple(clips)!=tuple(path for path,_ in actual["files"]):
-                raise ValueError("Bộ cảnh hoặc dấu duyệt đã thay đổi sau xác nhận. Mở lại bước tạo phim để kiểm tra.")
+            def check_reviewed_source(project=None):
+                progress("Kiểm tra lại SHA-256 toàn bộ bộ cảnh đã xác nhận.")
+                actual=review_existing_assembly(plan,state,source_folder,cancelled)
+                if (actual!=expected or tuple(clips)!=tuple(path for path,_ in actual["files"]) or
+                        (project is not None and (tuple(project.clips)!=tuple(clips) or project.ratio!=ratio))):
+                    raise ValueError("Bộ cảnh hoặc dấu duyệt đã thay đổi sau xác nhận. Mở lại bước tạo phim để kiểm tra.")
+            check_reviewed_source()
+            verify_reviewed_source=check_reviewed_source
         # Do not place new files in the user's source folder.
         project_folder=parent/("CreativeStudio-"+uuid.uuid4().hex[:10])
     project=project_folder/"film.cstudio.json"
@@ -559,7 +564,8 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         def movie_written(path):
             nonlocal written_movie,stage
             written_movie=path;stage="after"
-        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export,on_written=movie_written)
+        movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export,on_written=movie_written,
+            **({"verify_reviewed_source":verify_reviewed_source} if verify_reviewed_source is not None else {}))
         return movie,project
     except Exception as error:
         raise MovieInterrupted(error,source_folder,saved_project,written_movie,stage,checks=checks,cancelled=cancelled.is_set()) from error

@@ -479,7 +479,7 @@ def verify_approvals(folder,count,approvals,cancelled=None):
 
 
 def review_existing_assembly(plan,progress,folder,cancelled=None):
-    """Review exact numbered inputs, verify saved approvals, and capture a session guard."""
+    """Hash every numbered input; approval remains independent of content identity."""
     from production_planner import find_scene_clips
     state=validate_progress(progress,plan)
     if state is None:raise ValueError("Chưa có danh sách cảnh.")
@@ -492,12 +492,12 @@ def review_existing_assembly(plan,progress,folder,cancelled=None):
         return tuple((path,_clip_signature(path)) for path in find_scene_clips(folder,count))
     before=snapshot()
     saved=approval_map(state);verified=[];stale=[];hashes=[]
-    for number,digest in sorted(saved.items()):
+    for number in range(1,count+1):
         stop()
         path,actual=scene_review_digest(folder,count,number,cancel)
         if path!=before[number-1][0]:raise ValueError("Bộ cảnh đã thay đổi. Hãy kiểm tra lại.")
         hashes.append((number,actual))
-        (verified if actual==digest else stale).append(number)
+        if number in saved:(verified if actual==saved[number] else stale).append(number)
     if snapshot()!=before:raise ValueError("Bộ cảnh đã thay đổi trong lúc kiểm tra. Hãy kiểm tra lại.")
     redo=tuple(state["redo"])
     return {"folder":folder,"files":before,"hashes":tuple(hashes),"approved":tuple(verified),
@@ -506,7 +506,8 @@ def review_existing_assembly(plan,progress,folder,cancelled=None):
 
 
 def assembly_review_summary(review):
-    lines=[f"Đã xác minh dấu duyệt: {len(review['approved'])}/{len(review['files'])} cảnh."]
+    lines=[f"Đã xác minh dấu duyệt: {len(review['approved'])}/{len(review['files'])} cảnh.",
+           "Đã đối chiếu nội dung toàn bộ clip; không tự duyệt cảnh."]
     for key,label in (("redo","Cần làm lại"),("stale","Dấu duyệt không còn khớp"),("unreviewed","Chưa có dấu duyệt")):
         if review[key]:lines.append(label+": "+", ".join(map(str,review[key]))+".")
     return "\n".join(lines)

@@ -444,6 +444,25 @@ class ComfyTests(unittest.TestCase):
             video=next(x for x in info["streams"] if x["codec_type"]=="video")
             self.assertEqual((video["width"],video["height"]),(720,1280))
             self.assertFalse(any(x["codec_type"]=="audio" for x in info["streams"]))
+            # A real FFmpeg run with a partially approved storyboard exercises all
+            # three post-confirmation content checks and the export receipt.
+            from production_planner import validate_plan
+            from scene_progress import progress_value,review_existing_assembly
+            from production_memory import verify_movie_receipt
+            import hashlib
+            shot={"description":"Cảnh thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
+            storyboard=validate_plan({"shots":[shot,dict(shot,prompt="Other scene")]},2,"9:16","romance")
+            state=progress_value(storyboard,[],{1:hashlib.sha256(clips[0].read_bytes()).hexdigest()})
+            reviewed=review_existing_assembly(storyboard,state,source)
+            self.assertEqual(reviewed["approved"],(1,));self.assertEqual(reviewed["unreviewed"],(2,))
+            receipt=[];messages=[];guarded_dest=outdir/"reviewed.mp4"
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("must not generate")),patch.object(cb.http.client,"HTTPConnection",side_effect=AssertionError("must not connect")):
+                guarded_movie,guarded_project=cb.assemble_existing_movie(storyboard,source,guarded_dest,True,
+                    progress=messages.append,review_guard=(state,reviewed),on_export=receipt.append)
+            self.assertEqual(guarded_movie,guarded_dest.resolve());self.assertTrue(guarded_project.is_file())
+            self.assertEqual(len(receipt),1);self.assertEqual(verify_movie_receipt(receipt[0]),guarded_movie)
+            self.assertEqual(sum("SHA-256 toàn bộ" in msg for msg in messages),3)
+            self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
 
     def test_review_guard_rejects_changed_approved_clip_before_project_creation(self):
         import hashlib,os
@@ -475,6 +494,60 @@ class ComfyTests(unittest.TestCase):
                 render.assert_called_once()
             self.assertEqual(movie,dest)
             self.assertTrue(project.is_file())
+
+    def test_review_guard_checks_unreviewed_bytes_before_and_after_encoding(self):
+        import os
+        from production_planner import validate_plan
+        from scene_progress import new_progress,review_existing_assembly
+        from quality_check import Report
+        from unittest.mock import Mock
+        shot={"description":"Cảnh thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
+        plan=validate_plan({"shots":[shot]},1,"9:16","romance")
+        for change_at in ("before-save","before-render","after-render",None):
+            with self.subTest(change_at=change_at),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();source=base/"source";source.mkdir();outdir=base/"exports";outdir.mkdir()
+                clip=source/"shot-001.mp4";clip.write_bytes(b"original")
+                dest=outdir/"film.mp4";state=new_progress(plan)
+                reviewed=review_existing_assembly(plan,state,source)
+                self.assertEqual(reviewed["approved"],());self.assertEqual(reviewed["unreviewed"],(1,))
+                def change():
+                    st=clip.stat();clip.write_bytes(b"modified")
+                    os.utime(clip,ns=(st.st_atime_ns,st.st_mtime_ns))
+                if change_at=="before-save":change()
+                def audit(*args,**kwargs):
+                    if change_at=="before-render":change()
+                    return Report("Before"),{}
+                def encode(*args,**kwargs):
+                    dest.write_bytes(b"completed movie")
+                    if change_at=="after-render":change()
+                    return dest
+                receipt=Mock()
+                with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
+                     patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.audit_guarded_command",side_effect=audit), \
+                     patch("creative_studio_lite.verify_command_inputs"),patch("creative_studio_lite.assemble",side_effect=encode) as render, \
+                     patch("creative_studio_lite.command_output_review",return_value=Report("After")), \
+                     patch("production_memory.make_movie_receipt",return_value="receipt"):
+                    args=(plan,source,dest,True)
+                    kwargs={"progress":lambda _:None,"review_guard":(state,reviewed),"on_export":receipt}
+                    if change_at=="before-save":
+                        with self.assertRaisesRegex(ValueError,"đã thay đổi sau xác nhận"):
+                            cb.assemble_existing_movie(*args,**kwargs)
+                        self.assertEqual(list(outdir.iterdir()),[]);render.assert_not_called();receipt.assert_not_called()
+                    elif change_at:
+                        with self.assertRaises(cb.MovieInterrupted) as failure:
+                            cb.assemble_existing_movie(*args,**kwargs)
+                        self.assertIn("đã thay đổi sau xác nhận",failure.exception.cause)
+                        self.assertTrue(failure.exception.project.is_file());receipt.assert_not_called()
+                        if change_at=="before-render":
+                            self.assertIsNone(failure.exception.movie);self.assertFalse(dest.exists());render.assert_not_called()
+                        else:
+                            self.assertEqual(failure.exception.movie,dest);self.assertEqual(failure.exception.stage,"after")
+                            self.assertEqual(dest.read_bytes(),b"completed movie");render.assert_called_once()
+                    else:
+                        movie,project=cb.assemble_existing_movie(*args,**kwargs)
+                        self.assertEqual(movie,dest);self.assertTrue(project.is_file());receipt.assert_called_once_with("receipt")
+                self.assertEqual(list(source.iterdir()),[clip])
+                self.assertEqual(state,new_progress(plan))
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_automatic_movie_mixes_original_voice_and_music(self):

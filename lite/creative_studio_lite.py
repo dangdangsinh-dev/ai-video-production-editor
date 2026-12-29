@@ -1376,8 +1376,10 @@ class ProjectVerificationError(RuntimeError):
     """The requested technical quality gate could not be completed successfully."""
 
 
-def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None):
-    """Render the saved settings unchanged; optionally repeat the technical quality gates."""
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None,verify_reviewed_source=None):
+    """Render saved settings, with optional technical and reviewed-source gates."""
+    if verify_reviewed_source is not None and not verify:
+        raise ValueError("Xác minh bộ cảnh cần bật kiểm tra trước/sau xuất.")
     project=load_edit_project(path)
     cancelled=cancelled or threading.Event()
     review_info={} if verify else None
@@ -1390,6 +1392,7 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
         report_result("before",report)
         if report.counts()["error"]:
             raise ProjectVerificationError("Kiểm tra trước khi dựng có lỗi; chưa xuất MP4.")
+        if verify_reviewed_source is not None:verify_reviewed_source(project)
         verify_command_inputs(project,guard)
     movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
@@ -1403,6 +1406,8 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
         try:
             report=command_output_review(movie,settings,review_info,cancelled)
             report_result("after",report)
+            if not report.counts()["error"] and verify_reviewed_source is not None:
+                verify_reviewed_source(project)
         except Exception as error:
             raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất chưa hoàn tất: {error}") from error
         if report.counts()["error"]:
