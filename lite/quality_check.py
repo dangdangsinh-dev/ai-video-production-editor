@@ -261,8 +261,10 @@ def movie_recovery_text(failure):
         lines.append("Chưa có gợi ý sửa cụ thể từ mã lỗi kỹ thuật; xem thông báo và báo cáo bên dưới, không suy đoán nguyên nhân.")
     if failure.project is None:
         lines.append("Nếu không có dự án đã lưu, chọn lại bộ clip từ thư mục nguồn; kiểm tra lại các thiết lập âm thanh/phụ đề.")
+    elif not getattr(failure,"project_digest",None):
+        lines.append("Chưa ghi nhận SHA-256 dự án. Mở riêng bằng Mở dự án nếu cần; không xác nhận đây là bản của lần dựng này.")
     else:
-        lines.append("Có thể mở dự án trong trình dựng chính; không tự tạo lại clip hay xuất MP4.")
+        lines.append("Có thể kiểm tra nguồn độc lập hoặc mở dự án trong trình dựng chính; không tự tạo lại clip hay xuất MP4.")
     lines.extend(["","THÔNG BÁO GỐC",failure.cause])
     for evidence in failure.checks:
         name="Trước dựng" if evidence.phase=="before" else "Sau xuất"

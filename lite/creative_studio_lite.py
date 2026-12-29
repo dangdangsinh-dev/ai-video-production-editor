@@ -2433,7 +2433,7 @@ def gui(smoke=False):
             from production_memory import audio_context
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
-                         on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner:open_project_ui(path,owner=owner))
+                         on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard))
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -2708,7 +2708,7 @@ def gui(smoke=False):
                 "Thiết lập dựng phim đã thay đổi. Lưu một bản dự án mới trước khi tiếp tục?\n"
                 "Có: lưu bản mới. Không: bỏ thay đổi chưa lưu. Hủy: giữ dự án đang mở.",parent=owner),
             lambda:save_project_ui(owner))
-    def open_project_ui(path=None,*,owner=None):
+    def open_project_ui(path=None,*,owner=None,journal_guard=None):
         nonlocal project_baseline,project_display,last_timeline_edit
         owner=owner or root
         if path is None:
@@ -2716,12 +2716,19 @@ def gui(smoke=False):
             if path is None:return False
             if not path:path=filedialog.askopenfilename(parent=owner,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
         if not path:return False
+        def verify_journal():
+            if journal_guard is None:return
+            from comfy_bridge import MovieRecoveryProjectGuard
+            if not isinstance(journal_guard,MovieRecoveryProjectGuard) or journal_guard.verify()!=Path(path):
+                raise ProjectVerificationError("Dự án không khớp nhật ký đã chọn.")
         if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=owner):return False
         recovered={}
         recovery_folders=[]
         while True:
             try:
+                verify_journal()
                 p=load_edit_project(path,recovery_folders=recovery_folders,recovered=recovered)
+                verify_journal()
                 break
             except MissingProjectMedia as error:
                 if len(recovery_folders)>=MAX_RECOVERY_FOLDERS:
@@ -2746,14 +2753,21 @@ def gui(smoke=False):
             description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh đúng nội dung nguồn cũ.\nCó thể kiểm tra kỹ thuật trước khi mở bản nháp; dữ liệu gốc không đổi. Lưu bản mới sau khi mở.\n\n"
             description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
             def review_recovery(cancel):
-                return audit_recovered_project(path,recovery_folders,p,recovered,recovery_guard,cancel)
+                verify_journal()
+                report=audit_recovered_project(path,recovery_folders,p,recovered,recovery_guard,cancel)
+                verify_journal()
+                return report
             if not confirm_assembly_plan(owner,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn",
                 check_task=review_recovery,check_title="Kiểm tra nguồn phục hồi",allow_draft_open=True):return False
         if not confirm_unsaved(owner):return False
-        if recovered:
-            try:verify_recovered_project(path,recovery_folders,p,recovered,recovery_guard)
-            except ProjectVerificationError as error:
-                messagebox.showerror("Nguồn phục hồi đã thay đổi",str(error),parent=owner);return False
+        try:
+            verify_journal()
+            if recovered:verify_recovered_project(path,recovery_folders,p,recovered,recovery_guard)
+            elif journal_guard is not None and load_edit_project(path)!=p:
+                raise ProjectVerificationError("Đường dẫn nguồn đã thay đổi trong lúc xác nhận; mở lại nhật ký.")
+            verify_journal()
+        except (RuntimeError,OSError,ValueError,TypeError) as error:
+            messagebox.showerror("Nguồn phục hồi đã thay đổi",str(error),parent=owner);return False
         last_timeline_edit=None
         files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse);manual_order.set(p.manual_order)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
@@ -2768,6 +2782,8 @@ def gui(smoke=False):
         project_display="Đã mở: "+Path(path).name
         update_project_indicator();refresh()
         if recovered:set_status(f"Đã nối lại {len(recovered)} nguồn. Kiểm tra nội dung và lưu dự án mới trước khi đóng.","success")
+        elif journal_guard is not None:
+            set_status(f"Đã mở dự án phục hồi: {len(files)} clip. Bấm Kiểm tra trước khi dựng; kết quả lịch sử không cấp phép xuất."+record_recent_project(path),"success")
         else:set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4."+record_recent_project(path),"success")
         return True
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
@@ -3514,7 +3530,7 @@ def gui(smoke=False):
         if worker and worker.is_alive():return
         from quality_gui import open_recent_movie_recovery
         open_recent_movie_recovery(root,UI_COLORS,recent_projects_path(),
-            lambda path,owner:open_project_ui(path,owner=owner))
+            lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard))
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
     command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
         activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])
@@ -3840,6 +3856,24 @@ def gui(smoke=False):
             with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
                 if not open_project_ui(direct_file,owner=root):raise RuntimeError("Direct recovery project failed to open")
             if files!=[new_video/moved_clip.name] or ratio.get()!="16:9" or audio.get():raise RuntimeError("Direct recovery restored wrong settings")
+            # Open from the historical journal, not just from an unbound path.
+            from comfy_bridge import begin_movie_run,load_movie_run,movie_project_digest,make_movie_recovery_project_guard,record_movie_run_stage
+            journal_folder=Path(test_dir).resolve()/"journal-open";journal_folder.mkdir()
+            journal_project=save_edit_project(journal_folder/"film.cstudio.json",EditProject((new_video/moved_clip.name,),ratio="16:9"))
+            journal_path=begin_movie_run(journal_project,journal_folder/"movie.mp4",movie_project_digest(journal_project))
+            guard=make_movie_recovery_project_guard(load_movie_run(journal_path))
+            ratio.set("9:16");before_journal_open=snapshot_project()
+            def advance_journal(*args,**kwargs):
+                record_movie_run_stage(journal_path,"prepared")
+                return False
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",side_effect=advance_journal) as confirm,patch.object(messagebox,"showerror") as warning:
+                if open_project_ui(journal_project,owner=root,journal_guard=guard):raise RuntimeError("Changed journal opened stale project")
+                confirm.assert_called_once();warning.assert_called_once()
+            if snapshot_project()!=before_journal_open:raise RuntimeError("Stale journal replaced the open draft")
+            guard=make_movie_recovery_project_guard(load_movie_run(journal_path))
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
+                if not open_project_ui(journal_project,owner=root,journal_guard=guard):raise RuntimeError("Fresh journal project failed to open")
+            if ratio.get()!="16:9" or "dự án phục hồi" not in status.get():raise RuntimeError("Recovery next-step guidance missing")
             files.clear();audio.set("");ratio.set(before_recovery.ratio);ambient_level.set(before_recovery.ambient_volume)
             project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator();refresh()
             # On Windows ffprobe may still hold a fixture open after refresh.

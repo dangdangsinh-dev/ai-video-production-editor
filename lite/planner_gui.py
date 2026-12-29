@@ -1446,7 +1446,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             opener=Mock(return_value=False)
             if offer_movie_recovery(failure,opener,smoke=True):raise RuntimeError("Cancelled project open closed planner")
             opener.assert_called_once()
-            if opener.call_args.args[0]!=saved:raise RuntimeError("Recovery opened wrong project")
+            if opener.call_args.args[0]!=saved or opener.call_args.args[2].verify()!=saved:
+                raise RuntimeError("Recovery opened wrong project or omitted journal guard")
             opener.reset_mock();opener.return_value=True
             saved.write_bytes(b"changed")
             with patch.object(messagebox,"showerror") as warning:

@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 
-def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng",on_report=None,on_apply_transition=None):
+def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng",on_report=None,on_apply_transition=None,allow_lessons=True):
     window=tk.Toplevel(parent);window.title(title)
     window.geometry("620x420");window.minsize(410,250);window.configure(bg=palette["bg"])
     window.transient(parent)
@@ -72,7 +72,7 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
             open_quality_lessons(window,palette,report_candidates(completed_report),
                                  on_saved=lambda values:lessons_button.configure(text=f"Nhắc chất lượng ({len(values)})"))
     lessons_button=ttk.Button(actions,text="Nhắc chất lượng",command=remember_lessons,state="disabled")
-    lessons_button.pack(side="left",padx=5)
+    if allow_lessons:lessons_button.pack(side="left",padx=5)
     def worker():
         try:
             report=task(cancel);events.put((report,report.text()))
@@ -89,12 +89,13 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
         selector.configure(state="readonly" if completed_report is not None else "disabled")
         if on_report is not None:on_report(completed_report)
         button.configure(text="Đóng");copy_button.configure(state="normal")
-        lessons_button.configure(state="normal" if completed_report is not None else "disabled")
+        lessons_button.configure(state="normal" if allow_lessons and completed_report is not None else "disabled")
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         from quality_lessons_gui import open_quality_lessons
         window.update_idletasks();window.update()
-        if not lessons_button.winfo_ismapped() or lessons_button.winfo_height()<2:raise RuntimeError("Quality lesson action missing")
+        if allow_lessons and (not lessons_button.winfo_ismapped() or lessons_button.winfo_height()<2):raise RuntimeError("Quality lesson action missing")
+        if not allow_lessons and lessons_button.winfo_ismapped():raise RuntimeError("Read-only review exposes lesson action")
         from quality_check import Report
         completed_report=Report("Kiểm thử giao diện")
         completed_report.add("error","test","Lỗi mẫu")
@@ -122,14 +123,46 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
             completed_report.suggested_transition_ms=200
             update_transition_action()
             if apply_button.cget("text")!="Áp dụng 0.2s":raise RuntimeError("Transition action label unavailable")
-        open_quality_lessons(window,palette,("dark_frames",),smoke=True)
+        if allow_lessons:open_quality_lessons(window,palette,("dark_frames",),smoke=True)
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()
+
+
+def open_movie_recovery_source_check(parent,palette,guard):
+    """Ask before reading sources. The report cannot change project or memory."""
+    from tkinter import messagebox
+    from comfy_bridge import audit_movie_recovery_project
+    if guard is None:return False
+    if not messagebox.askyesno("Kiểm tra nguồn dự án phục hồi",str(guard.project)+
+        "\nĐối chiếu nhật ký, dự án và các tệp nguồn hiện tại; kiểm tra kỹ thuật cục bộ. "
+        "Không mở dự án vào trình dựng, tự nối nguồn, ghi báo cáo hoặc xuất MP4. Tiếp tục?",parent=parent):return False
+    open_quality(parent,palette,lambda cancel:audit_movie_recovery_project(guard,cancel),
+                 title="Kiểm tra nguồn phục hồi (độc lập)",allow_lessons=False)
+    return True
+
+
+def _smoke_recovery_source_button(button,guard):
+    from tkinter import messagebox
+    from unittest.mock import patch
+    if guard is None:
+        if not button.instate(["disabled"]):raise RuntimeError("Unverified recovery source action enabled")
+        return
+    with patch.object(messagebox,"askyesno",return_value=False) as no,patch(
+            "quality_gui.open_quality",side_effect=AssertionError("Unconfirmed recovery source check")):
+        button.invoke();no.assert_called_once()
+    with patch.object(messagebox,"askyesno",return_value=True) as yes,patch("quality_gui.open_quality") as audit:
+        button.invoke();yes.assert_called_once();audit.assert_called_once()
+        if (not callable(audit.call_args.args[2]) or audit.call_args.kwargs.get("allow_lessons") is not False or
+                audit.call_args.kwargs.get("on_report") is not None or audit.call_args.kwargs.get("on_apply_transition") is not None):
+            raise RuntimeError("Recovery source report must be independent and read-only")
 
 def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=False):
     """Review the failed run in a scrollable modal; opening a draft is always explicit."""
     from tkinter import messagebox
     from quality_check import movie_recovery_text
+    from comfy_bridge import make_movie_recovery_project_guard
+    try:project_guard=make_movie_recovery_project_guard(failure)
+    except (ValueError,TypeError):project_guard=None
     content=movie_recovery_text(failure)
     window=tk.Toplevel(parent);window.title("Phục hồi lần dựng phim")
     window.geometry("690x500");window.minsize(460,300);window.transient(parent)
@@ -139,6 +172,9 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
     actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
     ttk.Label(body,text="Quy trình phim chưa hoàn tất",style="Heading.TLabel").pack(anchor="w",pady=(0,4))
     ttk.Label(body,text="Kiểm tra lỗi và tệp đã lưu trước khi tiếp tục.",style="Muted.TLabel").pack(anchor="w",pady=(0,8))
+    source_button=ttk.Button(body,text="Kiểm tra nguồn dự án",command=lambda:open_movie_recovery_source_check(window,palette,project_guard),
+                             state="normal" if project_guard is not None else "disabled")
+    source_button.pack(anchor="w",pady=(0,6))
     area=ttk.Frame(body);area.pack(fill="both",expand=True)
     text=tk.Text(area,wrap="word",bg=palette["field"],fg=palette["text"],font=("Segoe UI",11),borderwidth=0,padx=10,pady=8)
     scrollbar=ttk.Scrollbar(area,command=text.yview);scrollbar.pack(side="right",fill="y")
@@ -160,29 +196,29 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
         window.clipboard_clear();window.clipboard_append(content)
     def open_draft():
         nonlocal opened
-        if failure.project is None or on_open_project is None:return
+        if project_guard is None or on_open_project is None:return
         try:
-            from comfy_bridge import verify_movie_recovery_project
-            if not on_open_project(verify_movie_recovery_project(failure),window):return
+            if not on_open_project(project_guard.verify(),window,project_guard):return
         except Exception as error:
             messagebox.showerror("Không mở được dự án phục hồi",str(error),parent=window);return
         opened=True;close()
     copy_button=ttk.Button(actions,text="Sao chép chẩn đoán",command=copy_details);copy_button.pack(side="left")
     close_button=ttk.Button(actions,text="Đóng",command=close);close_button.pack(side="right")
     open_button=ttk.Button(actions,text="Mở dự án để sửa",style="Primary.TButton",command=open_draft,
-                           state="normal" if failure.project is not None and on_open_project is not None else "disabled")
+                           state="normal" if project_guard is not None and on_open_project is not None else "disabled")
     open_button.pack(side="right",padx=6)
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         from unittest.mock import patch
         window.update_idletasks();window.update()
-        if not all(widget.winfo_ismapped() for widget in (text,scrollbar,copy_button,close_button,open_button)):
+        if not all(widget.winfo_ismapped() for widget in (text,scrollbar,copy_button,close_button,open_button,source_button)):
             raise RuntimeError("Movie recovery dialog controls are not visible")
         if text.get("1.0","end-1c")!=content or not text.tag_ranges("heading"):
             raise RuntimeError("Movie recovery lost diagnostic details")
         with patch.object(window,"clipboard_clear"),patch.object(window,"clipboard_append") as copied:
             copy_button.invoke();copied.assert_called_once_with(content)
-        if failure.project is None or on_open_project is None:
+        _smoke_recovery_source_button(source_button,project_guard)
+        if project_guard is None or on_open_project is None:
             if not open_button.instate(["disabled"]):raise RuntimeError("Missing recovery draft must not be opened")
         elif open_button.instate(["disabled"]):raise RuntimeError("Recovery draft action unavailable")
         else:open_button.invoke()
@@ -195,12 +231,15 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
 def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=False):
     """Show durable run evidence without reading media until an explicit action."""
     from tkinter import messagebox
-    from comfy_bridge import movie_run_text,verify_movie_run_project,movie_run_output_route,audit_movie_run_output
+    from comfy_bridge import movie_run_text,make_movie_recovery_project_guard,movie_run_output_route,audit_movie_run_output
+    project_guard=make_movie_recovery_project_guard(state)
     window=tk.Toplevel(parent);window.title("Mốc phục hồi dựng phim")
     window.geometry("660x430");window.minsize(460,300);window.transient(parent);window.configure(bg=palette["bg"])
     previous=parent.grab_current();window.grab_set()
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
+    source_button=ttk.Button(body,text="Kiểm tra nguồn dự án",command=lambda:open_movie_recovery_source_check(window,palette,project_guard))
+    source_button.pack(anchor="w",pady=(0,6))
     area=ttk.Frame(body);area.pack(fill="both",expand=True)
     text=tk.Text(area,wrap="word",bg=palette["field"],fg=palette["text"],padx=10,pady=8,relief="flat",font=("Segoe UI",11))
     scroll=ttk.Scrollbar(area,command=text.yview);scroll.pack(side="right",fill="y");text.configure(yscrollcommand=scroll.set)
@@ -222,7 +261,7 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
         nonlocal opened
         if on_open_project is None:return
         try:
-            if not on_open_project(verify_movie_run_project(state),window):return
+            if not on_open_project(project_guard.verify(),window,project_guard):return
         except Exception as error:messagebox.showerror("Không mở được dự án",str(error),parent=window);return
         opened=True;close()
     output_button=ttk.Button(actions,text="Kiểm tra MP4",command=inspect_output);output_button.pack(side="left")
@@ -232,11 +271,12 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         window.update_idletasks();window.update()
-        if not all(w.winfo_ismapped() for w in (text,scroll,output_button,project_button)):
+        if not all(w.winfo_ismapped() for w in (text,scroll,output_button,project_button,source_button)):
             raise RuntimeError("Movie run recovery controls clipped")
         if text.get("1.0","end-1c")!=movie_run_text(state):raise RuntimeError("Movie run evidence lost")
         from unittest.mock import patch
         from pathlib import Path
+        _smoke_recovery_source_button(source_button,project_guard)
         if not Path(state["output"]).exists():
             with patch.object(messagebox,"showinfo") as info,patch.object(messagebox,"askyesno",side_effect=AssertionError("No candidate")),patch(
                     "quality_gui.open_quality",side_effect=AssertionError("Missing MP4 cannot be audited")):

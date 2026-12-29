@@ -449,6 +449,14 @@ class ComfyTests(unittest.TestCase):
             self.assertTrue(any(code=="run_next" for _,code,_ in audit.issues))
             self.assertEqual(movie.read_bytes(),before_movie);self.assertEqual(cb.load_movie_run(run["path"]),run)
             self.assertEqual(cb.verify_movie_run_project(run),project)
+            evidence_files={x.name:x.read_bytes() for x in project.parent.iterdir() if x.is_file()}
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("must not generate")),patch.object(cb.http.client,"HTTPConnection",side_effect=AssertionError("must not connect")),patch("creative_studio_lite.assemble",side_effect=AssertionError("must not render")):
+                new_check=cb.audit_movie_recovery_project(cb.make_movie_recovery_project_guard(run))
+            self.assertFalse(new_check.counts()["error"])
+            self.assertTrue(any(code=="recovery_next" for _,code,_ in new_check.issues))
+            self.assertTrue(any(code=="recovery_output_hint" for _,code,_ in new_check.issues))
+            self.assertEqual({x.name:x.read_bytes() for x in project.parent.iterdir() if x.is_file()},evidence_files)
+            self.assertEqual(movie.read_bytes(),before_movie)
             self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
             info=cb.probe(movie,cb.executable("ffprobe"))
             self.assertAlmostEqual(float(info["format"]["duration"]),1,delta=.1)
@@ -1317,6 +1325,117 @@ with wave.open(a.f,'wb') as w:
             self.assertTrue(project.is_file());self.assertFalse((project.parent/cb.MOVIE_RUN_NAME).exists())
             self.assertFalse(output.exists())
             self.assertEqual(cb.recent_movie_recoveries(self.history),((),0,0))
+
+    def test_recovery_project_guard_binds_both_journal_types_and_rejects_missing_digest(self):
+        from creative_studio_lite import EditProject,save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-001.mp4";clip.write_bytes(b"fixture")
+            project=save_edit_project(base/"film.cstudio.json",EditProject((clip,)))
+            digest=cb.movie_project_digest(project);output=base/"film.mp4"
+            run=cb.begin_movie_run(project,output,digest)
+            failure=cb.MovieInterrupted(RuntimeError("first error"),base,project,None,"before")
+            with self.assertRaisesRegex(ValueError,"SHA-256"):cb.make_movie_recovery_project_guard(failure)
+            failure.project_digest=digest
+            session_guard=cb.make_movie_recovery_project_guard(failure)
+            self.assertEqual(session_guard.verify(),project)
+            journal=cb.save_movie_recovery(failure,digest);failure=cb.load_movie_recovery(journal)
+            with patch.object(cb,"movie_project_digest",side_effect=AssertionError("Guard construction must not read project")):
+                error_guard=cb.make_movie_recovery_project_guard(failure)
+                run_guard=cb.make_movie_recovery_project_guard(cb.load_movie_run(run))
+            self.assertEqual(error_guard.verify(),project);self.assertEqual(run_guard.verify(),project)
+            content=json.loads(journal.read_text(encoding="utf-8"));content["cause"]="new error"
+            journal.write_text(json.dumps(content),encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"đã thay đổi"):error_guard.verify()
+            cb.record_movie_run_stage(run,"prepared")
+            with self.assertRaisesRegex(ValueError,"đã thay đổi"):run_guard.verify()
+            # A fresh journal does not authorize changed saved-project bytes.
+            fresh=cb.make_movie_recovery_project_guard(cb.load_movie_run(run))
+            project.write_bytes(b"replacement project")
+            with self.assertRaisesRegex(ValueError,"đã thay đổi"):fresh.verify()
+
+    def test_recovery_source_review_is_independent_for_errors_and_valid_drafts(self):
+        from creative_studio_lite import EditProject,save_edit_project
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-001.mp4";clip.write_bytes(b"fixture")
+            project=save_edit_project(base/"film.cstudio.json",EditProject((clip,)))
+            digest=cb.movie_project_digest(project)
+            failure=cb.MovieInterrupted(RuntimeError("old failure"),base,project,None,"before")
+            journal=cb.save_movie_recovery(failure,digest)
+            guard=cb.make_movie_recovery_project_guard(cb.load_movie_recovery(journal))
+            originals={x.name:x.read_bytes() for x in base.iterdir()}
+            for level in ("error","warning","info"):
+                with self.subTest(level=level):
+                    report=Report("Current check");report.add(level,"example","Current finding")
+                    with patch("creative_studio_lite.audit_command_plan",return_value=report) as check, \
+                         patch("creative_studio_lite.assemble",side_effect=AssertionError("No render")), \
+                         patch.object(cb,"generate_batch",side_effect=AssertionError("No AI")):
+                        result=cb.audit_movie_recovery_project(guard)
+                    check.assert_called_once()
+                    self.assertTrue(any(code=="recovery_scope" for _,code,_ in result.issues))
+                    self.assertTrue(any(code=="recovery_next" for _,code,_ in result.issues))
+                    self.assertEqual({x.name:x.read_bytes() for x in base.iterdir()},originals)
+                    self.assertNotIn("old failure",result.text())
+
+    def test_recovery_source_review_discards_stale_journal_project_or_source(self):
+        from creative_studio_lite import EditProject,save_edit_project,ProjectVerificationError
+        from quality_check import Report
+        for change in ("before","project","source","journal","cancel"):
+            with self.subTest(change=change),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();clip=base/"shot-001.mp4";clip.write_bytes(b"fixture")
+                project=save_edit_project(base/"film.cstudio.json",EditProject((clip,)))
+                run=cb.begin_movie_run(project,base/"film.mp4",cb.movie_project_digest(project))
+                guard=cb.make_movie_recovery_project_guard(cb.load_movie_run(run))
+                cancel=threading.Event()
+                if change=="before":cb.record_movie_run_stage(run,"prepared")
+                def review(*args,**kwargs):
+                    if change=="project":project.write_bytes(b"new draft")
+                    elif change=="source":clip.write_bytes(b"replaced")
+                    elif change=="journal":cb.record_movie_run_stage(run,"prepared")
+                    elif change=="cancel":cancel.set()
+                    result=Report("Stale check");result.add("error","test","Discard even failed checks");return result
+                with patch("creative_studio_lite.audit_command_plan",side_effect=review) as check:
+                    with self.assertRaises((ValueError,RuntimeError,ProjectVerificationError)):
+                        cb.audit_movie_recovery_project(guard,cancel)
+                    self.assertEqual(check.call_count,0 if change=="before" else 1)
+                self.assertFalse((base/"movie.mp4").exists());self.assertFalse((base/"movie-reviewed.crecovery.json").exists())
+
+    def test_recovery_source_review_missing_input_and_cancel_do_not_search_or_decode(self):
+        from creative_studio_lite import EditProject,save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-001.mp4";clip.write_bytes(b"fixture")
+            project=save_edit_project(base/"film.cstudio.json",EditProject((clip,)))
+            run=cb.begin_movie_run(project,base/"film.mp4",cb.movie_project_digest(project))
+            guard=cb.make_movie_recovery_project_guard(cb.load_movie_run(run))
+            clip.unlink()
+            with patch("creative_studio_lite.audit_command_plan",side_effect=AssertionError("Missing input must not probe")):
+                result=cb.audit_movie_recovery_project(guard)
+            self.assertTrue(any(level=="error" and code=="recovery_missing_media" for level,code,_ in result.issues))
+            self.assertIn("chọn thư mục",result.text())
+            cancel=threading.Event();cancel.set()
+            with patch.object(cb,"movie_project_digest",side_effect=AssertionError("Cancelled must not read")):
+                with self.assertRaisesRegex(RuntimeError,"Đã dừng"):cb.audit_movie_recovery_project(guard,cancel)
+
+    def test_recovery_source_review_ui_requires_confirmation_and_has_no_write_callbacks(self):
+        from quality_gui import open_movie_recovery_source_check
+        from quality_check import Report
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();project=base/"film.cstudio.json";project.write_bytes(b"saved project")
+            run=cb.begin_movie_run(project,base/"film.mp4",cb.movie_project_digest(project))
+            guard=cb.make_movie_recovery_project_guard(cb.load_movie_run(run))
+            parent=Mock();palette={}
+            with patch("tkinter.messagebox.askyesno",return_value=False),patch("quality_gui.open_quality",side_effect=AssertionError("Unconfirmed review")):
+                self.assertFalse(open_movie_recovery_source_check(parent,palette,guard))
+            result=Report("Independent")
+            with patch("tkinter.messagebox.askyesno",return_value=True),patch("quality_gui.open_quality") as opened,patch.object(cb,"audit_movie_recovery_project",return_value=result) as review:
+                self.assertTrue(open_movie_recovery_source_check(parent,palette,guard))
+                review.assert_not_called();opened.assert_called_once()
+                self.assertIs(opened.call_args.kwargs["allow_lessons"],False)
+                self.assertNotIn("on_report",opened.call_args.kwargs)
+                self.assertNotIn("on_apply_transition",opened.call_args.kwargs)
+                cancel=threading.Event();self.assertIs(opened.call_args.args[2](cancel),result)
+                review.assert_called_once_with(guard,cancel)
 
     def test_stop_after_submit_does_not_retry(self):
         cancel=threading.Event();posts=[]

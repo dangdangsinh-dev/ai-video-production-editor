@@ -425,9 +425,7 @@ def load_movie_recovery(path):
 
 def verify_movie_recovery_project(failure):
     """Only on explicit Open; stale or missing project is not the previous draft."""
-    if failure.project_digest is not None and movie_project_digest(failure.project)!=failure.project_digest:
-        raise ValueError("Dự án đã thay đổi sau lần dừng. Mở riêng bằng Mở dự án và kiểm tra lại.")
-    return failure.project
+    return make_movie_recovery_project_guard(failure).verify()
 
 
 MOVIE_RUN_NAME="movie-run.crecovery.json"
@@ -556,10 +554,7 @@ def movie_run_text(state):
 
 
 def verify_movie_run_project(state):
-    current=load_movie_run(state["path"])
-    if current!=state or movie_project_digest(state["project"])!=state["projectSha256"]:
-        raise ValueError("Dự án hoặc chuỗi mốc đã thay đổi; mở lại nhật ký.")
-    return state["project"]
+    return make_movie_recovery_project_guard(state).verify()
 
 
 
@@ -579,18 +574,21 @@ def _inspect_recent_movie_recovery(path):
     path=Path(path)
     if project_path(path.parent)!=path.parent or path.is_symlink() or project_path(path)!=path:
         raise ValueError("Đường dẫn nhật ký đã đổi hoặc là liên kết.")
-    if path.name==MOVIE_RUN_NAME:
-        value=load_movie_run(path)
-        # Compare all validated semantic fields, including the complete stage identity.
-        evidence=(value["project"],value["output"],value["projectSha256"],value["runId"],
-                  tuple(value["movieIdentity"] or ()),value["warnings"])
-        return MovieRecoveryCandidate(path,"run",value["stage"],evidence),value
-    if path.name==MOVIE_RECOVERY_NAME:
-        value=load_movie_recovery(path)
+    if path.name==MOVIE_RUN_NAME:value=load_movie_run(path)
+    elif path.name==MOVIE_RECOVERY_NAME:value=load_movie_recovery(path)
+    else:raise ValueError("Không phải tên nhật ký hậu kỳ đã hỗ trợ.")
+    return _movie_recovery_snapshot(path,value),value
+
+
+def _movie_recovery_snapshot(path,value):
+    """Freeze all validated semantic fields shown in the journal."""
+    if isinstance(value,MovieInterrupted):
         evidence=(value.project,value.source_folder,value.movie,value.project_digest,
                   value.cancelled,value.cause,value.checks)
-        return MovieRecoveryCandidate(path,"interrupted",value.stage,evidence),value
-    raise ValueError("Không phải tên nhật ký hậu kỳ đã hỗ trợ.")
+        return MovieRecoveryCandidate(path,"interrupted",value.stage,evidence)
+    evidence=(value["project"],value["output"],value["projectSha256"],value["runId"],
+              tuple(value["movieIdentity"] or ()),value["warnings"])
+    return MovieRecoveryCandidate(path,"run",value["stage"],evidence)
 
 
 def recent_movie_recoveries(history,cancelled=None):
@@ -649,6 +647,114 @@ def movie_recovery_candidate_label(candidate):
                    "encoded":"Đã ghi MP4, chưa có mốc đạt","reviewed":"Đã ghi nhận kiểm tra kỹ thuật đạt"},
             "interrupted":{"before":"Dừng trước dựng","render":"Dừng khi dựng","after":"Dừng sau xuất"}}
     return ("Mốc dựng · " if candidate.kind=="run" else "Lần dừng · ")+labels[candidate.kind][candidate.stage]
+
+
+@dataclass(frozen=True)
+class MovieRecoveryProjectGuard:
+    """Bind a displayed recovery snapshot to its exact saved project bytes.
+
+    This is not a render permit or an assertion about old source media.
+    """
+    project: Path
+    digest: str
+    output_recorded: bool
+    journal: MovieRecoveryCandidate | None = field(repr=False)
+
+    def verify(self):
+        from creative_studio_lite import project_path
+        if self.journal is not None:reopen_recent_movie_recovery(self.journal)
+        try:
+            if project_path(self.project.parent)!=self.project.parent:
+                raise ValueError("Thư mục dự án đã đổi hoặc là liên kết.")
+            actual=movie_project_digest(self.project)
+        except (OSError,ValueError,TypeError,RuntimeError) as error:
+            raise ValueError("Dự án phục hồi không còn đọc được; mở riêng để kiểm tra: "+str(error)) from error
+        if actual!=self.digest:
+            raise ValueError("Dự án đã thay đổi sau khi ghi nhật ký; mở riêng bằng Mở dự án và kiểm tra lại.")
+        if self.journal is not None:reopen_recent_movie_recovery(self.journal)
+        return self.project
+
+
+def make_movie_recovery_project_guard(value):
+    """Create an inert guard from already-displayed evidence, with no file reads."""
+    from creative_studio_lite import recent_project_reference
+    if isinstance(value,MovieInterrupted):
+        project=value.project;digest=value.project_digest
+        path=value.recovery_path
+        expected_name=MOVIE_RECOVERY_NAME
+        output_recorded=value.stage=="after" and value.movie is not None
+    elif isinstance(value,dict):
+        project=value["project"];digest=value["projectSha256"]
+        path=value["path"];expected_name=MOVIE_RUN_NAME
+        output_recorded=value["stage"] in ("encoded","reviewed")
+    else:raise ValueError("Chưa có bằng chứng phục hồi hợp lệ.")
+    if project is None or not isinstance(digest,str) or not re.fullmatch(r"[a-f0-9]{64}",digest):
+        raise ValueError("Chưa có dấu SHA-256 của dự án đã lưu. Có thể mở dự án riêng để kiểm tra, không gán cho lần dựng này.")
+    project=recent_project_reference(project)
+    if project.name!="film.cstudio.json":raise ValueError("Dự án không khớp tên bản phục hồi.")
+    journal=None
+    if path is not None:
+        path=Path(path)
+        if path.parent!=project.parent or path.name!=expected_name:
+            raise ValueError("Nhật ký không khớp dự án.")
+        journal=_movie_recovery_snapshot(path,value)
+    return MovieRecoveryProjectGuard(project,digest,output_recorded,journal)
+
+
+def audit_movie_recovery_project(guard,cancelled=None):
+    """Run a new, read-only preflight on exactly the chosen saved draft.
+
+    No source relocation, project open, generated movie, persisted report, or
+    reuse of a previous quality receipt. Check the journal and inputs again
+    even if technical review reports an error.
+    """
+    from creative_studio_lite import (MissingProjectMedia,load_edit_project,command_input_manifest,
+                                      audit_command_plan,verify_command_inputs)
+    from quality_check import Report
+    if not isinstance(guard,MovieRecoveryProjectGuard):raise ValueError("Chưa chọn dự án phục hồi hợp lệ.")
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+    def next_step(report,message):
+        report.add("info","recovery_next",message)
+        if guard.output_recorded:
+            report.add("info","recovery_output_hint","Nhật ký đã ghi nhận MP4 nhưng không xác nhận tệp hiện còn nguyên. Kiểm tra MP4 độc lập và xem/nghe thử trước khi quyết định có dựng lại hay không.")
+        return report
+    stop();path=guard.verify();stop()
+    try:project=load_edit_project(path)
+    except MissingProjectMedia as error:
+        stop();guard.verify()
+        report=Report("Chưa đủ nguồn cho bản dự án phục hồi")
+        report.add("error","recovery_missing_media",str(error))
+        return next_step(report,"Bước tiếp theo: Mở dự án để chọn thư mục chứa nguồn đã di chuyển, xác nhận đường dẫn thay thế và lưu bản mới. Không tự tìm hoặc thay nguồn.")
+    except (OSError,ValueError,TypeError) as error:
+        stop();guard.verify()
+        report=Report("Không đọc được dự án phục hồi")
+        report.add("error","recovery_project",str(error))
+        return next_step(report,"Bước tiếp theo: xem lỗi và chọn dự án hợp lệ; không tự sửa hoặc xuất phim.")
+    stop();guard.verify()
+    try:manifest=command_input_manifest(project)
+    except (OSError,ValueError) as error:
+        stop();guard.verify()
+        report=Report("Chưa xác minh được nguồn dự án phục hồi")
+        report.add("error","recovery_source",str(error))
+        return next_step(report,"Bước tiếp theo: kiểm tra nguồn/mô hình cục bộ rồi kiểm tra lại; không tự sửa hoặc xuất phim.")
+    def verify_current():
+        stop();guard.verify()
+        try:fresh=load_edit_project(path)
+        except (OSError,ValueError,TypeError) as error:
+            raise ValueError("Đường dẫn nguồn đã thay đổi; kiểm tra lại: "+str(error)) from error
+        if fresh!=project:raise ValueError("Đường dẫn nguồn đã đổi trong lúc kiểm tra; không dùng kết quả.")
+        verify_command_inputs(project,manifest)
+        guard.verify();stop()
+    verify_current()
+    report=audit_command_plan(project,cancel)
+    # Do not publish even an error report if the inspected input set changed.
+    verify_current()
+    report.add("info","recovery_scope","Dự án khớp SHA-256 của nhật ký; nguồn được đối chiếu bằng metadata và dấu vân tay lấy mẫu trong lần kiểm tra này. Không chứng minh đúng nguồn cũ hoặc nghiệm thu MP4.")
+    if report.counts()["error"]:
+        return next_step(report,"Bước tiếp theo: Mở dự án để sửa lỗi nếu cần dựng lại, lưu bản mới và kiểm tra lại trước khi dựng.")
+    return next_step(report,"Bước tiếp theo: Mở dự án nếu cần chỉnh sửa, rà soát cảnh báo và xem/nghe thử; kiểm tra lại trước khi xuất bằng tên mới. Không tự dựng.")
 
 def movie_run_output_route(state):
     """Select the safe next action from a fresh lightweight output identity check."""
