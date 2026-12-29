@@ -20,8 +20,9 @@ class LiteTests(unittest.TestCase):
         self.root=Path(self.temp.name)
         # CLI subprocesses also write recovery history. Keep that state inside
         # this case on Windows and POSIX, not in the real user's app directory.
-        self.test_home=self.root/"test-home"
-        self.test_home.mkdir()
+        self.state_temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.state_temp.cleanup)
+        self.test_home=Path(self.state_temp.name)
         state_env=patch.dict(os.environ,{"HOME":str(self.test_home),
                                         "USERPROFILE":str(self.test_home),
                                         "LOCALAPPDATA":str(self.test_home)})
