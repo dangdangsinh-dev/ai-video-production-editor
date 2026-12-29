@@ -1630,18 +1630,31 @@ def is_timeline_render_command(command):
 
 
 def route_quick_local_command(command):
-    """Route only explicit local Timeline intents; never infer or execute them."""
+    """Route explicit editor/production intents; never infer or execute them."""
     from assembly_workflow import fold
     if not isinstance(command,str) or len(command.strip())>500:
         raise ValueError("Câu lệnh tối đa 500 ký tự.")
     draft=command.strip()
-    if fold(draft).rstrip(".!?") in ("hoan tac lenh timeline","hoan tac timeline"):
-        return "undo",None
+    actions={
+        "hoan tac lenh timeline":"undo","hoan tac timeline":"undo",
+        "mo lap canh":"planner","mo ai lap canh":"planner",
+        "mo du an":"open_project",
+        "kiem tra ky thuat du an":"source_check",
+        "kiem tra mp4":"movie_check",
+        "mo nhat ky hau ky":"journal",
+        "tiep tuc ban dung da luu":"resume",
+    }
+    action=actions.get(fold(draft).rstrip(".!?"))
+    if action:return action,None
     prefix,separator,body=draft.partition(":")
     if fold(prefix)=="chi chinh timeline":
         if not separator or not body.strip():
             raise ValueError("Nhập Chỉ chỉnh Timeline: rồi ghi thiết lập cần chỉnh.")
         return "timeline",body.strip()
+    if fold(prefix)=="lenh san xuat":
+        if not separator or not body.strip():
+            raise ValueError("Nhập Lệnh sản xuất: rồi ghi yêu cầu lập cảnh hoặc bước sản xuất.")
+        return "planning",body.strip()
     return "render",draft or None
 
 
@@ -2336,6 +2349,47 @@ def choose_mix_command(parent,initial,summary,*,smoke=False):
     return result[0] if result else None
 
 
+def choose_quick_local_command(parent,initial,*,smoke=False):
+    """Accessible command composer for narrow windows; only returns a draft."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    window=tk.Toplevel(parent);window.title("Lệnh Creative Studio");window.transient(parent)
+    window.geometry("600x350");window.minsize(440,300);window.configure(bg=UI_COLORS["bg"])
+    frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
+    heading=ttk.Label(frame,text="Nhập lệnh (tối đa 500 ký tự)",style="Section.TLabel")
+    heading.pack(anchor="w",pady=(0,5))
+    actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
+    hint=ttk.Label(frame,text="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow\n"
+        "Mở lập cảnh · Mở dự án · Kiểm tra kỹ thuật dự án · Kiểm tra MP4\n"
+        "Mở nhật ký hậu kỳ · Tiếp tục bản dựng đã lưu · Chỉ chỉnh Timeline: …",
+        wraplength=540,style="Muted.TLabel",justify="left")
+    hint.pack(side="bottom",fill="x",pady=(6,0))
+    body=ttk.Frame(frame);body.pack(fill="both",expand=True)
+    text=tk.Text(body,height=4,width=1,wrap="word",bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
+                 insertbackground=UI_COLORS["text"],relief="solid",borderwidth=1)
+    scroll=ttk.Scrollbar(body,orient="vertical",command=text.yview)
+    text.configure(yscrollcommand=scroll.set);scroll.pack(side="right",fill="y");text.pack(side="left",fill="both",expand=True)
+    text.insert("1.0",initial)
+    result=[]
+    def submit():
+        draft=text.get("1.0","end-1c")
+        try:route,draft_body=route_quick_local_command(draft)
+        except ValueError as error:
+            messagebox.showwarning("Lệnh Creative Studio",str(error),parent=window);return
+        result.append((draft,route,draft_body));window.destroy()
+    go=ttk.Button(actions,text="Tiếp tục",command=submit,style="Primary.TButton");go.pack(side="right")
+    cancel=ttk.Button(actions,text="Hủy",command=window.destroy);cancel.pack(side="right",padx=4)
+    frame.bind("<Configure>",lambda e:hint.configure(wraplength=max(200,e.width-24)))
+    window.bind("<Escape>",lambda _e:window.destroy());window.update_idletasks();window.grab_set();text.focus_set()
+    if smoke:
+        window.geometry("440x300");window.update();window.update_idletasks()
+        if not all(w.winfo_ismapped() for w in (text,scroll,go,cancel)):
+            window.destroy();raise RuntimeError("Compact command composer controls unavailable")
+        go.invoke()
+    else:parent.wait_window(window)
+    return result[0] if result else None
+
+
 def gui(smoke=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
@@ -2437,7 +2491,7 @@ def gui(smoke=False):
     header=ttk.Frame(panel)
     header.pack(fill="x",pady=(0,6))
     ttk.Label(header,text="Công cụ",style="Section.TLabel").pack(side="left")
-    def planner():
+    def planner(*,initial_command=None):
         try:
             from planner_gui import open_planner
             def import_clips(paths,new_ratio):
@@ -2451,7 +2505,8 @@ def gui(smoke=False):
             from production_memory import audio_context
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
-                         on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard))
+                         on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard),
+                         initial_command=initial_command)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -3428,23 +3483,43 @@ def gui(smoke=False):
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
-    # A compact local command launcher: all three routes retain their existing
-    # editors/confirmations; nothing is sent to a model or rendered directly.
+    # Both command entry points route into existing editors or confirmations;
+    # the launcher itself never sends a prompt to a model or starts rendering.
     quick_command=ttk.Frame(preview_panel)
     quick_command.pack(fill="x",pady=(0,8),before=image_holder)
-    ttk.Label(quick_command,text="Lệnh cục bộ · dựng / Timeline",style="Section.TLabel").pack(anchor="w",pady=(0,3))
+    ttk.Label(quick_command,text="Lệnh Creative Studio",style="Section.TLabel").pack(anchor="w",pady=(0,3))
     quick_row=ttk.Frame(quick_command);quick_row.pack(fill="x")
     quick_text=tk.StringVar()
     quick_entry=ttk.Entry(quick_row,textvariable=quick_text,width=1)
     quick_entry.pack(side="left",fill="x",expand=True)
+    def dispatch_quick_command(route,draft):
+        if worker and worker.is_alive():return
+        if route=="timeline":mix_command_dialog(initial_command=draft)
+        elif route=="undo":undo_timeline_command()
+        elif route=="planner":planner()
+        elif route=="planning":planner(initial_command=draft)
+        elif route=="open_project":open_project_ui()
+        elif route=="source_check":quality_dialog()
+        elif route=="movie_check":postflight_dialog()
+        elif route=="journal":recent_movie_recovery_ui()
+        elif route=="resume":resume_saved_render_ui()
+        elif route=="render":command_dialog(initial_command=draft)
     def open_quick_command():
         if worker and worker.is_alive():return
         try:route,draft=route_quick_local_command(quick_text.get())
         except ValueError as error:
-            messagebox.showwarning("Lệnh cục bộ",str(error),parent=root);return
-        if route=="timeline":mix_command_dialog(initial_command=draft)
-        elif route=="undo":undo_timeline_command()
-        else:command_dialog(initial_command=draft)
+            messagebox.showwarning("Lệnh Creative Studio",str(error),parent=root);return
+        dispatch_quick_command(route,draft)
+    def open_command_center():
+        if worker and worker.is_alive():return
+        selected=choose_quick_local_command(root,quick_text.get())
+        if selected is None:return
+        content,route,draft=selected
+        quick_text.set(content)
+        dispatch_quick_command(route,draft)
+    command_center_button=ttk.Button(toolbar,text="Lệnh",command=open_command_center)
+    command_center_button.pack(side="right",padx=(0,6))
+    controls.append(command_center_button)
     quick_button=ttk.Button(quick_row,text="Tiếp tục",command=open_quick_command)
     quick_button.pack(side="right",padx=(6,0))
     def quick_enter(_event):
@@ -3704,6 +3779,7 @@ def gui(smoke=False):
         layout_preview(800)
         if preview_panel.grid_info():raise RuntimeError("Narrow preview layout crowds settings")
         root.geometry("800x520");root.update_idletasks();root.update()
+        if not command_center_button.winfo_ismapped():raise RuntimeError("Command center missing in narrow layout")
         verify_layout()
         toggle_list();root.update_idletasks()
         if not list_frame.winfo_ismapped() or not order_row.winfo_ismapped():raise RuntimeError("Clip list or order controls did not expand")
@@ -3751,6 +3827,35 @@ def gui(smoke=False):
                 chooser.assert_called_once();render.assert_not_called()
                 if chooser.call_args.args[1]!=draft:raise RuntimeError("Quick command draft not passed to editor")
             if snapshot_project()!=editor_before or quick_text.get()!=draft:raise RuntimeError("Cancelled quick command changed project or lost draft")
+            production="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow"
+            chosen=choose_quick_local_command(root,production,smoke=True)
+            if chosen!=(production,"planning",production.partition(":")[2].strip()):
+                raise RuntimeError("Command center did not preserve the production draft")
+            with patch.object(engine,"choose_quick_local_command",return_value=None) as chooser,patch("planner_gui.open_planner") as launch:
+                command_center_button.invoke();chooser.assert_called_once();launch.assert_not_called()
+            if quick_text.get()!=draft or snapshot_project()!=editor_before:raise RuntimeError("Cancelled command center changed state")
+            with patch.object(engine,"choose_quick_local_command",return_value=chosen),patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                command_center_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if launch.call_args.kwargs["initial_command"]!=chosen[2]:raise RuntimeError("Production draft not forwarded to planner")
+            if quick_text.get()!=production or snapshot_project()!=editor_before:raise RuntimeError("Production command changed editor state")
+            quick_text.set("Mở lập cảnh")
+            with patch("planner_gui.open_planner") as launch:
+                quick_button.invoke();launch.assert_called_once()
+                if launch.call_args.kwargs["initial_command"] is not None:raise RuntimeError("Plain planner route changed draft")
+            for text in ("Mở dự án","Tiếp tục bản dựng đã lưu"):
+                quick_text.set(text)
+                with patch.object(engine,"choose_recent_project",return_value=None) as recent,patch.object(engine,"assemble") as render:
+                    quick_button.invoke();recent.assert_called_once();render.assert_not_called()
+            quick_text.set("Mở nhật ký hậu kỳ")
+            with patch("quality_gui.open_recent_movie_recovery") as journal:
+                quick_button.invoke();journal.assert_called_once()
+            quick_text.set("Kiểm tra kỹ thuật dự án")
+            with patch("quality_gui.open_quality") as check,patch.object(engine,"assemble") as render:
+                quick_button.invoke();check.assert_called_once();render.assert_not_called()
+            quick_text.set("Kiểm tra MP4")
+            with patch.object(filedialog,"askopenfilename",return_value="") as chooser,patch("quality_gui.open_quality") as check:
+                quick_button.invoke();chooser.assert_called_once();check.assert_not_called()
+            if snapshot_project()!=editor_before:raise RuntimeError("Cancelled or opened navigation changed editor")
             quick_text.set("x"*501)
             with patch.object(messagebox,"showwarning") as warn,patch.object(engine,"choose_assembly_command") as chooser:
                 quick_button.invoke();warn.assert_called_once();chooser.assert_not_called()

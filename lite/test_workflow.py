@@ -18,10 +18,21 @@ class WorkflowTests(unittest.TestCase):
             ("Hoàn tác lệnh Timeline!",("undo",None)),
             ("hoan tac timeline",("undo",None)),
             ("Hoàn tác Timeline; xuất MP4",("render","Hoàn tác Timeline; xuất MP4")),
+            ("Mở lập cảnh",("planner",None)),
+            ("mo ai lap canh!",("planner",None)),
+            ("Mở dự án",("open_project",None)),
+            ("Kiểm tra kỹ thuật dự án",("source_check",None)),
+            ("Kiểm tra MP4",("movie_check",None)),
+            ("Mở nhật ký hậu kỳ",("journal",None)),
+            ("Tiếp tục bản dựng đã lưu",("resume",None)),
+            ("Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow",("planning","Tạo phim tình cảm 8 cảnh 9:16 bằng Flow")),
+            ("LENH SAN XUAT : Bước: Lập cảnh\nÝ tưởng: nhớ nhau",("planning","Bước: Lập cảnh\nÝ tưởng: nhớ nhau")),
+            ("Mở dự án; xuất MP4",("render","Mở dự án; xuất MP4")),
+            ("Kiểm tra MP4 rồi dựng",("render","Kiểm tra MP4 rồi dựng")),
         )
         for draft,expected in cases:
             with self.subTest(draft=draft):self.assertEqual(route_quick_local_command(draft),expected)
-        for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  "):
+        for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  ","Lệnh sản xuất","Lệnh sản xuất:  "):
             with self.subTest(draft=draft),self.assertRaises(ValueError):route_quick_local_command(draft)
 
     def test_movie_settings_commands_reuse_parser_without_changing_media(self):

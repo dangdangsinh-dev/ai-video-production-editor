@@ -21,7 +21,7 @@ from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder
 
-def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None):
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None,initial_command=None):
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -357,7 +357,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if target!="load":
             handler(target,progress_folder if target in ("movie-existing","comfy-pending") else None)
         return True
-    def planning_command_dialog(*,smoke=False):
+    def planning_command_dialog(*,smoke=False,initial_command=None):
         from production_assistant import planning_command_text,COMMAND_ACTIONS
         if busy:return
         dialog=tk.Toplevel(window);dialog.title("Điều phối sản xuất bằng câu lệnh");dialog.geometry("670x440")
@@ -376,7 +376,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         bar.pack(side="right",fill="y");editor.pack(side="left",fill="both",expand=True)
         def template():
             return planning_command_text(idea.get("1.0","end-1c"),skill.get(),count.get(),ratio.get(),source_mode.get())
-        draft_baseline=template()
+        draft_baseline=template() if initial_command is None else initial_command
         def set_text(value):
             nonlocal draft_baseline
             current=editor.get("1.0","end-1c")
@@ -405,6 +405,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             dialog.geometry("480x300");dialog.update_idletasks();dialog.update()
             if not all(w.winfo_ismapped() for w in (editor,bar,quick_combo,quick_button,template_button,apply_button)):
                 raise RuntimeError("Production command controls not visible")
+            if editor.get("1.0","end-1c")!=draft_baseline:
+                raise RuntimeError("Production command draft not preserved")
             quick.set(COMMAND_ACTIONS["continue"]);quick_button.invoke()
             if editor.get("1.0","end-1c")!=COMMAND_ACTIONS["continue"]:raise RuntimeError("Quick command not inserted")
             editor.insert("end"," chỉnh sửa")
@@ -1379,6 +1381,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if capture_workspace()!=before_natural or plan is not old_plan:
             raise RuntimeError("Natural command unexpectedly replaced the plan")
         planning_command_dialog(smoke=True)
+        planning_command_dialog(smoke=True,initial_command="Tạo phim tình cảm 8 cảnh 9:16 bằng Flow")
         learned_command=command.replace("Nguồn: ComfyUI cục bộ","Nguồn: ComfyUI cục bộ; Phong cách: Học từ video")
         active_ref={"schemaVersion":1,"analyzedSeconds":8,"changeCount":1,"medianSegmentSeconds":1}
         apply_reference(active_ref)
@@ -1637,3 +1640,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     poll_id=window.after(100,poll)
     auto_baseline=(capture_workspace(),progress_folder)
     auto_id=window.after(5000,auto_tick)
+    if initial_command is not None:
+        # Prefill only after the new planner is initialized. The existing
+        # dialog retains its validation and explicit production confirmation.
+        planning_command_dialog(initial_command=initial_command)
