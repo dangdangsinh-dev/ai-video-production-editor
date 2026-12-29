@@ -438,6 +438,10 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual(load_recent_projects(self.history),[project.resolve()])
             self.assertTrue((project.parent/"quality-before.txt").is_file())
             self.assertTrue((project.parent/"quality-after.txt").is_file())
+            run=cb.load_movie_run(project.parent/cb.MOVIE_RUN_NAME)
+            self.assertEqual(run["stage"],"reviewed")
+            self.assertIn("khớp dấu vân tay",cb.verify_movie_run_output(run))
+            self.assertEqual(cb.verify_movie_run_project(run),project)
             self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
             info=cb.probe(movie,cb.executable("ffprobe"))
             self.assertAlmostEqual(float(info["format"]["duration"]),1,delta=.1)
@@ -461,6 +465,7 @@ class ComfyTests(unittest.TestCase):
                     progress=messages.append,review_guard=(state,reviewed),on_export=receipt.append)
             self.assertEqual(guarded_movie,guarded_dest.resolve());self.assertTrue(guarded_project.is_file())
             self.assertEqual(len(receipt),1);self.assertEqual(verify_movie_receipt(receipt[0]),guarded_movie)
+            self.assertEqual(cb.load_movie_run(guarded_project.parent/cb.MOVIE_RUN_NAME)["stage"],"reviewed")
             self.assertEqual(sum("SHA-256 toàn bộ" in msg for msg in messages),3)
             self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
 
@@ -803,6 +808,7 @@ with wave.open(a.f,'wb') as w:
             restored=cb.load_movie_recovery(journal)
             self.assertEqual(restored.checks,failure.exception.checks)
             self.assertEqual(restored.stage,"before")
+            self.assertEqual(cb.load_movie_run(project.parent/cb.MOVIE_RUN_NAME)["stage"],"saved")
             self.assertEqual(cb.verify_movie_recovery_project(restored),project)
             self.assertIn("Rút ngắn mốc kết thúc SRT",movie_recovery_text(restored))
             self.assertEqual(load_edit_project(project).subtitles,srt)
@@ -846,6 +852,7 @@ with wave.open(a.f,'wb') as w:
             self.assertIn("chưa nghiệm thu",diagnosis)
             journal=failure.exception.recovery_path;restored=cb.load_movie_recovery(journal)
             self.assertEqual((restored.stage,restored.movie,restored.checks),("after",output,failure.exception.checks))
+            self.assertEqual(cb.load_movie_run(project.parent/cb.MOVIE_RUN_NAME)["stage"],"encoded")
             self.assertIn("chưa nghiệm thu",movie_recovery_text(restored))
             self.assertTrue(output.is_file())
             self.assertTrue(project.is_file())
@@ -1009,6 +1016,83 @@ with wave.open(a.f,'wb') as w:
             self.assertEqual(error.cause,"original render error");self.assertIsNone(error.recovery_path)
             self.assertIn("disk journal error",movie_recovery_text(error))
             self.assertTrue(error.project.is_file());self.assertFalse((folder/cb.MOVIE_RECOVERY_NAME).exists())
+
+    def test_movie_run_markers_are_conservative_and_immutable(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();project=base/"film.cstudio.json";project.write_bytes(b"saved project")
+            output=base/"different-name.mp4";path=cb.begin_movie_run(project,output,cb.movie_project_digest(project))
+            state=cb.load_movie_run(path)
+            self.assertEqual(state["stage"],"saved");self.assertEqual(state["output"],output)
+            self.assertIn("Chưa tìm thấy",cb.verify_movie_run_output(state))
+            with self.assertRaises(ValueError):cb.record_movie_run_stage(path,"encoded",movie=output)
+            output.write_bytes(b"candidate")
+            self.assertIn("chưa có mốc xuất",cb.verify_movie_run_output(state))
+            with self.assertRaises(ValueError):cb.record_movie_run_stage(path,"prepared")
+            output.unlink()
+            cb.record_movie_run_stage(path,"prepared")
+            prepared=cb.load_movie_run(path)
+            self.assertEqual(prepared["stage"],"prepared")
+            with self.assertRaises(ValueError):cb.verify_movie_run_project(state)
+            output.write_bytes(b"completed movie")
+            cb.record_movie_run_stage(path,"encoded",movie=output)
+            encoded=cb.load_movie_run(path)
+            self.assertEqual(encoded["stage"],"encoded");self.assertIn("khớp dấu vân tay",cb.verify_movie_run_output(encoded))
+            with self.assertRaises(ValueError):cb.record_movie_run_stage(path,"encoded",movie=output)
+            cb.record_movie_run_stage(path,"reviewed",movie=output,warnings=2)
+            reviewed=cb.load_movie_run(path);self.assertEqual(reviewed["warnings"],2)
+            with patch.object(cb,"movie_project_digest",side_effect=AssertionError("no project read")),patch.object(cb,"_movie_run_identity",side_effect=AssertionError("no media read")):
+                self.assertEqual(cb.load_movie_run(path),reviewed)
+            output.write_bytes(b"changed movie")
+            self.assertIn("không khớp",cb.verify_movie_run_output(reviewed))
+            project.write_bytes(b"changed project")
+            with self.assertRaises(ValueError):cb.verify_movie_run_project(reviewed)
+            (base/"movie-prepared.crecovery.json").unlink()
+            with self.assertRaises(ValueError):cb.load_movie_run(path)
+
+    def test_movie_run_records_abrupt_stop_before_and_after_publication(self):
+        from quality_check import Report
+        for stop_at in ("encode","postflight"):
+            with self.subTest(stop_at=stop_at),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();source=base/"source";source.mkdir();outdir=base/"exports";outdir.mkdir()
+                clip=source/"shot-001.mp4";clip.write_bytes(b"fixture");output=outdir/"movie.mp4"
+                def assemble(*args,**kwargs):
+                    if stop_at=="encode":raise KeyboardInterrupt("simulate abrupt stop")
+                    output.write_bytes(b"completed movie")
+                    return output
+                with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
+                     patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.audit_guarded_command",return_value=(Report("Before"),{})), \
+                     patch("creative_studio_lite.verify_command_inputs"),patch("creative_studio_lite.assemble",side_effect=assemble), \
+                     patch("creative_studio_lite.command_output_review",side_effect=KeyboardInterrupt("simulate abrupt stop")):
+                    with self.assertRaises(KeyboardInterrupt):
+                        cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=lambda _:None)
+                [journal]=outdir.rglob(cb.MOVIE_RUN_NAME)
+                self.assertFalse((journal.parent/cb.MOVIE_RECOVERY_NAME).exists())
+                state=cb.load_movie_run(journal)
+                self.assertEqual(state["stage"],"prepared" if stop_at=="encode" else "encoded")
+                self.assertEqual(output.exists(),stop_at=="postflight")
+                self.assertTrue(cb.verify_movie_run_project(state).is_file())
+
+    def test_movie_run_marker_failure_keeps_output_without_false_stage(self):
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();source=base/"source";source.mkdir();outdir=base/"exports";outdir.mkdir()
+            (source/"shot-001.mp4").write_bytes(b"fixture");output=outdir/"movie.mp4"
+            notices=[];write=cb._write_run_marker
+            def marker(path,value):
+                if value["stage"]=="prepared":raise OSError("test marker write error")
+                return write(path,value)
+            def assemble(*args,**kwargs):
+                output.write_bytes(b"completed movie");return output
+            with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
+                 patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.audit_guarded_command",return_value=(Report("Before"),{})), \
+                 patch("creative_studio_lite.verify_command_inputs"),patch("creative_studio_lite.assemble",side_effect=assemble), \
+                 patch("creative_studio_lite.command_output_review",return_value=Report("After")),patch.object(cb,"_write_run_marker",side_effect=marker):
+                movie,project=cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=notices.append)
+            self.assertEqual(movie,output);self.assertTrue(project.is_file());self.assertEqual(output.read_bytes(),b"completed movie")
+            state=cb.load_movie_run(project.parent/cb.MOVIE_RUN_NAME)
+            self.assertEqual(state["stage"],"saved")
+            self.assertIn("chưa có mốc xuất",cb.verify_movie_run_output(state))
+            self.assertTrue(any("test marker write error" in n for n in notices))
 
     def test_stop_after_submit_does_not_retry(self):
         cancel=threading.Event();posts=[]

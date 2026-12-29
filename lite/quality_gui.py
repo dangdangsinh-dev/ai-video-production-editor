@@ -192,6 +192,50 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
     return opened
 
 
+def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=False):
+    """Show durable run evidence without reading media until an explicit action."""
+    from tkinter import messagebox
+    from comfy_bridge import movie_run_text,verify_movie_run_project,verify_movie_run_output
+    window=tk.Toplevel(parent);window.title("Mốc phục hồi dựng phim")
+    window.geometry("660x430");window.minsize(460,300);window.transient(parent);window.configure(bg=palette["bg"])
+    previous=parent.grab_current();window.grab_set()
+    body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
+    actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
+    area=ttk.Frame(body);area.pack(fill="both",expand=True)
+    text=tk.Text(area,wrap="word",bg=palette["field"],fg=palette["text"],padx=10,pady=8,relief="flat",font=("Segoe UI",11))
+    scroll=ttk.Scrollbar(area,command=text.yview);scroll.pack(side="right",fill="y");text.configure(yscrollcommand=scroll.set)
+    text.pack(fill="both",expand=True);text.insert("1.0",movie_run_text(state));text.configure(state="disabled")
+    opened=False
+    def close():
+        window.grab_release();window.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    def inspect_output():
+        try:result=verify_movie_run_output(state)
+        except (OSError,ValueError,TypeError) as error:messagebox.showwarning("Chưa xác minh được MP4",str(error),parent=window);return
+        messagebox.showinfo("Đối chiếu MP4",result,parent=window)
+    def open_project():
+        nonlocal opened
+        if on_open_project is None:return
+        try:
+            if not on_open_project(verify_movie_run_project(state),window):return
+        except Exception as error:messagebox.showerror("Không mở được dự án",str(error),parent=window);return
+        opened=True;close()
+    output_button=ttk.Button(actions,text="Đối chiếu MP4",command=inspect_output);output_button.pack(side="left")
+    ttk.Button(actions,text="Đóng",command=close).pack(side="right")
+    project_button=ttk.Button(actions,text="Mở dự án",command=open_project,style="Primary.TButton",
+        state="normal" if on_open_project is not None else "disabled");project_button.pack(side="right",padx=6)
+    window.protocol("WM_DELETE_WINDOW",close)
+    if smoke:
+        window.update_idletasks();window.update()
+        if not all(w.winfo_ismapped() for w in (text,scroll,output_button,project_button)):
+            raise RuntimeError("Movie run recovery controls clipped")
+        if text.get("1.0","end-1c")!=movie_run_text(state):raise RuntimeError("Movie run evidence lost")
+        close()
+        return False
+    parent.wait_window(window)
+    return opened
+
+
 def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False,smoke_dispatch=False):
     """Show an ephemeral snapshot; only an explicit click opens the next existing workflow."""
     from tkinter import filedialog

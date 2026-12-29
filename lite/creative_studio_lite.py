@@ -1376,7 +1376,7 @@ class ProjectVerificationError(RuntimeError):
     """The requested technical quality gate could not be completed successfully."""
 
 
-def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None,verify_reviewed_source=None):
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None,verify_reviewed_source=None,on_prepared=None):
     """Render saved settings, with optional technical and reviewed-source gates."""
     if verify_reviewed_source is not None and not verify:
         raise ValueError("Xác minh bộ cảnh cần bật kiểm tra trước/sau xuất.")
@@ -1394,6 +1394,7 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
             raise ProjectVerificationError("Kiểm tra trước khi dựng có lỗi; chưa xuất MP4.")
         if verify_reviewed_source is not None:verify_reviewed_source(project)
         verify_command_inputs(project,guard)
+        if on_prepared is not None:on_prepared()
     movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
         dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order,review_info=review_info)

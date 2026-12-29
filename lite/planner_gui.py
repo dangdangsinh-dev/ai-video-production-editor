@@ -796,11 +796,17 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             close()
     def open_movie_recovery_file():
         if busy:return
-        from comfy_bridge import load_movie_recovery
+        from comfy_bridge import load_movie_recovery,load_movie_run,MOVIE_RUN_NAME
         path=filedialog.askopenfilename(parent=window,title="Chọn nhật ký phục hồi dựng phim đã lưu",
             initialdir=str(last_movie_failure.recovery_path.parent) if last_movie_failure is not None and last_movie_failure.recovery_path is not None else None,
             filetypes=[("Nhật ký phục hồi dựng phim","*.crecovery.json")])
         if not path:return
+        if Path(path).name==MOVIE_RUN_NAME:
+            from quality_gui import open_movie_run_recovery
+            try:state=load_movie_run(path)
+            except (OSError,ValueError,TypeError) as error:messagebox.showerror("Không mở được mốc dựng phim",str(error),parent=window);return
+            if open_movie_run_recovery(window,palette,state,on_open_project):close()
+            return
         try:failure=load_movie_recovery(path)
         except (OSError,ValueError,TypeError) as error:messagebox.showerror("Không mở được nhật ký phục hồi",str(error),parent=window);return
         if offer_movie_recovery(failure):close()
@@ -1415,6 +1421,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                                      checks=(MovieCheckEvidence.capture("before",report),))
             journal=save_movie_recovery(failure,movie_project_digest(saved))
             failure=load_movie_recovery(journal)
+            from comfy_bridge import begin_movie_run,load_movie_run
+            from quality_gui import open_movie_run_recovery
+            run=begin_movie_run(saved,progress_folder/"unwritten.mp4",movie_project_digest(saved))
+            if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True):
+                raise RuntimeError("Run journal smoke must not open project")
             with patch.object(filedialog,"askopenfilename",return_value=""),patch("comfy_bridge.load_movie_recovery",side_effect=AssertionError("Cancelled journal selection")):
                 open_movie_recovery_file()
             opener=Mock(return_value=False)

@@ -429,6 +429,150 @@ def verify_movie_recovery_project(failure):
     return failure.project
 
 
+MOVIE_RUN_NAME="movie-run.crecovery.json"
+MOVIE_RUN_STAGES=("prepared","encoded","reviewed")
+
+
+def _run_marker_path(folder,stage):
+    return folder/("movie-"+stage+".crecovery.json")
+
+
+def _read_run_marker(path):
+    from creative_studio_lite import strict_project_json
+    if path.is_symlink() or not path.is_file():raise ValueError("Mốc dựng phim không phải tệp cục bộ hợp lệ.")
+    with path.open("rb") as f:raw=f.read(16385)
+    if len(raw)>16384:raise ValueError("Mốc dựng phim quá lớn.")
+    return strict_project_json(raw.decode("utf-8-sig"))
+
+
+def _write_run_marker(path,value):
+    import os
+    with tempfile.TemporaryDirectory(prefix=".movie-stage-",dir=path.parent) as temp:
+        draft=Path(temp)/"stage.json"
+        with draft.open("w",encoding="utf-8",newline="\n") as f:
+            json.dump(value,f,ensure_ascii=False,allow_nan=False);f.flush();os.fsync(f.fileno())
+        publish_exclusive(draft,path)
+    # On a filesystem supporting directory fsync, flush the new directory entry.
+    if os.name!="nt":
+        try:
+            fd=os.open(path.parent,os.O_RDONLY)
+            try:os.fsync(fd)
+            finally:os.close(fd)
+        except OSError:pass
+
+
+def _movie_run_identity(path):
+    from creative_studio_lite import project_path,input_stat_signature,sample_input_digest
+    path=Path(path)
+    if path.is_symlink() or not path.is_file() or project_path(path)!=path:
+        raise ValueError("MP4 không phải tệp cục bộ hợp lệ.")
+    stat=input_stat_signature(path.stat())
+    if not stat[0]:raise ValueError("MP4 trống.")
+    digest=sample_input_digest(path,stat[0])
+    if input_stat_signature(path.stat())!=stat:raise ValueError("MP4 thay đổi trong lúc kiểm tra.")
+    return [*stat,digest]
+
+
+def load_movie_run(path):
+    """Read only fixed local stage markers; no project/media reads."""
+    import os
+    from creative_studio_lite import project_path
+    from planning_workspace import checked_resume_hint
+    raw=Path(path).expanduser().absolute()
+    if raw.name!=MOVIE_RUN_NAME or raw.is_symlink():raise ValueError("Chọn movie-run.crecovery.json.")
+    path=project_path(raw);root=_read_run_marker(path)
+    common={"version","runId","projectSha256","stage"}
+    def valid_digest(value):return isinstance(value,str) and re.fullmatch(r"[a-f0-9]{64}",value) is not None
+    if (not isinstance(root,dict) or set(root)!=common|{"output"} or type(root["version"]) is not int or
+        root["version"]!=1 or root["stage"]!="saved" or not isinstance(root["runId"],str) or
+        not re.fullmatch(r"[a-f0-9]{32}",root["runId"]) or not valid_digest(root["projectSha256"])):
+        raise ValueError("Mốc lưu dự án dựng phim không hợp lệ.")
+    output=checked_resume_hint(root["output"])
+    if output is None or Path(output).suffix.lower()!=".mp4":raise ValueError("Đường dẫn MP4 không hợp lệ.")
+    stage="saved";identity=None;warnings=None;missing=False
+    for name in MOVIE_RUN_STAGES:
+        marker=_run_marker_path(path.parent,name)
+        if not os.path.lexists(marker):missing=True;continue
+        row=_read_run_marker(marker)
+        extra={"prepared":set(),"encoded":{"movieIdentity"},"reviewed":{"movieIdentity","warnings"}}[name]
+        if (missing or not isinstance(row,dict) or set(row)!=common|extra or type(row["version"]) is not int or
+            row["version"]!=1 or row["stage"]!=name or row["runId"]!=root["runId"] or row["projectSha256"]!=root["projectSha256"]):
+            raise ValueError("Chuỗi mốc dựng phim thiếu hoặc không khớp.")
+        if name=="encoded":
+            identity=row["movieIdentity"]
+            if (not isinstance(identity,list) or len(identity)!=6 or any(type(v) is not int for v in identity[:5]) or
+                identity[0]<=0 or not valid_digest(identity[-1])):raise ValueError("Dấu vân tay MP4 không hợp lệ.")
+        if name=="reviewed":
+            warnings=row["warnings"]
+            if row["movieIdentity"]!=identity or type(warnings) is not int or not 0<=warnings<=100000:
+                raise ValueError("Mốc kiểm tra MP4 không khớp.")
+        stage=name
+    return {"path":path,"project":path.parent/"film.cstudio.json","output":Path(output),"stage":stage,
+            "projectSha256":root["projectSha256"],"runId":root["runId"],"movieIdentity":identity,"warnings":warnings}
+
+
+def begin_movie_run(project,output,digest):
+    import os
+    from planning_workspace import checked_resume_hint
+    if project.name!="film.cstudio.json" or movie_project_digest(project)!=digest:
+        raise ValueError("Dự án đã lưu không khớp.")
+    target=checked_resume_hint(str(output))
+    if target is None or Path(target).suffix.lower()!=".mp4" or os.path.lexists(output):
+        raise ValueError("Đích MP4 không hợp lệ hoặc đã tồn tại.")
+    path=project.parent/MOVIE_RUN_NAME
+    _write_run_marker(path,{"version":1,"runId":uuid.uuid4().hex,"projectSha256":digest,"stage":"saved","output":target})
+    return path
+
+
+def record_movie_run_stage(path,stage,*,movie=None,warnings=None):
+    """Record actual milestones, never infer them from an existing filename."""
+    import os
+    state=load_movie_run(path)
+    expected={"prepared":"saved","encoded":"prepared","reviewed":"encoded"}
+    if stage not in expected or state["stage"]!=expected[stage] or movie_project_digest(state["project"])!=state["projectSha256"]:
+        raise ValueError("Mốc dựng phim hoặc dự án không còn khớp.")
+    row={"version":1,"runId":state["runId"],"projectSha256":state["projectSha256"],"stage":stage}
+    if stage=="prepared":
+        if os.path.lexists(state["output"]):raise ValueError("MP4 xuất hiện trước khi dựng.")
+    else:
+        if movie is None or Path(movie)!=state["output"]:raise ValueError("MP4 không khớp đích dựng.")
+        row["movieIdentity"]=_movie_run_identity(movie)
+        if stage=="reviewed":
+            if row["movieIdentity"]!=state["movieIdentity"] or type(warnings) is not int or not 0<=warnings<=100000:
+                raise ValueError("MP4 đã thay đổi hoặc chưa có kết quả kiểm tra.")
+            row["warnings"]=warnings
+    _write_run_marker(_run_marker_path(path.parent,stage),row)
+
+
+def movie_run_text(state):
+    labels={"saved":"Đã lưu dự án; chưa ghi nhận kiểm tra trước dựng.",
+            "prepared":"Đã kiểm tra nguồn; chưa ghi nhận xuất MP4.",
+            "encoded":"Đã ghi nhận xuất MP4; chưa có mốc kiểm tra đạt.",
+            "reviewed":f"Đã ghi nhận kiểm tra kỹ thuật đạt, {state['warnings']} cảnh báo."}
+    return labels[state["stage"]]+"\n\nDự án: "+str(state["project"])+"\nMP4 dự kiến: "+str(state["output"])+(
+        "\n\nĐây là mốc lịch sử, không xác nhận tệp hiện còn nguyên, không chứng minh tác vụ đã dừng. "
+        "Kiểm tra MP4 hiện có trước khi dựng lại; không ghi đè hay tự gửi AI. Kiểm tra kỹ thuật không thay thế xem thử phim.")
+
+
+def verify_movie_run_project(state):
+    current=load_movie_run(state["path"])
+    if current!=state or movie_project_digest(state["project"])!=state["projectSha256"]:
+        raise ValueError("Dự án hoặc chuỗi mốc đã thay đổi; mở lại nhật ký.")
+    return state["project"]
+
+
+def verify_movie_run_output(state):
+    """Explicit lightweight identity check, never render or decode the movie."""
+    import os
+    if load_movie_run(state["path"])!=state:raise ValueError("Chuỗi mốc đã thay đổi; mở lại nhật ký.")
+    path=state["output"]
+    if not os.path.lexists(path):return "Chưa tìm thấy MP4 tại đích đã lưu. Không tự dựng lại."
+    actual=_movie_run_identity(path)
+    if state["movieIdentity"] is None:return "Có MP4 tại đích nhưng chưa có mốc xuất để đối chiếu; chỉ kiểm tra độc lập."
+    if actual!=state["movieIdentity"]:return "MP4 đã đổi hoặc không khớp mốc xuất; chỉ kiểm tra độc lập."
+    return "MP4 khớp dấu vân tay lấy mẫu của mốc xuất. Cần kiểm tra chất lượng và xem thử; chưa nghiệm thu."
+
+
 def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None,on_batch=None,before_scene=None):
     """Submit selected scenes with original numbering; never resubmit or overwrite."""
     if confirmed is not True:raise ValueError("Cần xác nhận workflow cục bộ tin cậy.")
@@ -691,7 +835,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         # Do not place new files in the user's source folder.
         project_folder=parent/("CreativeStudio-"+uuid.uuid4().hex[:10])
     project=project_folder/"film.cstudio.json"
-    saved_project=None;written_movie=None;stage="save-project";checks=[];saved_digest=None;digest_notice=""
+    saved_project=None;written_movie=None;stage="save-project";checks=[];saved_digest=None;digest_notice="";run_path=None
     try:
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 2/4: lưu dự án dựng phim.")
@@ -704,6 +848,16 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         stage="before"
         try:saved_digest=movie_project_digest(saved_project)
         except (OSError,ValueError) as error:digest_notice=str(error)
+        try:
+            if saved_digest is None:raise ValueError(digest_notice or "Chưa có dấu vân tay dự án.")
+            run_path=begin_movie_run(saved_project,dest,saved_digest)
+        except (OSError,ValueError,TypeError) as error:progress("Chưa lưu được mốc bắt đầu dựng: "+str(error))
+        def record_run(stage,**fields):
+            nonlocal run_path
+            if run_path is None:return
+            try:record_movie_run_stage(run_path,stage,**fields)
+            except (OSError,ValueError,TypeError) as error:
+                progress("Không lưu được mốc dựng phim: "+str(error));run_path=None
         history_notice=record_recent_project(project)
         if history_notice:progress(history_notice.strip())
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
@@ -722,9 +876,12 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         progress("Bước 3/4: kiểm tra, dựng và xuất MP4.")
         def movie_written(path):
             nonlocal written_movie,stage
-            written_movie=path;stage="after"
+            written_movie=path;stage="after";record_run("encoded",movie=path)
         movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export,on_written=movie_written,
+            on_prepared=lambda:record_run("prepared"),
             **({"verify_reviewed_source":verify_reviewed_source} if verify_reviewed_source is not None else {}))
+        if not cancelled.is_set() and checks and checks[-1].phase=="after" and not any(level=="error" for level,_,_ in checks[-1].issues):
+            record_run("reviewed",movie=movie,warnings=sum(level=="warning" for level,_,_ in checks[-1].issues))
         return movie,project
     except Exception as error:
         failure=MovieInterrupted(error,source_folder,saved_project,written_movie,stage,checks=checks,cancelled=cancelled.is_set())
