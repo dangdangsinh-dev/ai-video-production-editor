@@ -1075,6 +1075,40 @@ def plan_timeline_settings(command,source):
     return replace(source,**changes),updates,old_order
 
 
+TIMELINE_EDIT_FIELDS=("clips","reverse","manual_order","transition_ms","ambient_volume","voice_volume","music_volume")
+
+
+@dataclass(frozen=True)
+class TimelineUndoReceipt:
+    before: EditProject
+    after: EditProject
+
+
+def timeline_undo_receipt(before,after):
+    """Record only a non-destructive edit, never a project/asset replacement."""
+    from dataclasses import replace
+    if before==after:return None
+    if (not isinstance(before,EditProject) or not isinstance(after,EditProject)
+            or len(before.clips)!=len(after.clips) or len(set(before.clips))!=len(before.clips) or set(before.clips)!=set(after.clips)
+            or replace(before,**{key:getattr(after,key) for key in TIMELINE_EDIT_FIELDS})!=after):
+        raise ValueError("Không thể ghi hoàn tác vì nguồn hoặc thiết lập ngoài Timeline đã thay đổi.")
+    def copied(p):return replace(p,dialogue=None if p.dialogue is None else dict(p.dialogue))
+    return TimelineUndoReceipt(copied(before),copied(after))
+
+
+def prepare_timeline_undo(receipt,current):
+    """Never overwrite edits made after the last accepted Timeline command."""
+    if not isinstance(receipt,TimelineUndoReceipt):raise ValueError("Chưa có lệnh Timeline để hoàn tác trong phiên này.")
+    if current!=receipt.after:raise ValueError("Dự án đã thay đổi sau lệnh Timeline; không tự hoàn tác.")
+    if not timeline_undo_receipt(receipt.before,receipt.after):raise ValueError("Không có thay đổi để hoàn tác.")
+    before=receipt.before
+    order_changed=any(getattr(before,key)!=getattr(current,key) for key in ("clips","reverse","manual_order"))
+    if order_changed:
+        ordered_inputs(current.clips,current.reverse,preserve_order=current.manual_order)
+        ordered_inputs(before.clips,before.reverse,preserve_order=before.manual_order)
+    return before
+
+
 def project_has_unsaved_changes(current, baseline):
     """Compare in-memory edit settings, without opening files or touching disk."""
     return bool(current.clips) and current!=baseline
@@ -2418,6 +2452,7 @@ def gui(smoke=False):
     experience_button.pack(side="left",padx=(6,0));controls.append(experience_button)
     project_name=tk.StringVar(value="Chưa lưu dự án")
     project_baseline=None
+    last_timeline_edit=None
     project_display="Chưa lưu dự án"
     project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
     def snapshot_project():
@@ -2452,7 +2487,7 @@ def gui(smoke=False):
                 "Có: lưu bản mới. Không: bỏ thay đổi chưa lưu. Hủy: giữ dự án đang mở.",parent=owner),
             lambda:save_project_ui(owner))
     def open_project_ui(path=None,*,owner=None):
-        nonlocal project_baseline,project_display
+        nonlocal project_baseline,project_display,last_timeline_edit
         owner=owner or root
         if path is None:
             path=choose_recent_project(owner,recent_projects_path())
@@ -2497,6 +2532,7 @@ def gui(smoke=False):
             try:verify_recovered_project(path,recovery_folders,p,recovered,recovery_guard)
             except ProjectVerificationError as error:
                 messagebox.showerror("Nguồn phục hồi đã thay đổi",str(error),parent=owner);return False
+        last_timeline_edit=None
         files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse);manual_order.set(p.manual_order)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
         audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
@@ -2636,11 +2672,13 @@ def gui(smoke=False):
         button.pack(side="left",padx=(0,4));controls.append(button)
     ttk.Label(order_row,textvariable=order_label,style="Muted.TLabel").pack(side="left",padx=4)
     def update_selection(incoming,mode):
+        nonlocal last_timeline_edit
         try:
             selected,kept,lost=update_clip_selection(files,incoming,dialogue,mode,preserve_order=manual_order.get())
             if lost and not messagebox.askyesno("Bỏ lời thoại",
                 f"{lost} cảnh bị bỏ khỏi danh sách sẽ mất thiết lập lời thoại. Các cảnh còn lại giữ nguyên. Tiếp tục?",parent=root):
                 return
+            if mode=="replace" or selected!=files:last_timeline_edit=None
             files[:]=selected
             if mode=="replace" or not files:manual_order.set(False)
             dialogue.clear();dialogue.update(kept)
@@ -3116,8 +3154,37 @@ def gui(smoke=False):
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
-    def mix_command_dialog():
+    def apply_timeline_draft(source,proposed):
+        for key,variable in (("ambient_volume",ambient_level),("voice_volume",voice_level),("music_volume",music_volume)):
+            if getattr(source,key)!=getattr(proposed,key):variable.set(getattr(proposed,key))
+        if source.transition_ms!=proposed.transition_ms:transition.set(next(k for k,v in TRANSITIONS.items() if v==proposed.transition_ms))
+        if any(getattr(source,key)!=getattr(proposed,key) for key in ("clips","reverse","manual_order")):
+            selected=selected_clip();files[:]=proposed.clips;manual_order.set(proposed.manual_order);reverse.set(proposed.reverse);refresh(selected)
+        update_project_indicator()
+    def undo_timeline_command():
         from assembly_workflow import MIX_LABELS
+        nonlocal last_timeline_edit
+        if worker and worker.is_alive():return
+        current=snapshot_project();receipt=last_timeline_edit
+        try:
+            target=prepare_timeline_undo(receipt,current)
+            lines=[f"{MIX_LABELS[key]}: {getattr(current,key)}% → {getattr(target,key)}%" for key in MIX_LABELS if getattr(current,key)!=getattr(target,key)]
+            if current.transition_ms!=target.transition_ms:lines.append(f"Chuyển cảnh: {current.transition_ms}ms → {target.transition_ms}ms")
+            if any(getattr(current,key)!=getattr(target,key) for key in ("clips","reverse","manual_order")):
+                for label,p in (("Thứ tự hiện tại",current),("Thứ tự khôi phục",target)):
+                    lines.append(label+":")
+                    lines.extend(f"{i:02}. {clip.name}" for i,clip in enumerate(ordered_inputs(p.clips,p.reverse,preserve_order=p.manual_order),1))
+            lines.append("Chỉ hoàn tác lệnh Timeline gần nhất trong phiên; không sửa tệp nguồn, dự án đã lưu hoặc phim đã xuất. Kiểm tra lại trước khi dựng.")
+            if not confirm_assembly_plan(root,"Hoàn tác", "\n".join(lines),title="Xác nhận hoàn tác Timeline"):return
+            if (worker and worker.is_alive()) or last_timeline_edit is not receipt:raise ValueError("Lệnh Timeline đã thay đổi; hãy kiểm tra lại.")
+            target=prepare_timeline_undo(receipt,snapshot_project())
+        except (OSError,ValueError) as error:
+            messagebox.showwarning("Chưa hoàn tác",str(error),parent=root);return
+        apply_timeline_draft(current,target);last_timeline_edit=None
+        set_status("Đã hoàn tác lệnh Timeline gần nhất; không đổi nguồn hoặc bản đã lưu.","success")
+    def mix_command_dialog():
+        from assembly_workflow import MIX_LABELS,fold
+        nonlocal last_timeline_edit
         if worker and worker.is_alive():return
         source=snapshot_project()
         has_voice=bool(source.audio or source.dialogue);has_music=bool(source.music)
@@ -3133,6 +3200,8 @@ def gui(smoke=False):
             command=choose_mix_command(root,initial,summary)
             if command is None:return
             initial=command
+            if fold(command).rstrip(".!?") in ("hoan tac lenh timeline","hoan tac timeline"):
+                undo_timeline_command();return
             try:proposed,updates,old_order=plan_timeline_settings(command,source)
             except (OSError,ValueError) as error:
                 messagebox.showwarning("Chưa áp dụng thiết lập",str(error),parent=root);continue
@@ -3153,12 +3222,12 @@ def gui(smoke=False):
                     if plan_timeline_settings(command,source)!=(proposed,updates,old_order):raise ValueError("Thứ tự nguồn đã thay đổi.")
                 except (OSError,ValueError) as error:
                     messagebox.showwarning("Chưa áp dụng thiết lập",str(error)+" Hãy kiểm tra lại danh sách.",parent=root);return
-            for key,variable in (("ambient_volume",ambient_level),("voice_volume",voice_level),("music_volume",music_volume)):
-                if key in updates:variable.set(updates[key])
-            if "transition_ms" in updates:transition.set(next(k for k,v in TRANSITIONS.items() if v==updates["transition_ms"]))
-            if old_order:
-                selected=selected_clip();files[:]=proposed.clips;manual_order.set(True);reverse.set(False);refresh(selected)
-            update_project_indicator();set_status("Đã chỉnh thiết lập; giữ nguyên nguồn. Kiểm tra lại trước khi dựng.","success")
+            try:receipt=timeline_undo_receipt(source,proposed)
+            except ValueError as error:
+                messagebox.showwarning("Chưa áp dụng thiết lập",str(error),parent=root);return
+            apply_timeline_draft(source,proposed)
+            if receipt is not None:last_timeline_edit=receipt
+            set_status("Đã chỉnh thiết lập; giữ nguyên nguồn. Kiểm tra lại trước khi dựng.","success")
             return
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
     command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
@@ -3166,6 +3235,7 @@ def gui(smoke=False):
     command_menu.add_command(label="Từ dự án đang mở",command=command_dialog)
     command_menu.add_command(label="Từ thư mục clip riêng…",command=lambda:command_dialog(True))
     command_menu.add_command(label="Chỉ chỉnh Timeline…",command=mix_command_dialog)
+    command_menu.add_command(label="Hoàn tác lệnh Timeline…",command=undo_timeline_command)
     command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
@@ -3350,6 +3420,20 @@ def gui(smoke=False):
             with patch.object(engine,"choose_mix_command",return_value=command),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
                 command_menu.invoke(2);render.assert_not_called()
             if snapshot_project()!=replace(before_order,clips=(a,old),manual_order=True,reverse=False,voice_volume=80):raise RuntimeError("Order command changed unrelated project state")
+            after_order=snapshot_project()
+            with patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(3);render.assert_not_called()
+                if "Thứ tự khôi phục:\n01. old.mp4\n02. scene-2.mp4" not in review.call_args.args[2]:raise RuntimeError("Undo review missing")
+            if snapshot_project()!=after_order:raise RuntimeError("Cancelled undo changed project")
+            voice_level.set(81)
+            with patch.object(messagebox,"showwarning") as warn,patch.object(engine,"confirm_assembly_plan") as review:
+                command_menu.invoke(3);warn.assert_called_once();review.assert_not_called()
+            if snapshot_project()!=replace(after_order,voice_volume=81):raise RuntimeError("Stale undo changed project")
+            voice_level.set(80)
+            with patch.object(engine,"choose_mix_command",return_value="Hoàn tác lệnh Timeline"),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=before_order:raise RuntimeError("Timeline undo did not restore exact draft")
+            with patch.object(messagebox,"showwarning") as warn:command_menu.invoke(3);warn.assert_called_once()
             files[:]=before_order.clips;manual_order.set(before_order.manual_order);reverse.set(before_order.reverse)
             files.pop();transition.set(next(k for k,v in TRANSITIONS.items() if v==editor_before.transition_ms));voice_level.set(editor_before.voice_volume)
             refresh()

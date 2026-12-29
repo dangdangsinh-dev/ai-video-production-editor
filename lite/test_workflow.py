@@ -238,7 +238,39 @@ class WorkflowTests(unittest.TestCase):
             frame=subprocess.check_output(["ffmpeg","-v","error","-i",str(movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
             self.assertGreater(frame[0],frame[2]) # red clip moved first
             self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),1.8,delta=.1)
+            from creative_studio_lite import timeline_undo_receipt,prepare_timeline_undo
+            saved_bytes=saved.read_bytes();movie_bytes=movie.read_bytes()
+            restored=prepare_timeline_undo(timeline_undo_receipt(source,planned),planned)
+            self.assertEqual(restored,source)
+            restored_plan=save_edit_project(root/"undo.cstudio.json",restored)
+            restored_movie=render_edit_project(restored_plan,root/"undo.mp4",progress=lambda _:None,verify=True)
+            frame=subprocess.check_output(["ffmpeg","-v","error","-i",str(restored_movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+            self.assertGreater(frame[2],frame[0]) # blue clip restored first
+            self.assertAlmostEqual(float(probe(restored_movie,shutil.which("ffprobe"))["format"]["duration"]),1.7,delta=.1)
+            self.assertEqual(saved.read_bytes(),saved_bytes);self.assertEqual(movie.read_bytes(),movie_bytes)
             self.assertEqual({p:p.read_bytes() for p in before},before)
+
+    def test_timeline_undo_receipt_restore_exact_snapshot_and_refuse_stale(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,plan_timeline_settings,timeline_undo_receipt,prepare_timeline_undo,save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=(root/"shot-1.mp4",root/"shot-2.mp4");voice=root/"voice.wav"
+            for path in (a,b,voice):path.write_bytes(b"fixture")
+            before=EditProject((a,b),transition_ms=300,dialogue={a:(voice,"Xin chào")},reverse=True)
+            after,_,_=plan_timeline_settings("Đưa vị trí 2 về vị trí 1; giảm chuyển cảnh xuống 0,2 giây; đặt giọng đọc 80%",before)
+            receipt=timeline_undo_receipt(before,after)
+            self.assertEqual(prepare_timeline_undo(receipt,after),before)
+            self.assertIsNone(timeline_undo_receipt(before,before))
+            saved=save_edit_project(root/"film.cstudio.json",after);contents=saved.read_bytes()
+            for stale in (replace(after,voice_volume=81),replace(after,ratio="16:9"),replace(after,dialogue={}),replace(after,clips=(a,))):
+                with self.subTest(stale=stale),self.assertRaises(ValueError):prepare_timeline_undo(receipt,stale)
+            with self.assertRaises(ValueError):prepare_timeline_undo(None,after)
+            with self.assertRaises(ValueError):timeline_undo_receipt(before,replace(after,audio=voice))
+            with self.assertRaises(ValueError):timeline_undo_receipt(before,replace(after,clips=(a,root/"other.mp4")))
+            self.assertEqual(saved.read_bytes(),contents)
+            self.assertEqual(voice.read_bytes(),b"fixture")
+            b.unlink()
+            with self.assertRaises(OSError):prepare_timeline_undo(receipt,after)
 
     def test_recent_projects_persist_deduplicate_and_never_delete_sources(self):
         from creative_studio_lite import load_recent_projects,remember_recent_project,forget_recent_project
