@@ -1671,6 +1671,80 @@ def save_command_recovery(output,project):
     return saved,record_recent_project(saved)
 
 
+@dataclass(frozen=True)
+class SavedRenderResume:
+    plan_path: Path
+    movie_path: Path
+    plan_identity: tuple
+    movie_identity: tuple | None
+    project: EditProject | None
+
+
+def inspect_saved_render(path):
+    """Distinguish a missing output from a same-name MP4, without writing anything."""
+    import hashlib
+    plan_path=project_path(Path(path).expanduser().absolute())
+    suffix=".cstudio.json"
+    if not plan_path.name.lower().endswith(suffix) or not plan_path.is_file():
+        raise ValueError("Chọn một bản kế hoạch .cstudio.json.")
+    before=input_stat_signature(plan_path.stat())
+    with plan_path.open("rb") as stream:raw=stream.read(1_000_001)
+    if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
+    data=strict_project_json(raw.decode("utf-8-sig"))
+    if not isinstance(data,dict) or data.get("kind")!="creative-studio-edit" or type(data.get("schemaVersion")) is not int or data["schemaVersion"] not in (1,2):
+        raise ValueError("Không phải kế hoạch Creative Studio Lite.")
+    identity=(*before,hashlib.sha256(raw).hexdigest())
+    stem=plan_path.name[:-len(suffix)]
+    movie=plan_path.with_name(stem+".mp4")
+    # MP4 extension is accepted case-insensitively by the exporter. Detect
+    # every case variant without scanning unrelated files in the folder.
+    candidates={plan_path.with_name(stem+"."+first+second+"4")
+                for first in ("m","M") for second in ("p","P")}
+    existing={candidate for candidate in candidates if os.path.lexists(candidate)}
+    if len(existing)>1:raise ValueError("Có nhiều MP4 cùng tên khác cách viết đuôi; hãy kiểm tra từng phim riêng.")
+    movie_identity=None
+    project=None
+    if existing:
+        movie=next(iter(existing))
+        if movie.is_symlink() or not movie.is_file() or project_path(movie)!=movie:
+            raise ValueError("MP4 cùng tên không phải tệp cục bộ thông thường; không tự tiếp tục.")
+        stat=input_stat_signature(movie.stat())
+        movie_identity=(*stat,sample_input_digest(movie,stat[0]))
+        if input_stat_signature(movie.stat())!=stat:raise ValueError("MP4 thay đổi trong lúc kiểm tra.")
+    else:
+        project=load_edit_project(plan_path)
+    if input_stat_signature(plan_path.stat())!=before:raise ValueError("Kế hoạch đã thay đổi trong lúc đọc.")
+    return SavedRenderResume(plan_path,movie,identity,movie_identity,project)
+
+
+def verify_saved_render_resume(receipt):
+    """Reject an edited plan or an output that appeared/changed during confirmation."""
+    try:current=inspect_saved_render(receipt.plan_path)
+    except (OSError,ValueError) as error:raise ProjectVerificationError("Không xác minh được bản dựng đã lưu: "+str(error)) from error
+    if current!=receipt:raise ProjectVerificationError("Kế hoạch hoặc MP4 cùng tên đã thay đổi; hãy mở lại để tiếp tục.")
+    return current
+
+
+def saved_render_resume_plan(receipt):
+    """Rebuild only a missing export, preserving the saved project settings."""
+    if receipt.project is None or receipt.movie_identity is not None:
+        raise ValueError("MP4 cùng tên đã có; kiểm tra tệp trước, không tự dựng lại.")
+    draft=receipt.project
+    plan=parse_project_command("Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",draft)
+    return plan,draft
+
+
+def review_saved_render_movie(receipt,cancelled=None):
+    """Inspect an existing candidate independently; filename is not provenance."""
+    from postflight import audit_export
+    if receipt.movie_identity is None:raise ValueError("Không có MP4 cùng tên để kiểm tra.")
+    verify_saved_render_resume(receipt)
+    report=audit_export(receipt.movie_path,engine=sys.modules[__name__],cancelled=cancelled)
+    verify_saved_render_resume(receipt)
+    report.add("info","resume_candidate","Chỉ kiểm tra MP4 cùng tên; chưa xác minh phim được dựng từ kế hoạch này.")
+    return report
+
+
 def audit_command_plan(project,cancelled=None):
     """Read-only media audit plus a tiny encoder capability test (no project render)."""
     from quality_check import audit_project
@@ -2990,7 +3064,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None):
         nonlocal worker
         if worker and worker.is_alive():return
         source=command_source if command_source is not None else snapshot_project()
@@ -3009,7 +3083,7 @@ def gui(smoke=False):
                 try:dest=prepare_command_output(selected_files,output_override,save_plan=bool(plan and plan.save_plan))
                 except (ValueError,OSError) as error:messagebox.showerror("Không chọn được nơi xuất",str(error),parent=root);return
             else:
-                dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
+                dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile=initial_output_name)
             if not dest:
                 return
             if Path(dest).exists():
@@ -3055,11 +3129,13 @@ def gui(smoke=False):
             history_warning=""
             try:
                 project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue) if plan else None
+                if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
                 if input_guard is not None:verify_command_inputs(project,input_guard)
                 if plan and plan.save_plan:
                     if cancel.is_set():raise RuntimeError("Đã dừng.")
                     saved_plan,history_warning=save_command_recovery(values[1],project)
                     events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
+                if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
                 if input_guard is not None:verify_command_inputs(project,input_guard)
                 assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
                 baseline=None
@@ -3264,6 +3340,42 @@ def gui(smoke=False):
             if receipt is not None:last_timeline_edit=receipt
             set_status("Đã chỉnh thiết lập; giữ nguyên nguồn. Kiểm tra lại trước khi dựng.","success")
             return
+    def resume_saved_render_ui():
+        if worker and worker.is_alive():return
+        path=choose_recent_project(root,recent_projects_path())
+        if path is None:return
+        if not path:path=filedialog.askopenfilename(parent=root,title="Chọn kế hoạch dựng đã lưu",filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+        if not path:return
+        if not messagebox.askyesno("Tiếp tục bản dựng","Chỉ chọn kế hoạch cục bộ bạn tin cậy. Kiểm tra tệp MP4 cùng tên hoặc dựng lại từ bản kế hoạch; không thay dự án đang mở.",parent=root):return
+        try:
+            receipt=inspect_saved_render(path)
+            if receipt.movie_identity is not None:
+                if messagebox.askyesno("Có MP4 cùng tên",f"{receipt.movie_path}\nChưa xác nhận phim này được dựng từ kế hoạch đã chọn. Chỉ kiểm tra kỹ thuật MP4 hiện có, không dựng hay ghi đè. Tiếp tục?",parent=root):
+                    from quality_gui import open_quality
+                    open_quality(root,UI_COLORS,lambda cancel:review_saved_render_movie(receipt,cancel),title="Kiểm tra MP4 đã có")
+                return
+            plan,source=saved_render_resume_plan(receipt)
+            clips=source.clips
+            media=resolve_command_media(plan,clips,audio=source.audio,subtitles=source.subtitles,music=source.music)
+            effective_dialogue=resolve_command_dialogue(plan,clips,source.dialogue)
+            mode,details=describe_assembly_plan(plan,ordered_inputs(clips,plan.reverse,preserve_order=plan.preserve_order),**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            snapshot=command_project_snapshot(plan,clips,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            guard=None
+            def check(cancel_event):
+                nonlocal guard
+                guard=None
+                verify_saved_render_resume(receipt)
+                report,checked=audit_guarded_command(snapshot,cancel_event)
+                verify_saved_render_resume(receipt)
+                if not cancel_event.is_set():guard=checked
+                return report
+            description=f"Không thấy MP4 cùng tên: {receipt.movie_path}\nDựng từ kế hoạch đã lưu {receipt.plan_path.name}. Kiểm tra lại nguồn, chọn tên MP4 mới và lưu kế hoạch mới. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở.\n\n"+details
+            if not confirm_assembly_plan(root,mode,description,check_task=check,require_check=True,title="Tiếp tục bản dựng đã lưu"):return
+            if guard is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
+            verify_saved_render_resume(receipt);verify_command_inputs(snapshot,guard)
+            start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
+                  initial_output_name="Creative-Studio-tiep-tuc.mp4",resume_receipt=receipt)
+        except Exception as error:messagebox.showerror("Không tiếp tục được",str(error)+"\nNếu thiếu nguồn, dùng Mở dự án để nối lại tệp.",parent=root)
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
     command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
         activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])
@@ -3271,6 +3383,7 @@ def gui(smoke=False):
     command_menu.add_command(label="Từ thư mục clip riêng…",command=lambda:command_dialog(True))
     command_menu.add_command(label="Chỉ chỉnh Timeline…",command=mix_command_dialog)
     command_menu.add_command(label="Hoàn tác lệnh Timeline…",command=undo_timeline_command)
+    command_menu.add_command(label="Tiếp tục bản dựng đã lưu…",command=resume_saved_render_ui)
     command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
@@ -3538,6 +3651,14 @@ def gui(smoke=False):
                     render.assert_called_once()
                     if render.call_args.kwargs["transition_ms"]!=200:raise RuntimeError("Renderer used old transition")
             if snapshot_project()!=editor_before:raise RuntimeError("Folder workflow modified open project")
+            resume_plan=save_edit_project(Path(test_dir).resolve()/"resume.cstudio.json",EditProject((a,b),manual_order=True))
+            with patch.object(engine,"choose_recent_project",return_value=str(resume_plan)),patch.object(messagebox,"askyesno",return_value=True),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(4);render.assert_not_called()
+                if not review.call_args.kwargs["require_check"] or "Không thấy MP4 cùng tên" not in review.call_args.args[2]:raise RuntimeError("Missing resume check requirement")
+            candidate=resume_plan.with_name("resume.mp4");candidate.write_bytes(b"fixture")
+            with patch.object(engine,"choose_recent_project",return_value=str(resume_plan)),patch.object(messagebox,"askyesno",return_value=True),patch("quality_gui.open_quality") as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(4);render.assert_not_called();review.assert_called_once()
+            if snapshot_project()!=editor_before:raise RuntimeError("Saved render resume modified open editor")
             files.clear();ratio.set("9:16");audio.set("");voice_level.set(100);update_project_indicator()
             with patch.object(filedialog,"askdirectory",return_value=str(separate)),patch.object(engine,"choose_assembly_command",return_value=None) as chooser:
                 command_menu.invoke(0);chooser.assert_called_once()

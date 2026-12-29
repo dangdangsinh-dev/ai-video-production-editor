@@ -299,7 +299,7 @@ class WorkflowTests(unittest.TestCase):
         from dataclasses import replace
         from creative_studio_lite import EditProject,prepare_timeline_render_command,command_project_snapshot,resolve_command_dialogue,verify_command_inputs,command_input_manifest,ProjectVerificationError
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d);a,b,c=(root/f"shot-{i}.mp4" for i in range(1,4))
+            root=Path(d).resolve();a,b,c=(root/f"shot-{i}.mp4" for i in range(1,4))
             voice=root/"voice.wav"
             for p in (a,b,c,voice):p.write_bytes(b"fixture")
             source=EditProject((a,c,b),dialogue={b:(voice,"Xin chào")},transition_ms=500)
@@ -913,6 +913,67 @@ class WorkflowTests(unittest.TestCase):
             with patch("creative_studio_lite.audit_command_plan",return_value=bad):
                 report,guard,repair=audit_command_with_repair_guard(project)
             self.assertIsNone(guard);self.assertIsNone(repair);self.assertIsNone(report.suggested_transition_ms)
+
+    def test_saved_render_resume_routes_missing_or_existing_and_rejects_changes(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_edit_project,inspect_saved_render,verify_saved_render_resume,saved_render_resume_plan,review_saved_render_movie,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=(root/f"shot-{i}.mp4" for i in range(1,3))
+            for clip in (a,b):clip.write_bytes(b"fixture")
+            path=save_edit_project(root/"film.cstudio.json",EditProject((b,a),manual_order=True,transition_ms=200,reverse=True))
+            original=path.read_bytes()
+            receipt=inspect_saved_render(path)
+            self.assertIsNone(receipt.movie_identity)
+            plan,draft=saved_render_resume_plan(receipt)
+            self.assertTrue(plan.check_before and plan.save_plan and plan.audit_after and plan.reverse and plan.preserve_order)
+            self.assertEqual(draft.clips,(b,a));self.assertEqual(draft.transition_ms,200)
+            self.assertEqual(verify_saved_render_resume(receipt),receipt)
+            movie=root/"film.mp4";movie.write_bytes(b"film")
+            with self.assertRaises(ProjectVerificationError):verify_saved_render_resume(receipt)
+            present=inspect_saved_render(path)
+            self.assertIsNone(present.project)
+            with self.assertRaises(ValueError):saved_render_resume_plan(present)
+            a.unlink() # output checking does not depend on original clips
+            with patch("postflight.audit_export",return_value=Report("Movie")) as audit:
+                report=review_saved_render_movie(present)
+                self.assertIn("resume_candidate",[code for _,code,_ in report.issues])
+                self.assertEqual(audit.call_args.args[0],movie)
+                self.assertNotIn("settings",audit.call_args.kwargs)
+            movie.write_bytes(b"new!")
+            with self.assertRaises(ProjectVerificationError):review_saved_render_movie(present)
+            present=inspect_saved_render(path)
+            path.write_bytes(original+b"\n")
+            with self.assertRaises(ProjectVerificationError):verify_saved_render_resume(present)
+            self.assertEqual(movie.read_bytes(),b"new!")
+            uppercase=movie.with_suffix(".MP4")
+            movie.rename(uppercase)
+            existing=inspect_saved_render(path)
+            self.assertIsNotNone(existing.movie_identity)
+            self.assertEqual(existing.movie_path.resolve(),uppercase.resolve())
+            uppercase.unlink()
+            with self.assertRaises(FileNotFoundError):inspect_saved_render(path)
+            movie.mkdir()
+            with self.assertRaises(ValueError):inspect_saved_render(path)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_saved_render_resume_real_output_review_without_rerendering(self):
+        from creative_studio_lite import EditProject,save_edit_project,inspect_saved_render,saved_render_resume_plan,audit_guarded_command,verify_command_inputs,render_edit_project,review_saved_render_movie
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+            source=clip.read_bytes();saved=save_edit_project(root/"film.cstudio.json",EditProject((clip,)))
+            before=saved.read_bytes()
+            receipt=inspect_saved_render(saved)
+            plan,draft=saved_render_resume_plan(receipt)
+            report,guard=audit_guarded_command(draft)
+            self.assertEqual(report.counts()["error"],0,report.text());self.assertIsNotNone(guard)
+            verify_command_inputs(draft,guard)
+            movie=render_edit_project(saved,receipt.movie_path,progress=lambda _:None,verify=True)
+            data=movie.read_bytes()
+            self.assertEqual(review_saved_render_movie(inspect_saved_render(saved)).counts()["error"],0)
+            self.assertEqual(movie.read_bytes(),data)
+            self.assertEqual(saved.read_bytes(),before);self.assertEqual(clip.read_bytes(),source)
 
     def test_command_recovery_history_failure_is_nonfatal(self):
         from unittest.mock import patch
