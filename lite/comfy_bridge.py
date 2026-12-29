@@ -321,11 +321,112 @@ class MovieInterrupted(RuntimeError):
         self.checks=tuple(checks)
         self.cancelled=bool(cancelled)
         self.cause=str(error)
+        self.recovery_path=None;self.recovery_notice="";self.project_digest=None
         detail=(f"Mở lại dự án {self.project} để sửa và xuất lại." if self.project is not None else
                 "Có thể nhập các clip vào trình dựng; chưa lưu dự án.")
         if self.project is not None:detail+=f" Báo cáo kiểm tra (nếu đã hoàn tất): {self.project.parent}."
         if self.movie is not None:detail+=f" MP4 đã lưu tại {self.movie}; chưa nghiệm thu, cần kiểm tra lại."
         super().__init__(f"{error}\nCác clip đã tạo vẫn ở {self.source_folder}. {detail}")
+
+
+MOVIE_RECOVERY_NAME="movie-interrupted.crecovery.json"
+MOVIE_RECOVERY_LIMIT=1_000_000
+
+
+def movie_project_digest(path):
+    """Bounded hash of the exact saved edit project, never its media."""
+    path=Path(path)
+    if path.is_symlink() or not path.is_file():raise ValueError("Dự án phục hồi không còn là tệp cục bộ hợp lệ.")
+    with path.open("rb") as handle:data=handle.read(MOVIE_RECOVERY_LIMIT+1)
+    if not data or len(data)>MOVIE_RECOVERY_LIMIT:raise ValueError("Dự án phục hồi trống hoặc quá lớn.")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _checked_movie_recovery(value,folder):
+    """Strict, historical data only; never resolve or open a referenced media path."""
+    from planning_workspace import checked_resume_hint
+    from quality_check import MovieCheckEvidence
+    keys={"schemaVersion","kind","projectSha256","sourceFolder","movie","stage","cancelled","cause","checks"}
+    if (not isinstance(value,dict) or set(value)!=keys or type(value["schemaVersion"]) is not int or
+        value["schemaVersion"]!=1 or value["kind"]!="creative-studio-movie-interrupted" or
+        value["stage"] not in ("before","render","after") or type(value["cancelled"]) is not bool or
+        not isinstance(value["projectSha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",value["projectSha256"])):
+        raise ValueError("Nhật ký phục hồi dựng phim không hợp lệ.")
+    def checked_text(text,limit):
+        if not isinstance(text,str) or len(text)>limit or any((ord(c)<32 and c not in "\r\n\t") or 0xD800<=ord(c)<=0xDFFF for c in text):
+            raise ValueError("Nội dung nhật ký phục hồi không hợp lệ.")
+        return text
+    source=checked_resume_hint(value["sourceFolder"])
+    movie=checked_resume_hint(value["movie"])
+    if source is None or (movie is not None and Path(movie).suffix.lower()!=".mp4") or (value["stage"]=="after")!=(movie is not None):
+        raise ValueError("Đường dẫn hoặc giai đoạn phục hồi không khớp.")
+    rows=value["checks"];checks=[];seen=[]
+    if not isinstance(rows,list) or len(rows)>2:raise ValueError("Danh sách kiểm tra phục hồi không hợp lệ.")
+    for row in rows:
+        if (not isinstance(row,dict) or set(row)!={"phase","summary","issues","reportSaved","suggestedTransitionMs"} or
+            row["phase"] not in ("before","after") or row["phase"] in seen or
+            (row["phase"]=="after" and (seen!=["before"] or value["stage"]!="after")) or
+            type(row["reportSaved"]) is not bool or not isinstance(row["issues"],list) or len(row["issues"])>1000):
+            raise ValueError("Dấu kiểm tra phục hồi không hợp lệ.")
+        seen.append(row["phase"]);issues=[]
+        for issue in row["issues"]:
+            if (not isinstance(issue,list) or len(issue)!=3 or issue[0] not in ("info","warning","error")):
+                raise ValueError("Chi tiết kiểm tra phục hồi không hợp lệ.")
+            issues.append((issue[0],checked_text(issue[1],100),checked_text(issue[2],20000)))
+        suggestion=row["suggestedTransitionMs"]
+        if suggestion is not None and (type(suggestion) is not int or suggestion not in (0,200,300,500) or row["phase"]!="before"):
+            raise ValueError("Gợi ý chuyển cảnh phục hồi không hợp lệ.")
+        path=folder/("quality-"+row["phase"]+".txt") if row["reportSaved"] else None
+        checks.append(MovieCheckEvidence(row["phase"],checked_text(row["summary"],20000),tuple(issues),path,suggestion))
+    failure=MovieInterrupted(checked_text(value["cause"],100000),Path(source),folder/"film.cstudio.json",
+        Path(movie) if movie is not None else None,value["stage"],checks=checks,cancelled=value["cancelled"])
+    failure.project_digest=value["projectSha256"]
+    return failure
+
+
+def save_movie_recovery(failure,project_digest):
+    """Publish one local diagnostic snapshot beside an already-saved project."""
+    if failure.project is None or failure.project.name!="film.cstudio.json":raise ValueError("Chưa có dự án để lưu nhật ký.")
+    folder=failure.project.parent;dest=folder/MOVIE_RECOVERY_NAME
+    rows=[]
+    for check in failure.checks:
+        if check.path is not None and check.path!=folder/("quality-"+check.phase+".txt"):
+            raise ValueError("Đường dẫn báo cáo không khớp dự án.")
+        rows.append({"phase":check.phase,"summary":check.summary,"issues":[list(i) for i in check.issues],
+                     "reportSaved":check.path is not None,"suggestedTransitionMs":check.suggested_transition_ms})
+    value={"schemaVersion":1,"kind":"creative-studio-movie-interrupted","projectSha256":project_digest,
+           "sourceFolder":str(failure.source_folder),"movie":str(failure.movie) if failure.movie is not None else None,
+           "stage":failure.stage,"cancelled":failure.cancelled,"cause":failure.cause,"checks":rows}
+    _checked_movie_recovery(value,folder)
+    data=(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
+    if len(data)>MOVIE_RECOVERY_LIMIT:raise ValueError("Nhật ký phục hồi quá lớn.")
+    if dest.exists() or dest.is_symlink():raise FileExistsError("Nhật ký phục hồi đã có; không ghi đè.")
+    with tempfile.TemporaryDirectory(prefix=".movie-recovery-",dir=folder) as temp:
+        draft=Path(temp)/"journal.json";draft.write_bytes(data);publish_exclusive(draft,dest)
+    return dest
+
+
+def load_movie_recovery(path):
+    """Load only the selected journal; referenced files remain unverified."""
+    from creative_studio_lite import project_path,strict_project_json
+    raw=Path(path).expanduser().absolute()
+    if raw.name!=MOVIE_RECOVERY_NAME or raw.is_symlink():raise ValueError("Chọn đúng nhật ký movie-interrupted.crecovery.json.")
+    path=project_path(raw)
+    if not path.is_file():raise ValueError("Nhật ký phục hồi không phải tệp.")
+    with path.open("rb") as handle:data=handle.read(MOVIE_RECOVERY_LIMIT+1)
+    if len(data)>MOVIE_RECOVERY_LIMIT:raise ValueError("Nhật ký phục hồi quá lớn.")
+    try:value=strict_project_json(data.decode("utf-8-sig"))
+    except (UnicodeError,json.JSONDecodeError) as error:raise ValueError("Nhật ký phục hồi không phải JSON UTF-8 hợp lệ.") from error
+    result=_checked_movie_recovery(value,path.parent)
+    result.recovery_path=path
+    return result
+
+
+def verify_movie_recovery_project(failure):
+    """Only on explicit Open; stale or missing project is not the previous draft."""
+    if failure.project_digest is not None and movie_project_digest(failure.project)!=failure.project_digest:
+        raise ValueError("Dự án đã thay đổi sau lần dừng. Mở riêng bằng Mở dự án và kiểm tra lại.")
+    return failure.project
 
 
 def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,request=json_request,download=download_output,wait_seconds=2,timeout=1800,*,scene_numbers=None,on_batch=None,before_scene=None):
@@ -590,7 +691,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
         # Do not place new files in the user's source folder.
         project_folder=parent/("CreativeStudio-"+uuid.uuid4().hex[:10])
     project=project_folder/"film.cstudio.json"
-    saved_project=None;written_movie=None;stage="save-project";checks=[]
+    saved_project=None;written_movie=None;stage="save-project";checks=[];saved_digest=None;digest_notice=""
     try:
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
         progress("Bước 2/4: lưu dự án dựng phim.")
@@ -601,6 +702,8 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
             transition_ms=transition_ms,dialogue=lines,asr_model=asr,music=background,
             music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume))
         stage="before"
+        try:saved_digest=movie_project_digest(saved_project)
+        except (OSError,ValueError) as error:digest_notice=str(error)
         history_notice=record_recent_project(project)
         if history_notice:progress(history_notice.strip())
         if cancelled.is_set():raise RuntimeError("Đã dừng trước khi dựng.")
@@ -624,4 +727,12 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
             **({"verify_reviewed_source":verify_reviewed_source} if verify_reviewed_source is not None else {}))
         return movie,project
     except Exception as error:
-        raise MovieInterrupted(error,source_folder,saved_project,written_movie,stage,checks=checks,cancelled=cancelled.is_set()) from error
+        failure=MovieInterrupted(error,source_folder,saved_project,written_movie,stage,checks=checks,cancelled=cancelled.is_set())
+        if saved_project is not None:
+            failure.project_digest=saved_digest
+            try:
+                if saved_digest is None:raise ValueError(digest_notice or "Chưa ghi nhận dấu vân tay dự án.")
+                failure.recovery_path=save_movie_recovery(failure,saved_digest)
+            except (OSError,ValueError,TypeError) as journal_error:
+                failure.recovery_notice=str(journal_error)
+        raise failure from error

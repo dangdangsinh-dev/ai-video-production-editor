@@ -176,6 +176,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Dựng từ clip đã có…",command=lambda:start_movie(existing_only=True))
     review_menu.add_command(label="Kinh nghiệm phim vừa xuất…",command=lambda:review_last_movie(),state="disabled")
     review_menu.add_command(label="Phục hồi lần dựng vừa lỗi…",command=lambda:review_movie_failure(),state="disabled")
+    review_menu.add_command(label="Mở nhật ký phục hồi dựng phim…",command=lambda:open_movie_recovery_file())
     review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
@@ -793,6 +794,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     def review_movie_failure():
         if not busy and last_movie_failure is not None and offer_movie_recovery(last_movie_failure):
             close()
+    def open_movie_recovery_file():
+        if busy:return
+        from comfy_bridge import load_movie_recovery
+        path=filedialog.askopenfilename(parent=window,title="Chọn nhật ký phục hồi dựng phim đã lưu",
+            initialdir=str(last_movie_failure.recovery_path.parent) if last_movie_failure is not None and last_movie_failure.recovery_path is not None else None,
+            filetypes=[("Nhật ký phục hồi dựng phim","*.crecovery.json")])
+        if not path:return
+        try:failure=load_movie_recovery(path)
+        except (OSError,ValueError,TypeError) as error:messagebox.showerror("Không mở được nhật ký phục hồi",str(error),parent=window);return
+        if offer_movie_recovery(failure):close()
     def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
@@ -1395,18 +1406,27 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         sync_scene_progress()
         with tempfile.TemporaryDirectory() as temp:
             progress_folder=Path(temp).resolve();(progress_folder/"shot-001.mp4").write_bytes(b"fixture")
-            from comfy_bridge import MovieInterrupted
+            from comfy_bridge import MovieInterrupted,save_movie_recovery,load_movie_recovery,movie_project_digest
             from quality_check import MovieCheckEvidence,Report
             from unittest.mock import Mock
             saved=progress_folder/"film.cstudio.json";saved.write_text("fixture",encoding="utf-8")
             report=Report("Lỗi trước dựng");report.add("error","srt_end","SRT dài hơn phim")
             failure=MovieInterrupted(RuntimeError("preflight failed"),progress_folder,saved,None,"before",
                                      checks=(MovieCheckEvidence.capture("before",report),))
+            journal=save_movie_recovery(failure,movie_project_digest(saved))
+            failure=load_movie_recovery(journal)
+            with patch.object(filedialog,"askopenfilename",return_value=""),patch("comfy_bridge.load_movie_recovery",side_effect=AssertionError("Cancelled journal selection")):
+                open_movie_recovery_file()
             opener=Mock(return_value=False)
             if offer_movie_recovery(failure,opener,smoke=True):raise RuntimeError("Cancelled project open closed planner")
             opener.assert_called_once()
             if opener.call_args.args[0]!=saved:raise RuntimeError("Recovery opened wrong project")
             opener.reset_mock();opener.return_value=True
+            saved.write_bytes(b"changed")
+            with patch.object(messagebox,"showerror") as warning:
+                if offer_movie_recovery(failure,opener,smoke=True):raise RuntimeError("Stale recovery opened changed project")
+                warning.assert_called_once();opener.assert_not_called()
+            saved.write_text("fixture",encoding="utf-8")
             if not offer_movie_recovery(failure,opener,smoke=True):raise RuntimeError("Recovery did not open saved project")
             opener.assert_called_once()
             opener.reset_mock()

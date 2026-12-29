@@ -240,7 +240,13 @@ def movie_recovery_text(failure):
                   "Thư mục clip: "+str(failure.source_folder),
                   "Dự án: "+(str(failure.project) if failure.project is not None else "Chưa lưu được"),
                   "MP4: "+(str(failure.movie)+" (chưa nghiệm thu)" if failure.movie is not None else "Chưa xác nhận đã ghi"),
-                  "Các đường dẫn trên cần được kiểm tra lại khi mở.","","VIỆC NÊN LÀM",default])
+                  "Các đường dẫn trên cần được kiểm tra lại khi mở."])
+    if getattr(failure,"recovery_path",None) is not None:
+        lines.extend(["Nhật ký phục hồi: "+str(failure.recovery_path),
+                      "Bằng chứng lịch sử tại lúc dừng; không xác nhận tệp/MP4 hiện còn nguyên. Giữ nhật ký riêng trên máy."])
+    elif getattr(failure,"recovery_notice",""):
+        lines.append("Chưa lưu được nhật ký phục hồi: "+failure.recovery_notice)
+    lines.extend(["","VIỆC NÊN LÀM",default])
     phase={"before":"before","after":"after"}.get(failure.stage)
     check=next((x for x in reversed(failure.checks) if x.phase==phase),None)
     advised=[]

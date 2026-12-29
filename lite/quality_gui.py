@@ -162,7 +162,8 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
         nonlocal opened
         if failure.project is None or on_open_project is None:return
         try:
-            if not on_open_project(failure.project,window):return
+            from comfy_bridge import verify_movie_recovery_project
+            if not on_open_project(verify_movie_recovery_project(failure),window):return
         except Exception as error:
             messagebox.showerror("Không mở được dự án phục hồi",str(error),parent=window);return
         opened=True;close()

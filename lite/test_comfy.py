@@ -798,6 +798,13 @@ with wave.open(a.f,'wb') as w:
             diagnosis=movie_recovery_text(failure.exception)
             self.assertIn("Rút ngắn mốc kết thúc SRT",diagnosis)
             self.assertIn("Chưa xác nhận đã ghi",diagnosis)
+            journal=failure.exception.recovery_path
+            self.assertEqual(journal,project.parent/cb.MOVIE_RECOVERY_NAME)
+            restored=cb.load_movie_recovery(journal)
+            self.assertEqual(restored.checks,failure.exception.checks)
+            self.assertEqual(restored.stage,"before")
+            self.assertEqual(cb.verify_movie_recovery_project(restored),project)
+            self.assertIn("Rút ngắn mốc kết thúc SRT",movie_recovery_text(restored))
             self.assertEqual(load_edit_project(project).subtitles,srt)
             self.assertIn("SRT kết thúc",(project.parent/"quality-before.txt").read_text(encoding="utf-8"))
             self.assertFalse((project.parent/"quality-after.txt").exists())
@@ -837,6 +844,9 @@ with wave.open(a.f,'wb') as w:
             diagnosis=movie_recovery_text(failure.exception)
             self.assertIn("Kiểm tra nguồn tiếng và chế độ phối âm",diagnosis)
             self.assertIn("chưa nghiệm thu",diagnosis)
+            journal=failure.exception.recovery_path;restored=cb.load_movie_recovery(journal)
+            self.assertEqual((restored.stage,restored.movie,restored.checks),("after",output,failure.exception.checks))
+            self.assertIn("chưa nghiệm thu",movie_recovery_text(restored))
             self.assertTrue(output.is_file())
             self.assertTrue(project.is_file())
             after=project.parent/"quality-after.txt";before=after.read_bytes()
@@ -941,8 +951,64 @@ with wave.open(a.f,'wb') as w:
             self.assertIsNone(evidence.path)
             self.assertIn("Rút ngắn lời thoại",movie_recovery_text(error))
             self.assertFalse((folder/"quality-before.txt").exists())
+            restored=cb.load_movie_recovery(error.recovery_path)
+            self.assertIsNone(restored.checks[0].path)
+            self.assertIn("Rút ngắn lời thoại",movie_recovery_text(restored))
             self.assertTrue(all(x.read_bytes()==b"fixture" for x in clips))
             self.assertFalse((base/"movie.mp4").exists())
+
+    def test_movie_recovery_local_snapshot_is_strict_and_does_not_open_media(self):
+        from quality_check import Report,MovieCheckEvidence,movie_recovery_text
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();project=base/"film.cstudio.json";project.write_bytes(b"saved project")
+            source=base/"missing source";movie=base/"missing movie.mp4"
+            report=Report("After");report.add("error","missing_audio","Thiếu tiếng")
+            before=MovieCheckEvidence.capture("before",Report("Before"))
+            after=MovieCheckEvidence.capture("after",report)
+            failure=cb.MovieInterrupted(RuntimeError("postflight failed"),source,project,movie,"after",checks=(before,after),cancelled=True)
+            digest=cb.movie_project_digest(project);journal=cb.save_movie_recovery(failure,digest)
+            original=journal.read_bytes()
+            with self.assertRaises(FileExistsError):cb.save_movie_recovery(failure,digest)
+            self.assertEqual(journal.read_bytes(),original)
+            project.unlink()
+            with patch.object(cb,"movie_project_digest",side_effect=AssertionError("must not read project")), \
+                 patch.object(cb,"probe",side_effect=AssertionError("must not read media")), \
+                 patch.object(cb.http.client,"HTTPConnection",side_effect=AssertionError("no network")):
+                restored=cb.load_movie_recovery(journal)
+            self.assertEqual((restored.project,restored.movie,restored.source_folder),(project,movie,source))
+            self.assertTrue(restored.cancelled);self.assertEqual(restored.checks,(before,after))
+            self.assertIn("Bằng chứng lịch sử",movie_recovery_text(restored))
+            with self.assertRaises(ValueError):cb.verify_movie_recovery_project(restored)
+            project.write_bytes(b"saved project")
+            self.assertEqual(cb.verify_movie_recovery_project(restored),project)
+            project.write_bytes(b"other project")
+            with self.assertRaisesRegex(ValueError,"đã thay đổi"):cb.verify_movie_recovery_project(restored)
+            data=json.loads(original)
+            for changed in (dict(data,sourceFolder="https://invalid"),dict(data,movie=None),dict(data,stage="render"),
+                            dict(data,projectSha256="bad"),dict(data,checks=[data["checks"][1]]),
+                            dict(data,schemaVersion=True),dict(data,project="other.cstudio.json")):
+                with self.subTest(changed=changed):
+                    journal.write_text(json.dumps(changed),encoding="utf-8")
+                    with self.assertRaises(ValueError):cb.load_movie_recovery(journal)
+            journal.write_bytes(b'{"kind":"a","kind":"b"}')
+            with self.assertRaises(ValueError):cb.load_movie_recovery(journal)
+            journal.write_bytes(b"x"*(cb.MOVIE_RECOVERY_LIMIT+1))
+            with self.assertRaises(ValueError):cb.load_movie_recovery(journal)
+
+    def test_movie_recovery_write_failure_keeps_original_diagnosis(self):
+        from quality_check import movie_recovery_text
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"batch";folder.mkdir()
+            clips=[folder/"shot-001.mp4",folder/"shot-002.mp4"]
+            for x in clips:x.write_bytes(b"fixture")
+            with patch.object(cb,"generate_batch",return_value=clips),patch("creative_studio_lite.render_edit_project",side_effect=RuntimeError("original render error")), \
+                 patch.object(cb,"save_movie_recovery",side_effect=OSError("disk journal error")):
+                with self.assertRaises(cb.MovieInterrupted) as failure:
+                    cb.generate_movie(PLAN,GRAPH,base/"movie.mp4",True,progress=lambda _:None)
+            error=failure.exception
+            self.assertEqual(error.cause,"original render error");self.assertIsNone(error.recovery_path)
+            self.assertIn("disk journal error",movie_recovery_text(error))
+            self.assertTrue(error.project.is_file());self.assertFalse((folder/cb.MOVIE_RECOVERY_NAME).exists())
 
     def test_stop_after_submit_does_not_retry(self):
         cancel=threading.Event();posts=[]

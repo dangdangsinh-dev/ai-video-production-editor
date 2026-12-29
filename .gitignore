@@ -54,3 +54,6 @@ matchering/
 *.sw?
 .gemini
 src/assets/videos/
+
+# Local postproduction recovery diagnostics
+*.crecovery.json
