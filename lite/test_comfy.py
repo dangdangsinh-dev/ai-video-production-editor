@@ -118,12 +118,85 @@ class ComfyTests(unittest.TestCase):
             status=inspect_scene_batch(error.folder,plan)
             self.assertEqual(list(status["verified"]),[1]);self.assertEqual(status["pending"],[2,3])
             self.assertFalse(status["stale"] or status["unrecorded"])
-            self.assertEqual(set(x.name for x in (error.folder/SCENE_BATCH_FOLDER).iterdir()),{"batch.json","shot-001.json"})
+            self.assertEqual(set(x.name for x in (error.folder/SCENE_BATCH_FOLDER).iterdir()),{"batch.json","shot-001.json","submit-001.json","ack-001.json","submit-002.json"})
             self.assertEqual((error.folder/"shot-001.mp4").read_bytes(),b"first complete")
             self.assertEqual(old.read_bytes(),b"old")
             next_batch=generation_selection(plan,new_progress(plan),error.folder)
             self.assertEqual(next_batch["selected"],[2,3])
             self.assertNotIn("shot-001",repr(next_batch["selected"]))
+
+    def test_recovery_reports_known_jobs_and_never_resubmits(self):
+        from scene_progress import begin_scene_batch,record_scene_intent,record_scene_ack,inspect_scene_batch,SCENE_BATCH_FOLDER
+        plan={"ratio":"9:16","shots":[{"shot":i,"prompt":"Scene "+str(i)} for i in range(1,9)]}
+        bid="a"*32;namespace="CreativeStudioLite/"+bid
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)/("CreativeStudio-"+bid[:10]);folder.mkdir()
+            begin_scene_batch(folder,plan,list(range(1,9)),batch_id=bid,save_node="3")
+            for n in range(1,8):record_scene_intent(folder,plan,n)
+            for n in (1,2,3,4,5,7):record_scene_ack(folder,plan,n,"job-"+str(n))
+            (folder/"shot-007.mp4").write_bytes(b"existing")
+            def row(n,sub):
+                return {"status":{"completed":True},"outputs":{"3":{"videos":[{"filename":f"shot-{n:03}_001.mp4","subfolder":sub,"type":"output"}]}}}
+            def graph(n):
+                return {"3":{"class_type":"SaveVideo","inputs":{"filename_prefix":namespace+f"/shot-{n:03}"}}}
+            requests=[];downloads=[]
+            def request(path,payload=None):
+                self.assertIsNone(payload);requests.append(path)
+                if path=="/history/job-1":return {"job-1":row(1,namespace)}
+                if path=="/history/job-2":return {}
+                if path=="/history/job-3":return {}
+                if path=="/history/job-4":return {"job-4":{"status":{"status_str":"error"}}}
+                if path=="/history/job-5":return {"job-5":row(5,"foreign")}
+                if path=="/queue":return {"queue_running":[[0,"job-2",graph(2)]],"queue_pending":[[1,"job-3",graph(3)]]}
+                self.fail("unexpected request "+path)
+            def download(name,sub,target,cancel):
+                downloads.append((name,sub));target.write_bytes(b"recovered")
+            with patch.object(cb,"probe",return_value={"format":{"format_name":"mp4","duration":"1"},"streams":[{"codec_type":"video"}]}),patch.object(cb,"executable",return_value="ffprobe"):
+                self.assertEqual(cb.recover_scene_jobs(plan,folder,True,request=request,download=download),
+                    {1:"downloaded",2:"running",3:"queued",4:"failed",5:"conflict",6:"uncertain",7:"conflict",8:"not-submitted"})
+                self.assertEqual(cb.recover_scene_jobs(plan,folder,True,request=request,download=download)[1],"verified")
+            self.assertEqual(downloads,[("shot-001_001.mp4",namespace)])
+            self.assertEqual(requests.count("/queue"),2)
+            self.assertEqual((folder/"shot-007.mp4").read_bytes(),b"existing")
+            self.assertEqual(list(inspect_scene_batch(folder,plan)["verified"]),[1])
+            broken=folder/SCENE_BATCH_FOLDER/"ack-002.json"
+            value=json.loads(broken.read_text());value["promptId"]="job-1";broken.write_text(json.dumps(value))
+            with self.assertRaises(ValueError):cb.recover_scene_jobs(plan,folder,True,request=self.fail)
+            revised=copy.deepcopy(plan);revised["shots"][0]["prompt"]="changed"
+            with self.assertRaises(ValueError):cb.recover_scene_jobs(revised,folder,True,request=self.fail)
+
+    def test_recovery_rechecks_job_markers_after_download(self):
+        from scene_progress import begin_scene_batch,record_scene_intent,record_scene_ack,SCENE_BATCH_FOLDER
+        bid="b"*32;namespace="CreativeStudioLite/"+bid
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)/("CreativeStudio-"+bid[:10]);folder.mkdir()
+            begin_scene_batch(folder,PLAN,[1],batch_id=bid,save_node="3")
+            record_scene_intent(folder,PLAN,1);record_scene_ack(folder,PLAN,1,"job-1")
+            def request(path):
+                self.assertEqual(path,"/history/job-1")
+                return {"job-1":{"status":{"completed":True},"outputs":{"3":{"videos":[
+                    {"filename":"shot-001_001.mp4","subfolder":namespace,"type":"output"}]}}}}
+            def download(name,sub,target,cancel):
+                target.write_bytes(b"fixture")
+                ack=folder/SCENE_BATCH_FOLDER/"ack-001.json"
+                value=json.loads(ack.read_text());value["promptId"]="job-other";ack.write_text(json.dumps(value))
+            with patch.object(cb,"probe",return_value={"format":{"format_name":"mp4","duration":"1"},"streams":[{"codec_type":"video"}]}),patch.object(cb,"executable",return_value="ffprobe"):
+                with self.assertRaisesRegex(ValueError,"Nhật ký thay đổi"):
+                    cb.recover_scene_jobs(PLAN,folder,True,request=request,download=download)
+            self.assertFalse((folder/"shot-001.mp4").exists())
+            self.assertFalse((folder/SCENE_BATCH_FOLDER/"shot-001.json").exists())
+
+    def test_recovery_legacy_unconfirmed_and_queue_mismatch(self):
+        from scene_progress import begin_scene_batch
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d)
+            begin_scene_batch(folder,PLAN,[1,2])
+            self.assertEqual(cb.recover_scene_jobs(PLAN,folder,True,request=self.fail),{1:"legacy",2:"legacy"})
+            with self.assertRaises(ValueError):cb.recover_scene_jobs(PLAN,folder,False,request=self.fail)
+            cancel=threading.Event();cancel.set()
+            with self.assertRaises(RuntimeError):cb.recover_scene_jobs(PLAN,folder,True,cancel,request=self.fail)
+        graph={"3":{"class_type":"SaveVideo","inputs":{"filename_prefix":"unrelated"}}}
+        self.assertEqual(cb._observed_queue({"queue_running":[[0,"job-1",graph]],"queue_pending":[]},"job-1","3","expected"),"unknown")
 
     def test_invalid_selection_never_contacts_provider(self):
         with tempfile.TemporaryDirectory() as d:
@@ -204,6 +277,15 @@ class ComfyTests(unittest.TestCase):
                 self.assertAlmostEqual(float(info["format"]["duration"]),.8,delta=.12)
                 self.assertEqual(len(submitted),4)
                 self.assertEqual(len(downloads),4)
+                def interrupted_download(*args):raise RuntimeError("local download interrupted")
+                with patch.object(cb,"PORT",server.server_port):
+                    with self.assertRaises(cb.BatchInterrupted) as interruption:
+                        cb.generate_batch(PLAN,GRAPH,base,True,progress=lambda _:None,download=interrupted_download)
+                    recovery=cb.recover_scene_jobs(PLAN,interruption.exception.folder,True)
+                    self.assertEqual(recovery,{1:"downloaded",2:"not-submitted"})
+                    self.assertEqual(cb.recover_scene_jobs(PLAN,interruption.exception.folder,True),{1:"verified",2:"not-submitted"})
+                self.assertEqual(len(submitted),5)
+                self.assertEqual(len(downloads),5)
             finally:server.shutdown();server.server_close();thread.join(timeout=3)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")

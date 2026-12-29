@@ -58,8 +58,9 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     summary_widget=ttk.Label(body,textvariable=summary,style="Section.TLabel",wraplength=620)
     summary_widget.pack(anchor="w",pady=(0,4))
     toolbar=ttk.Frame(body);toolbar.pack(fill="x")
-    source_widget=ttk.Label(body,textvariable=source_label,wraplength=620,style="Muted.TLabel")
-    source_widget.pack(anchor="w",pady=4)
+    source_row=ttk.Frame(body);source_row.pack(fill="x",pady=4)
+    source_widget=ttk.Label(source_row,textvariable=source_label,wraplength=450,style="Muted.TLabel")
+    source_widget.pack(side="left",fill="x",expand=True)
     filter_row=ttk.Frame(body);filter_row.pack(fill="x",pady=(0,4))
     ttk.Label(filter_row,text="Hiện:").pack(side="left")
     filter_box=ttk.Combobox(filter_row,textvariable=filter_name,values=tuple(FILTERS),state="readonly",width=21)
@@ -70,8 +71,9 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     message_widget=ttk.Label(footer,textvariable=message,wraplength=620,style="Muted.TLabel")
     message_widget.pack(anchor="w",pady=4)
     def fit_labels(event):
-        for widget in (summary_widget,source_widget,message_widget):
+        for widget in (summary_widget,message_widget):
             widget.configure(wraplength=max(200,event.width-24))
+        source_widget.configure(wraplength=max(160,event.width-recover_button.winfo_reqwidth()-40))
     body.bind("<Configure>",fit_labels)
     table=ttk.Frame(body);table.pack(fill="both",expand=True)
     tree=ttk.Treeview(table,columns=("status","files","description"),show="tree headings",selectmode="extended",height=7)
@@ -178,6 +180,38 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if path:
             folder=Path(path);batch_hint=None;batch_import_button.configure(text="Nhập nhiều clip")
             scan();publish()
+    def recover_jobs():
+        nonlocal batch_hint
+        from comfy_bridge import recover_scene_jobs
+        path=filedialog.askdirectory(parent=window,title="Chọn chính thư mục batch ComfyUI cần khôi phục",
+                                     initialdir=str(folder) if folder else None)
+        if not path:return
+        if not messagebox.askyesno("Kiểm tra tác vụ ComfyUI",
+            "Thư mục batch: "+path+"\nChỉ đọc lịch sử/hàng đợi tại 127.0.0.1:8188 và tải MP4 hoàn thành đúng mã cảnh vào batch. "
+            "Không gửi prompt, không hủy tác vụ, không ghi đè hay tự nhập vào bộ clip chính. Xác nhận máy chủ cục bộ tin cậy?",parent=window):return
+        try:
+            source=Path(path).resolve(strict=True)
+            outcome=digest_task("Khôi phục tác vụ ComfyUI",lambda cancel:recover_scene_jobs(plan,source,True,cancel),
+                detail="Đọc mã tác vụ đã lưu và tải clip hoàn thành; không gọi tạo video mới.",wait_cancel=True)
+        except Exception as error:
+            if folder:scan()
+            messagebox.showwarning("Chưa khôi phục hết",str(error)+"\nCác clip đã ghi vẫn giữ nguyên. Quét lại batch trước khi làm tiếp.",parent=window);return
+        labels={"verified":"Đã có và khớp nhật ký","downloaded":"Vừa tải và xác minh","running":"Đang chạy (tại lúc kiểm tra)",
+                "queued":"Đang chờ (tại lúc kiểm tra)","failed":"Máy chủ báo lỗi","unknown":"Chưa xác định trạng thái",
+                "uncertain":"Đã ghi ý định gửi, chưa có mã xác nhận","not-submitted":"Chưa có mốc gửi",
+                "legacy":"Batch cũ chưa lưu mã tác vụ","conflict":"Tệp hoặc kết quả xung đột"}
+        lines=[label+": "+", ".join(str(n) for n,v in outcome.items() if v==key)+"." for key,label in labels.items() if key in outcome.values()]
+        same=folder is not None and Path(folder).resolve()==source
+        if folder:scan()
+        if not same and any(v in ("downloaded","verified") for v in outcome.values()):
+            if folder:
+                batch_hint=source;batch_import_button.configure(text="Nhập batch")
+                lines.append("Có thể bấm Nhập batch để xem đề xuất nhập riêng.")
+            else:lines.append("Chọn thư mục clip để dùng batch này hoặc nhập vào bộ cảnh chính.")
+        lines.append("Không tự tạo lại hoặc duyệt cảnh. Trạng thái có thể thay đổi sau khi kiểm tra.")
+        messagebox.showinfo("Kết quả kiểm tra tác vụ","\n".join(lines),parent=window)
+    recover_button=ttk.Button(source_row,text="Khôi phục ComfyUI",command=recover_jobs)
+    recover_button.pack(side="right",padx=(8,0))
     def replace_selected():
         ids=selected()
         if len(ids)!=1 or not folder:return
@@ -426,7 +460,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         for states,color in ((("!active",),palette["panel"]),(("active",),palette["secondary_hover"])):
             if str(style.lookup("Treeview.Heading","background",states)).lower()!=color.lower():
                 raise RuntimeError("Scene progress table heading contrast regression")
-        if not pending_button.winfo_ismapped() or tree.get_children()!=tuple(str(s["shot"]) for s in plan["shots"]):
+        if not recover_button.winfo_ismapped() or not pending_button.winfo_ismapped() or tree.get_children()!=tuple(str(s["shot"]) for s in plan["shots"]):
             raise RuntimeError("Scene progress controls not ready")
         if folder and (inventory is None or LABELS["present"] not in tree.item("1","values")[0]):
             raise RuntimeError("Scene scan did not render present file")
@@ -441,6 +475,14 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             raise RuntimeError("Visible redo selection failed")
         # Verify the exact selected payload without replacing the real clipboard in CI.
         from unittest.mock import patch
+        with patch.object(filedialog,"askdirectory",return_value=""),patch("comfy_bridge.recover_scene_jobs") as recover:
+            recover_button.invoke();recover.assert_not_called()
+        with patch.object(filedialog,"askdirectory",return_value=str(Path.cwd())),patch.object(messagebox,"askyesno",return_value=False),patch("comfy_bridge.recover_scene_jobs") as recover:
+            recover_button.invoke();recover.assert_not_called()
+        with patch.object(filedialog,"askdirectory",return_value=str(Path.cwd())),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"showinfo") as info,patch("comfy_bridge.recover_scene_jobs",return_value={1:"queued"}) as recover:
+            recover_button.invoke();recover.assert_called_once()
+            if recover.call_args.args[:3]!=(plan,Path.cwd().resolve(),True) or "Đang chờ" not in info.call_args.args[1]:
+                raise RuntimeError("Confirmed recovery did not display exact queued state")
         with patch.object(window,"clipboard_clear") as clear, patch.object(window,"clipboard_append") as append:
             copy_button.invoke()
             clear.assert_called_once_with()

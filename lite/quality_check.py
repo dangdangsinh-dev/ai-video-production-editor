@@ -545,7 +545,7 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
         next_detail="Cảnh đã có đúng clip tải về; xem/duyệt thay vì nhập hoặc tạo lại."
     elif recovery is not None and recovery["awaiting"]:
         next_action="scene-review"
-        next_detail="Có batch chưa ghi nhận tải; kiểm tra tác vụ ComfyUI trước khi quyết định tạo lại."
+        next_detail="Có batch chưa ghi nhận tải; mở Tiến độ từng cảnh → Khôi phục ComfyUI để kiểm tra batch trước khi quyết định tạo lại."
     elif source==SOURCES[1] and plan is not None and counts is not None and pending:
         next_action="comfy-pending"
         next_detail="Chỉ đề xuất tạo cảnh số "+", ".join(map(str,pending))+". Quét lại và xác nhận trước khi gửi; không thay clip đang có."

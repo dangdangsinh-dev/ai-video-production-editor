@@ -217,27 +217,89 @@ def _read_batch_record(folder,name):
     return strict_project_json(raw.decode("utf-8"))
 
 
-def begin_scene_batch(folder,plan,selected):
+def _server_scope(folder,batch_id,save_node):
+    if (not isinstance(batch_id,str) or not re.fullmatch(r"[a-f0-9]{32}",batch_id)
+            or Path(folder).name!="CreativeStudio-"+batch_id[:10]
+            or not isinstance(save_node,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",save_node)):
+        raise ValueError("Định danh batch ComfyUI không hợp lệ.")
+    return {"batchId":batch_id,"saveNode":save_node}
+
+
+def begin_scene_batch(folder,plan,selected,*,batch_id=None,save_node=None):
     """Create an immutable batch scope before sending any scene job."""
     from creative_studio_lite import project_path
     count=len(plan["shots"]);numbers=sorted(selected)
     if not 1<=count<=30 or not numbers or len(set(numbers))!=len(numbers) or any(type(n) is not int or not 1<=n<=count for n in numbers):
         raise ValueError("Danh sách cảnh nhật ký không hợp lệ.")
     folder=project_path(Path(folder).expanduser().absolute())
+    scope={"version":1,"planSha256":plan_digest(plan),"count":count,"selected":numbers}
+    if batch_id is not None or save_node is not None:
+        scope.update(version=2,**_server_scope(folder,batch_id,save_node))
     (folder/SCENE_BATCH_FOLDER).mkdir()
-    _write_batch_record(folder,"batch.json",{"version":1,"planSha256":plan_digest(plan),"count":count,"selected":numbers})
+    _write_batch_record(folder,"batch.json",scope)
 
 
 def _batch_scope(folder,plan):
     data=_read_batch_record(folder,"batch.json")
     count=len(plan["shots"])
-    if (not isinstance(data,dict) or set(data)!={"version","planSha256","count","selected"} or type(data["version"]) is not int
-            or data["version"]!=1 or type(data["count"]) is not int or data["count"]!=count or data["planSha256"]!=plan_digest(plan)
+    keys={"version","planSha256","count","selected"}
+    if (not isinstance(data,dict) or type(data.get("version")) is not int or data["version"] not in (1,2)
+            or set(data)!=(keys if data["version"]==1 else keys|{"batchId","saveNode"})
+            or type(data["count"]) is not int or data["count"]!=count or data["planSha256"]!=plan_digest(plan)
             or not isinstance(data["selected"],list) or not data["selected"]
             or any(type(n) is not int or not 1<=n<=count for n in data["selected"])
             or sorted(set(data["selected"]))!=data["selected"]):
         raise ValueError("Nhật ký batch không khớp kế hoạch cảnh đang mở; không nhập tự động.")
+    if data["version"]==2:_server_scope(folder,data["batchId"],data["saveNode"])
     return data
+
+
+def _job_marker(scope,number):
+    if scope["version"]!=2 or type(number) is not int or number not in scope["selected"]:
+        raise ValueError("Cảnh không thuộc batch ComfyUI v2.")
+    return {"version":1,"shot":number,"planSha256":scope["planSha256"],"batchId":scope["batchId"]}
+
+
+def record_scene_intent(folder,plan,number):
+    """Exclusive durable intent BEFORE POST: a crash here never licenses a retry."""
+    scope=_batch_scope(folder,plan)
+    _write_batch_record(folder,f"submit-{number:03}.json",_job_marker(scope,number))
+
+
+def _valid_intent(folder,scope,number):
+    expected=_job_marker(scope,number)
+    value=_read_batch_record(folder,f"submit-{number:03}.json")
+    if value is not None and (not isinstance(value,dict) or type(value.get("version")) is not int
+            or type(value.get("shot")) is not int or value!=expected):
+        raise ValueError("Mốc gửi cảnh không khớp batch.")
+    return value
+
+
+def record_scene_ack(folder,plan,number,prompt_id):
+    """Record the exact accepted prompt ID, never workflow or credentials."""
+    scope=_batch_scope(folder,plan)
+    intent=_valid_intent(folder,scope,number)
+    if intent is None or not isinstance(prompt_id,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",prompt_id):
+        raise ValueError("Mã tác vụ ComfyUI không hợp lệ.")
+    _write_batch_record(folder,f"ack-{number:03}.json",{**intent,"promptId":prompt_id})
+
+
+def read_scene_jobs(folder,plan):
+    """Validate all job markers before any server request. Legacy batches remain readable."""
+    scope=_batch_scope(folder,plan);jobs={};ids=set()
+    if scope["version"]==1:return scope,{n:("legacy",None) for n in scope["selected"]}
+    for number in scope["selected"]:
+        intent=_valid_intent(folder,scope,number)
+        ack=_read_batch_record(folder,f"ack-{number:03}.json")
+        if ack is None:
+            jobs[number]=("uncertain" if intent else "not-submitted",None);continue
+        pid=ack.get("promptId") if isinstance(ack,dict) else None
+        if (intent is None or not isinstance(pid,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",pid)
+                or type(ack.get("version")) is not int or type(ack.get("shot")) is not int
+                or ack!={**intent,"promptId":pid} or pid in ids):
+            raise ValueError("Mã xác nhận tác vụ không khớp batch hoặc bị trùng.")
+        ids.add(pid);jobs[number]=("acknowledged",pid)
+    return scope,jobs
 
 
 def record_scene_download(folder,plan,number,cancelled=None):

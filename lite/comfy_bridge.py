@@ -61,7 +61,7 @@ def validate_workflow(graph):
     return graph,prompt_ids[0],save_ids[0]
 
 def json_request(path,payload=None):
-    if not (path.startswith("/object_info/") or path=="/prompt" or path.startswith("/history/")):
+    if not (path.startswith("/object_info/") or path=="/prompt" or path.startswith("/history/") or (path=="/queue" and payload is None)):
         raise ValueError("Đường dẫn ComfyUI không được hỗ trợ.")
     conn=http.client.HTTPConnection(HOST,PORT,timeout=10)
     try:
@@ -85,9 +85,12 @@ def preflight(graph,request=json_request):
 
 def extract_output(record,save_id,folder,stem):
     status=record.get("status",{})
-    if status.get("status_str")=="error" or not status.get("completed"):
+    if not isinstance(status,dict):raise ValueError("Trạng thái ComfyUI không hợp lệ.")
+    if status.get("status_str")=="error" or status.get("completed") is not True:
         raise RuntimeError("ComfyUI chưa hoàn thành thành công.")
-    data=record.get("outputs",{}).get(save_id,{})
+    outputs=record.get("outputs",{})
+    data=outputs.get(save_id,{}) if isinstance(outputs,dict) else {}
+    if not isinstance(data,dict):raise ValueError("Kết quả SaveVideo không hợp lệ.")
     matches=[]
     for value in data.values():
         if not isinstance(value,list):continue
@@ -121,6 +124,86 @@ def download_output(name,folder,target,cancelled):
                     file.write(data)
             if not total or (size and size!=total):raise ValueError("Tệp MP4 chưa tải đủ.")
     finally:conn.close()
+
+def _publish_scene_output(dest,plan,number,name,folder,cancelled,download,*,before_publish=None):
+    """Validate downloaded bytes and refuse to replace any numbered source."""
+    from production_planner import scan_scene_clips,scene_file_status
+    from scene_progress import record_scene_download
+    def check_missing():
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        row=scan_scene_clips(dest,len(plan["shots"]))["rows"][number]
+        if scene_file_status(row)!="missing":raise ValueError("Cảnh đã có tệp hoặc xung đột; không ghi đè.")
+    check_missing()
+    stem=f"shot-{number:03}"
+    with tempfile.TemporaryDirectory(prefix=".download-",dir=dest) as work:
+        tmp=Path(work)/"clip.mp4"
+        download(name,folder,tmp,cancelled)
+        data=probe(tmp,executable("ffprobe"))
+        if "mp4" not in data.get("format",{}).get("format_name","").split(",") or float(data.get("format",{}).get("duration",0))<=0:
+            raise ValueError("Tệp tải về không phải MP4 có thời lượng hợp lệ.")
+        if not any(s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic") for s in data["streams"]):
+            raise ValueError("Tệp tải về không có video.")
+        if before_publish is not None:before_publish()
+        check_missing()
+        path=dest/(stem+".mp4");publish_exclusive(tmp,path)
+    record_scene_download(dest,plan,number,cancelled)
+    return path
+
+
+def _observed_queue(queue,pid,save_id,prefix):
+    """Only call a job queued/running when its ID AND output namespace match."""
+    if not isinstance(queue,dict):return "unknown"
+    matches=[]
+    for key,label in (("queue_running","running"),("queue_pending","queued")):
+        rows=queue.get(key)
+        if not isinstance(rows,list):return "unknown"
+        for row in rows:
+            if not isinstance(row,(list,tuple)) or len(row)<3 or row[1]!=pid:continue
+            graph=row[2]
+            node=graph.get(save_id) if isinstance(graph,dict) else None
+            inputs=node.get("inputs") if isinstance(node,dict) else None
+            if (not isinstance(inputs,dict) or node.get("class_type")!="SaveVideo" or inputs.get("filename_prefix")!=prefix):return "unknown"
+            matches.append(label)
+    return matches[0] if len(matches)==1 else "unknown"
+
+
+def recover_scene_jobs(plan,folder,confirmed,cancelled=None,*,request=json_request,download=download_output):
+    """One explicit read/download pass on the local server. Never POST or retry."""
+    from creative_studio_lite import project_path
+    from scene_progress import read_scene_jobs,inspect_scene_batch
+    if confirmed is not True:raise ValueError("Cần xác nhận kiểm tra ComfyUI cục bộ.")
+    cancel=cancelled or threading.Event()
+    if cancel.is_set():raise RuntimeError("Đã dừng.")
+    dest=project_path(Path(folder).expanduser().absolute())
+    scope,jobs=read_scene_jobs(dest,plan)
+    batch=inspect_scene_batch(dest,plan,cancel)
+    result={};queue=None;queue_read=False
+    for number,(state,pid) in jobs.items():
+        if cancel.is_set():raise RuntimeError("Đã dừng.")
+        if number in batch["verified"]:result[number]="verified";continue
+        if number not in batch["pending"]:result[number]="conflict";continue
+        if state!="acknowledged":result[number]=state;continue
+        history=request("/history/"+quote(pid,safe=""))
+        record=history.get(pid) if isinstance(history,dict) else None
+        status=record.get("status",{}) if isinstance(record,dict) else {}
+        namespace="CreativeStudioLite/"+scope["batchId"]
+        stem=f"shot-{number:03}"
+        if isinstance(status,dict) and status.get("status_str")=="error":
+            result[number]="failed";continue
+        if isinstance(status,dict) and status.get("completed") is True:
+            try:name,sub=extract_output(record,scope["saveNode"],namespace,stem)
+            except (ValueError,RuntimeError):result[number]="conflict";continue
+            def recheck():
+                if read_scene_jobs(dest,plan)!=(scope,jobs):raise ValueError("Nhật ký thay đổi; kiểm tra lại.")
+            recheck()
+            _publish_scene_output(dest,plan,number,name,sub,cancel,download,before_publish=recheck)
+            result[number]="downloaded";continue
+        if cancel.is_set():raise RuntimeError("Đã dừng.")
+        if not queue_read:
+            queue=request("/queue");queue_read=True
+        result[number]=_observed_queue(queue,pid,scope["saveNode"],namespace+"/"+stem)
+    return result
+
 
 class BatchInterrupted(RuntimeError):
     """Known partial batch output; never infer or retry server-side jobs."""
@@ -176,9 +259,9 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
     batch=uuid.uuid4().hex;folder="CreativeStudioLite/"+batch
     dest=outdir/("CreativeStudio-"+batch[:10]);dest.mkdir()
     clips=[]
-    from scene_progress import begin_scene_batch,record_scene_download
+    from scene_progress import begin_scene_batch,record_scene_intent,record_scene_ack
     try:
-        begin_scene_batch(dest,plan,sorted(selected))
+        begin_scene_batch(dest,plan,sorted(selected),batch_id=batch,save_node=save_id)
         if on_batch is not None:on_batch(dest)  # persist the exact folder before the first prompt
         for index,(i,prompt) in enumerate(prompts,1):
             if cancelled.is_set():raise RuntimeError("Đã dừng.")
@@ -187,10 +270,12 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
             g[prompt_id]["inputs"]["text"]=prompt
             g[save_id]["inputs"]["filename_prefix"]=folder+"/"+stem
             progress(f"ComfyUI: đang gửi cảnh {i} ({index}/{len(prompts)})…")
+            record_scene_intent(dest,plan,i)
             response=request("/prompt",{"prompt":g,"client_id":batch})
             pid=response.get("prompt_id") if isinstance(response,dict) else None
             if not isinstance(pid,str) or not ID.fullmatch(pid) or response.get("node_errors"):
                 raise RuntimeError("ComfyUI từ chối tác vụ; kiểm tra workflow hoặc mô hình.")
+            record_scene_ack(dest,plan,i,pid)
             progress(f"ComfyUI: đang chờ cảnh {i} ({index}/{len(prompts)})…")
             deadline=time.monotonic()+timeout
             while True:
@@ -201,17 +286,7 @@ def generate_batch(plan,workflow,outdir,confirmed,cancelled=None,progress=print,
                 if isinstance(record,dict) and (record.get("status",{}).get("completed") or record.get("status",{}).get("status_str")=="error"):
                     name,sub=extract_output(record,save_id,folder,stem);break
                 cancelled.wait(wait_seconds)
-            with tempfile.TemporaryDirectory(prefix=".download-",dir=dest) as work:
-                tmp=Path(work)/"clip.mp4"
-                download(name,sub,tmp,cancelled)
-                data=probe(tmp,executable("ffprobe"))
-                if "mp4" not in data.get("format",{}).get("format_name","").split(",") or float(data.get("format",{}).get("duration",0))<=0:
-                    raise ValueError("Tệp tải về không phải MP4 có thời lượng hợp lệ.")
-                if not any(s.get("codec_type")=="video" and not s.get("disposition",{}).get("attached_pic") for s in data["streams"]):
-                    raise ValueError("Tệp tải về không có video.")
-                if cancelled.is_set():raise RuntimeError("Đã dừng.")
-                path=dest/(stem+".mp4");publish_exclusive(tmp,path);clips.append(path)
-            record_scene_download(dest,plan,i,cancelled)
+            path=_publish_scene_output(dest,plan,i,name,sub,cancelled,download);clips.append(path)
             progress(f"Đã lưu và ghi nhật ký cảnh {i} ({index}/{len(prompts)}): {path.name}")
     except Exception as error:
         raise BatchInterrupted(error,dest,[int(path.stem.split("-")[1]) for path in clips],sorted(selected)) from error
