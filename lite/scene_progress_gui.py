@@ -8,7 +8,7 @@ LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
 
 
-def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False,batch_hint=None):
+def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False,batch_hint=None,job_hint=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     window=tk.Toplevel(parent);window.title("Tiến độ từng cảnh")
@@ -152,7 +152,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if os.path.lexists(Path(folder)/SCENE_BATCH_FOLDER):
             try:journal_note=scene_batch_summary(digest_task("Xác minh nhật ký batch",lambda cancel:inspect_scene_batch(folder,plan,cancel)))
             except (OSError,ValueError,RuntimeError) as error:journal_note="Không xác minh được nhật ký batch: "+str(error)
-        message.set(("Có batch đề xuất: "+Path(batch_hint).name+". Bấm Nhập batch để kiểm tra và xác nhận. " if batch_hint is not None else "")+
+        message.set(("Batch cần kiểm tra tác vụ: "+Path(job_hint).name+". Bấm Khôi phục batch để xác nhận. " if job_hint is not None else "")+
+                    ("Có batch đề xuất: "+Path(batch_hint).name+". Bấm Nhập batch để kiểm tra và xác nhận. " if batch_hint is not None else "")+
                     (journal_note+" " if journal_note else "")+("Có clip ngoài danh sách: "+", ".join(p.name for p in extra[:6])+("…" if len(extra)>6 else "")+". " if extra else "")+
                     (f"Xác minh {len(approved)}/{len(saved)} dấu duyệt đã lưu. " if saved else "")+
                     "Có tệp không đồng nghĩa đã duyệt nội dung. Xử lý tệp lỗi/trùng trước khi nhập cả bộ.")
@@ -175,15 +176,15 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             on_copy=lambda number:copy_numbers([number]),
             on_edit=(lambda number,owner,changed:revise_scene(number,owner=owner,changed=changed)) if on_edit else None)
     def choose():
-        nonlocal folder,batch_hint
+        nonlocal folder,batch_hint,job_hint
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục clip shot-001…",initialdir=str(folder) if folder else None)
         if path:
-            folder=Path(path);batch_hint=None;batch_import_button.configure(text="Nhập nhiều clip")
+            folder=Path(path);batch_hint=job_hint=None;batch_import_button.configure(text="Nhập nhiều clip");recover_button.configure(text="Khôi phục ComfyUI")
             scan();publish()
     def recover_jobs():
-        nonlocal batch_hint
+        nonlocal batch_hint,job_hint
         from comfy_bridge import recover_scene_jobs
-        path=filedialog.askdirectory(parent=window,title="Chọn chính thư mục batch ComfyUI cần khôi phục",
+        path=str(job_hint) if job_hint is not None else filedialog.askdirectory(parent=window,title="Chọn chính thư mục batch ComfyUI cần khôi phục",
                                      initialdir=str(folder) if folder else None)
         if not path:return
         if not messagebox.askyesno("Kiểm tra tác vụ ComfyUI",
@@ -191,6 +192,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             "Không gửi prompt, không hủy tác vụ, không ghi đè hay tự nhập vào bộ clip chính. Xác nhận máy chủ cục bộ tin cậy?",parent=window):return
         try:
             source=Path(path).resolve(strict=True)
+            if job_hint is not None and source!=Path(job_hint):raise ValueError("Thư mục batch đã thay đổi; quét lại tiến độ.")
             outcome=digest_task("Khôi phục tác vụ ComfyUI",lambda cancel:recover_scene_jobs(plan,source,True,cancel),
                 detail="Đọc mã tác vụ đã lưu và tải clip hoàn thành; không gọi tạo video mới.",wait_cancel=True)
         except Exception as error:
@@ -202,6 +204,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 "legacy":"Batch cũ chưa lưu mã tác vụ","conflict":"Tệp hoặc kết quả xung đột"}
         lines=[label+": "+", ".join(str(n) for n,v in outcome.items() if v==key)+"." for key,label in labels.items() if key in outcome.values()]
         same=folder is not None and Path(folder).resolve()==source
+        job_hint=None;recover_button.configure(text="Khôi phục ComfyUI")
         if folder:scan()
         if not same and any(v in ("downloaded","verified") for v in outcome.values()):
             if folder:
@@ -210,7 +213,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             else:lines.append("Chọn thư mục clip để dùng batch này hoặc nhập vào bộ cảnh chính.")
         lines.append("Không tự tạo lại hoặc duyệt cảnh. Trạng thái có thể thay đổi sau khi kiểm tra.")
         messagebox.showinfo("Kết quả kiểm tra tác vụ","\n".join(lines),parent=window)
-    recover_button=ttk.Button(source_row,text="Khôi phục ComfyUI",command=recover_jobs)
+    recover_button=ttk.Button(source_row,text="Khôi phục batch" if job_hint is not None else "Khôi phục ComfyUI",command=recover_jobs)
     recover_button.pack(side="right",padx=(8,0))
     def replace_selected():
         ids=selected()
@@ -483,6 +486,13 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             recover_button.invoke();recover.assert_called_once()
             if recover.call_args.args[:3]!=(plan,Path.cwd().resolve(),True) or "Đang chờ" not in info.call_args.args[1]:
                 raise RuntimeError("Confirmed recovery did not display exact queued state")
+        job_hint=Path.cwd().resolve();recover_button.configure(text="Khôi phục batch")
+        with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Suggested batch must not reopen chooser")),patch.object(messagebox,"askyesno",return_value=False) as confirm,patch("comfy_bridge.recover_scene_jobs") as recover:
+            recover_button.invoke();recover.assert_not_called()
+            if str(job_hint) not in confirm.call_args.args[1]:raise RuntimeError("Job hint missing from confirmation")
+        with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Suggested batch must not reopen chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"showinfo"),patch("comfy_bridge.recover_scene_jobs",return_value={1:"queued"}) as recover:
+            recover_button.invoke()
+            if recover.call_args.args[:3]!=(plan,Path.cwd().resolve(),True) or job_hint is not None:raise RuntimeError("Suggested job recovery dispatched incorrectly")
         with patch.object(window,"clipboard_clear") as clear, patch.object(window,"clipboard_append") as append:
             copy_button.invoke()
             clear.assert_called_once_with()

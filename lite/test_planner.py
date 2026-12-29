@@ -1546,6 +1546,79 @@ class PlanningReadinessTests(unittest.TestCase):
             different={**state,"plan":revised,"sceneProgress":progress_value(revised,[],{})}
             self.assertEqual(production_progress(different,folder=folder)["next_action"],"comfy-pending")
 
+    def test_production_progress_routes_acknowledged_batch_and_unsubmitted_scenes(self):
+        from quality_check import production_progress,production_progress_text
+        from scene_progress import (begin_scene_batch,record_scene_intent,record_scene_ack,record_scene_download,
+                                    progress_value,generation_selection,guard_recommended_generation)
+        from planning_workspace import SOURCES
+        plan=validate_plan({"shots":[SHOT]*3},3,"9:16","romance")
+        state=self.draft(count=3,plan=plan,skillId="romance",source=SOURCES[1],schemaVersion=2,
+                         sceneProgress=progress_value(plan,[],{}))
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();bid="a"*32;batch=base/("CreativeStudio-"+bid[:10]);batch.mkdir()
+            begin_scene_batch(batch,plan,[1,2],batch_id=bid,save_node="3")
+            selection=generation_selection(plan,state["sceneProgress"],base)
+            with patch("comfy_bridge.json_request",side_effect=AssertionError("Progress is offline")),patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")):
+                before=production_progress(state,folder=base)
+                self.assertEqual(before["next_action"],"comfy-pending")
+                self.assertEqual(before["recovery"]["unsubmitted"],[1,2])
+                self.assertEqual(guard_recommended_generation(plan,state["sceneProgress"],selection),selection)
+                record_scene_intent(batch,plan,1);record_scene_ack(batch,plan,1,"job-1")
+                for target in (base,batch):
+                    report=production_progress(state,folder=target)
+                    self.assertEqual(report["next_action"],"job-recover")
+                    self.assertEqual(report["recovery"]["job_numbers"],[1])
+                    self.assertEqual(report["recovery"]["job_hint"],batch)
+                    self.assertEqual(report["recovery"]["awaiting"],[1])
+                    self.assertEqual(report["recovery"]["unsubmitted"],[2])
+                    self.assertIn("Khôi phục tác vụ ComfyUI",production_progress_text(report))
+                with self.assertRaisesRegex(ValueError,"phục hồi"):
+                    guard_recommended_generation(plan,state["sceneProgress"],selection)
+                (batch/"shot-001.mp4").write_bytes(b"recovered")
+                record_scene_download(batch,plan,1)
+                self.assertEqual(production_progress(state,folder=base)["next_action"],"batch-recover")
+                root=production_progress(state,folder=batch)
+                self.assertEqual(root["next_action"],"comfy-pending")
+                self.assertEqual(root["pending"],[2,3])
+                # A second batch with an unresolved POST blocks fresh generation.
+                second_id="b"*32;second=base/("CreativeStudio-"+second_id[:10]);second.mkdir()
+                begin_scene_batch(second,plan,[2],batch_id=second_id,save_node="3")
+                record_scene_intent(second,plan,2)
+                (base/"shot-001.mp4").write_bytes(b"recovered")
+                ambiguous=production_progress(state,folder=base)
+                self.assertEqual(ambiguous["next_action"],"scene-review")
+                self.assertEqual(ambiguous["recovery"]["awaiting"],[2])
+                self.assertIsNone(ambiguous["recovery"]["job_hint"])
+                record_scene_ack(second,plan,2,"job-2")
+                self.assertEqual(production_progress(state,folder=base)["recovery"]["job_hint"],second)
+                third_id="c"*32;third=base/("CreativeStudio-"+third_id[:10]);third.mkdir()
+                begin_scene_batch(third,plan,[3],batch_id=third_id,save_node="3")
+                record_scene_intent(third,plan,3);record_scene_ack(third,plan,3,"job-3")
+                multiple=production_progress(state,folder=base)
+                self.assertEqual(multiple["next_action"],"scene-review")
+                self.assertEqual(multiple["recovery"]["job_count"],2)
+                self.assertIsNone(multiple["recovery"]["job_hint"])
+                # Corrupt acknowledgement fails closed, not a new job suggestion.
+                from scene_progress import SCENE_BATCH_FOLDER
+                (third/SCENE_BATCH_FOLDER/"ack-003.json").write_text("{}",encoding="utf-8")
+                self.assertTrue(production_progress(state,folder=base)["recovery"]["uncertain"])
+
+    def test_recommended_generation_checks_selection_again_after_recovery_scan(self):
+        from scene_progress import (generation_selection,guard_recommended_generation,
+                                    empty_scene_recovery,new_progress)
+        import threading
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=new_progress(plan)
+        with tempfile.TemporaryDirectory() as d:
+            folder=Path(d).resolve();selection=generation_selection(plan,state,folder)
+            def changed(*args,**kwargs):
+                (folder/"shot-001.mp4").write_bytes(b"arrived while scanning")
+                return empty_scene_recovery()
+            with patch("scene_progress.discover_scene_recovery",side_effect=changed),self.assertRaisesRegex(ValueError,"thay đổi"):
+                guard_recommended_generation(plan,state,selection)
+            cancel=threading.Event();cancel.set()
+            with self.assertRaises(RuntimeError):guard_recommended_generation(plan,state,selection,cancel)
+
     def test_production_progress_old_export_never_proves_current_project_and_cancel(self):
         from quality_check import production_progress,production_progress_text
         from production_memory import make_movie_receipt,snapshot

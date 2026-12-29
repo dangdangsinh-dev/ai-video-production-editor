@@ -191,7 +191,7 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
     return opened
 
 
-def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False):
+def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False,smoke_dispatch=False):
     """Show an ephemeral snapshot; only an explicit click opens the next existing workflow."""
     from tkinter import filedialog
     from quality_check import production_progress,production_progress_text,PROGRESS_ACTIONS
@@ -230,7 +230,8 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
         if action=="scan":choose_folder();return
         if on_action is not None:
             current_folder=folder
-            batch_hint=(report.get("recovery") or {}).get("batch_hint") if action=="batch-recover" else None
+            hint_key={"batch-recover":"batch_hint","job-recover":"job_hint"}.get(action)
+            batch_hint=(report.get("recovery") or {}).get(hint_key) if hint_key else None
             close()
             if batch_hint is not None:on_action(action,current_folder,batch_hint)
             else:on_action(action,current_folder)
@@ -278,5 +279,7 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
             raise RuntimeError("Next production action clipped")
         if str(next_button.cget("text"))!=PROGRESS_ACTIONS[report["next_action"]]:
             raise RuntimeError("Next action label does not match the reported route")
+        if smoke_dispatch and report["next_action"] in ("batch-recover","job-recover"):
+            next_button.invoke();return
         close();return
     refresh()

@@ -147,8 +147,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action in ("plan-review","review"):review()
         elif action=="scene-review":progress_dialog(folder_hint=folder)
         elif action=="batch-recover":progress_dialog(folder_hint=folder,batch_hint=batch_hint)
+        elif action=="job-recover":progress_dialog(folder_hint=folder,job_hint=batch_hint)
         elif action=="comfy":start_comfy()
-        elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder)
+        elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder,guarded=True)
         elif action=="source":
             source_combo.focus_set();mark("Nếu dùng bộ clip đã có, không cần tạo lại bằng ComfyUI.","warning")
         elif action in ("movie","movie-existing"):start_movie(folder_hint=folder,existing_only=True)
@@ -453,7 +454,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         updated=sync_progress(scene_progress,plan)
         if updated!=scene_progress:progress_folder=None
         scene_progress=updated
-    def progress_dialog(*,smoke=False,folder_hint=None,batch_hint=None):
+    def progress_dialog(*,smoke=False,folder_hint=None,batch_hint=None,job_hint=None):
         nonlocal scene_progress,progress_folder
         if plan is None or busy:return
         sync_scene_progress()
@@ -465,7 +466,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             nonlocal plan,scene_progress,progress_folder
             plan,scene_progress,progress_folder=new_plan,new_progress,folder
             show_plan()
-        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke,batch_hint=batch_hint)
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke,batch_hint=batch_hint,job_hint=job_hint)
     def show_plan():
         sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")
@@ -682,7 +683,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     workspace_menu.add_checkbutton(label="Tự lưu cục bộ (5 giây)",variable=auto_enabled)
     workspace_menu.add_command(label="Khôi phục bản tự lưu…",command=open_autosave)
     workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
-    def start_comfy(movie=False,*,pending=False,folder_hint=None):
+    def start_comfy(movie=False,*,pending=False,folder_hint=None,guarded=False):
         nonlocal progress_folder
         if busy or not plan or not confirm_saved_plan():return
         selection=None
@@ -710,6 +711,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             selected=selection["selected"]
             detail="Cảnh sẽ tạo: "+", ".join(map(str,selected))+". Thư mục bộ cảnh: "+str(dest)+"."
             if conflicts:detail+=" Bỏ qua cảnh trùng/lỗi: "+conflicts+"."
+            if not guarded:detail+=" Kiểm tra tác vụ ComfyUI cũ và batch đã tải trước khi chủ động tạo lại; lệnh trực tiếp này không tự đối chiếu máy chủ."
+            else:detail+=" Kiểm tra lại nhật ký phục hồi trước khi gửi."
             if selection["extra"]:detail+=f" Có {selection['extra']} tệp ngoài danh sách; giữ nguyên."
             if not messagebox.askyesno("Chạy ComfyUI cục bộ",detail+" Chạy workflow core trên 127.0.0.1:8188; "
                 "xác nhận máy chủ tin cậy, chỉ mô hình cục bộ, không dịch vụ trả phí. "
@@ -720,8 +723,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             except (ValueError,OSError) as error:messagebox.showwarning("Kiểm tra cảnh",str(error),parent=window);return
             progress_folder=dest
             batch_cancel.clear()
-            launch("comfy-pending",lambda:generate_batch(plan,graph,dest,True,batch_cancel,
-                   lambda v:events.put(("progress",v)),scene_numbers=selected))
+            snapshot=plan;state=sync_progress(scene_progress,plan)
+            def run_pending():
+                if guarded:
+                    from scene_progress import guard_recommended_generation
+                    events.put(("progress","Kiểm tra lại nhật ký phục hồi trước khi gửi…"))
+                    guard_recommended_generation(snapshot,state,selection,batch_cancel)
+                return generate_batch(snapshot,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),scene_numbers=selected)
+            launch("comfy-pending",run_pending)
             return
         dest=filedialog.askdirectory(parent=window,title="Chọn thư mục lưu clip")
         if not dest:return
@@ -1411,6 +1420,30 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 opener.assert_called_once()
                 if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["batch_hint"]!=suggested:
                     raise RuntimeError("Recovery route lost the verified batch or target")
+            # Acknowledged jobs use their own hint, not the import hint or target folder.
+            with patch(__name__+".open_scene_progress") as opener:
+                perform_production_step("job-recover",progress_folder,suggested)
+                opener.assert_called_once()
+                if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["job_hint"]!=suggested or opener.call_args.kwargs["batch_hint"] is not None:
+                    raise RuntimeError("Job recovery route lost the selected batch or target")
+            # Exercise the overview's actual Next callback with an acknowledged batch.
+            from scene_progress import record_scene_intent,record_scene_ack
+            jobroot=progress_folder/"job-probe";jobroot.mkdir()
+            bid="e"*32;jobfolder=jobroot/("CreativeStudio-"+bid[:10]);jobfolder.mkdir()
+            begin_scene_batch(jobfolder,plan,[1],batch_id=bid,save_node="3")
+            record_scene_intent(jobfolder,plan,1);record_scene_ack(jobfolder,plan,1,"job-1")
+            callback=Mock()
+            open_production_progress(window,palette,capture_workspace(),folder=jobroot,on_action=callback,smoke=True,smoke_dispatch=True)
+            callback.assert_called_once_with("job-recover",jobroot,jobfolder)
+            # Guarded generation must recheck after confirmation, even when called directly.
+            with patch.object(filedialog,"askopenfilename",return_value="mock.json"),patch("comfy_bridge.load_workflow",return_value=({},None,None)),patch.object(messagebox,"askyesno",return_value=True),patch("comfy_bridge.generate_batch") as generation,patch("planner_gui.threading.Thread") as thread:
+                perform_production_step("comfy-pending",progress_folder)
+                thread.assert_called_once();thread.call_args.kwargs["target"]()
+                first=events.get_nowait();second=events.get_nowait()
+                if first[0]!="progress" or second[0]!="error" or "phục hồi" not in second[1]:
+                    raise RuntimeError("Guarded generation did not block a verified batch")
+                generation.assert_not_called()
+            stop_comfy.configure(state="disabled");set_busy(False)
             review_state=sync_progress(scene_progress,plan)
             reviewed=review_existing_assembly(plan,review_state,progress_folder)
             if reviewed["redo"]!=(1,) or reviewed["approved"]:

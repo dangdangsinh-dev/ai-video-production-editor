@@ -416,7 +416,7 @@ PROGRESS_ACTIONS={
     "scan":"Chọn thư mục clip", "scene-review":"Mở tiến độ từng cảnh", "comfy":"Chuẩn bị tạo clip ComfyUI",
     "source":"Xem lựa chọn nguồn video", "movie":"Chuẩn bị dựng phim",
     "comfy-pending":"Tạo cảnh thiếu/làm lại", "movie-existing":"Dựng clip đã có",
-    "batch-recover":"Nhập cảnh đã tải",
+    "batch-recover":"Nhập cảnh đã tải", "job-recover":"Khôi phục tác vụ ComfyUI",
 }
 PROGRESS_STATUS={
     "available":"Đã có dữ liệu", "optional":"Tùy chọn", "attention":"Cần xử lý",
@@ -428,7 +428,7 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     """Read-only production snapshot. File presence and saved approvals are not validation."""
     from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch
     from production_planner import load_skills,suggest_skill,scan_scene_clips,scene_file_status
-    from scene_progress import sync_progress,approval_map,discover_scene_recovery,inspect_scene_batch,scene_batch_summary
+    from scene_progress import sync_progress,approval_map,discover_scene_recovery,inspect_scene_batch,scene_batch_summary,empty_scene_recovery
     from production_memory import experience_context,verify_movie_receipt
     cancel=cancelled or threading.Event()
     def stop():
@@ -487,20 +487,21 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
         try:
             batch=inspect_scene_batch(inventory["folder"],plan,cancel)
             if batch is not None:add("Nhật ký batch đang dùng","attention" if batch["pending"] or batch["stale"] or batch["unrecorded"] else "available",scene_batch_summary(batch))
-            recovery=discover_scene_recovery(plan,progress,inventory["folder"],cancel)
-            if batch is not None:
-                recovery["awaiting"]=sorted((set(recovery["awaiting"])|set(batch["pending"]))-set(recovery["recoverable"])-set(recovery["already"]))
+            recovery=discover_scene_recovery(plan,progress,inventory["folder"],cancel,root_batch=batch)
             if batch is not None and (batch["stale"] or batch["unrecorded"]):
-                recovery["uncertain"]=True;recovery["batch_hint"]=None
+                recovery["uncertain"]=True;recovery["batch_hint"]=recovery["job_hint"]=None
             lines=[]
             if recovery["recoverable"]:lines.append("Có bản đã tải chưa nhập cho cảnh: "+", ".join(map(str,recovery["recoverable"]))+".")
             if recovery["already"]:lines.append("Clip trùng SHA-256 đã ở bộ cảnh; xem/duyệt cảnh: "+", ".join(map(str,recovery["already"]))+".")
             if recovery["awaiting"]:lines.append("Batch chưa ghi nhận tải cảnh: "+", ".join(map(str,recovery["awaiting"]))+". Chưa biết tác vụ trên máy chủ đã dừng hay chưa.")
+            if recovery["unsubmitted"]:lines.append("Chưa có mốc gửi ở batch v2 cho cảnh: "+", ".join(map(str,recovery["unsubmitted"]))+". Không xác nhận các thư mục khác.")
+            if recovery["job_numbers"]:lines.append("Có mã tác vụ đã lưu cho cảnh: "+", ".join(map(str,recovery["job_numbers"]))+". Chỉ kiểm tra máy chủ khi xác nhận.")
+            if recovery["job_count"]>1:lines.append("Nhiều batch chưa hoàn tất; chọn batch thủ công.")
             if recovery["batch_count"]>1:lines.append("Nhiều thư mục kết quả; chọn thủ công, không tự đoán.")
             if recovery["uncertain"]:lines.append("Có nhật ký thiếu/lỗi, tệp đổi hoặc quá nhiều batch; kiểm tra thủ công trước khi tạo lại.")
             if lines:add("Phục hồi cảnh đã tải","attention"," ".join(lines))
         except (OSError,ValueError):
-            recovery={"recoverable":[],"already":[],"awaiting":[],"batch_hint":None,"batch_count":0,"uncertain":True}
+            recovery=empty_scene_recovery();recovery["uncertain"]=True
             add("Phục hồi cảnh đã tải","attention","Không xác minh được nhật ký; kiểm tra thủ công trước khi tạo lại.")
     if plan is None:add("Duyệt cảnh","optional","Không có danh sách cảnh để lưu dấu duyệt; vẫn cần xem thử clip.")
     else:
@@ -543,6 +544,9 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     elif recovery is not None and recovery["already"]:
         next_action="scene-review"
         next_detail="Cảnh đã có đúng clip tải về; xem/duyệt thay vì nhập hoặc tạo lại."
+    elif recovery is not None and recovery["job_hint"] is not None:
+        next_action="job-recover"
+        next_detail="Kiểm tra batch "+recovery["job_hint"].name+" cho cảnh "+", ".join(map(str,recovery["job_numbers"]))+". Xác nhận trước khi đọc lịch sử/hàng đợi và tải MP4; không gửi lại prompt."
     elif recovery is not None and recovery["awaiting"]:
         next_action="scene-review"
         next_detail="Có batch chưa ghi nhận tải; mở Tiến độ từng cảnh → Khôi phục ComfyUI để kiểm tra batch trước khi quyết định tạo lại."

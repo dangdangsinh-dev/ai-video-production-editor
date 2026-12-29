@@ -353,19 +353,36 @@ def scene_batch_summary(batch):
     return " ".join(parts)+" Chưa duyệt nội dung."
 
 
-def discover_scene_recovery(plan,progress,folder,cancelled=None):
-    """Find matching downloaded candidates in bounded, direct generated subfolders.
+def empty_scene_recovery():
+    return {"recoverable":[],"already":[],"awaiting":[],"unsubmitted":[],
+            "batch_hint":None,"batch_count":0,"job_hint":None,"job_numbers":[],"job_count":0,"uncertain":False}
 
-    Never open sibling/parent folders, follow links, submit jobs or choose between
-    multiple batches. Existing identical bytes are a review task, not a new import.
+
+def discover_scene_recovery(plan,progress,folder,cancelled=None,*,root_batch=None):
+    """Read local evidence in the selected folder and at most 16 direct child batches.
+    No server query or decision to retry; only a uniquely identified relevant batch is suggested.
     """
     state=validate_progress(progress,plan)
     if state is None:raise ValueError("Chưa có danh sách cảnh.")
     cancel=cancelled or threading.Event()
     count=len(plan["shots"]);inventory=scan_scene_clips(folder,count);folder=inventory["folder"]
     pending={n for n in pending_numbers(inventory,state["redo"]) if scene_file_status(inventory["rows"][n]) in ("missing","present")}
-    result={"recoverable":[],"already":[],"awaiting":[],"batch_hint":None,"batch_count":0,"uncertain":False}
+    result=empty_scene_recovery()
     if not pending:return result
+    verified={};current={};waiting={};acknowledged={};unsubmitted=set()
+    def classify(path,batch):
+        if not batch["pending"]:return
+        _,jobs=read_scene_jobs(path,plan)
+        for number in batch["pending"]:
+            if number not in pending:continue
+            kind,_=jobs[number]
+            if kind=="not-submitted":unsubmitted.add(number);continue
+            waiting.setdefault(path,set()).add(number)
+            if kind=="acknowledged":acknowledged.setdefault(path,set()).add(number)
+    if root_batch is None:root_batch=inspect_scene_batch(folder,plan,cancel,numbers=pending)
+    if root_batch is not None:
+        if root_batch["stale"] or root_batch["unrecorded"]:result["uncertain"]=True
+        classify(folder,root_batch)
     candidates=[]
     for child in folder.iterdir():
         if cancel.is_set():raise RuntimeError("Đã dừng tìm batch.")
@@ -374,7 +391,6 @@ def discover_scene_recovery(plan,progress,folder,cancelled=None):
         candidates.append(child)
         if len(candidates)>16:
             result["uncertain"]=True;return result
-    verified={};current={};awaiting=set()
     for child in sorted(candidates):
         if cancel.is_set():raise RuntimeError("Đã dừng tìm batch.")
         try:
@@ -384,7 +400,7 @@ def discover_scene_recovery(plan,progress,folder,cancelled=None):
             batch=inspect_scene_batch(child,plan,cancel,numbers=pending)
             if batch is None:continue
             if batch["stale"] or batch["unrecorded"]:result["uncertain"]=True
-            awaiting.update(batch["pending"])
+            classify(child,batch)
             for number,digest in batch["verified"].items():
                 if number not in current:
                     current[number]=None
@@ -396,9 +412,31 @@ def discover_scene_recovery(plan,progress,folder,cancelled=None):
     already={number for number,rows in verified.items() if any(digest==current[number] for _,digest in rows)}
     recoverable={number:rows for number,rows in verified.items() if number not in already}
     parents={path for rows in recoverable.values() for path,_ in rows}
-    result.update(recoverable=sorted(recoverable),already=sorted(already),awaiting=sorted(awaiting-set(verified)),batch_count=len(parents))
+    waiting={path:nums-set(verified) for path,nums in waiting.items() if nums-set(verified)}
+    awaiting=set().union(*waiting.values())
+    result.update(recoverable=sorted(recoverable),already=sorted(already),awaiting=sorted(awaiting),
+                  unsubmitted=sorted(unsubmitted-set(verified)-awaiting),batch_count=len(parents),job_count=len(waiting))
     if len(parents)==1 and not result["uncertain"]:result["batch_hint"]=next(iter(parents))
+    if len(waiting)==1 and not result["uncertain"]:
+        path=next(iter(waiting));numbers=waiting[path]&acknowledged.get(path,set())
+        if numbers:result.update(job_hint=path,job_numbers=sorted(numbers))
     return result
+
+
+def guard_recommended_generation(plan,progress,selection,cancelled=None):
+    """Last read-only check after the user confirmed a recommended pending generation."""
+    cancel=cancelled or threading.Event()
+    if cancel.is_set():raise RuntimeError("Đã dừng.")
+    folder=selection["folder"]
+    if generation_selection(plan,progress,folder)!=selection:
+        raise ValueError("Danh sách cảnh thay đổi sau xác nhận; mở lại Tiến độ sản xuất.")
+    evidence=discover_scene_recovery(plan,progress,folder,cancel)
+    if evidence["uncertain"] or evidence["recoverable"] or evidence["already"] or evidence["awaiting"]:
+        raise ValueError("Có bằng chứng phục hồi/chưa xác định mới; mở Tiến độ sản xuất trước khi gửi prompt.")
+    if generation_selection(plan,progress,folder)!=selection:
+        raise ValueError("Danh sách cảnh thay đổi khi kiểm tra; mở lại Tiến độ sản xuất.")
+    if cancel.is_set():raise RuntimeError("Đã dừng.")
+    return selection
 
 
 def verify_approvals(folder,count,approvals,cancelled=None):
