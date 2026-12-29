@@ -1725,6 +1725,113 @@ def verify_saved_render_resume(receipt):
     return current
 
 
+def render_journal_folder(receipt):
+    return receipt.plan_path.with_name(receipt.plan_path.name+".crender")
+
+
+def _journal_stage(receipt,stage):
+    folder=render_journal_folder(receipt)
+    if folder.is_symlink() or not folder.is_dir() or project_path(folder)!=folder:
+        raise ValueError("Thư mục nhật ký không hợp lệ.")
+    path=folder/(stage+".json")
+    if not os.path.lexists(path):return None
+    if path.is_symlink() or not path.is_file():raise ValueError("Mốc nhật ký không hợp lệ.")
+    with path.open("rb") as stream:raw=stream.read(16_385)
+    if len(raw)>16_384:raise ValueError("Mốc nhật ký quá lớn.")
+    data=strict_project_json(raw.decode("utf-8"))
+    fields={"version","stage","planIdentity"}
+    extras={"prepared":{"postflightRequested"},"encoded":{"movieIdentity","settings","joinedDuration"},
+            "reviewed":{"movieIdentity","errors","warnings"}}[stage]
+    if not isinstance(data,dict) or set(data)!=fields|extras or type(data["version"]) is not int or data["version"]!=1 or data["stage"]!=stage or data["planIdentity"]!=list(receipt.plan_identity):
+        raise ValueError("Mốc nhật ký không khớp kế hoạch hiện tại.")
+    if stage=="prepared":
+        if type(data["postflightRequested"]) is not bool:raise ValueError("Mốc chuẩn bị không hợp lệ.")
+    else:
+        identity=data["movieIdentity"]
+        if not isinstance(identity,list) or len(identity)!=6 or any(type(x) is not int for x in identity[:5]) or not isinstance(identity[-1],str) or not re.fullmatch(r"[a-f0-9]{64}",identity[-1]):
+            raise ValueError("Dấu vân tay MP4 không hợp lệ.")
+        if stage=="encoded":
+            from production_memory import checked_settings
+            checked_settings(data["settings"])
+            duration=data["joinedDuration"]
+            if duration is not None and (type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0):raise ValueError("Thời lượng nhật ký không hợp lệ.")
+        elif any(type(data[key]) is not int or not 0<=data[key]<=100000 for key in ("errors","warnings")):
+            raise ValueError("Kết quả kiểm tra không hợp lệ.")
+    return data
+
+
+def _write_render_stage(receipt,stage,**fields):
+    folder=render_journal_folder(receipt)
+    if folder.is_symlink() or not folder.is_dir() or project_path(folder)!=folder:
+        raise ValueError("Thư mục nhật ký không hợp lệ.")
+    data={"version":1,"stage":stage,"planIdentity":list(receipt.plan_identity),**fields}
+    with tempfile.TemporaryDirectory(prefix=".stage-",dir=folder) as temp:
+        staged=Path(temp)/"stage.json"
+        with staged.open("w",encoding="utf-8",newline="\n") as stream:
+            json.dump(data,stream,ensure_ascii=False,allow_nan=False);stream.flush();os.fsync(stream.fileno())
+        publish_exclusive(staged,folder/(stage+".json"))
+
+
+def begin_render_journal(saved_plan,postflight_requested,*,expected_project=None):
+    """Only call after preflight succeeded and the approved plan was saved."""
+    receipt=inspect_saved_render(saved_plan)
+    if receipt.movie_identity is not None:raise ValueError("MP4 đã tồn tại trước khi dựng.")
+    if expected_project is not None and receipt.project!=checked_project(expected_project):
+        raise ValueError("Kế hoạch đã lưu không khớp thiết lập được duyệt.")
+    render_journal_folder(receipt).mkdir()
+    _write_render_stage(receipt,"prepared",postflightRequested=bool(postflight_requested))
+    return receipt
+
+
+def record_render_encoded(prepared,movie,settings,review_info):
+    receipt=inspect_saved_render(prepared.plan_path)
+    if receipt.plan_identity!=prepared.plan_identity or receipt.movie_identity is None or receipt.movie_path.resolve()!=Path(movie).resolve():
+        raise ValueError("MP4 hoặc kế hoạch không khớp lần dựng.")
+    if _journal_stage(receipt,"prepared") is None:raise ValueError("Thiếu mốc chuẩn bị.")
+    from production_memory import checked_settings
+    duration=review_info.get("joinedDuration")
+    if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:duration=None
+    _write_render_stage(receipt,"encoded",movieIdentity=list(receipt.movie_identity),
+                        settings=checked_settings(settings),joinedDuration=duration)
+    return receipt
+
+
+def record_render_review(receipt,report):
+    verify_saved_render_resume(receipt)
+    if _journal_stage(receipt,"prepared") is None:raise ValueError("Thiếu mốc chuẩn bị.")
+    encoded=_journal_stage(receipt,"encoded")
+    if encoded is None or encoded["movieIdentity"]!=list(receipt.movie_identity or ()):
+        raise ValueError("Thiếu mốc xuất MP4 khớp tệp.")
+    # A report about a file changing during sampling is not a completed review.
+    if any(code in ("changed","changed_during") for _,code,_ in report.issues):
+        raise ValueError("MP4 thay đổi trong lúc kiểm tra.")
+    counts=report.counts()
+    _write_render_stage(receipt,"reviewed",movieIdentity=list(receipt.movie_identity),errors=counts["error"],warnings=counts["warning"])
+
+
+def render_journal_status(receipt):
+    """Return a conservative stage label and optional matching export metadata."""
+    folder=render_journal_folder(receipt)
+    if not os.path.lexists(folder):return "Chưa có nhật ký lần dựng; không suy đoán công đoạn hoàn thành.",None
+    try:
+        prepared=_journal_stage(receipt,"prepared")
+        encoded=_journal_stage(receipt,"encoded")
+        reviewed=_journal_stage(receipt,"reviewed")
+        if prepared is None or (reviewed is not None and (encoded is None or reviewed["movieIdentity"]!=encoded["movieIdentity"])):
+            raise ValueError("Chuỗi mốc không đầy đủ.")
+        if receipt.movie_identity is None:
+            return ("Nhật ký: từng xuất MP4 nhưng tệp hiện không còn; kiểm tra lại nguồn trước khi dựng." if encoded else
+                    "Nhật ký: đã lưu kế hoạch sau kiểm tra nguồn; chưa ghi nhận xuất MP4. Kiểm tra lại nguồn trước khi dựng."),None
+        if encoded is None or encoded["movieIdentity"]!=list(receipt.movie_identity):
+            return "Nhật ký: MP4 hiện có chưa khớp mốc xuất; chỉ kiểm tra độc lập.",None
+        if reviewed:
+            return f"Nhật ký: đã xuất và kiểm tra MP4, {reviewed['errors']} lỗi · {reviewed['warnings']} cảnh báo (kiểm tra lấy mẫu).",encoded
+        return ("Nhật ký: đã xuất MP4; chưa ghi nhận kiểm tra sau xuất." if prepared["postflightRequested"] else
+                "Nhật ký: đã xuất MP4; lần dựng trước không yêu cầu kiểm tra sau xuất."),encoded
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
+        return "Nhật ký không còn khớp hoặc không đọc được; không dùng làm bằng chứng hoàn thành.",None
+
+
 def saved_render_resume_plan(receipt):
     """Rebuild only a missing export, preserving the saved project settings."""
     if receipt.project is None or receipt.movie_identity is not None:
@@ -1739,9 +1846,19 @@ def review_saved_render_movie(receipt,cancelled=None):
     from postflight import audit_export
     if receipt.movie_identity is None:raise ValueError("Không có MP4 cùng tên để kiểm tra.")
     verify_saved_render_resume(receipt)
-    report=audit_export(receipt.movie_path,engine=sys.modules[__name__],cancelled=cancelled)
+    status,encoded=render_journal_status(receipt)
+    baseline={} if encoded is None else {"settings":encoded["settings"],"joined_duration":encoded["joinedDuration"],
+                                         "expected_signature":receipt.movie_identity[:2]}
+    report=audit_export(receipt.movie_path,engine=sys.modules[__name__],cancelled=cancelled,**baseline)
     verify_saved_render_resume(receipt)
-    report.add("info","resume_candidate","Chỉ kiểm tra MP4 cùng tên; chưa xác minh phim được dựng từ kế hoạch này.")
+    if encoded is None:
+        report.add("info","resume_candidate","Chỉ kiểm tra MP4 cùng tên; chưa xác minh phim được dựng từ kế hoạch này.")
+    else:
+        report.add("info","resume_journal",status+" Đối chiếu thiết lập đã ghi; dấu vân tay chỉ lấy mẫu.")
+        if not (cancelled and cancelled.is_set()):
+            try:
+                if _journal_stage(receipt,"reviewed") is None:record_render_review(receipt,report)
+            except (OSError,ValueError,RuntimeError) as error:report.add("warning","resume_journal_write","Không lưu được mốc kiểm tra: "+str(error))
     return report
 
 
@@ -3127,6 +3244,7 @@ def gui(smoke=False):
         def task():
             saved_plan=None
             history_warning=""
+            journal=encoded_receipt=None
             try:
                 project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue) if plan else None
                 if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
@@ -3137,7 +3255,13 @@ def gui(smoke=False):
                     events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
                 if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
                 if input_guard is not None:verify_command_inputs(project,input_guard)
+                if saved_plan is not None and input_guard is not None:
+                    try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project)
+                    except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được nhật ký chuẩn bị: "+str(error)
                 assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
+                if journal is not None:
+                    try:encoded_receipt=record_render_encoded(journal,assembled,used_settings["settings"],review_info)
+                    except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được mốc xuất: "+str(error)
                 baseline=None
                 if not preview:
                     try:
@@ -3150,6 +3274,9 @@ def gui(smoke=False):
                     try:
                         report=command_output_review(assembled,used_settings["settings"],review_info,cancel)
                         review_text=report.text();review_warning=bool(report.counts()["error"] or report.counts()["warning"])
+                        if encoded_receipt is not None and not cancel.is_set():
+                            try:record_render_review(encoded_receipt,report)
+                            except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được mốc kiểm tra: "+str(error)
                     except Exception as error:
                         review_text="MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: "+str(error);review_warning=True
                 events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[])+([history_warning.strip()] if history_warning else []),review_text,review_warning)))
@@ -3349,8 +3476,9 @@ def gui(smoke=False):
         if not messagebox.askyesno("Tiếp tục bản dựng","Chỉ chọn kế hoạch cục bộ bạn tin cậy. Kiểm tra tệp MP4 cùng tên hoặc dựng lại từ bản kế hoạch; không thay dự án đang mở.",parent=root):return
         try:
             receipt=inspect_saved_render(path)
+            journal_status,_=render_journal_status(receipt)
             if receipt.movie_identity is not None:
-                if messagebox.askyesno("Có MP4 cùng tên",f"{receipt.movie_path}\nChưa xác nhận phim này được dựng từ kế hoạch đã chọn. Chỉ kiểm tra kỹ thuật MP4 hiện có, không dựng hay ghi đè. Tiếp tục?",parent=root):
+                if messagebox.askyesno("Có MP4 cùng tên",f"{receipt.movie_path}\n{journal_status}\nChỉ kiểm tra kỹ thuật MP4 hiện có, không dựng hay ghi đè. Tiếp tục?",parent=root):
                     from quality_gui import open_quality
                     open_quality(root,UI_COLORS,lambda cancel:review_saved_render_movie(receipt,cancel),title="Kiểm tra MP4 đã có")
                 return
@@ -3369,7 +3497,7 @@ def gui(smoke=False):
                 verify_saved_render_resume(receipt)
                 if not cancel_event.is_set():guard=checked
                 return report
-            description=f"Không thấy MP4 cùng tên: {receipt.movie_path}\nDựng từ kế hoạch đã lưu {receipt.plan_path.name}. Kiểm tra lại nguồn, chọn tên MP4 mới và lưu kế hoạch mới. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở.\n\n"+details
+            description=f"Không thấy MP4 cùng tên: {receipt.movie_path}\n{journal_status}\nDựng từ kế hoạch đã lưu {receipt.plan_path.name}. Kiểm tra lại nguồn, chọn tên MP4 mới và lưu kế hoạch mới. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở.\n\n"+details
             if not confirm_assembly_plan(root,mode,description,check_task=check,require_check=True,title="Tiếp tục bản dựng đã lưu"):return
             if guard is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
             verify_saved_render_resume(receipt);verify_command_inputs(snapshot,guard)
@@ -3789,20 +3917,31 @@ if __name__ == "__main__":
             output=resolve_command_output(plan,args.clips,args.out)
             if output is None:parser.error("Cần --out hoặc lệnh lưu phim tự động.")
             if not args.out:output=prepare_command_output(args.clips,output,save_plan=plan.save_plan)
+            saved_plan=journal=encoded_receipt=None
             if plan.save_plan:
                 project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
                 saved_plan,history_warning=save_command_recovery(output,project)
                 print(f"Kế hoạch đã lưu: {saved_plan}"+history_warning,flush=True)
             if checked_inputs is not None:verify_command_inputs(project,checked_inputs)
+            if saved_plan is not None and checked_inputs is not None:
+                try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project)
+                except (OSError,ValueError,RuntimeError) as error:print("Không lưu được nhật ký chuẩn bị: "+str(error))
             review_info={}
             movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
             print(f"Phim đã lưu: {movie}")
-            if plan.audit_after:
+            if plan.audit_after or journal is not None:
                 from production_memory import snapshot
                 settings=snapshot(plan.ratio,plan.transition_ms,plan.mute,media["audio"],effective_dialogue,media["music"],plan.ambient_volume,plan.voice_volume,plan.music_volume)
+            if journal is not None:
+                try:encoded_receipt=record_render_encoded(journal,movie,settings,review_info)
+                except (OSError,ValueError,RuntimeError) as error:print("Không lưu được mốc xuất: "+str(error))
+            if plan.audit_after:
                 try:report=command_output_review(movie,settings,review_info)
                 except Exception as error:parser.exit(2,f"MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: {error}\n")
                 print(report.text())
+                if encoded_receipt is not None:
+                    try:record_render_review(encoded_receipt,report)
+                    except (OSError,ValueError,RuntimeError) as error:print("Không lưu được mốc kiểm tra: "+str(error))
                 if report.counts()["error"]:raise SystemExit(2)
         else:
             assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)

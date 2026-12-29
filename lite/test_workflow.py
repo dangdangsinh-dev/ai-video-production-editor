@@ -975,6 +975,76 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(movie.read_bytes(),data)
             self.assertEqual(saved.read_bytes(),before);self.assertEqual(clip.read_bytes(),source)
 
+    def test_saved_render_journal_tracks_stages_without_overwrite(self):
+        from unittest.mock import patch
+        from creative_studio_lite import (EditProject,save_edit_project,inspect_saved_render,begin_render_journal,
+            record_render_encoded,record_render_review,render_journal_status,render_journal_folder,review_saved_render_movie)
+        from production_memory import snapshot
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"fixture")
+            saved=save_edit_project(root/"film.cstudio.json",EditProject((clip,)))
+            before=saved.read_bytes()
+            with self.assertRaisesRegex(ValueError,"không khớp"):
+                begin_render_journal(saved,True,expected_project=EditProject((clip,),ratio="16:9"))
+            prepared=begin_render_journal(saved,True,expected_project=EditProject((clip,)))
+            folder=render_journal_folder(prepared)
+            self.assertIn("chưa ghi nhận xuất",render_journal_status(prepared)[0])
+            self.assertEqual(set(x.name for x in folder.iterdir()),{"prepared.json"})
+            with self.assertRaises(FileExistsError):begin_render_journal(saved,True)
+            movie=prepared.movie_path;movie.write_bytes(b"movie")
+            self.assertIsNone(render_journal_status(inspect_saved_render(saved))[1])
+            settings=snapshot("9:16",0,True,None,{},None,0,100,25)
+            receipt=record_render_encoded(prepared,movie,settings,{"joinedDuration":1.0})
+            status,baseline=render_journal_status(receipt)
+            self.assertIn("chưa ghi nhận kiểm tra",status)
+            self.assertEqual(baseline["settings"],settings)
+            self.assertEqual(baseline["joinedDuration"],1.0)
+            with self.assertRaises(FileExistsError):record_render_encoded(prepared,movie,settings,{})
+            report=Report("Test");report.add("warning","sample","Mẫu")
+            # Interrupted postflight can be completed using the stored settings.
+            clip.unlink()
+            with patch("postflight.audit_export",return_value=report) as audit:
+                reviewed=review_saved_render_movie(receipt)
+                self.assertEqual(audit.call_args.kwargs["settings"],settings)
+                self.assertIn("resume_journal",[code for _,code,_ in reviewed.issues])
+            self.assertIn("0 lỗi · 1 cảnh báo",render_journal_status(receipt)[0])
+            with self.assertRaises(FileExistsError):record_render_review(receipt,report)
+            recorded={x.name:x.read_bytes() for x in folder.iterdir()}
+            movie.write_bytes(b"other")
+            changed=inspect_saved_render(saved)
+            self.assertIsNone(render_journal_status(changed)[1])
+            with patch("postflight.audit_export",return_value=Report("Independent")) as audit:
+                review_saved_render_movie(changed)
+                self.assertNotIn("settings",audit.call_args.kwargs)
+            self.assertEqual({x.name:x.read_bytes() for x in folder.iterdir()},recorded)
+            self.assertEqual(saved.read_bytes(),before)
+            (folder/"encoded.json").write_text("broken",encoding="utf-8")
+            self.assertIn("không còn khớp",render_journal_status(changed)[0])
+            self.assertEqual(movie.read_bytes(),b"other")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_saved_render_journal_cli_real_pipeline(self):
+        import os,sys
+        from creative_studio_lite import inspect_saved_render,render_journal_status,render_journal_folder
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+            source=clip.read_bytes();home=root/"profile";home.mkdir()
+            env={**os.environ,"HOME":str(home),"USERPROFILE":str(home),"LOCALAPPDATA":str(home)}
+            movie=root/"film.mp4"
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(clip),"--out",str(movie),"--command",
+                 "Dựng 1 clip; tắt tiếng gốc; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
+            receipt=inspect_saved_render(root/"film.cstudio.json")
+            status,encoded=render_journal_status(receipt)
+            self.assertIn("đã xuất và kiểm tra MP4, 0 lỗi",status)
+            self.assertEqual(encoded["settings"]["ratio"],"9:16")
+            self.assertEqual(set(p.name for p in render_journal_folder(receipt).iterdir()),{"prepared.json","encoded.json","reviewed.json"})
+            self.assertEqual(clip.read_bytes(),source)
+            self.assertTrue(movie.is_file())
+
     def test_command_recovery_history_failure_is_nonfatal(self):
         from unittest.mock import patch
         from creative_studio_lite import EditProject,save_command_recovery,load_recent_projects,load_edit_project
