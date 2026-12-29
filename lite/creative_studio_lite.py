@@ -1278,7 +1278,7 @@ def encode_project(project,folder):
         **({"manualOrder":True} if p.manual_order else {})}
 
 
-def save_edit_project(path,project):
+def save_edit_project(path,project,*,before_publish=None):
     path=Path(path).expanduser().absolute()
     folder=path.parent.resolve(strict=True)
     dest=folder/path.name
@@ -1291,6 +1291,7 @@ def save_edit_project(path,project):
     with tempfile.TemporaryDirectory(prefix=".creative-project-",dir=folder) as temp:
         staged=Path(temp)/"project.json"
         staged.write_bytes(payload)
+        if before_publish is not None:before_publish()
         publish_exclusive(staged,dest)
     return dest
 

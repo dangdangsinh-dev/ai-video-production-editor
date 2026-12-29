@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import ttk
 
 
-def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng",on_report=None,on_apply_transition=None,allow_lessons=True):
+def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước khi dựng",on_report=None,on_apply_transition=None,allow_lessons=True,on_repair_copy=None):
     window=tk.Toplevel(parent);window.title(title)
     window.geometry("620x420");window.minsize(410,250);window.configure(bg=palette["bg"])
     window.transient(parent)
@@ -64,6 +64,14 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
             apply_button.configure(text=label)
             apply_button.pack(side="right",padx=(4,0))
         else:apply_button.pack_forget()
+    def repair_copy():
+        proposal=getattr(completed_report,"recovery_transition",None)
+        if proposal is not None and on_repair_copy is not None:on_repair_copy(window,proposal)
+    repair_button=ttk.Button(filters,text="Tạo bản sửa…",command=repair_copy)
+    def update_repair_action():
+        if on_repair_copy is not None and getattr(completed_report,"recovery_transition",None) is not None:
+            repair_button.pack(side="right",padx=(4,0))
+        else:repair_button.pack_forget()
     button=ttk.Button(actions,text="Dừng / Đóng",command=close);button.pack(side="right")
     def copy_report():
         window.clipboard_clear();window.clipboard_append(completed_report.text() if completed_report is not None else text.get("1.0","end-1c"))
@@ -88,6 +96,7 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
             timer=window.after(100,poll);return
         update_filters()
         update_transition_action()
+        update_repair_action()
         display(value)
         selector.configure(state="readonly" if completed_report is not None else "disabled")
         if on_report is not None:on_report(completed_report)
@@ -135,13 +144,37 @@ def open_quality(parent,palette,task,*,smoke=False,title="Kiểm tra trước kh
             completed_report.suggested_transition_ms=200
             update_transition_action()
             if apply_button.cget("text")!="Áp dụng 0.2s":raise RuntimeError("Transition action label unavailable")
+        update_repair_action();window.update_idletasks()
+        if repair_button.winfo_ismapped():raise RuntimeError("Copy action without proposal")
+        if on_repair_copy is not None:
+            completed_report.recovery_transition=object()
+            update_repair_action();window.update_idletasks();window.update()
+            if not repair_button.winfo_ismapped():raise RuntimeError("Recovery copy action missing")
+            completed_report.recovery_transition=None
+            update_repair_action()
         if allow_lessons:open_quality_lessons(window,palette,("dark_frames",),smoke=True)
         close();return
     threading.Thread(target=worker,daemon=True).start();poll()
 
 
+def confirm_movie_recovery_transition_copy(parent,palette,proposal):
+    """Separate consent for creating a new file, never modifying the original."""
+    from tkinter import messagebox
+    from comfy_bridge import save_movie_recovery_transition_copy,MovieRecoveryTransition
+    if not isinstance(proposal,MovieRecoveryTransition):return False
+    dest=proposal.new_path()
+    if not messagebox.askyesno("Tạo bản sửa chuyển cảnh",
+        f"Chuyển cảnh: {proposal.before_ms/1000:g}s → {proposal.after_ms/1000:g}s."
+        f"\nBản gốc: {proposal.guard.project}\nBản mới: {dest}"
+        "\nKiểm tra kỹ thuật lại trước khi lưu. Nếu còn lỗi, không lưu. Có thể trở về bản gốc bằng Mở dự án. "
+        "Không đổi tệp nguồn, nhật ký, dự án đang mở hoặc MP4. Tiếp tục?",parent=parent):return False
+    open_quality(parent,palette,lambda cancel:save_movie_recovery_transition_copy(proposal,dest,True,cancel),
+                 title="Kiểm tra và lưu bản sửa riêng",allow_lessons=False)
+    return True
+
+
 def open_movie_recovery_source_check(parent,palette,guard):
-    """Ask before reading sources. The report cannot change project or memory."""
+    """Ask before reading; creating a new file needs an independent consent."""
     from tkinter import messagebox
     from comfy_bridge import audit_movie_recovery_project
     if guard is None:return False
@@ -149,7 +182,8 @@ def open_movie_recovery_source_check(parent,palette,guard):
         "\nĐối chiếu nhật ký, dự án và các tệp nguồn hiện tại; kiểm tra kỹ thuật cục bộ. "
         "Không mở dự án vào trình dựng, tự nối nguồn, ghi báo cáo hoặc xuất MP4. Tiếp tục?",parent=parent):return False
     open_quality(parent,palette,lambda cancel:audit_movie_recovery_project(guard,cancel),
-                 title="Kiểm tra nguồn phục hồi (độc lập)",allow_lessons=False)
+                 title="Kiểm tra nguồn phục hồi (độc lập)",allow_lessons=False,
+                 on_repair_copy=lambda owner,proposal:confirm_movie_recovery_transition_copy(owner,palette,proposal))
     return True
 
 
@@ -165,8 +199,9 @@ def _smoke_recovery_source_button(button,guard):
     with patch.object(messagebox,"askyesno",return_value=True) as yes,patch("quality_gui.open_quality") as audit:
         button.invoke();yes.assert_called_once();audit.assert_called_once()
         if (not callable(audit.call_args.args[2]) or audit.call_args.kwargs.get("allow_lessons") is not False or
-                audit.call_args.kwargs.get("on_report") is not None or audit.call_args.kwargs.get("on_apply_transition") is not None):
-            raise RuntimeError("Recovery source report must be independent and read-only")
+                audit.call_args.kwargs.get("on_report") is not None or audit.call_args.kwargs.get("on_apply_transition") is not None or
+                not callable(audit.call_args.kwargs.get("on_repair_copy"))):
+            raise RuntimeError("Recovery source report must have independent copy action and no mutation callbacks")
 
 def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=False):
     """Review the failed run in a scrollable modal; opening a draft is always explicit."""
@@ -289,6 +324,7 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
         from unittest.mock import patch
         from pathlib import Path
         _smoke_recovery_source_button(source_button,project_guard)
+        open_quality(window,palette,lambda cancel:None,smoke=True,allow_lessons=False,on_repair_copy=lambda *_:None)
         if not Path(state["output"]).exists():
             with patch.object(messagebox,"showinfo") as info,patch.object(messagebox,"askyesno",side_effect=AssertionError("No candidate")),patch(
                     "quality_gui.open_quality",side_effect=AssertionError("Missing MP4 cannot be audited")):

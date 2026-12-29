@@ -1418,6 +1418,137 @@ with wave.open(a.f,'wb') as w:
         self.assertIn("Không có lỗi/cảnh báo",clean.text("repair"))
         self.assertIn("không xác nhận nội dung",clean.text("repair"))
 
+    def _recovery_repair_fixture(self,base):
+        from creative_studio_lite import EditProject,save_edit_project
+        from quality_check import Report
+        a,b=(base/"shot-001.mp4",base/"shot-002.mp4")
+        a.write_bytes(b"fixture-a");b.write_bytes(b"fixture-b")
+        path=save_edit_project(base/"film.cstudio.json",EditProject((a,b),transition_ms=500))
+        run=cb.begin_movie_run(path,base/"film.mp4",cb.movie_project_digest(path))
+        guard=cb.make_movie_recovery_project_guard(cb.load_movie_run(run))
+        report=Report("Timing",suggested_transition_ms=200)
+        report.add("error","short_transition","Current timing")
+        with patch("creative_studio_lite.audit_command_plan",return_value=report):
+            result=cb.audit_movie_recovery_project(guard)
+        self.assertIsInstance(result.recovery_transition,cb.MovieRecoveryTransition)
+        return path,run,a,result.recovery_transition
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_recovery_transition_copy_real_preflight_and_original_preserved(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a,b=(base/"shot-001.mp4",base/"shot-002.mp4")
+            for path,length in ((a,.8),(b,2)):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color=black:s=72x128:r=30:d={length}","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            srt=base/"film.srt";srt.write_text("1\n00:00:02,350 --> 00:00:02,550\nKiểm thử\n",encoding="utf-8")
+            path=save_edit_project(base/"film.cstudio.json",EditProject((a,b),transition_ms=500,subtitles=srt))
+            run=cb.begin_movie_run(path,base/"film.mp4",cb.movie_project_digest(path))
+            guard=cb.make_movie_recovery_project_guard(cb.load_movie_run(run))
+            before={p:p.read_bytes() for p in base.iterdir()}
+            original=load_edit_project(path)
+            report=cb.audit_movie_recovery_project(guard)
+            proposal=report.recovery_transition
+            self.assertEqual((proposal.before_ms,proposal.after_ms),(500,200))
+            self.assertEqual({p:p.read_bytes() for p in base.iterdir()},before)
+            dest=proposal.new_path()
+            with patch("creative_studio_lite.assemble",side_effect=AssertionError("No render")),patch.object(cb,"generate_batch",side_effect=AssertionError("No AI")):
+                new=cb.save_movie_recovery_transition_copy(proposal,dest,True)
+            self.assertEqual(new.counts()["error"],0)
+            self.assertEqual(new.recovery_copy_path,dest)
+            self.assertIn("Đã đọc lại bản sửa",new.text())
+            self.assertIn("Đã lưu bản dự án mới",new.text())
+            self.assertIn(str(dest),new.text("repair"))
+            self.assertEqual(load_edit_project(dest),replace(original,transition_ms=200))
+            self.assertEqual(set(base.iterdir()),set(before)|{dest})
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+
+    def test_recovery_transition_proposal_not_exposed_without_valid_timing_evidence(self):
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();path,run,a,proposal=self._recovery_repair_fixture(base)
+            for ms,issues in ((200,[("error","ffmpeg","blocked"),("error","short_transition","timing")]),
+                    (200,[("info","ffmpeg","ok")]),(500,[("error","short_transition","timing")]),
+                    (None,[("error","short_transition","timing")])):
+                with self.subTest(ms=ms,issues=issues),patch("creative_studio_lite.audit_command_plan",return_value=Report("Current",issues=issues,suggested_transition_ms=ms)):
+                    self.assertIsNone(cb.audit_movie_recovery_project(proposal.guard).recovery_transition)
+
+    def test_recovery_transition_copy_refuses_unconfirmed_collision_and_wrong_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();path,run,a,proposal=self._recovery_repair_fixture(base)
+            dest=proposal.new_path();dest.write_bytes(b"keep")
+            with patch("creative_studio_lite.audit_command_plan",side_effect=AssertionError("Do not probe")):
+                with self.assertRaises(ValueError):cb.save_movie_recovery_transition_copy(proposal,proposal.new_path(),False)
+                with self.assertRaises(ValueError):cb.save_movie_recovery_transition_copy(proposal,path,True)
+                with self.assertRaises(FileExistsError):cb.save_movie_recovery_transition_copy(proposal,dest,True)
+                cancel=threading.Event();cancel.set()
+                with self.assertRaises(RuntimeError):cb.save_movie_recovery_transition_copy(proposal,proposal.new_path(),True,cancel)
+            self.assertEqual(dest.read_bytes(),b"keep")
+
+    def test_recovery_transition_copy_rejects_stale_or_failed_second_preflight(self):
+        from quality_check import Report
+        for change in ("before","project","source","journal","cancel","failed","publish"):
+            with self.subTest(change=change),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();path,run,a,proposal=self._recovery_repair_fixture(base)
+                dest=proposal.new_path();cancel=threading.Event()
+                if change=="before":a.write_bytes(b"already changed")
+                def review(*args,**kwargs):
+                    if change=="project":path.write_bytes(b"changed")
+                    elif change=="source":a.write_bytes(b"changed")
+                    elif change=="journal":cb.record_movie_run_stage(run,"prepared")
+                    elif change=="cancel":cancel.set()
+                    result=Report("Second check")
+                    if change=="failed":result.add("error","ffmpeg","Still blocked")
+                    return result
+                from creative_studio_lite import save_edit_project
+                def before_save(*args,**kwargs):
+                    a.write_bytes(b"changed at publication")
+                    return save_edit_project(*args,**kwargs)
+                with patch("creative_studio_lite.audit_command_plan",side_effect=review),patch("creative_studio_lite.save_edit_project",side_effect=before_save if change=="publish" else save_edit_project):
+                    if change=="failed":
+                        result=cb.save_movie_recovery_transition_copy(proposal,dest,True,cancel)
+                        self.assertIsNone(result.recovery_copy_path)
+                        self.assertIn("chưa lưu tệp nào",result.text())
+                    else:
+                        with self.assertRaises((ValueError,RuntimeError)):
+                            cb.save_movie_recovery_transition_copy(proposal,dest,True,cancel)
+                self.assertFalse(dest.exists())
+
+    def test_recovery_transition_copy_post_save_change_is_reported_not_deleted(self):
+        from quality_check import Report
+        from creative_studio_lite import save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();path,run,a,proposal=self._recovery_repair_fixture(base)
+            dest=proposal.new_path()
+            def after_save(*args,**kwargs):
+                saved=save_edit_project(*args,**kwargs)
+                a.write_bytes(b"changed after save")
+                return saved
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Second check")),patch("creative_studio_lite.save_edit_project",side_effect=after_save):
+                result=cb.save_movie_recovery_transition_copy(proposal,dest,True)
+            self.assertTrue(dest.exists());self.assertEqual(result.recovery_copy_path,dest)
+            self.assertTrue(any(code=="repair_copy_unverified" for _,code,_ in result.issues))
+            self.assertIn("Không dùng gợi ý cũ",result.text("repair"))
+
+    def test_recovery_transition_copy_ui_requires_separate_confirm(self):
+        from quality_gui import confirm_movie_recovery_transition_copy
+        from quality_check import Report
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();path,run,a,proposal=self._recovery_repair_fixture(base)
+            with patch("tkinter.messagebox.askyesno",return_value=False),patch("quality_gui.open_quality",side_effect=AssertionError("No consent")):
+                self.assertFalse(confirm_movie_recovery_transition_copy(Mock(),{},proposal))
+            with patch("tkinter.messagebox.askyesno",return_value=True) as yes,patch("quality_gui.open_quality") as opened,patch.object(cb,"save_movie_recovery_transition_copy",return_value=Report("Done")) as save:
+                self.assertTrue(confirm_movie_recovery_transition_copy(Mock(),{},proposal))
+                save.assert_not_called();cancel=threading.Event()
+                opened.call_args.args[2](cancel)
+                args=save.call_args.args
+                self.assertEqual(args[0],proposal);self.assertEqual(args[2:],(True,cancel))
+                self.assertIn(str(args[1]),yes.call_args.args[1])
+                self.assertFalse(args[1].exists())
+                self.assertFalse(opened.call_args.kwargs["allow_lessons"])
+                self.assertNotIn("on_repair_copy",opened.call_args.kwargs)
+
     def test_recovery_source_review_is_independent_for_errors_and_valid_drafts(self):
         from creative_studio_lite import EditProject,save_edit_project
         from quality_check import Report
@@ -1502,6 +1633,7 @@ with wave.open(a.f,'wb') as w:
                 self.assertIs(opened.call_args.kwargs["allow_lessons"],False)
                 self.assertNotIn("on_report",opened.call_args.kwargs)
                 self.assertNotIn("on_apply_transition",opened.call_args.kwargs)
+                self.assertTrue(callable(opened.call_args.kwargs["on_repair_copy"]))
                 cancel=threading.Event();self.assertIs(opened.call_args.args[2](cancel),result)
                 review.assert_called_once_with(guard,cancel)
 

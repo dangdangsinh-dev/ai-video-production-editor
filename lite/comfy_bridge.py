@@ -701,6 +701,78 @@ def make_movie_recovery_project_guard(value):
     return MovieRecoveryProjectGuard(project,digest,output_recorded,journal)
 
 
+
+@dataclass(frozen=True)
+class MovieRecoveryTransition:
+    """One current, measured timing proposal bound to journal and source identity."""
+    guard: MovieRecoveryProjectGuard
+    manifest: tuple = field(repr=False)
+    before_ms: int
+    after_ms: int
+
+    def verify(self):
+        from creative_studio_lite import load_edit_project,approved_transition_update
+        path=self.guard.verify()
+        current=load_edit_project(path)
+        if current.transition_ms!=self.before_ms:
+            raise ValueError("Chuyển cảnh gốc đã thay đổi; kiểm tra lại.")
+        approved_transition_update(current,current,dict(self.manifest),self.after_ms)
+        self.guard.verify()
+        return current
+
+    def new_path(self):
+        return self.guard.project.parent/f"film-repair-{self.after_ms}ms-{uuid.uuid4().hex[:12]}.cstudio.json"
+
+
+def save_movie_recovery_transition_copy(proposal,dest,confirmed,cancelled=None):
+    """Recheck the changed draft, then exclusively save a new sibling project.
+
+    No media copy, render, history, editor state, or original journal change.
+    A failed second preflight leaves no new project.
+    """
+    from dataclasses import replace
+    from creative_studio_lite import audit_command_plan,save_edit_project,load_edit_project,verify_command_inputs
+    if confirmed is not True:raise ValueError("Cần xác nhận tạo bản sửa mới.")
+    if not isinstance(proposal,MovieRecoveryTransition):raise ValueError("Chưa có gợi ý chuyển cảnh hợp lệ.")
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng tạo bản sửa.")
+    stop()
+    dest=Path(dest)
+    if dest.parent!=proposal.guard.project.parent or not re.fullmatch(r"film-repair-[0-9]+ms-[a-f0-9]{12}\.cstudio\.json",dest.name):
+        raise ValueError("Chỉ lưu bản sửa tên mới cạnh dự án gốc.")
+    if not dest.name.startswith(f"film-repair-{proposal.after_ms}ms-"):raise ValueError("Tên bản sửa không khớp gợi ý.")
+    if dest.exists() or dest.is_symlink():raise FileExistsError("Bản sửa đã tồn tại; không ghi đè.")
+    original=proposal.verify();stop()
+    proposed=replace(original,transition_ms=proposal.after_ms)
+    def verify_current():
+        stop()
+        if proposal.verify()!=original:raise ValueError("Dự án hoặc nguồn đã thay đổi; kiểm tra lại.")
+        stop()
+    report=audit_command_plan(proposed,cancel)
+    verify_current()
+    report.recovery_phase="source"
+    report.recovery_transition=None
+    report.suggested_transition_ms=None
+    if report.counts()["error"]:
+        report.add("info","repair_not_saved","Bản sửa vẫn có lỗi kỹ thuật; chưa lưu tệp nào. Giữ nguyên dự án gốc.")
+        return report
+    saved=save_edit_project(dest,proposed,before_publish=verify_current)
+    report.recovery_copy_path=saved
+    # Publication is exclusive. Never delete or overwrite even if subsequent
+    # verification fails: report the actual saved path and require a fresh audit.
+    report.add("info","repair_saved",f"Đã lưu bản dự án mới: {saved}. Chỉ đổi chuyển cảnh {proposal.before_ms/1000:g}s → {proposal.after_ms/1000:g}s.")
+    try:
+        if proposal.verify()!=original or load_edit_project(saved)!=proposed:
+            raise ValueError("Bản sửa hoặc dữ liệu gốc đã thay đổi.")
+        verify_command_inputs(proposed,dict(proposal.manifest))
+    except (OSError,ValueError,TypeError,RuntimeError) as error:
+        report.add("error","repair_copy_unverified","Đã lưu bản mới nhưng chưa xác minh được sau lưu: "+str(error)+". Không sử dụng kết quả kiểm tra này; mở bản mới và kiểm tra lại.")
+    else:
+        report.add("info","repair_verified","Đã đọc lại bản sửa và đối chiếu nguồn. Bản gốc không bị sửa. Có thể quay lại bản gốc bằng Mở dự án; chưa dựng hoặc nghiệm thu phim.")
+    return report
+
+
 def audit_movie_recovery_project(guard,cancelled=None):
     """Run a new, read-only preflight on exactly the chosen saved draft.
 
@@ -710,7 +782,7 @@ def audit_movie_recovery_project(guard,cancelled=None):
     """
     from creative_studio_lite import (MissingProjectMedia,load_edit_project,command_input_manifest,
                                       audit_command_plan,verify_command_inputs)
-    from quality_check import Report
+    from quality_check import Report,recovery_transition_recommendation
     if not isinstance(guard,MovieRecoveryProjectGuard):raise ValueError("Chưa chọn dự án phục hồi hợp lệ.")
     cancel=cancelled or threading.Event()
     def stop():
@@ -752,6 +824,10 @@ def audit_movie_recovery_project(guard,cancelled=None):
     report=audit_command_plan(project,cancel)
     # Do not publish even an error report if the inspected input set changed.
     verify_current()
+    report.recovery_phase="source"
+    recommended=recovery_transition_recommendation(report)
+    if recommended is not None and recommended<project.transition_ms:
+        report.recovery_transition=MovieRecoveryTransition(guard,tuple(manifest.items()),project.transition_ms,recommended)
     report.add("info","recovery_scope","Dự án khớp SHA-256 của nhật ký; nguồn được đối chiếu bằng metadata và dấu vân tay lấy mẫu trong lần kiểm tra này. Không chứng minh đúng nguồn cũ hoặc nghiệm thu MP4.")
     if report.counts()["error"]:
         return next_step(report,"Bước tiếp theo: Mở dự án để sửa lỗi nếu cần dựng lại, lưu bản mới và kiểm tra lại trước khi dựng.")

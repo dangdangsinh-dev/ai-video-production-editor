@@ -168,6 +168,8 @@ class Report:
     timeline_notes: tuple = ()
     suggested_transition_ms: int | None = None
     recovery_phase: str | None = None
+    recovery_transition: object | None = field(default=None,repr=False,compare=False)
+    recovery_copy_path: Path | None = None
     def add(self, level, code, message):
         self.issues.append((level, code, message))
     def counts(self):
@@ -187,7 +189,8 @@ class Report:
             lines.extend(f"[{names[kind]}] {message}" for current,_,message in self.issues if current==kind)
         if level is None and self.timeline is not None:lines.extend(("",timeline_text(self.timeline,self.timeline_notes)))
         if level is None and self.recovery_phase is not None:lines.extend(("",recovery_guidance_text(self)))
-        return "\n".join(lines)+"\n\nKhông thay đổi dữ liệu. Kiểm tra kỹ thuật không thay thế việc xem thử phim."
+        boundary="Đã lưu bản dự án mới; không ghi đè bản gốc." if self.recovery_copy_path is not None else "Không thay đổi dữ liệu."
+        return "\n".join(lines)+"\n\n"+boundary+" Kiểm tra kỹ thuật không thay thế việc xem thử phim."
 
 
 
@@ -272,6 +275,16 @@ _OUTPUT_REPAIR = {
 _OPTIONAL_REPAIR_INFO = frozenset(("silent_clips","silent_movie","piper_timing","quiet_sample","still_sample","no_audio"))
 
 
+def recovery_transition_recommendation(report):
+    """Only measured timing findings with no unrelated blockers qualify."""
+    if report.recovery_phase!="source" or any(code in ("changed","changed_during") for _,code,_ in report.issues):
+        return None
+    errors={code for level,code,_ in report.issues if level=="error"}
+    timing=any(level in ("error","warning") and code in TIMING_REPAIR_ERRORS|{"voice_trim"} for level,code,_ in report.issues)
+    ms=report.suggested_transition_ms
+    return ms if timing and not errors-TIMING_REPAIR_ERRORS and type(ms) is int and ms in (0,200,300,500) else None
+
+
 def recovery_guidance_text(report):
     """Prioritized read-only action list based only on the current report.
 
@@ -283,7 +296,9 @@ def recovery_guidance_text(report):
     source=report.recovery_phase=="source"
     lines=["HƯỚNG XỬ LÝ · "+("Nguồn dự án" if source else "MP4 hiện tại"),
            "Dựa trên kết quả kiểm tra mới tại thời điểm đọc tệp; không phải kết quả nghiệm thu."]
-    if any(code in ("changed","changed_during") for _,code,_ in report.issues):
+    if report.recovery_copy_path is not None:lines.append(f"Bản dự án mới đã lưu: {report.recovery_copy_path}")
+    elif any(code=="repair_not_saved" for _,code,_ in report.issues):lines.append("Chưa lưu bản sửa vì lần kiểm tra mới còn lỗi.")
+    if any(code in ("changed","changed_during","repair_copy_unverified") for _,code,_ in report.issues):
         return "\n".join(lines+["Dữ liệu đã đổi hoặc chưa xác minh được. Không dùng gợi ý cũ; kiểm tra lại trước khi xử lý."])
     rules=_SOURCE_REPAIR if source else _OUTPUT_REPAIR
     groups={}
@@ -308,12 +323,11 @@ def recovery_guidance_text(report):
             lines.extend("  - "+message for message in messages[:3])
             if len(messages)>3:lines.append(f"  - Còn {len(messages)-3} mục; xem báo cáo đầy đủ.")
     if not groups:lines.extend(("","Không có lỗi/cảnh báo cần hướng xử lý trong phạm vi kiểm tra này."))
-    errors={code for level,code,_ in report.issues if level=="error"}
-    timing=any(level in ("error","warning") and code in TIMING_REPAIR_ERRORS|{"voice_trim"} for level,code,_ in report.issues)
-    ms=report.suggested_transition_ms
-    if source and timing and not errors-TIMING_REPAIR_ERRORS and type(ms) is int and ms in (0,200,300,500):
+    ms=recovery_transition_recommendation(report)
+    if ms is not None:
         choice=f"mờ chồng {ms/1000:g}s" if ms else "bỏ mờ chồng"
         lines.extend(("",f"Gợi ý thời lượng đã tính: thử {choice} trong bản dự án mới. Chỉ là ước tính; kiểm tra lại lời thoại/SRT."))
+        if report.recovery_transition is not None:lines.append("Có thể chọn Tạo bản sửa để kiểm tra lại rồi lưu bản dự án riêng. Bản gốc vẫn giữ nguyên.")
     lines.extend(("", "THỰC HIỆN AN TOÀN",
         "Nếu cần sửa: mở dự án bằng chức năng có xác minh, lưu bản mới, chỉnh theo từng mục rồi chạy lại Kiểm tra trước khi dựng." if source else
         "Nếu cần sửa: kiểm tra nguồn dự án độc lập trước, lưu bản dự án mới và kiểm tra lại trước khi xuất MP4 tên mới.",
