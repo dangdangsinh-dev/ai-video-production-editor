@@ -22,6 +22,22 @@ LIP_SYNC_METADATA_KEY = "creative_studio_lip_sync"
 
 
 @dataclass(frozen=True)
+class LipSyncAssessment:
+    compared_frames: int
+    changed_frames: int
+    inference_seconds: float
+
+    @property
+    def can_import(self):
+        return self.compared_frames > 0 and 0 < self.changed_frames <= self.compared_frames
+
+    @property
+    def status(self):
+        return (f"Khung hình khác: {self.changed_frames}/{self.compared_frames}; xử lý {self.inference_seconds:.1f} giây. "
+                + ("Cần xem và duyệt khẩu hình bằng mắt." if self.can_import else "Không đổi trong lời thoại; không nhập tự động."))
+
+
+@dataclass(frozen=True)
 class LipSyncResult:
     folder: Path
     review: Path
@@ -29,6 +45,10 @@ class LipSyncResult:
     speech_delay_ms: int = 0
     speech_tail_ms: int = 0
     voice_sha256: str | None = None
+    comparison: Path | None = None
+    report: Path | None = None
+    assessment: LipSyncAssessment | None = None
+    video_sha256: str | None = None
 
 
 def checked_lip_sync_window(delay_ms=0,tail_ms=0):
@@ -44,6 +64,8 @@ class SealedLipSyncResult:
     result: LipSyncResult
     review_sha256: str
     editor_sha256: str
+    comparison_sha256: str | None = None
+    report_sha256: str | None = None
 
 
 def _result_digest(path, cancel):
@@ -72,19 +94,29 @@ def _result_digest(path, cancel):
 
 
 def seal_lip_sync_result(result, cancelled=None):
-    """Capture the two distinct files produced by this run, not arbitrary paths."""
+    """Seal all four distinct artifacts of this run, not arbitrary paths."""
     from creative_studio_lite import project_path
     cancel=cancelled or threading.Event()
     if not isinstance(result,LipSyncResult):raise ValueError("Thiếu kết quả khẩu hình của phiên này.")
     checked_lip_sync_window(result.speech_delay_ms,result.speech_tail_ms)
-    if not isinstance(result.voice_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",result.voice_sha256):
-        raise ValueError("Thiếu dấu SHA-256 bản thu của phiên khẩu hình.")
+    if any(not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{64}",sha) for sha in (result.voice_sha256,result.video_sha256)):
+        raise ValueError("Thiếu dấu SHA-256 nguồn của phiên khẩu hình.")
+    a=result.assessment
+    if (not isinstance(a,LipSyncAssessment) or type(a.compared_frames) is not int or type(a.changed_frames) is not int
+            or not 0<=a.changed_frames<=a.compared_frames<=205 or not math.isfinite(a.inference_seconds) or a.inference_seconds<0):
+        raise ValueError("Thiếu báo cáo kiểm tra khẩu hình hợp lệ.")
     folder=result.folder
     if (folder.is_symlink() or project_path(folder)!=folder or not folder.is_dir()
             or result.review!=folder/"Xem-thu-khau-hinh.mp4" or result.editor!=folder/"Canh-da-chinh.mp4"
+            or result.comparison!=folder/"So-sanh-khau-hinh.mp4" or result.report!=folder/"Kiem-tra-khau-hinh.txt"
             or os.path.samefile(result.review,result.editor)):
-        raise ValueError("Hai bản kết quả khẩu hình không hợp lệ.")
-    sealed=SealedLipSyncResult(result,_result_digest(result.review,cancel),_result_digest(result.editor,cancel))
+        raise ValueError("Các bản kết quả khẩu hình không hợp lệ.")
+    files=(result.review,result.editor,result.comparison,result.report)
+    if any(os.path.samefile(p,q) for i,p in enumerate(files) for q in files[i+1:]):
+        raise ValueError("Các tệp kết quả không phân biệt được.")
+    if result.report.read_text(encoding="utf-8")!=_assessment_report(a):
+        raise ValueError("Báo cáo kiểm tra không khớp kết quả.")
+    sealed=SealedLipSyncResult(result,*(_result_digest(p,cancel) for p in files))
     if sealed.review_sha256==sealed.editor_sha256:raise ValueError("Bản xem thử và bản dựng không phân biệt được.")
     return sealed
 
@@ -328,6 +360,26 @@ def check_lip_sync_setup(python,repo,*,cancelled=None):
     return SetupReport(available_ram_mib())
 
 
+def _frame_hashes(ffmpeg,path,output,cancel):
+    run_ffmpeg(ffmpeg,["-i",path,"-map","0:V:0","-an","-sn","-dn","-vf",
+        "setpts=PTS-STARTPTS,fps=25,format=yuv420p","-frames:v","205","-f","framehash","-hash","sha256",output],cancel)
+    hashes=[]
+    for line in output.read_text(encoding="ascii").splitlines():
+        if not line.strip() or line.startswith("#"):continue
+        fields=[s.strip() for s in line.split(",")]
+        if len(fields)!=6 or fields[0]!="0" or int(fields[2])!=len(hashes) or not re.fullmatch(r"[a-f0-9]{64}",fields[5]):
+            raise RuntimeError("Không xác minh được chuỗi khung hình 25 fps.")
+        hashes.append(fields[5])
+    return hashes
+
+
+def _assessment_report(a):
+    return ("KIỂM TRA KỸ THUẬT KHẨU HÌNH\n"+a.status+"\n"
+            "So sánh SHA-256 khung hình giải mã 25 fps trong khoảng lời thoại.\n"
+            "Khác biệt có thể do nén hoặc thay đổi hình ảnh bất kỳ; không chứng minh chuyển động môi, độ khớp hay mô hình AI thật.\n"
+            "Video đối chiếu: bên trái là gốc đã chuẩn hóa, bên phải là kết quả.\n")
+
+
 def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, cancelled=None,
                  speech_delay_ms=0,speech_tail_ms=0):
     """Create review with speech and editor clip with original audio. No auto import."""
@@ -338,6 +390,7 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
     video = _file(video, VIDEO_EXTENSIONS)
     voice = _file(voice, AUDIO_EXTENSIONS)
     voice_sha=lip_sync_voice_digest(voice,cancel)
+    video_sha=lip_sync_voice_digest(video,cancel)
     python,repo=_python_and_repo(python,repo)
     engine=repo/"facefusion.py"
     output_parent = Path(output_parent).expanduser().resolve(strict=True)
@@ -377,7 +430,9 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
         (work/"bridge.ini").write_text("[processors]\nprocessors = lip_syncer\n",encoding="utf-8")
         raw=work/"engine-output.mp4"
         progress("Đang chạy FaceFusion EDTalk trên CPU · có thể mất nhiều phút…")
+        started=time.monotonic()
         _run_engine(facefusion_command(python,engine,source,target,raw,work),repo,ffmpeg,cancel)
+        elapsed=time.monotonic()-started
         if not raw.is_file():
             raise RuntimeError("FaceFusion chưa tạo video kết quả.")
         raw_info=probe(raw,ffprobe)
@@ -386,6 +441,24 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
         if (out.get("codec_name")!="h264" or (out.get("width"),out.get("height"))!=(v.get("width"),v.get("height"))
                 or abs(actual-length)>.13 or spoken+reserved>actual+1/16000):
             raise RuntimeError("Kết quả AI sai kích thước hoặc thời lượng. Không thay thế clip gốc.")
+        progress("Đối chiếu khung hình trong khoảng lời thoại…")
+        before=_frame_hashes(ffmpeg,target,work/"before.hash",cancel)
+        after=_frame_hashes(ffmpeg,raw,work/"after.hash",cancel)
+        first=math.ceil(delay/1000*25-1e-8)
+        end=math.ceil((delay/1000+spoken)*25-1e-8)
+        if end>min(len(before),len(after)) or first>=end:
+            raise RuntimeError("Không đủ khung hình đối chiếu toàn bộ lời thoại.")
+        assessment=LipSyncAssessment(end-first,sum(before[i]!=after[i] for i in range(first,end)),elapsed)
+        comparison,report=work/"So-sanh-khau-hinh.mp4",work/"Kiem-tra-khau-hinh.txt"
+        run_ffmpeg(ffmpeg,["-i",target,"-i",raw,"-i",source,"-filter_complex_threads","1","-filter_complex",
+            "[0:v]setpts=PTS-STARTPTS,fps=25,format=yuv420p[l];[1:v]setpts=PTS-STARTPTS,fps=25,format=yuv420p[r];[l][r]hstack=inputs=2:shortest=1[v]",
+            "-map","[v]","-map","2:a:0","-c:v","libx264","-preset","ultrafast","-crf","24","-threads","1",
+            "-c:a","aac","-t",f"{min(actual,length):.6f}","-movflags","+faststart",comparison],cancel)
+        compared=probe(comparison,ffprobe);cv=_video(compared)
+        if ((cv.get("width"),cv.get("height"))!=(2*v["width"],v["height"]) or abs(_duration(compared,cv)-min(actual,length))>.13
+                or not any(s.get("codec_type")=="audio" for s in compared["streams"])):
+            raise RuntimeError("Không xác minh được video đối chiếu.")
+        report.write_text(_assessment_report(assessment),encoding="utf-8")
         progress("Tạo hai bản kết quả, giữ tiếng nền gốc cho bản dựng…")
         review, editor = work/"Xem-thu-khau-hinh.mp4",work/"Canh-da-chinh.mp4"
         common=["-map","0:v:0","-c:v","copy"]
@@ -407,12 +480,12 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
             if path==editor and check.get("format",{}).get("tags",{}).get(LIP_SYNC_METADATA_KEY)!=marker:
                 raise RuntimeError("Không lưu được dấu thiết lập khẩu hình trong clip dựng.")
         if lip_sync_voice_digest(voice,cancel)!=voice_sha:raise ValueError("Bản thu đã đổi trong lúc xử lý khẩu hình.")
+        if lip_sync_voice_digest(video,cancel)!=video_sha:raise ValueError("Clip gốc đã đổi trong lúc xử lý khẩu hình.")
         _check_cancel(cancel)
         folder=Path(tempfile.mkdtemp(prefix="LipSync-",dir=output_parent))
         try:
-            publish_exclusive(review,folder/review.name)
-            publish_exclusive(editor,folder/editor.name)
+            for path in (review,editor,comparison,report):publish_exclusive(path,folder/path.name)
         except BaseException:
             shutil.rmtree(folder,ignore_errors=True)
             raise
-        return LipSyncResult(folder,folder/review.name,folder/editor.name,delay,tail,voice_sha)
+        return LipSyncResult(folder,folder/review.name,folder/editor.name,delay,tail,voice_sha,folder/comparison.name,folder/report.name,assessment,video_sha)

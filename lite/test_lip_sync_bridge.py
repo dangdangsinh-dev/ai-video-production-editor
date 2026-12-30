@@ -15,6 +15,7 @@ from lip_sync_bridge import facefusion_command, run_lip_sync, _run_engine, check
 
 FFMPEG=shutil.which("ffmpeg")
 FFPROBE=shutil.which("ffprobe")
+MOCK_CHANGED_IMAGE="subprocess.run(['ffmpeg','-v','error','-i',a[a.index('--target-path')+1],'-vf','drawbox=x=0:y=0:w=24:h=24:color=red:t=fill','-c:v','libx264','-pix_fmt','yuv420p','-threads','1',a[a.index('--output-path')+1]],check=True)\n"
 
 
 class LipSyncTests(unittest.TestCase):
@@ -44,18 +45,19 @@ class LipSyncTests(unittest.TestCase):
             self.assertEqual(scene_voice_lip_sync_window(inspect_movie_scene_voice(folder,3,3,voice,300)),(300,0))
             repo=base/"engine";repo.mkdir()
             # Mock FaceFusion verifies the actual WAV delivered to inference.
-            # It copies video only; it cannot attest to real lip motion.
+            # It alters a synthetic frame only; it cannot attest to real lip motion.
             (repo/"facefusion.py").write_text(
-                "import sys,shutil,wave\na=sys.argv\n"
+                "import sys,subprocess,wave\na=sys.argv\n"
                 "with wave.open(a[a.index('--source-paths')+1],'rb') as w:\n"
                 " assert w.getframerate()==16000 and w.getnchannels()==1\n"
                 " pcm=w.readframes(w.getnframes())\n"
                 " assert not any(pcm[:4800*2]) and any(pcm[4800*2:14400*2]) and not any(pcm[14400*2:])\n"
-                "shutil.copyfile(a[a.index('--target-path')+1],a[a.index('--output-path')+1])\n",encoding="utf-8")
+                +MOCK_CHANGED_IMAGE,encoding="utf-8")
             result=run_lip_sync(clips[1],voice,sys.executable,repo,base,progress=lambda _:None,
                                 speech_delay_ms=300,speech_tail_ms=300)
             sealed=seal_lip_sync_result(result)
             self.assertEqual((result.speech_delay_ms,result.speech_tail_ms),(300,300))
+            self.assertEqual((result.assessment.compared_frames,result.assessment.changed_frames),(15,15))
             def tone(path,start,end,hz):
                 raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
                 values=struct.unpack("<"+"h"*(len(raw)//2),raw)[int(start*16000):int(end*16000)]
@@ -145,7 +147,7 @@ class LipSyncTests(unittest.TestCase):
     def test_local_mock_engine_preserves_original_and_creates_two_audio_versions(self):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)/"Dự án";base.mkdir()
-            video=base/"Cảnh mưa.mp4";voice=base/"Giọng đọc.wav"
+            video=base/"shot-001.mp4";voice=base/"Giọng đọc.wav"
             subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=1.2",
                 "-f","lavfi","-i","sine=frequency=400:duration=1.2","-c:v","libx264","-pix_fmt","yuv420p",
                 "-c:a","aac","-shortest",str(video)],check=True)
@@ -160,7 +162,17 @@ class LipSyncTests(unittest.TestCase):
                 "shutil.copyfile(args[args.index('--target-path')+1],args[args.index('--output-path')+1])\n",encoding="utf-8")
             output=base/"Kết quả";output.mkdir()
             result=run_lip_sync(video,voice,sys.executable,repo,output,progress=lambda _:None)
-            self.assertEqual(set(p.name for p in result.folder.iterdir()),{result.review.name,result.editor.name})
+            self.assertEqual(set(p.name for p in result.folder.iterdir()),{result.review.name,result.editor.name,result.comparison.name,result.report.name})
+            self.assertEqual((result.assessment.compared_frames,result.assessment.changed_frames),(15,0))
+            self.assertFalse(result.assessment.can_import)
+            self.assertIn("không chứng minh",result.report.read_text(encoding="utf-8"))
+            compared=next(s for s in probe(result.comparison,FFPROBE)["streams"] if s["codec_type"]=="video")
+            self.assertEqual((compared["width"],compared["height"]),(320,90))
+            from comfy_bridge import inspect_movie_scene_voice,import_movie_scene_lip_sync
+            from lip_sync_bridge import seal_lip_sync_result
+            timing=inspect_movie_scene_voice(base,1,1,voice,0)
+            with self.assertRaisesRegex(ValueError,"không đổi"):
+                import_movie_scene_lip_sync(timing,seal_lip_sync_result(result),base)
             self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
             self.assertEqual((video.read_bytes(),voice.read_bytes()),before)
             def magnitude(path,hz):
@@ -226,11 +238,11 @@ class LipSyncTests(unittest.TestCase):
             state=progress_value(plan,set(),approvals);checked=review_existing_assembly(plan,state,folder)
             timing=inspect_movie_scene_voice(folder,2,1,voice,0)
             repo=base/"engine";repo.mkdir()
-            (repo/"facefusion.py").write_text("import sys,shutil\na=sys.argv\nshutil.copyfile(a[a.index('--target-path')+1],a[a.index('--output-path')+1])\n",encoding="utf-8")
+            (repo/"facefusion.py").write_text("import sys,subprocess\na=sys.argv\n"+MOCK_CHANGED_IMAGE,encoding="utf-8")
             result=run_lip_sync(video,voice,sys.executable,repo,base,progress=lambda _:None)
             sealed=seal_lip_sync_result(result)
             # Tampering with the preview, editor result, or original scene cannot publish.
-            for path in (result.review,result.editor,video):
+            for path in (result.review,result.editor,result.comparison,result.report,video):
                 content=path.read_bytes();path.write_bytes(content+b"changed")
                 with self.assertRaises((ValueError,RuntimeError)):
                     import_movie_scene_lip_sync(timing,sealed,folder,plan=plan,review_guard=(state,checked))
@@ -238,6 +250,13 @@ class LipSyncTests(unittest.TestCase):
                 self.assertEqual(list(folder.glob("creative-studio-backup-*")),[])
                 timing=inspect_movie_scene_voice(folder,2,1,voice,0)
                 checked=review_existing_assembly(plan,state,folder)
+            video.write_bytes(original+b"different source")
+            wrong_source=inspect_movie_scene_voice(folder,2,1,voice,0)
+            with self.assertRaisesRegex(ValueError,"không khớp clip gốc"):
+                import_movie_scene_lip_sync(wrong_source,sealed,folder)
+            video.write_bytes(original)
+            timing=inspect_movie_scene_voice(folder,2,1,voice,0)
+            checked=review_existing_assembly(plan,state,folder)
             later=inspect_movie_scene_voice(folder,2,2,voice,300)
             with self.assertRaisesRegex(ValueError,"mờ chồng"):
                 import_movie_scene_lip_sync(later,sealed,folder,plan=plan,review_guard=(state,checked))

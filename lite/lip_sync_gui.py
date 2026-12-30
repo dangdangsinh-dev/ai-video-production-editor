@@ -36,8 +36,8 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
         raise ValueError("Chỉ dùng mờ chồng với cảnh đã khóa.")
     window=tk.Toplevel(parent)
     window.title("Khẩu hình AI · CPU thử nghiệm")
-    window.geometry("600x520" if on_import else "600x480")
-    window.minsize(500,480 if on_import else 440)
+    window.geometry("600x555" if on_import else "600x520")
+    window.minsize(500,510 if on_import else 480)
     window.transient(parent)
     previous=parent.grab_current()
     window.grab_set()
@@ -87,7 +87,7 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
     setup_button=ttk.Button(setup_row,text="Kiểm tra cài đặt",command=check_setup);setup_button.pack(side="left")
     guide_button=ttk.Button(setup_row,text="Hướng dẫn cài FaceFusion",command=lambda:webbrowser.open("https://docs.facefusion.io/installation"));guide_button.pack(side="left",padx=6)
     controls.extend((setup_button,guide_button))
-    result=None;sealed=None;viewed=False;imported=False
+    result=None;sealed=None;viewed=False;compared=False;imported=False
     worker=None
     cancel=threading.Event()
     events=queue.Queue()
@@ -99,11 +99,19 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
                 if sealed is not None:verify_lip_sync_result(sealed)
                 open_local_video(result.review)
                 viewed=True;busy(False)
-                if on_import is not None:notice.set("Xem hết bản thử; chỉ dùng bản dựng nếu khẩu hình đạt yêu cầu.")
+                notice.set(result.assessment.status)
+            except Exception as error:messagebox.showerror("Không mở được",str(error),parent=window)
+    def open_comparison():
+        nonlocal compared
+        if result:
+            try:
+                if sealed is not None:verify_lip_sync_result(sealed)
+                open_local_video(result.comparison)
+                compared=True;busy(False);notice.set(result.assessment.status)
             except Exception as error:messagebox.showerror("Không mở được",str(error),parent=window)
     def apply_result():
         nonlocal imported
-        if active or not viewed or imported or sealed is None or on_import is None:return
+        if active or not viewed or not compared or imported or sealed is None or on_import is None or not result.assessment.can_import:return
         busy(True)
         try:
             if on_import(window,sealed):
@@ -124,10 +132,11 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
         start.configure(state="disabled" if value else "normal")
         stop.configure(state="normal" if value else "disabled")
         play.configure(state="normal" if result and not value else "disabled")
+        compare_button.configure(state="normal" if result and not value else "disabled")
         folder_button.configure(state="normal" if result and not value else "disabled")
-        if import_button is not None:import_button.configure(state="normal" if sealed and viewed and not imported and not value else "disabled")
+        if import_button is not None:import_button.configure(state="normal" if sealed and viewed and compared and result.assessment.can_import and not imported and not value else "disabled")
     def begin():
-        nonlocal worker,result,sealed,viewed,imported
+        nonlocal worker,result,sealed,viewed,compared,imported
         if active:return
         fields=dict(zip(("video","voice","repo","python","output_parent"),
                         (v.get().strip() for v in values)))
@@ -145,7 +154,7 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
         if input_guard is not None:
             try:input_guard()
             except Exception as error:messagebox.showwarning("Nguồn cảnh đã đổi",str(error),parent=window);return
-        result=None;sealed=None;viewed=False;imported=False
+        result=None;sealed=None;viewed=False;compared=False;imported=False
         cancel.clear();busy(True)
         notice.set("Đang kiểm tra dữ liệu…")
         def task():
@@ -166,12 +175,14 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
     stop=ttk.Button(buttons,text="Dừng",state="disabled",command=cancel.set);stop.pack(side="left",padx=4)
     play=ttk.Button(buttons,text="Xem kết quả",command=open_result,state="disabled");play.pack(side="left",padx=4)
     folder_button=ttk.Button(buttons,text="Mở thư mục",command=open_folder,state="disabled");folder_button.pack(side="left")
+    compare_row=ttk.Frame(body);compare_row.pack(fill="x",pady=(4,0))
+    compare_button=ttk.Button(compare_row,text="So sánh gốc / kết quả",command=open_comparison,state="disabled");compare_button.pack(side="left")
     import_button=None
     if on_import is not None:
-        import_button=ttk.Button(body,text="Dùng bản dựng cho cảnh…",command=apply_result,state="disabled")
-        import_button.pack(anchor="w",pady=(4,0))
+        import_button=ttk.Button(compare_row,text="Dùng bản dựng cho cảnh…",command=apply_result,state="disabled")
+        import_button.pack(side="left",padx=4)
     ttk.Label(body,textvariable=notice,style="Muted.TLabel",wraplength=490).pack(anchor="w",pady=4)
-    ttk.Label(body,text="Xem-thu-khau-hinh.mp4: có giọng đọc. Canh-da-chinh.mp4: giữ tiếng gốc để nhập lại khi dựng.",
+    ttk.Label(body,text="Đối chiếu: trái là gốc, phải là kết quả. Khác khung hình không chứng minh khớp môi. Bản dựng giữ tiếng gốc; xem cả hai bản trước khi nhập.",
               wraplength=490).pack(anchor="w")
     poll_id=None
     def poll():
@@ -183,9 +194,9 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
                 elif kind=="checked":
                     notice.set(value.status);busy(False)
                 elif kind=="sealed":
-                    sealed=value;result=value.result;notice.set("Đã lưu hai bản. Mở bản xem thử trước khi nhập cảnh.");busy(False)
+                    sealed=value;result=value.result;notice.set(result.assessment.status);busy(False)
                 elif kind=="done":
-                    result=value;notice.set("Đã lưu hai bản. Hãy xem và kiểm tra khẩu hình thực tế.");busy(False)
+                    result=value;notice.set(result.assessment.status);busy(False)
                 else:
                     notice.set("Không hoàn thành.");busy(False)
                     messagebox.showerror("Khẩu hình AI",value,parent=window)
@@ -220,13 +231,21 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
                 raise RuntimeError("Scene lip-sync inputs must remain locked")
         if import_button is not None:
             from unittest.mock import patch
-            from lip_sync_bridge import LipSyncResult,SealedLipSyncResult
-            result=LipSyncResult(Path.cwd(),Path.cwd()/"Xem-thu-khau-hinh.mp4",Path.cwd()/"Canh-da-chinh.mp4")
+            from lip_sync_bridge import LipSyncResult,SealedLipSyncResult,LipSyncAssessment
+            result=LipSyncResult(Path.cwd(),Path.cwd()/"Xem-thu-khau-hinh.mp4",Path.cwd()/"Canh-da-chinh.mp4",
+                comparison=Path.cwd()/"So-sanh-khau-hinh.mp4",assessment=LipSyncAssessment(15,15,1))
             sealed=SealedLipSyncResult(result,"a"*64,"b"*64);busy(False)
             if not import_button.instate(["disabled"]):raise RuntimeError("Import enabled before preview")
             with patch(__name__+".verify_lip_sync_result"),patch(__name__+".open_local_video") as playback:
                 play.invoke();playback.assert_called_once_with(result.review)
+                if not import_button.instate(["disabled"]):raise RuntimeError("Import enabled before comparison")
+                compare_button.invoke();playback.assert_called_with(result.comparison)
             if import_button.instate(["disabled"]):raise RuntimeError("Reviewed result cannot be imported")
+            from dataclasses import replace
+            changed_result,changed_seal=result,sealed
+            result=replace(result,assessment=LipSyncAssessment(15,0,1));sealed=replace(sealed,result=result);busy(False)
+            if not import_button.instate(["disabled"]):raise RuntimeError("Unchanged result can be imported")
+            result,sealed=changed_result,changed_seal;busy(False)
             import_button.invoke()
             if not imported or not import_button.instate(["disabled"]):raise RuntimeError("Imported result could be applied twice")
         close();return
