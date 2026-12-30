@@ -8,7 +8,7 @@ from style_library import library_folder,list_entries,rank_styles,consensus_styl
 from style_profiles import OPTIONS,validate_style,suggest_style
 
 
-def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,style=None,experience=None,audio_hint=None,on_experience=None,on_editor_settings=None,on_style=None,provider=None,model_selected=False,local_confirmed=False,plan_open=False,smoke=False):
+def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memory,on_plan,*,reference=None,style=None,experience=None,audio_hint=None,on_experience=None,on_editor_settings=None,on_style=None,provider=None,model_selected=False,local_confirmed=False,plan_open=False,smoke=False,on_close=None):
     import tkinter as tk
     from tkinter import ttk,messagebox
     brief=prepare_brief(idea,count,ratio,skill,source)
@@ -94,6 +94,7 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     def close():
         window.grab_release();window.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
+        if on_close is not None:on_close()
     def apply():
         try:plan=import_manual_reply(reply.get("1.0","end-1c"),brief)
         except ValueError as error:
@@ -269,7 +270,9 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     mode_combo.bind("<<ComboboxSelected>>",refresh_experience)
     music_check.configure(command=refresh_experience)
     update_approval();refresh_experience()
-    ttk.Label(body,textvariable=status,wraplength=550,style="Muted.TLabel").pack(anchor="w",pady=(6,0))
+    footer=ttk.Frame(body);footer.pack(fill="x",pady=(6,0))
+    ttk.Label(footer,textvariable=status,wraplength=470 if on_close is not None else 550,style="Muted.TLabel").pack(side="left",fill="x",expand=True)
+    if on_close is not None:ttk.Button(footer,text="Về tiến độ",command=close).pack(side="right",padx=(4,0))
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         window.update_idletasks();window.update();tabs.select(prompt_tab);window.update_idletasks();window.update()

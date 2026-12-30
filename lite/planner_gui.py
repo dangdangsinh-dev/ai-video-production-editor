@@ -207,22 +207,27 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         selected=bool(model.get());confirmed=consent.get()
         open_quality(window,palette,lambda cancel:audit_planning(snapshot,model_selected=selected,
                      local_confirmed=confirmed,source_path=path,cancelled=cancel),title="Kiểm tra kế hoạch phim",smoke=smoke)
-    def perform_production_step(action,folder=None,action_hint=None):
+    def perform_production_step(action,folder=None,action_hint=None,*,on_return=None):
         """One shared dispatcher for the progress screen and explicit commands."""
         if busy:return
+        def guided_call(fn,**kwargs):
+            if on_return is None:return fn(**kwargs)
+            started=fn(on_return=on_return,**kwargs)
+            if started is not True:on_return()
+            return started
         if action=="idea":idea.focus_set();mark("Nhập ý tưởng hoặc mở Lệnh sản xuất rồi lập danh sách cảnh.")
-        elif action=="assistant":manual_assistant()
-        elif action=="local-plan":generate_plan()
+        elif action=="assistant":guided_call(manual_assistant)
+        elif action=="local-plan":guided_call(generate_plan)
         elif action in ("plan-review","review"):review()
-        elif action=="scene-review":progress_dialog(folder_hint=folder)
-        elif action=="approval-review":progress_dialog(folder_hint=folder,initial_filter="review")
-        elif action=="batch-recover":progress_dialog(folder_hint=folder,batch_hint=action_hint)
-        elif action=="job-recover":progress_dialog(folder_hint=folder,job_hint=action_hint)
+        elif action=="scene-review":guided_call(progress_dialog,folder_hint=folder)
+        elif action=="approval-review":guided_call(progress_dialog,folder_hint=folder,initial_filter="review")
+        elif action=="batch-recover":guided_call(progress_dialog,folder_hint=folder,batch_hint=action_hint)
+        elif action=="job-recover":guided_call(progress_dialog,folder_hint=folder,job_hint=action_hint)
         elif action=="comfy":start_comfy()
-        elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder,guarded=True)
+        elif action=="comfy-pending":guided_call(start_comfy,pending=True,folder_hint=folder,guarded=True)
         elif action=="source":
             source_combo.focus_set();mark("Nếu dùng bộ clip đã có, không cần tạo lại bằng ComfyUI.","warning")
-        elif action in ("movie","movie-existing"):start_movie(folder_hint=folder,existing_only=True)
+        elif action in ("movie","movie-existing"):guided_call(start_movie,folder_hint=folder,existing_only=True)
         elif action=="progress":production_overview()
         elif action=="finish-progress":production_overview(finish_movie=True)
         elif action=="recover":review_movie_failure()
@@ -241,16 +246,21 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 hint=current_draft_hint(snapshot)
                 if hint!=action_hint:return False
                 return on_checked_export(path,owner,guard,close,snapshot,progress_folder,hint)
-            offer_post_draft(handoff,expected_hint=action_hint,export_after=True)
+            if not offer_post_draft(handoff,expected_hint=action_hint,export_after=True) and on_return is not None:on_return()
     def selected_local_model():
         return bool(model.get()) and model.get() in model.cget("values")
-    def production_overview(*,smoke=False,export_linked_draft=False,finish_movie=False):
+    def production_overview(*,smoke=False,export_linked_draft=False,finish_movie=False,scan_folder=None):
+        nonlocal guide_epoch
         if busy:return
+        guide_epoch+=1
+        epoch=guide_epoch;slot=auto_slot;initial_folder=progress_folder
         try:snapshot=capture_workspace();draft_hint=current_draft_hint(snapshot);stamp=command_route_stamp()
         except (ValueError,TypeError) as error:
             messagebox.showwarning("Tiến độ sản xuất",str(error),parent=window);return
+        dispatched=False
         def dispatch_scanned_step(action,folder=None,action_hint=None):
-            if not active or busy:return
+            nonlocal dispatched
+            if not active or busy or dispatched or guide_epoch!=epoch or auto_slot is not slot:return
             # The modal scan is a snapshot, not permission to run against a changed planner.
             try:unchanged=command_route_stamp()==stamp and capture_workspace()==snapshot
             except (TypeError,ValueError,OSError):unchanged=False
@@ -258,8 +268,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 messagebox.showwarning("Tiến độ sản xuất","Hồ sơ hoặc thiết lập đã thay đổi từ lần quét. Mở Tiến độ sản xuất và quét lại.",parent=window);return
             if action=="draft-export" and on_checked_export is None:
                 messagebox.showwarning("Xuất nháp hậu kỳ","Cần mở Creative Studio để dùng bước này.",parent=window);return
-            perform_production_step(action,folder,action_hint)
-        open_production_progress(window,palette,snapshot,folder=progress_folder,receipt=last_movie_receipt,
+            dispatched=True
+            from production_assistant import GUIDED_RETURN_ACTIONS,guided_return_callback
+            if finish_movie and action in GUIDED_RETURN_ACTIONS:
+                def current():
+                    if not active or busy or guide_epoch!=epoch or auto_slot is not slot:return False
+                    try:return window.grab_current() in (window,None)
+                    except (tk.TclError,KeyError):return False
+                def rescan():
+                    # Preserve the folder explicitly selected in the guided scan when
+                    # a user cancels before saving it. A changed planner folder wins.
+                    chosen=progress_folder
+                    if action not in ("assistant","local-plan") and chosen==initial_folder and folder is not None:
+                        chosen=folder
+                    production_overview(finish_movie=True,scan_folder=chosen)
+                on_return=guided_return_callback(window.after_idle,current,rescan)
+                perform_production_step(action,folder,action_hint,on_return=on_return)
+            else:perform_production_step(action,folder,action_hint)
+        open_production_progress(window,palette,snapshot,folder=scan_folder if finish_movie and scan_folder is not None else progress_folder,receipt=last_movie_receipt,
                                  model_selected=selected_local_model(),local_confirmed=consent.get(),
                                  on_action=dispatch_scanned_step,smoke=smoke,draft_hint=draft_hint,export_linked_draft=export_linked_draft,finish_movie=finish_movie)
     review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
@@ -277,17 +303,20 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Mở nháp hậu kỳ đã lưu…",command=lambda:perform_production_step("draft-resume"))
     review_menu.add_command(label="Mở nhật ký phục hồi dựng phim…",command=lambda:open_movie_recovery_file())
     review_button.configure(menu=review_menu);review_button.pack(side="right")
+    finish_button=ttk.Button(status_row,text="Hoàn thiện phim",command=lambda:production_overview(finish_movie=True))
+    finish_button.pack(side="right",padx=(4,4))
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
-    status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-12)))
+    status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-finish_button.winfo_reqwidth()-20)))
     scene_progress=None;progress_folder=None;last_movie_receipt=None;last_movie_failure=None;last_post_draft=None
     events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
+    guide_epoch=0;pending_guided_return=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
     def set_busy(value):
         nonlocal busy
         busy=value
-        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button,review_button,workspace_button,planning_command_button):button.configure(state="disabled" if value else "normal")
+        for button in (detect,generate,save_json,save_prompts,comfy_button,open_json,folder_button,movie_button,memory_button,assistant_button,reference_button,style_button,review_button,workspace_button,planning_command_button,finish_button):button.configure(state="disabled" if value else "normal")
         for combo in (model,skill,count,ratio,source_combo,provider_combo):combo.configure(state="disabled" if value else "readonly")
         check.configure(state="disabled" if value else "normal")
         for entry in (port_entry,token_entry):entry.configure(state="disabled" if value else "normal")
@@ -301,12 +330,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         update_movie_button()
     def update_movie_button(*_):
         movie_button.configure(state="disabled" if busy or (source_mode.get()=="ComfyUI cục bộ" and plan is None) else "normal")
-    def launch(kind,fn):
-        nonlocal busy_kind
+    def launch(kind,fn,*,on_return=None):
+        nonlocal busy_kind,pending_guided_return
         if busy:return
         if kind!="models" and not checkpoint_now(force=True):
             messagebox.showwarning("Tự lưu chưa thành công","Chưa bắt đầu tác vụ. Lưu điểm tiếp tục thủ công hoặc tắt tự lưu trong Hồ sơ phim rồi thử lại.",parent=window);return
-        busy_kind=kind
+        busy_kind=kind;pending_guided_return=on_return
         set_busy(True);mark("Đang kiểm tra mô hình…" if kind=="models" else "AI đang lập cảnh trên máy…" if kind=="plan" else "Đang chuẩn bị phim…" if kind=="movie" else "Đang xác minh dấu duyệt clip…" if kind=="review-existing" else "Đang kiểm tra workflow ComfyUI…","warning")
         stop_comfy.configure(text="Dừng phim" if kind=="movie" else "Dừng chờ",state="normal" if kind in ("comfy","comfy-pending","movie","review-existing") else "disabled")
         def task():
@@ -315,6 +344,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 from comfy_bridge import BatchInterrupted,MovieInterrupted
                 events.put(("batch-interrupted",error) if isinstance(error,BatchInterrupted) else ("movie-interrupted",error) if isinstance(error,MovieInterrupted) else ("error",str(error)))
         threading.Thread(target=task,daemon=True).start()
+        return True
     def current_provider():
         if provider_name.get()=="Ollama trực tiếp":
             return OllamaProvider()
@@ -353,7 +383,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     provider_combo.bind("<<ComboboxSelected>>",reset_provider)
     for var in (port,token):
         var.trace_add("write",reset_provider)
-    def generate_plan():
+    def generate_plan(*,on_return=None):
         nonlocal pending_skill
         if not consent.get():
             messagebox.showwarning("Chưa xác nhận","Xác nhận bộ não AI chỉ chạy cục bộ trước khi gửi ý tưởng.",parent=window);return
@@ -381,7 +411,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             except ValueError as error:
                 messagebox.showwarning("Kinh nghiệm",str(error)+" Mở Trợ lý sản xuất để duyệt lại hoặc bỏ duyệt.",parent=window);return
             if not messagebox.askyesno("Dùng kinh nghiệm","Gửi gợi ý hậu kỳ đã duyệt (không gửi tên phim, đường dẫn hoặc lời thoại) tới bộ não AI đã chọn?\n"+settings_text(selected_experience),parent=window):return
-        launch("plan",lambda:create_plan_with_provider(*args,memory=reference,reference=pacing,style=direction,experience=selected_experience))
+        return launch("plan",lambda:create_plan_with_provider(*args,memory=reference,reference=pacing,style=direction,experience=selected_experience),on_return=on_return)
     def set_experience(value):
         nonlocal experience_profile
         experience_profile=dict(value) if value is not None else None
@@ -514,7 +544,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 raise RuntimeError("Declined replacement lost edited command")
             close_dialog()
 
-    def manual_assistant():
+    def manual_assistant(*,on_return=None):
         if busy:return
         content=idea.get("1.0","end-1c")
         chosen=next((x for x in skills if x["title"]==skill.get()),None)
@@ -532,7 +562,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                                       experience=experience_profile,audio_hint=audio_hint,on_experience=set_experience,on_editor_settings=on_editor_settings,
                                       on_style=approve_assistant_style,provider=provider_name.get(),
                                       model_selected=bool(model.get()) and model.get() in model.cget("values"),
-                                      local_confirmed=consent.get(),plan_open=plan is not None)
+                                      local_confirmed=consent.get(),plan_open=plan is not None,on_close=on_return)
+            return True
         except ValueError as error:
             messagebox.showwarning("Trợ lý sản xuất",str(error),parent=window)
     def attach_style():
@@ -557,7 +588,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         updated=sync_progress(scene_progress,plan)
         if updated!=scene_progress:progress_folder=None
         scene_progress=updated
-    def progress_dialog(*,smoke=False,folder_hint=None,batch_hint=None,job_hint=None,initial_filter="all"):
+    def progress_dialog(*,smoke=False,folder_hint=None,batch_hint=None,job_hint=None,initial_filter="all",on_return=None):
         nonlocal scene_progress,progress_folder
         if plan is None or busy:return
         sync_scene_progress()
@@ -569,7 +600,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             nonlocal plan,scene_progress,progress_folder
             plan,scene_progress,progress_folder=new_plan,new_progress,folder
             show_plan()
-        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke,batch_hint=batch_hint,job_hint=job_hint,initial_filter=initial_filter)
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke,batch_hint=batch_hint,job_hint=job_hint,initial_filter=initial_filter,on_close=on_return)
+        return True
     def show_plan():
         sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")
@@ -645,8 +677,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             events.put(("batch-location",folder))
         return created
     def restore_workspace(value):
-        nonlocal plan,used_skill,style_references,style_skill,scene_progress,progress_folder,last_movie_receipt,last_movie_failure,last_post_draft
+        nonlocal plan,used_skill,style_references,style_skill,scene_progress,progress_folder,last_movie_receipt,last_movie_failure,last_post_draft,guide_epoch
         value=validate_workspace(value,skills)
+        guide_epoch+=1
         idea.delete("1.0","end");idea.insert("1.0",value["idea"])
         skill.set(next((x["title"] for x in skills if x["id"]==value["skillId"]),values[0]))
         count.set(str(value["count"]));ratio.set(value["ratio"]);source_mode.set(value["source"])
@@ -806,7 +839,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     workspace_menu.add_checkbutton(label="Tự lưu cục bộ (5 giây)",variable=auto_enabled)
     workspace_menu.add_command(label="Khôi phục bản tự lưu…",command=open_autosave)
     workspace_button.configure(menu=workspace_menu);workspace_button.pack(side="left")
-    def start_comfy(movie=False,*,pending=False,folder_hint=None,guarded=False):
+    def start_comfy(movie=False,*,pending=False,folder_hint=None,guarded=False,on_return=None):
         nonlocal progress_folder
         if busy or not plan or not confirm_saved_plan():return
         selection=None
@@ -870,8 +903,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         guard_pending_scene(snapshot,state,selection,number,batch_cancel)
                 return generate_batch(snapshot,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),
                                       scene_numbers=selected,before_scene=before_scene)
-            launch("comfy-pending",run_pending)
-            return
+            return launch("comfy-pending",run_pending,on_return=on_return)
         dest=filedialog.askdirectory(parent=window,title="Chọn thư mục lưu clip")
         if not dest:return
         if not messagebox.askyesno("Chạy ComfyUI cục bộ",
@@ -880,7 +912,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         try:callback=new_batch_checkpoint()
         except (ValueError,TypeError,OSError) as error:messagebox.showwarning("Điểm tự lưu",str(error),parent=window);return
         launch("comfy",lambda:generate_batch(plan,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),on_batch=callback))
-    def start_movie(*,folder_hint=None,existing_only=False):
+    def start_movie(*,folder_hint=None,existing_only=False,on_return=None):
         nonlocal progress_folder
         if busy:return
         if source_mode.get()=="ComfyUI cục bộ" and not existing_only:
@@ -907,8 +939,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if plan is not None:
             state=sync_progress(scene_progress,plan)
             batch_cancel.clear()
-            launch("review-existing",lambda:(movie_plan,state,review_existing_assembly(movie_plan,state,folder,batch_cancel)))
-        else:setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=folder)
+            return launch("review-existing",lambda:(movie_plan,state,review_existing_assembly(movie_plan,state,folder,batch_cancel)),on_return=on_return)
+        else:
+            setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=folder,on_return=on_return)
+            return True
     def review_last_movie():
         if busy or last_movie_receipt is None:return
         from production_memory_gui import open_movie_receipt
@@ -942,7 +976,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             messagebox.showwarning("Nháp hậu kỳ","Hồ sơ đã thay đổi trong lúc xác nhận.",parent=window);return False
         # The editor verifies the guard before reading and immediately before applying.
         return bool(opener(guard.project,window,guard))
-    def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None):
+    def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None,on_return=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
         settings.configure(bg=palette["bg"])
@@ -1140,9 +1174,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         final_hint=ttk.Label(body,text="Mờ chồng làm phim ngắn hơn. Tự lưu dự án, kiểm tra trước và sau khi xuất; giữ nguồn gốc. "+("Không cần AI tạo clip." if existing_folder else "Cần ComfyUI và mô hình đã cài. Không tự gọi API trả phí."),wraplength=450,style="Muted.TLabel")
         final_hint.pack(anchor="w",pady=6)
         draft_saving=False
-        def dismiss():
+        def dismiss(*,rescan=True):
             if draft_saving:return
             settings.destroy();window.grab_set()
+            if rescan and on_return is not None:on_return()
         def collect_options():
             if dialogue and (sound.get() or captions.get() or whisper.get()):
                 messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng Piper tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
@@ -1230,14 +1265,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if existing_folder is None:
                 try:options["on_batch"]=new_batch_checkpoint()
                 except (ValueError,TypeError,OSError) as error:messagebox.showwarning("Điểm tự lưu",str(error),parent=settings);return
-            dismiss();batch_cancel.clear()
+            dismiss(rescan=False);batch_cancel.clear()
             def run():
                 receipt=[]
                 movie,project=run_movie(movie_plan,existing_folder if existing_folder else graph,dest,True,
                     batch_cancel,lambda v:events.put(("progress",v)),on_export=receipt.append,**options)
                 return movie,project,receipt[0] if receipt else None
-            launch("movie",run)
-        ttk.Button(footer,text="Hủy",command=dismiss).pack(side="left")
+            if launch("movie",run) is not True and on_return is not None:on_return()
+        ttk.Button(footer,text="Về tiến độ" if on_return is not None else "Hủy",command=dismiss).pack(side="left")
         command_button=ttk.Button(footer,text="Thiết lập bằng lệnh",command=movie_command_dialog)
         command_button.pack(side="left",padx=5)
         run_button=ttk.Button(footer,text="Chọn nơi lưu và tạo phim",style="Primary.TButton",command=execute)
@@ -1295,6 +1330,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if (canvas.yview()[1]<.99 or hint_y<0 or hint_y+final_hint.winfo_height()>canvas.winfo_height()+1):
                 raise RuntimeError("Movie options cannot scroll to final settings")
             dismiss()
+        return settings
     comfy_button=ttk.Button(video_actions,text="Tạo clip ComfyUI cục bộ",command=start_comfy,state="disabled");comfy_button.pack(side="left")
     stop_comfy=ttk.Button(video_actions,text="Dừng chờ",command=batch_cancel.set,state="disabled");stop_comfy.pack(side="left",padx=8)
     folder_button=ttk.Button(video_actions,text="Nhập clip từ thư mục",command=import_folder,state="disabled");folder_button.pack(side="left",padx=8)
@@ -1305,7 +1341,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     source_combo.pack(side="left",padx=6);source_combo.bind("<<ComboboxSelected>>",update_movie_button)
     movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=start_movie);movie_button.pack(side="left")
     update_movie_button()
-    def offer_pending_batch(source,completed,*,interrupted=False,selected=None,detail=""):
+    def offer_pending_batch(source,completed,*,interrupted=False,selected=None,detail="",on_return=None):
         """Open only the exact consented batch handoff, preserving the main clip folder."""
         from scene_progress import pending_batch_handoff
         try:
@@ -1321,10 +1357,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if not messagebox.askyesno("Tiếp tục batch",detail+note+
                 "\nMở Tiến độ từng cảnh với đúng batch này? Chưa nhập clip, gọi AI hoặc gửi lại tác vụ.",parent=window):
             return False
-        progress_dialog(folder_hint=hints["folder"],batch_hint=hints["batch_hint"],job_hint=hints["job_hint"])
-        return True
+        return progress_dialog(folder_hint=hints["folder"],batch_hint=hints["batch_hint"],job_hint=hints["job_hint"],on_return=on_return) is True
     def poll():
-        nonlocal plan,used_skill,poll_id,progress_folder,last_movie_receipt,last_movie_failure
+        nonlocal plan,used_skill,poll_id,progress_folder,last_movie_receipt,last_movie_failure,pending_guided_return
         if not active:return
         try:
             while True:
@@ -1333,6 +1368,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     mark(value,"warning");continue
                 if kind=="batch-location":
                     progress_folder=value;continue
+                step_return=pending_guided_return;pending_guided_return=None
                 if kind=="models":
                     model.configure(values=value)
                     model.set(value[0] if value else "")
@@ -1343,11 +1379,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 elif kind=="review-existing":
                     movie_plan,state,reviewed=value
                     stop_comfy.configure(state="disabled");set_busy(False)
-                    if batch_cancel.is_set():mark("Đã dừng kiểm tra bộ cảnh.","warning");continue
+                    if batch_cancel.is_set():
+                        mark("Đã dừng kiểm tra bộ cảnh.","warning")
+                        if step_return is not None:step_return()
+                        continue
                     from comfy_bridge import assemble_existing_movie
                     progress_folder=reviewed["folder"]
                     mark("Đã kiểm tra bộ cảnh. Dấu duyệt được đối chiếu theo nội dung tệp.","success")
-                    setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=progress_folder,review_guard=(state,reviewed))
+                    setup_movie(None,assemble_existing_movie,movie_plan,existing_folder=progress_folder,review_guard=(state,reviewed),on_return=step_return)
                     continue
                 elif kind=="comfy":
                     progress_folder=value[0].parent
@@ -1360,6 +1399,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 elif kind=="comfy-pending":
                     stop_comfy.configure(state="disabled");set_busy(False)
                     mark(f"Đã tạo {len(value)} bản clip riêng. Nhập batch trong Tiến độ từng cảnh.","success")
+                    handed_off=False
                     try:
                         source=Path(value[0]).parent
                         completed=[int(Path(path).stem.split("-")[1]) for path in value]
@@ -1368,20 +1408,23 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     except (IndexError,ValueError,TypeError) as error:
                         messagebox.showwarning("Kiểm tra batch",str(error)+"\nMở Tiến độ sản xuất để kiểm tra thủ công.",parent=window)
                     else:
-                        offer_pending_batch(source,completed,detail=f"Đã tải {len(completed)} bản clip riêng.")
+                        handed_off=offer_pending_batch(source,completed,detail=f"Đã tải {len(completed)} bản clip riêng.",on_return=step_return)
+                    if not handed_off and step_return is not None:step_return()
                     continue
                 elif kind=="batch-interrupted":
                     interrupted_kind=busy_kind
                     stop_comfy.configure(state="disabled");set_busy(False)
                     mark("Tạo clip bị gián đoạn; giữ các bản đã tải.","warning")
+                    handed_off=False
                     if interrupted_kind=="comfy-pending" and plan is not None:
-                        offer_pending_batch(value.folder,value.completed,interrupted=True,selected=value.selected,detail=str(value))
+                        handed_off=offer_pending_batch(value.folder,value.completed,interrupted=True,selected=value.selected,detail=str(value),on_return=step_return)
                     elif not value.completed or plan is None:
                         messagebox.showwarning("Tạo phim chưa hoàn tất",str(value),parent=window)
                     elif messagebox.askyesno("Tiếp tục bộ clip dang dở",str(value)+
                             "\nDùng thư mục mới làm bộ cảnh đang làm? Không xóa bộ clip cũ; dấu duyệt phải xác minh lại. Lưu điểm tiếp tục nếu cần đóng phần mềm.",parent=window):
                         progress_folder=value.folder
-                        progress_dialog(folder_hint=value.folder)
+                        handed_off=progress_dialog(folder_hint=value.folder,on_return=step_return) is True
+                    if not handed_off and step_return is not None:step_return()
                     continue
                 elif kind=="movie-interrupted":
                     last_movie_failure=value
@@ -1412,6 +1455,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 else:mark("Lỗi: "+value,"error")
                 stop_comfy.configure(state="disabled")
                 set_busy(False)
+                if step_return is not None:step_return()
         except queue.Empty:pass
         poll_id=window.after(100,poll)
     def close():
@@ -1439,7 +1483,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if credentials.winfo_ismapped() or token.get():
             raise RuntimeError("Switching away must hide credentials and clear key")
         open_memory_editor(window,memory,apply_memory,palette,smoke=True)
-        smoke_applied=[];smoke_styles=[]
+        smoke_applied=[];smoke_styles=[];assistant_closed=[]
         def smoke_style(value,references,origin):
             approve_assistant_style(value,references,origin)
             current=capture_workspace()
@@ -1447,7 +1491,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         open_production_assistant(window,palette,"Một cảnh thử",1,"9:16",skills[0],
                                   "Clip có sẵn (Flow/Muse)",memory,lambda _:True,smoke=True,
                                   on_experience=set_experience,on_editor_settings=lambda value,parent:smoke_applied.append(value) or True,
-                                  on_style=smoke_style)
+                                  on_style=smoke_style,on_close=lambda:assistant_closed.append(True))
+        if assistant_closed!=[True]:raise RuntimeError("Assistant did not return after closing")
         if experience_profile is not None or len(smoke_applied)!=1 or smoke_applied[0]["ratio"]!="9:16":
             raise RuntimeError("Experience assistant dispatch failed")
         if (len(smoke_styles)!=2 or smoke_styles[0][0] is None or smoke_styles[0][1:]!=([],skills[0]["id"])
@@ -1523,6 +1568,31 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             warn.assert_called_once()
         idea.delete("1.0","end");idea.insert("1.0",before_short["idea"])
         if capture_workspace()!=before_short:raise RuntimeError("Stale scan test changed workspace")
+        # A guided child returns once to a fresh scan, not straight into another action.
+        with patch("planner_gui.open_production_progress") as overview,patch("planner_gui.open_production_assistant") as assistant:
+            finish_button.invoke()
+            overview.assert_called_once()
+            dispatch=overview.call_args.kwargs["on_action"]
+            dispatch("assistant");dispatch("assistant")
+            assistant.assert_called_once()
+            on_close=assistant.call_args.kwargs["on_close"]
+            if not callable(on_close):raise RuntimeError("Guided assistant did not receive return callback")
+            idea.insert("end"," Updated during guided step")
+            on_close();on_close()
+            window.update_idletasks()
+            if overview.call_count!=2 or overview.call_args.args[2]["idea"]!=idea.get("1.0","end-1c") or not overview.call_args.kwargs["finish_movie"]:
+                raise RuntimeError("Guided return did not scan the latest workspace exactly once")
+            assistant.assert_called_once()
+            # A different overview supersedes the old continuation.
+            dispatch=overview.call_args.kwargs["on_action"]
+            dispatch("assistant")
+            delayed=assistant.call_args.kwargs["on_close"]
+            production_overview()
+            count_before=overview.call_count
+            delayed();window.update_idletasks()
+            if overview.call_count!=count_before:raise RuntimeError("Superseded guide reopened")
+        idea.delete("1.0","end");idea.insert("1.0",before_short["idea"])
+        if capture_workspace()!=before_short:raise RuntimeError("Guided return changed project data")
         handler.reset_mock()
         with patch.object(messagebox,"askyesno",return_value=True):
             action=apply_planning_command("Duyệt cảnh còn lại",window)
@@ -1786,7 +1856,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if not dispatch_planner_startup(draft_command,True,open_autosave,compose_recovered):
                     raise RuntimeError("Confirmed recovery did not open the command draft")
             if capture_workspace()!=before_checkpoint:raise RuntimeError("Dismissed draft changed recovered project")
-            progress_dialog(smoke=True)
+            scene_closed=Mock()
+            progress_dialog(smoke=True,on_return=scene_closed)
+            scene_closed.assert_called_once_with()
             if capture_workspace()["sceneProgress"]["redo"]!=[1]:raise RuntimeError("Progress flag did not persist")
             if capture_workspace()["plan"]["shots"][0]["prompt"]!="Revised outdoor scene" or "Revised outdoor scene" not in result.get("1.0","end"):
                 raise RuntimeError("Edited prompt did not reach planner and workspace")
@@ -1922,10 +1994,49 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 start_comfy(pending=True,folder_hint=progress_folder)
                 if confirm.call_count!=1 or "Cảnh sẽ tạo: 1." not in confirm.call_args.args[1] or str(progress_folder) not in confirm.call_args.args[1]:
                     raise RuntimeError("Pending route did not confirm the intended folder and scene")
+            selected_folder=Path(temp).resolve()/"guided-folder";selected_folder.mkdir()
+            prior_folder=progress_folder
+            with patch("planner_gui.open_production_progress") as overview,patch.object(filedialog,"askopenfilename",return_value=""),patch.object(messagebox,"askyesno",return_value=True),patch("planner_gui.threading.Thread") as thread:
+                production_overview(finish_movie=True)
+                overview.call_args.kwargs["on_action"]("comfy-pending",selected_folder)
+                window.update_idletasks()
+                if overview.call_count!=2 or overview.call_args.kwargs["folder"]!=selected_folder or progress_folder!=prior_folder:
+                    raise RuntimeError("Canceled guided workflow lost the selected scan folder or altered saved folder")
+                thread.assert_not_called()
             source_mode.set(before_route["source"])
             if capture_workspace()!=before_route:raise RuntimeError("Routing changed planning settings")
+            movie_closed=Mock()
             setup_movie(None,lambda *_,**__:None,plan,existing_folder=progress_folder,
-                        review_guard=(review_state,reviewed),check_layout=True)
+                        review_guard=(review_state,reviewed),check_layout=True,on_return=movie_closed)
+            movie_closed.assert_called_once_with()
+            export_return=Mock()
+            export_settings=setup_movie(None,lambda *_,**__:None,plan,existing_folder=progress_folder,
+                                        review_guard=(review_state,reviewed),on_return=export_return)
+            def descendants(widget):
+                for child in widget.winfo_children():
+                    yield child
+                    yield from descendants(child)
+            export_button=next(w for w in descendants(export_settings) if isinstance(w,ttk.Button) and str(w.cget("text"))=="Chọn nơi lưu và tạo phim")
+            with patch.object(filedialog,"asksaveasfilename",return_value="fixture.mp4"),patch.object(messagebox,"askyesno",return_value=True),patch("planner_gui.threading.Thread") as thread:
+                export_button.invoke()
+                thread.assert_called_once()
+                export_return.assert_not_called()
+            if not busy or pending_guided_return is not None or export_settings.winfo_exists():
+                raise RuntimeError("Confirmed export retained a guided return or settings window")
+            stop_comfy.configure(state="disabled");set_busy(False)
+            # Simulate the asynchronous completion event, without a model/network.
+            def check_return():
+                if busy:raise RuntimeError("Rescan while worker is busy")
+            plan_return=Mock(side_effect=check_return)
+            pending_skill=used_skill
+            with patch("planner_gui.threading.Thread") as thread:
+                if launch("plan",lambda:plan,on_return=plan_return) is not True:raise RuntimeError("Guided worker was not launched")
+                plan_return.assert_not_called()
+                thread.call_args.kwargs["target"]()
+                poll()
+                plan_return.assert_called_once_with()
+                window.after_cancel(poll_id);poll_id=None
+            if busy or pending_guided_return is not None:raise RuntimeError("Guided worker left a pending return")
 
 
 
@@ -1966,7 +2077,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             open_movie_receipt(window,palette,receipt,played.append,folder=Path(temp)/"memory",smoke=True)
             if played!=[path.resolve()]:raise RuntimeError("Movie experience did not open the completed film")
         restore_workspace(draft)
-        if not workspace_button.winfo_ismapped():
+        if not workspace_button.winfo_ismapped() or not finish_button.winfo_ismapped():
             raise RuntimeError("Planning workspace control is not visible")
         if not auto_enabled.get() or workspace_menu.entrycget("Khôi phục bản tự lưu…","state")=="disabled":
             raise RuntimeError("Automatic checkpoint controls unavailable")

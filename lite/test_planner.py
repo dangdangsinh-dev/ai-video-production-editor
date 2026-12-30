@@ -465,6 +465,28 @@ class ProductionAssistantTests(unittest.TestCase):
         with self.assertRaises(ValueError):resolve_production_command("Lập cảnh: A",skills)
         self.assertEqual(resolve_production_command("Hãy tiếp tục nhé",skills),{"action":"continue","settings":None})
 
+    def test_guided_return_one_shot_checks_liveness_before_and_after_schedule(self):
+        from production_assistant import guided_return_callback,GUIDED_RETURN_ACTIONS
+        from unittest.mock import Mock
+        scheduled=[];refresh=Mock();live=[True]
+        resume=guided_return_callback(scheduled.append,lambda:live[0],refresh)
+        self.assertTrue(resume());self.assertFalse(resume())
+        self.assertEqual(len(scheduled),1);refresh.assert_not_called()
+        scheduled[0]();scheduled[0]()
+        refresh.assert_called_once_with()
+        refresh.reset_mock();scheduled.clear()
+        resume=guided_return_callback(scheduled.append,lambda:live[0],refresh)
+        self.assertTrue(resume())
+        live[0]=False;scheduled[0]();live[0]=True;scheduled[0]()
+        refresh.assert_not_called()
+        scheduled.clear();live[0]=False
+        resume=guided_return_callback(scheduled.append,lambda:live[0],refresh)
+        self.assertFalse(resume());live[0]=True;self.assertFalse(resume())
+        self.assertEqual(scheduled,[])
+        refresh.assert_not_called()
+        self.assertEqual(GUIDED_RETURN_ACTIONS,{"assistant","local-plan","scene-review","approval-review","batch-recover",
+                                              "job-recover","comfy-pending","movie","movie-existing","draft-export"})
+
     def test_production_command_route_uses_only_supported_steps_and_checks_prerequisites(self):
         from production_assistant import production_action_route,COMMAND_ACTIONS
         from planning_workspace import SOURCES

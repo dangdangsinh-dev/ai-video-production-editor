@@ -543,7 +543,7 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
         state="normal" if on_action is not None else "disabled")
     recovery_button.pack(side="left")
     reload_button=ttk.Button(footer,text="Quét lại",command=lambda:refresh());reload_button.pack(side="left")
-    ttk.Button(footer,text="Đóng",command=close).pack(side="right")
+    ttk.Button(footer,text="Tạm dừng" if finish_movie else "Đóng",command=close).pack(side="right")
     next_button=ttk.Button(footer,text="Bước tiếp theo",style="Primary.TButton",command=next_step,state="disabled")
     next_button.pack(side="right",padx=5)
     def finish(value,error=None):

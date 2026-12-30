@@ -282,6 +282,34 @@ def production_action_route(action,*,has_idea,model_selected,local_confirmed,pla
     return routes[action]
 
 
+# Guided navigation may only return to a fresh read-only progress scan.
+# User actions that need direct planner edits leave the planner accessible.
+GUIDED_RETURN_ACTIONS=frozenset(("assistant","local-plan","scene-review","approval-review","batch-recover",
+                                "job-recover","comfy-pending","movie","movie-existing","draft-export"))
+
+
+def guided_return_callback(schedule,is_current,refresh):
+    """One-shot handoff, scoped to a live planner/checkpoint and checked again at delivery.
+
+    Neither a completed step nor a canceled child grants permission for another
+    action. The scheduled callback may only reopen a new read-only progress scan.
+    """
+    used=delivered=False
+    def request():
+        nonlocal used
+        if used:return False
+        used=True
+        if not is_current():return False
+        def deliver():
+            nonlocal delivered
+            if delivered:return
+            delivered=True
+            if is_current():refresh()
+        schedule(deliver)
+        return True
+    return request
+
+
 # Stable capability IDs keep recommendations independent of model/cloud providers.
 TOOL_NAMES={
     "manual-plan":"Trợ lý sản xuất / nhập JSON", "ollama":"Ollama", "open-webui":"Open WebUI cục bộ",

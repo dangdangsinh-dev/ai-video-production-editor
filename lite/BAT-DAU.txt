@@ -394,5 +394,8 @@ Hoàn thiện phim đã lưu: chọn bản tự lưu, xác nhận thư mục và
 Studio quét tiến độ và đề xuất một bước hướng tới xuất MP4. Xử lý
 cảnh/batch/dấu duyệt trước; khi đủ, xuất đúng nháp qua kiểm tra bắt
 buộc hoặc chuẩn bị dựng clip đã có nếu chưa có nháp. Không tự chuyển
-sang dựng mới khi liên kết nháp không khớp. Mở Kiểm tra phim → Hoàn
-thiện phim… để quét lại sau khi xử lý. Mỗi bước vẫn cần xác nhận.
+sang dựng mới khi liên kết nháp không khớp. Sau khi đóng trợ lý, duyệt
+cảnh, chuẩn bị hậu kỳ hoặc hoàn tất bước cục bộ được hỗ trợ, bảng tự
+quét lại hồ sơ. Không tự thực hiện bước kế tiếp. Bấm Tạm dừng để rời;
+nút Hoàn thiện phim ở Lập cảnh mở lại ngay. Sau khi xác nhận xuất MP4,
+không tự mở lần dựng mới. Mỗi bước vẫn cần xác nhận.

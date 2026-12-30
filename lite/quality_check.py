@@ -856,7 +856,7 @@ def verify_linked_draft_export(workspace,folder,hint,project,cancelled=None):
 def production_progress_text(report,*,export_linked_draft=False,finish_movie=False):
     lines=[report["title"],report["source"],""]
     if finish_movie:
-        lines.extend(("Mục tiêu: hoàn thiện phim đến xuất MP4. Chỉ mở bước được xác nhận; quét lại sau khi xử lý.",""))
+        lines.extend(("Mục tiêu: hoàn thiện phim đến xuất MP4. Chỉ mở bước được xác nhận; các bước được hỗ trợ quay về bảng tiến độ quét mới khi đóng. Đóng bảng này để tạm dừng.",""))
     for row in report["steps"]:
         lines.extend((row["stage"]+" — "+PROGRESS_STATUS[row["status"]],row["detail"],""))
     action=progress_next_action(report,export_linked_draft=export_linked_draft,finish_movie=finish_movie)

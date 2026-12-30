@@ -8,7 +8,7 @@ LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","
 FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present","Cần xem/duyệt":"review"}
 
 
-def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False,batch_hint=None,job_hint=None,initial_filter="all"):
+def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False,batch_hint=None,job_hint=None,initial_filter="all",on_close=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     initial_label=next((label for label,key in FILTERS.items() if key==initial_filter),None)
@@ -439,6 +439,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     def close():
         publish();window.grab_release();window.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
+        if on_close is not None:on_close()
     ttk.Button(toolbar,text="Chọn thư mục clip",command=choose).pack(side="left")
     rescan_button=ttk.Button(toolbar,text="Quét lại",command=scan);rescan_button.pack(side="left",padx=5)
     play_button=ttk.Button(toolbar,text="Xem clip",command=play_selected);play_button.pack(side="left")
@@ -461,7 +462,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     selected_button=ttk.Button(exports,text="Lưu prompt cảnh chọn",command=export);selected_button.pack(side="left")
     pending_button=ttk.Button(exports,text="Lưu prompt thiếu/làm lại",style="Primary.TButton",command=lambda:export(True));pending_button.pack(side="left",padx=5)
     history_button=ttk.Button(exports,text="Bản clip cũ",command=history_selected);history_button.pack(side="left")
-    ttk.Button(exports,text="Đóng",command=close).pack(side="right")
+    ttk.Button(exports,text="Về tiến độ" if on_close is not None else "Đóng",command=close).pack(side="right")
     tree.bind("<<TreeviewSelect>>",update_selection)
     filter_box.bind("<<ComboboxSelected>>",lambda _event:redraw())
     window.protocol("WM_DELETE_WINDOW",close)
