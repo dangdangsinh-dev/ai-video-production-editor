@@ -7,26 +7,33 @@ import subprocess
 import sys
 import threading
 import webbrowser
-from lip_sync_bridge import run_lip_sync,check_lip_sync_setup,suggest_python,available_ram_mib,seal_lip_sync_result,verify_lip_sync_result
+from lip_sync_bridge import run_lip_sync,check_lip_sync_setup,suggest_python,available_ram_mib,seal_lip_sync_result,verify_lip_sync_result,checked_lip_sync_window
 from creative_studio_lite import open_local_video
 
 
-def run_selected_lip_sync(*, video, voice, repo, python, output_parent, progress, cancelled,input_guard=None):
+def run_selected_lip_sync(*, video, voice, repo, python, output_parent, progress, cancelled,input_guard=None,
+                          speech_delay_ms=0,speech_tail_ms=0):
     """Use named fields from the dialog; its visual order differs from the bridge."""
+    delay,tail=checked_lip_sync_window(speech_delay_ms,speech_tail_ms)
     if input_guard is not None:input_guard()
     check_lip_sync_setup(python=python, repo=repo, cancelled=cancelled)
     if input_guard is not None:input_guard()
+    options={"speech_delay_ms":delay,"speech_tail_ms":tail} if delay or tail else {}
     return run_lip_sync(video=video, voice=voice, python=python, repo=repo,
-                        output_parent=output_parent, progress=progress, cancelled=cancelled)
+                        output_parent=output_parent, progress=progress, cancelled=cancelled,**options)
 
 
-def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,input_guard=None,on_import=None):
+def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,input_guard=None,on_import=None,
+                  speech_delay_ms=0,speech_tail_ms=0):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
     if input_guard is not None and (not callable(input_guard) or not video or not voice):
         raise ValueError("Chọn clip và bản thu theo cảnh đã kiểm tra.")
     if on_import is not None and (input_guard is None or not callable(on_import)):
         raise ValueError("Chỉ nhập kết quả của cảnh đã khóa.")
+    delay,tail=checked_lip_sync_window(speech_delay_ms,speech_tail_ms)
+    if (delay or tail) and input_guard is None:
+        raise ValueError("Chỉ dùng mờ chồng với cảnh đã khóa.")
     window=tk.Toplevel(parent)
     window.title("Khẩu hình AI · CPU thử nghiệm")
     window.geometry("600x520" if on_import else "600x480")
@@ -62,6 +69,7 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
             locked_controls.extend((entry,button));entry.configure(state="disabled");button.configure(state="disabled")
 
     ttk.Label(body,text="Chỉ dùng một khuôn mặt rõ. Thử CPU 1 luồng, video tối đa 720 px cạnh dài. "
+            +(f"Chừa {delay} ms đầu / {tail} ms cuối theo mờ chồng. " if delay or tail else "")+
             "Tắt ứng dụng không cần thiết để giải phóng RAM. Lần đầu FaceFusion có thể tải mô hình.",
             style="Muted.TLabel",wraplength=490).pack(anchor="w",pady=8)
     setup_row=ttk.Frame(body);setup_row.pack(fill="x",pady=(0,4))
@@ -143,7 +151,8 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
         def task():
             try:
                 value=run_selected_lip_sync(**fields,
-                    progress=lambda s:events.put(("status",s)),cancelled=cancel,input_guard=input_guard)
+                    progress=lambda s:events.put(("status",s)),cancelled=cancel,input_guard=input_guard,
+                    speech_delay_ms=delay,speech_tail_ms=tail)
                 if on_import is not None:
                     input_guard()
                     evidence=seal_lip_sync_result(value,cancel)

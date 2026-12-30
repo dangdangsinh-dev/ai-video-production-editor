@@ -1149,6 +1149,13 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
             add("error","asr_conflict","Phụ đề tự động cần âm thanh chính và không dùng cùng SRT/lồng tiếng theo cảnh.")
     try:dialogue=engine.validate_dialogue(clips,dialogue)
     except Exception as err:add("error","dialogue",str(err));dialogue={}
+    from lip_sync_bridge import lip_sync_alignment_note
+    for i,clip in enumerate(clips):
+        # Optional provenance travels with the editor clip even when a draft
+        # is reopened or the scene order changes. Missing metadata is unknown.
+        note=lip_sync_alignment_note(cache.get(clip,{}),dialogue.get(clip,(None,))[0],
+            project.transition_ms if i else 0,project.transition_ms if i<len(clips)-1 else 0,cancelled)
+        if note is not None:add(note[0],"lip_sync_alignment",f"Cảnh {i+1}: {note[1]}")
     for i,clip in enumerate(clips):
         if clip not in dialogue:continue
         source,_=dialogue[clip]

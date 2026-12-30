@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import math
 import hashlib
+import re
 import os
 import shutil
 import signal
@@ -17,6 +18,7 @@ from creative_studio_lite import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, executable,
 
 MAX_CLIP_SECONDS = 8.1
 MAX_ENGINE_SECONDS = 45 * 60
+LIP_SYNC_METADATA_KEY = "creative_studio_lip_sync"
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,17 @@ class LipSyncResult:
     folder: Path
     review: Path
     editor: Path
+    speech_delay_ms: int = 0
+    speech_tail_ms: int = 0
+    voice_sha256: str | None = None
+
+
+def checked_lip_sync_window(delay_ms=0,tail_ms=0):
+    """Use exactly the supported movie transition lengths, not free-form delays."""
+    from creative_studio_lite import TRANSITIONS
+    if any(type(n) is not int or n not in TRANSITIONS.values() for n in (delay_ms,tail_ms)):
+        raise ValueError("Khoảng mờ chồng khẩu hình không hợp lệ.")
+    return delay_ms,tail_ms
 
 
 @dataclass(frozen=True)
@@ -63,6 +76,9 @@ def seal_lip_sync_result(result, cancelled=None):
     from creative_studio_lite import project_path
     cancel=cancelled or threading.Event()
     if not isinstance(result,LipSyncResult):raise ValueError("Thiếu kết quả khẩu hình của phiên này.")
+    checked_lip_sync_window(result.speech_delay_ms,result.speech_tail_ms)
+    if not isinstance(result.voice_sha256,str) or not re.fullmatch(r"[a-f0-9]{64}",result.voice_sha256):
+        raise ValueError("Thiếu dấu SHA-256 bản thu của phiên khẩu hình.")
     folder=result.folder
     if (folder.is_symlink() or project_path(folder)!=folder or not folder.is_dir()
             or result.review!=folder/"Xem-thu-khau-hinh.mp4" or result.editor!=folder/"Canh-da-chinh.mp4"
@@ -76,6 +92,29 @@ def seal_lip_sync_result(result, cancelled=None):
 def verify_lip_sync_result(sealed,cancelled=None):
     if not isinstance(sealed,SealedLipSyncResult) or seal_lip_sync_result(sealed.result,cancelled)!=sealed:
         raise ValueError("Kết quả khẩu hình đã đổi sau khi xử lý. Chạy lại hoặc nhập riêng bằng Tiến độ cảnh.")
+
+
+def lip_sync_voice_digest(path,cancelled=None):
+    """Full file SHA-256, with stable path/open-handle identity checks."""
+    return _result_digest(Path(path).resolve(strict=True),cancelled or threading.Event())
+
+
+def lip_sync_alignment_note(info,source,delay,tail,cancelled=None):
+    """Inspect an optional local provenance hint, not proof of actual mouth motion."""
+    tags=(info.get("format") or {}).get("tags") or {}
+    if not isinstance(tags,dict) or LIP_SYNC_METADATA_KEY not in tags:return None
+    raw=tags[LIP_SYNC_METADATA_KEY]
+    match=re.fullmatch(r"v1:([a-f0-9]{64}):(0|200|300|500):(0|200|300|500)",raw) if isinstance(raw,str) else None
+    if not match:return "warning","Dấu thiết lập khẩu hình không hợp lệ; cần xem lại."
+    expected,head,end=match.groups()
+    if (int(head),int(end))!=(delay,tail):
+        return "warning",f"Mờ chồng khẩu hình đã đổi ({head}/{end} ms → {delay}/{tail} ms); cần đồng bộ lại và xem thử."
+    if not isinstance(source,(str,Path)):
+        return "warning","Không còn bản thu riêng theo cảnh khớp với dấu khẩu hình; cần xem lại."
+    try:actual=lip_sync_voice_digest(source,cancelled)
+    except (OSError,ValueError):return "warning","Không đối chiếu được bản thu khẩu hình; cần xem lại."
+    if actual!=expected:return "warning","Bản thu đã đổi so với dấu khẩu hình; cần đồng bộ lại và xem thử."
+    return "info","Bản thu và mờ chồng khớp dấu thiết lập khẩu hình; chưa xác nhận chuyển động môi."
 
 
 def _file(value, suffixes):
@@ -289,12 +328,16 @@ def check_lip_sync_setup(python,repo,*,cancelled=None):
     return SetupReport(available_ram_mib())
 
 
-def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, cancelled=None):
+def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, cancelled=None,
+                 speech_delay_ms=0,speech_tail_ms=0):
     """Create review with speech and editor clip with original audio. No auto import."""
     cancel = cancelled or threading.Event()
     _check_cancel(cancel)
+    delay,tail=checked_lip_sync_window(speech_delay_ms,speech_tail_ms)
+    reserved=(delay+tail)/1000
     video = _file(video, VIDEO_EXTENSIONS)
     voice = _file(voice, AUDIO_EXTENSIONS)
+    voice_sha=lip_sync_voice_digest(voice,cancel)
     python,repo=_python_and_repo(python,repo)
     engine=repo/"facefusion.py"
     output_parent = Path(output_parent).expanduser().resolve(strict=True)
@@ -308,8 +351,8 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
     speech_duration = _duration(speech_info, _audio(speech_info))
     if duration > MAX_CLIP_SECONDS:
         raise ValueError("Bản thử CPU chỉ nhận clip tối đa 8 giây.")
-    if speech_duration > duration + .02:
-        raise ValueError("Lời đọc dài hơn clip. Hãy rút ngắn trước khi chạy.")
+    if speech_duration + reserved > duration + .02:
+        raise ValueError("Lời đọc dài hơn phần clip không mờ chồng. Hãy rút ngắn trước khi chạy.")
     with tempfile.TemporaryDirectory(prefix=".lip-sync-", dir=output_parent) as temp:
         work = Path(temp)
         progress("Chuẩn bị clip nhẹ 25 fps và giọng đọc riêng…")
@@ -320,10 +363,17 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
         normalized = probe(target,ffprobe)
         v = _video(normalized)
         length = _duration(normalized,v)
-        if speech_duration > length + .02:
-            raise ValueError("Lời đọc dài hơn clip sau khi chuẩn hóa 25 fps.")
+        # Measure the decoded PCM before padding. Never silently trim speech
+        # to make it fit the non-overlapping part of the normalized scene.
+        decoded=work/"speech-input.wav"
         run_ffmpeg(ffmpeg,["-i",voice,"-map","0:a:0","-vn","-ac","1","-ar","16000","-c:a","pcm_s16le",
-                           "-af","apad","-t",f"{length:.6f}",source],cancel)
+                           "-t",f"{length+1:.6f}",decoded],cancel)
+        pcm=probe(decoded,ffprobe);spoken=_duration(pcm,_audio(pcm))
+        if spoken+reserved>length+1/16000:
+            raise ValueError("Lời đọc dài hơn phần clip không mờ chồng sau khi chuẩn hóa 25 fps.")
+        padding=(f"adelay={delay}:all=1,apad" if delay else "apad")
+        run_ffmpeg(ffmpeg,["-i",decoded,"-map","0:a:0","-vn","-ac","1","-ar","16000","-c:a","pcm_s16le",
+                           "-af",padding,"-t",f"{length:.6f}",source],cancel)
         (work/"bridge.ini").write_text("[processors]\nprocessors = lip_syncer\n",encoding="utf-8")
         raw=work/"engine-output.mp4"
         progress("Đang chạy FaceFusion EDTalk trên CPU · có thể mất nhiều phút…")
@@ -334,7 +384,7 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
         out=_video(raw_info)
         actual=_duration(raw_info,out)
         if (out.get("codec_name")!="h264" or (out.get("width"),out.get("height"))!=(v.get("width"),v.get("height"))
-                or abs(actual-length)>.13):
+                or abs(actual-length)>.13 or spoken+reserved>actual+1/16000):
             raise RuntimeError("Kết quả AI sai kích thước hoặc thời lượng. Không thay thế clip gốc.")
         progress("Tạo hai bản kết quả, giữ tiếng nền gốc cho bản dựng…")
         review, editor = work/"Xem-thu-khau-hinh.mp4",work/"Canh-da-chinh.mp4"
@@ -347,11 +397,16 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
             args += ["-i",video,*common,"-map","1:a:0","-c:a","aac","-af","apad","-t",f"{actual:.6f}"]
         else:
             args += [*common,"-an"]
-        run_ffmpeg(ffmpeg,[*args,"-movflags","+faststart",editor],cancel)
+        marker=f"v1:{voice_sha}:{delay}:{tail}"
+        run_ffmpeg(ffmpeg,[*args,"-metadata",f"{LIP_SYNC_METADATA_KEY}={marker}",
+                           "-movflags","+faststart+use_metadata_tags",editor],cancel)
         for path, requires_audio in [(review,True),(editor,has_original)]:
             check=probe(path,ffprobe)
             if abs(_duration(check,_video(check))-actual)>.13 or (requires_audio and not any(s.get("codec_type")=="audio" for s in check["streams"])):
                 raise RuntimeError("Không xác minh được bản kết quả.")
+            if path==editor and check.get("format",{}).get("tags",{}).get(LIP_SYNC_METADATA_KEY)!=marker:
+                raise RuntimeError("Không lưu được dấu thiết lập khẩu hình trong clip dựng.")
+        if lip_sync_voice_digest(voice,cancel)!=voice_sha:raise ValueError("Bản thu đã đổi trong lúc xử lý khẩu hình.")
         _check_cancel(cancel)
         folder=Path(tempfile.mkdtemp(prefix="LipSync-",dir=output_parent))
         try:
@@ -360,4 +415,4 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
         except BaseException:
             shutil.rmtree(folder,ignore_errors=True)
             raise
-        return LipSyncResult(folder,folder/review.name,folder/editor.name)
+        return LipSyncResult(folder,folder/review.name,folder/editor.name,delay,tail,voice_sha)

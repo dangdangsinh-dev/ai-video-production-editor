@@ -1416,6 +1416,13 @@ def scene_voice_timing_text(result):
     return prefix+"\n"+voice_timing_note(result.take_seconds,result.available_seconds)+" Chưa kiểm tra khẩu hình."
 
 
+def scene_voice_lip_sync_window(result):
+    """Match the renderer's per-scene incoming/outgoing overlap reservation."""
+    from lip_sync_bridge import checked_lip_sync_window
+    return checked_lip_sync_window(result.transition_ms if result.scene>1 else 0,
+                                   result.transition_ms if result.scene<result.count else 0)
+
+
 def scene_voice_lip_sync_reason(result):
     """Return a limitation or empty string; engine still verifies actual media on launch."""
     from lip_sync_bridge import MAX_CLIP_SECONDS
@@ -1425,6 +1432,9 @@ def scene_voice_lip_sync_reason(result):
         return "Bản thử CPU chỉ nhận clip tối đa 8 giây."
     if result.take_seconds>result.clip_seconds+.02:
         return "Bản thu dài hơn clip. Rút ngắn lời thoại trước khi thử khẩu hình."
+    delay,tail=scene_voice_lip_sync_window(result)
+    if result.blocked or result.take_seconds+(delay+tail)/1000>result.clip_seconds+.02:
+        return "Bản thu không vừa phần cảnh không mờ chồng. Giảm chuyển cảnh hoặc rút ngắn lời thoại."
     return ""
 
 
@@ -1437,17 +1447,20 @@ def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,
 
 def import_movie_scene_lip_sync(timing,sealed,folder,*,plan=None,review_guard=None,cancelled=None):
     """Explicit reviewed-result import. A successful publish is reported even if re-review fails."""
-    from lip_sync_bridge import verify_lip_sync_result
+    from lip_sync_bridge import verify_lip_sync_result,lip_sync_voice_digest,lip_sync_alignment_note
     from scene_progress import prepare_clip_import,import_scene_clip,review_existing_assembly,set_redo
     from quality_check import local_probe,local_scene_sample,duration
     cancel=cancelled or threading.Event()
-    if (timing.clip is None or timing.blocked or scene_voice_lip_sync_reason(timing)
-            or (timing.scene>1 and timing.transition_ms)):
-        raise ValueError("Chỉ nhập trực tiếp khi lời thoại vừa cảnh và không bị lệch đầu thoại do mờ chồng.")
+    if timing.clip is None or scene_voice_lip_sync_reason(timing):
+        raise ValueError("Chỉ nhập trực tiếp khi lời thoại vừa phần cảnh không mờ chồng.")
     def guard():
         if cancel.is_set():raise RuntimeError("Đã dừng nhập khẩu hình.")
         verify_movie_scene_voice(timing,folder,timing.count,timing.scene,timing.take,timing.transition_ms)
         verify_lip_sync_result(sealed,cancel)
+        if (sealed.result.speech_delay_ms,sealed.result.speech_tail_ms)!=scene_voice_lip_sync_window(timing):
+            raise ValueError("Kết quả khẩu hình không khớp mờ chồng của cảnh. Chạy lại đúng thiết lập.")
+        if sealed.result.voice_sha256!=lip_sync_voice_digest(timing.take,cancel):
+            raise ValueError("Kết quả khẩu hình không khớp bản thu của cảnh. Chạy lại đúng bản thu.")
     guard()
     state=None;previous=None
     if review_guard is not None:
@@ -1468,6 +1481,8 @@ def import_movie_scene_lip_sync(timing,sealed,folder,*,plan=None,review_guard=No
         available=seconds-fade*((timing.scene>1)+(timing.scene<timing.count))
         if timing.take_seconds>available+.02 or (fade and seconds<=2*fade+1/30):
             raise ValueError("Bản dựng không còn đủ thời lượng lời thoại cho chuyển cảnh.")
+        alignment=lip_sync_alignment_note(data,timing.take,*scene_voice_lip_sync_window(timing),cancelled=cancel)
+        if alignment is None or alignment[0]!="info":raise ValueError("Bản dựng thiếu hoặc sai dấu thiết lập khẩu hình.")
         local_scene_sample(staged,ffmpeg)
         guard()
     target,backup=import_scene_clip(prepared,cancelled=cancel,verify=verify)

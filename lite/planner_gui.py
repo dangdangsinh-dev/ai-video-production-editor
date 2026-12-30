@@ -1273,7 +1273,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if scene_voice_conflict(settings):return
             from creative_studio_lite import LocalVoice,input_stat_signature
             from comfy_bridge import (revise_movie_scene_dialogue,verify_movie_scene_voice,
-                scene_voice_timing_text,scene_voice_lip_sync_reason)
+                scene_voice_timing_text,scene_voice_lip_sync_reason,scene_voice_lip_sync_window)
             from vietnamese_voice_bridge import scene_character_names
             count=len(movie_plan["shots"])
             w=tk.Toplevel(settings);scene_voice_window=w
@@ -1417,10 +1417,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     reason=scene_voice_lip_sync_reason(timing)
                     if reason:
                         messagebox.showwarning("Chưa thể mở khẩu hình",note+"\n"+reason,parent=w);return
+                    delay,tail=scene_voice_lip_sync_window(timing)
                     if not messagebox.askyesno("Mở khẩu hình cho cảnh",
                         note+f"\nClip: {timing.clip.name} · bản thu: {timing.take.name}."
                         "\nMở công cụ CPU đã cài riêng; chưa chạy mô hình, không thay clip gốc."
-                        +("\nChỉ xem thử; giảm mờ chồng về 0 để nhập cảnh sau cảnh đầu (tránh lệch lời thoại)." if n>1 and transition else "")+" Tiếp tục?",parent=w):return
+                        +(f"\nChừa {delay} ms đầu / {tail} ms cuối theo mờ chồng; bản thu gốc không đổi." if delay or tail else "")+" Tiếp tục?",parent=w):return
                     if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi trong lúc xác nhận.")
                     def input_guard():
                         verify_movie_scene_voice(timing,existing_folder,count,n,take,transition)
@@ -1463,11 +1464,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                             +(f"\nChưa hoàn tất kiểm tra toàn bộ cảnh: {warning}. Bấm Kiểm tra lại bộ cảnh." if warning else "")
                             +( "\nTự lưu chưa thành công; lưu hồ sơ thủ công." if not saved else ""),parent=owner)
                         return True
-                    # The editor starts speech after the incoming crossfade; the current engine starts at 0.
-                    # Do not silently import a timing-misaligned result.
-                    can_import=not timing.blocked and (n==1 or not transition) and not review_failed
+                    # The engine receives the exact incoming and outgoing overlap margins.
+                    can_import=not timing.blocked and not review_failed
                     child=open_lip_sync(w,video=str(timing.clip),voice=str(timing.take),settings=lip_sync_settings,input_guard=input_guard,
-                        on_import=use_result if can_import else None)
+                        on_import=use_result if can_import else None,speech_delay_ms=delay,speech_tail_ms=tail)
                     if child is not None:
                         def lip_closed(event):
                             nonlocal voice_ticket
@@ -1620,7 +1620,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 messagebox.showwarning("Cần kiểm tra lại bộ cảnh","Đã nhập clip nhưng chưa đối chiếu lại toàn bộ. Bấm Kiểm tra lại bộ cảnh trước khi lưu/xuất.",parent=settings);return
             for n,(take,transition) in imported_alignment.items():
                 entry=dialogue.get(n)
-                if entry is None or entry[0]!=take or (n>1 and fades[fade.get()]!=transition):
+                if entry is None or entry[0]!=take or fades[fade.get()]!=transition:
                     if not messagebox.askyesno("Khẩu hình có thể lệch",f"Cảnh {n}: bản thu hoặc mờ chồng đã đổi sau nhập khẩu hình. Cần xem lại kết quả; tiếp tục lưu/xuất với thay đổi này?",parent=settings):return
             if dialogue and (sound.get() or captions.get() or whisper.get()):
                 messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng theo cảnh tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
@@ -1967,10 +1967,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     with patch("lip_sync_gui.open_lip_sync") as opener,patch.object(messagebox,"askyesno",return_value=False):
                         lip_button.invoke()
                         if opener.called:raise RuntimeError("Declined lip-sync started tool")
-                    def open_locked(_parent,*,video,voice,settings,input_guard,on_import=None):
+                    def open_locked(_parent,*,video,voice,settings,input_guard,on_import=None,speech_delay_ms=0,speech_tail_ms=0):
                         if video!=str(test_clip.resolve()) or voice!=str(take.resolve()):
                             raise AssertionError("Wrong scene inputs handed to lip-sync")
                         input_guard()
+                        if (speech_delay_ms,speech_tail_ms)!=(0,fades[fade.get()] if count>1 else 0):
+                            raise AssertionError("Incorrect overlap window handed to lip-sync")
                         if not callable(on_import):raise AssertionError("Scene result import callback missing")
                         return None
                     with patch("lip_sync_gui.open_lip_sync",side_effect=open_locked) as opener,patch.object(messagebox,"askyesno",return_value=True):

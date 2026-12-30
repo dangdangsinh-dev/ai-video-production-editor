@@ -18,6 +18,82 @@ FFPROBE=shutil.which("ffprobe")
 
 
 class LipSyncTests(unittest.TestCase):
+    @unittest.skipUnless(FFMPEG and FFPROBE,"FFmpeg required")
+    def test_middle_scene_crossfade_pcm_review_import_and_reopened_project(self):
+        from comfy_bridge import inspect_movie_scene_voice,scene_voice_lip_sync_window,import_movie_scene_lip_sync,save_existing_movie_draft
+        from lip_sync_bridge import seal_lip_sync_result,LIP_SYNC_METADATA_KEY
+        from scene_progress import review_existing_assembly,progress_value,scene_review_digest
+        from creative_studio_lite import load_edit_project,render_edit_project
+        from quality_check import audit_project
+        from dataclasses import replace
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"scenes";folder.mkdir()
+            clips=[folder/f"shot-{n:03}.mp4" for n in (1,2,3)];voice=base/"voice.wav"
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=1.6",
+                "-f","lavfi","-i","sine=frequency=400:duration=1.6","-c:v","libx264","-pix_fmt","yuv420p",
+                "-c:a","aac","-shortest",str(clips[0])],check=True)
+            for clip in clips[1:]:shutil.copyfile(clips[0],clip)
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=900:duration=0.6",str(voice)],check=True)
+            originals=[p.read_bytes() for p in clips];voice_bytes=voice.read_bytes()
+            plan={"ratio":"16:9","shots":[{"shot":n} for n in (1,2,3)]}
+            state=progress_value(plan,set(),{n:scene_review_digest(folder,3,n)[1] for n in (1,2,3)})
+            reviewed=review_existing_assembly(plan,state,folder)
+            timing=inspect_movie_scene_voice(folder,3,2,voice,300)
+            self.assertEqual(scene_voice_lip_sync_window(timing),(300,300))
+            self.assertEqual(scene_voice_lip_sync_window(inspect_movie_scene_voice(folder,3,1,voice,300)),(0,300))
+            self.assertEqual(scene_voice_lip_sync_window(inspect_movie_scene_voice(folder,3,3,voice,300)),(300,0))
+            repo=base/"engine";repo.mkdir()
+            # Mock FaceFusion verifies the actual WAV delivered to inference.
+            # It copies video only; it cannot attest to real lip motion.
+            (repo/"facefusion.py").write_text(
+                "import sys,shutil,wave\na=sys.argv\n"
+                "with wave.open(a[a.index('--source-paths')+1],'rb') as w:\n"
+                " assert w.getframerate()==16000 and w.getnchannels()==1\n"
+                " pcm=w.readframes(w.getnframes())\n"
+                " assert not any(pcm[:4800*2]) and any(pcm[4800*2:14400*2]) and not any(pcm[14400*2:])\n"
+                "shutil.copyfile(a[a.index('--target-path')+1],a[a.index('--output-path')+1])\n",encoding="utf-8")
+            result=run_lip_sync(clips[1],voice,sys.executable,repo,base,progress=lambda _:None,
+                                speech_delay_ms=300,speech_tail_ms=300)
+            sealed=seal_lip_sync_result(result)
+            self.assertEqual((result.speech_delay_ms,result.speech_tail_ms),(300,300))
+            def tone(path,start,end,hz):
+                raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
+                values=struct.unpack("<"+"h"*(len(raw)//2),raw)[int(start*16000):int(end*16000)]
+                return 2*abs(sum(v*complex(math.cos(2*math.pi*hz*i/16000),math.sin(2*math.pi*hz*i/16000)) for i,v in enumerate(values)))/len(values)/32768
+            self.assertLess(tone(result.review,.08,.23,900),.005)
+            self.assertGreater(tone(result.review,.40,.65,900),.02)
+            self.assertLess(tone(result.review,1.05,1.25,900),.005)
+            self.assertGreater(tone(result.editor,.40,.65,400),.02)
+            self.assertLess(tone(result.editor,.40,.65,900),.005)
+            wrong=inspect_movie_scene_voice(folder,3,2,voice,200)
+            with self.assertRaisesRegex(ValueError,"mờ chồng"):
+                import_movie_scene_lip_sync(wrong,sealed,folder,plan=plan,review_guard=(state,reviewed))
+            self.assertEqual([p.read_bytes() for p in clips],originals)
+            target,backup,updated,checked,warning=import_movie_scene_lip_sync(timing,sealed,folder,plan=plan,review_guard=(state,reviewed))
+            self.assertIsNone(warning);self.assertEqual(target,clips[1]);self.assertEqual(backup.read_bytes(),originals[1])
+            self.assertEqual(checked["approved"],(1,3));self.assertEqual(updated["redo"],[2])
+            with patch("creative_studio_lite.record_recent_project",return_value=""):
+                draft,_=save_existing_movie_draft(plan,folder,base/"draft.cstudio.json",True,
+                    dialogue={2:(voice,"Xin chào")},transition_ms=300,voice_volume=74,ambient_volume=37,review_guard=(updated,checked))
+                reopened=load_edit_project(draft)
+                self.assertEqual((reopened.transition_ms,reopened.voice_volume,reopened.ambient_volume),(300,74,37))
+                self.assertEqual(reopened.dialogue,{target:(voice,"Xin chào")})
+                def alignment(project):return [(level,msg) for level,code,msg in audit_project(project).issues if code=="lip_sync_alignment"]
+                self.assertEqual([x[0] for x in alignment(reopened)],["info"])
+                self.assertEqual([x[0] for x in alignment(replace(reopened,transition_ms=200))],["warning"])
+                self.assertEqual([x[0] for x in alignment(replace(reopened,clips=(target,clips[0],clips[2]),manual_order=True))],["warning"])
+                voice.write_bytes(voice_bytes+b"changed")
+                self.assertEqual([x[0] for x in alignment(reopened)],["warning"])
+                voice.write_bytes(voice_bytes)
+                movie=render_edit_project(draft,base/"film.mp4",progress=lambda _:None,verify=True)
+            self.assertNotIn(LIP_SYNC_METADATA_KEY,probe(movie,FFPROBE).get("format",{}).get("tags",{}))
+            # Scene 2 starts at 1.3s, but its non-overlap speech starts at 1.6s.
+            self.assertLess(tone(movie,1.39,1.49,900),.005)
+            self.assertGreater(tone(movie,1.75,1.95,900),.01)
+            self.assertGreater(tone(movie,1.75,1.95,400),.005)
+            self.assertEqual(voice.read_bytes(),voice_bytes)
+            self.assertEqual(clips[0].read_bytes(),originals[0]);self.assertEqual(clips[2].read_bytes(),originals[2])
+
     def test_command_is_cpu_edtalk_only_and_local(self):
         work=Path("test")
         command=facefusion_command("python","facefusion.py",work/"speech.wav",work/"target.mp4",work/"result.mp4",work)
@@ -95,6 +171,8 @@ class LipSyncTests(unittest.TestCase):
             self.assertLess(magnitude(result.review,400),.005)
             self.assertGreater(magnitude(result.editor,400),.02)
             self.assertLess(magnitude(result.editor,900),.005)
+            with self.assertRaisesRegex(ValueError,"mờ chồng"):
+                run_lip_sync(video,voice,sys.executable,repo,output,speech_delay_ms=500,speech_tail_ms=500)
             for path in (result.review,result.editor):
                 data=probe(path,FFPROBE)
                 stream=next(s for s in data["streams"] if s["codec_type"]=="video")
@@ -247,6 +325,21 @@ class CPUSetupHelperTests(unittest.TestCase):
 
 
 class LipSyncDialogDispatchTests(unittest.TestCase):
+    def test_dispatch_preserves_transition_window_and_rejects_invalid_values(self):
+        from lip_sync_gui import run_selected_lip_sync
+        from unittest.mock import Mock
+        cancel=threading.Event();progress=Mock();guard=Mock()
+        fields=dict(video="clip.mp4",voice="voice.wav",repo="repo",python="python",output_parent="out")
+        with patch("lip_sync_gui.check_lip_sync_setup") as check,patch("lip_sync_gui.run_lip_sync") as run:
+            with self.assertRaises(ValueError):
+                run_selected_lip_sync(**fields,progress=progress,cancelled=cancel,speech_delay_ms=123)
+            check.assert_not_called();run.assert_not_called()
+            result=run_selected_lip_sync(**fields,progress=progress,cancelled=cancel,input_guard=guard,
+                                         speech_delay_ms=300,speech_tail_ms=500)
+            self.assertIs(result,run.return_value)
+            self.assertEqual(guard.call_count,2)
+            run.assert_called_once_with(**fields,progress=progress,cancelled=cancel,speech_delay_ms=300,speech_tail_ms=500)
+
     def test_guarded_lip_sync_rechecks_after_setup_and_never_runs_stale_inputs(self):
         from lip_sync_gui import run_selected_lip_sync
         from unittest.mock import Mock,call

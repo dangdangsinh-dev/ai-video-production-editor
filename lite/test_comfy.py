@@ -745,7 +745,9 @@ class ComfyTests(unittest.TestCase):
             long=cb.inspect_movie_scene_voice(base,3,2,take,500,inspect=inspect)
             self.assertEqual((long.available_seconds,long.status,long.blocked),(5.0,"too_long",True))
             self.assertIn("giảm mờ chồng",cb.scene_voice_timing_text(long))
-            self.assertEqual(cb.scene_voice_lip_sync_reason(long),"")  # Full clip fits; overlap still needs repair.
+            self.assertIn("mờ chồng",cb.scene_voice_lip_sync_reason(long))
+            self.assertEqual(cb.scene_voice_lip_sync_window(fit),(0,500))
+            self.assertEqual(cb.scene_voice_lip_sync_window(long),(500,500))
             voice_length[0]=5.02
             edge=cb.inspect_movie_scene_voice(base,3,2,take,500,inspect=inspect)
             self.assertEqual(edge.status,"near_limit")

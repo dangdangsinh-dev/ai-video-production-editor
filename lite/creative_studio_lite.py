@@ -739,6 +739,7 @@ def mix_original_ambience(video, original, volume, work, ffmpeg, ffprobe, cancel
 def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info,cancelled,progress):
     """Check all sources before the first expensive render; retain probe results."""
     from quality_check import duration as media_duration
+    from lip_sync_bridge import lip_sync_alignment_note
     inspected=[];durations=[];warnings=[]
     fade=transition_ms/1000
     def check_cancel():
@@ -754,6 +755,9 @@ def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info
         # Stream duration only; the container may also include longer audio.
         d=media_duration(stream,{})
         durations.append(d);inspected.append(data)
+        alignment=lip_sync_alignment_note(data,dialogue.get(clip,(None,))[0],
+            transition_ms if i>1 else 0,transition_ms if i<len(clips) else 0,cancelled)
+        if alignment is not None and alignment[0]=="warning":warn(f"Cảnh {i}: {alignment[1]}")
         if fade and d is not None and d+2/30<=2*fade:
             raise ValueError(f"Cảnh {i} ({clip.name}) quá ngắn cho chuyển cảnh đã chọn; giảm thời lượng mờ chồng.")
         if clip in dialogue:
@@ -873,7 +877,9 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
                     args += ["-af","apad","-shortest"]
             else:
                 args += ["-an"]
-            args += [work / f"clip-{i:03}.mp4"]
+            # Do not expose the source voice fingerprint in the published movie.
+            from lip_sync_bridge import LIP_SYNC_METADATA_KEY
+            args += ["-metadata",f"{LIP_SYNC_METADATA_KEY}=",work / f"clip-{i:03}.mp4"]
             run_ffmpeg(ffmpeg, args, cancelled)
         manifest = work / "concat.txt"
         manifest.write_text("".join(f"file 'clip-{i:03}.mp4'\n" for i in range(1, len(clips)+1)), encoding="utf-8")
