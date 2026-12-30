@@ -215,6 +215,33 @@ def create_voice_take(dest, *, scene=False, **options):
     return VoiceTake(saved, clean["text"])
 
 
+def checked_movie_take(path, music=None):
+    """Select an existing, nonempty bridge output without contacting the engine.
+
+    Full stream/duration and mix verification remains in the movie preflight.
+    Reject using the same physical file for both narration and background.
+    """
+    take = Path(path).expanduser().resolve(strict=True)
+    if not take.is_file() or take.suffix.lower() not in (".wav", ".mp3"):
+        raise ValueError("Chọn bản thu WAV/MP3 đã lưu trên máy.")
+    size = take.stat().st_size
+    if not 0 < size <= MAX_AUDIO:
+        raise ValueError("Bản thu trống hoặc vượt quá giới hạn cầu nối.")
+    with take.open("rb") as handle:
+        header = handle.read(12)
+    if take.suffix.lower() == ".wav":
+        valid = len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    else:
+        valid = len(header) >= 3 and (header[:3] == b"ID3" or (header[0] == 255 and header[1] & 224 == 224))
+    if not valid:
+        raise ValueError("Bản thu không có định dạng âm thanh hợp lệ.")
+    if music:
+        background = Path(music).expanduser().resolve()
+        if background == take or (background.is_file() and background.samefile(take)):
+            raise ValueError("Bản thu và nhạc nền phải là hai tệp khác nhau.")
+    return take
+
+
 def _checked_filename(name):
     if (not isinstance(name, str) or not name or len(name) > 250
             or any(c in name for c in "/\\%:#?") or any(ord(c) < 32 for c in name)

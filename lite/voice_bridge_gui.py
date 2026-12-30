@@ -369,4 +369,5 @@ def open_voice_bridge(parent, on_audio=None, smoke=False, *, initial_text="", sc
         return
     window.protocol("WM_DELETE_WINDOW", close)
     poll_id = window.after(100, poll)
+    return window
 

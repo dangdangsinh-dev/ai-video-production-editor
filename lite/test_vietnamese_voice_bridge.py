@@ -225,6 +225,63 @@ class VoiceBridgeTests(unittest.TestCase):
                         bridge.create_voice_take(path, scene=True, text=text)
                 synth.assert_not_called()
 
+    def test_movie_take_selects_only_existing_bridge_audio_and_distinct_background(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder)
+            take=base/"voice.wav"
+            with wave.open(str(take),"wb") as wav:
+                wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(16000)
+                wav.writeframes(b"\0\0"*1600)
+            music=base/"background.wav";music.write_bytes(take.read_bytes())
+            with patch.object(bridge,"_request",side_effect=AssertionError("Must not contact provider")):
+                self.assertEqual(bridge.checked_movie_take(take,music),take.resolve())
+                with self.assertRaises(ValueError):bridge.checked_movie_take(take,take)
+                alias=base/"alias.wav"
+                try:os.link(take,alias)
+                except OSError:pass
+                else:
+                    with self.assertRaises(ValueError):bridge.checked_movie_take(take,alias)
+                for name,data in (("bad.wav",b"not audio"),("empty.mp3",b""),("wrong.txt",b"RIFF1234WAVE")):
+                    invalid=base/name;invalid.write_bytes(data)
+                    with self.assertRaises(ValueError):bridge.checked_movie_take(invalid)
+                with self.assertRaises(FileNotFoundError):bridge.checked_movie_take(base/"missing.wav")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_movie_bridge_take_survives_draft_and_offline_verified_render(self):
+        from comfy_bridge import save_existing_movie_draft
+        from creative_studio_lite import load_edit_project,render_edit_project,probe
+        from production_planner import validate_plan
+        import hashlib
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder)
+            clip=base/"shot-001.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=1",
+                "-f","lavfi","-i","sine=frequency=340:duration=1","-c:v","libx264","-pix_fmt","yuv420p",
+                "-c:a","aac","-shortest",str(clip)],check=True)
+            data=io.BytesIO()
+            with wave.open(data,"wb") as wav:
+                wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(16000);wav.writeframes(b"\0\0"*16000)
+            with patch.object(bridge,"_request",side_effect=[b'{"filename":"voice.wav"}',data.getvalue()]):
+                take=bridge.create_voice_take(base/"voice.wav",text="Xin chào!")
+            digest=hashlib.sha256(clip.read_bytes()).hexdigest()
+            plan=validate_plan({"shots":[{"description":"Cảnh thử","prompt":"Original scene","motionPrompt":"Steady camera",
+                "characters":[],"environment":"Studio"}]},1,"16:9","romance")
+            with patch.object(bridge,"_request",side_effect=AssertionError("Must render offline")) as network,patch("creative_studio_lite.record_recent_project",return_value=True):
+                selected=bridge.checked_movie_take(take.path)
+                draft,_,draft_hash=save_existing_movie_draft(plan,base,base/"film.cstudio.json",True,
+                    audio=selected,ambient_volume=37,voice_volume=74,with_digest=True)
+                self.assertEqual(hashlib.sha256(draft.read_bytes()).hexdigest(),draft_hash)
+                project=load_edit_project(draft)
+                self.assertEqual((project.audio,project.ambient_volume,project.voice_volume),(selected,37,74))
+                self.assertTrue(project.mute)
+                output=base/"movie.mp4"
+                render_edit_project(draft,output,progress=lambda _:None,verify=True)
+                network.assert_not_called()
+            self.assertTrue(output.exists())
+            self.assertTrue(any(x["codec_type"]=="audio" for x in probe(output,shutil.which("ffprobe"))["streams"]))
+            self.assertEqual(hashlib.sha256(clip.read_bytes()).hexdigest(),digest)
+            self.assertEqual(take.path.read_bytes(),data.getvalue())
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
     def test_saved_bridge_take_is_usable_offline_in_real_scene_export(self):
         from creative_studio_lite import assemble, probe, validate_dialogue

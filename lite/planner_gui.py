@@ -1014,6 +1014,61 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             ttk.Button(row,text=label,command=lambda v=var,k=kinds:select_file(v,k)).pack(side="left")
             ttk.Label(row,textvariable=var,width=1).pack(side="left",fill="x",expand=True,padx=6)
             ttk.Button(row,text="Bỏ",command=lambda v=var:v.set("")).pack(side="left")
+        voice_ticket=None
+        def movie_voice_state():
+            # The bridge is modal, but a delayed callback may outlive its original settings.
+            return (sound.get(),music.get(),captions.get(),whisper.get(),fade.get(),
+                    keep_original.get(),ambient_level.get(),voice_volume.get(),music_volume.get(),
+                    dialogue_text.get(),dict(dialogue))
+        def open_movie_voice():
+            nonlocal voice_ticket
+            if draft_saving or voice_ticket is not None:return
+            if dialogue:
+                messagebox.showwarning("Lồng tiếng theo cảnh",
+                    "Đang có lời thoại Piper. Bỏ lời thoại Piper một cách chủ động trước khi dùng bản thu chung cho cả phim.",parent=settings)
+                return
+            from voice_bridge_gui import open_voice_bridge
+            from vietnamese_voice_bridge import checked_movie_take
+            ticket=object();voice_ticket=ticket
+            before=movie_voice_state()
+            def current():
+                return (voice_ticket is ticket and settings.winfo_exists() and not draft_saving
+                        and movie_voice_state()==before)
+            def use_take(path,_text):
+                nonlocal voice_ticket
+                if not current():raise ValueError("Thiết lập phim đã đổi. Mở lại Giọng AI để chọn bản thu.")
+                take=checked_movie_take(path,music.get());take_stat=take.stat()
+                note=("Thay bản âm thanh chính đang chọn?" if sound.get() else "Dùng bản thu này làm lời thoại chung của phim?")
+                if captions.get():note+="\nGiữ SRT hiện tại; cần xem lại thời điểm phụ đề."
+                if whisper.get():note+="\nGiữ mô hình Whisper đã chọn."
+                note+=f"\n{take.name}\nNền gốc {ambient_level.get()}% · lời thoại {voice_volume.get()}%. Giữ các thiết lập khác; chưa xuất phim."
+                if not messagebox.askyesno("Chọn bản thu cho phim",note,parent=settings):return False
+                if not current():raise ValueError("Thiết lập phim đã đổi trong lúc xác nhận. Chọn lại bản thu.")
+                if checked_movie_take(path,music.get())!=take:
+                    raise ValueError("Đường dẫn bản thu đã đổi. Chọn lại.")
+                after=take.stat()
+                if any(getattr(take_stat,key)!=getattr(after,key) for key in ("st_dev","st_ino","st_size","st_mtime_ns")):
+                    raise ValueError("Bản thu đã đổi trong lúc xác nhận. Chọn lại.")
+                voice_ticket=None
+                sound.set(str(take))
+                return True
+            try:
+                child=open_voice_bridge(settings,on_audio=use_take,palette=palette)
+                if child is not None:
+                    def bridge_closed(event):
+                        nonlocal voice_ticket
+                        if event.widget is child and voice_ticket is ticket:voice_ticket=None
+                    child.bind("<Destroy>",bridge_closed,add="+")
+                elif voice_ticket is ticket:voice_ticket=None
+            except Exception as error:
+                if voice_ticket is ticket:voice_ticket=None
+                if check_layout:raise
+                messagebox.showerror("Giọng AI v4.0",str(error),parent=settings)
+        voice_bridge_row=ttk.Frame(body);voice_bridge_row.pack(fill="x",pady=(0,4))
+        movie_voice_button=ttk.Button(voice_bridge_row,text="Giọng AI v4.0",command=open_movie_voice)
+        movie_voice_button.pack(side="left")
+        ttk.Label(voice_bridge_row,text="Tạo bản thu chung cho phim · giữ âm lượng đã chọn",
+                  style="Muted.TLabel",wraplength=310).pack(side="left",padx=6,fill="x",expand=True)
         original_check=ttk.Checkbutton(body,text="Giữ tiếng gốc khi không có lời thoại",variable=keep_original)
         original_check.pack(anchor="w",pady=(4,0))
         ambient_row=ttk.Frame(body);ambient_row.pack(fill="x",pady=4)
@@ -1315,6 +1370,71 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     raise RuntimeError("Compatible experience command was rejected")
             if ambient_level.get()!=42 or voice_volume.get()!="83" or sound.get()!="mock.wav":
                 raise RuntimeError("Experience command failed to preserve sources or explicit override")
+            # Exercise the actual movie button/callback without invoking AI or changing any source implicitly.
+            import tempfile,wave
+            with tempfile.TemporaryDirectory() as folder:
+                take=Path(folder)/"voice.wav"
+                with wave.open(str(take),"wb") as wav:
+                    wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(16000);wav.writeframes(b"\0\0"*1600)
+                music.set(str(Path(folder)/"background.wav"));captions.set("mock.srt")
+                original_state=movie_voice_state()
+                def rejected_bridge(_parent,*,on_audio,palette):
+                    if on_audio(take,"Chào em!"):raise AssertionError("Declined voice applied")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=rejected_bridge),patch.object(messagebox,"askyesno",return_value=False) as confirm:
+                    movie_voice_button.invoke()
+                    if confirm.call_count!=1:raise RuntimeError("Declined voice confirmation count incorrect")
+                if movie_voice_state()!=original_state:raise RuntimeError("Declined voice changed settings")
+                def stale_bridge(_parent,*,on_audio,palette):
+                    ambient_level.set(41)
+                    try:on_audio(take,"Chào em!")
+                    except ValueError:pass
+                    else:raise AssertionError("Stale voice callback accepted")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=stale_bridge),patch.object(messagebox,"askyesno") as confirm:
+                    movie_voice_button.invoke()
+                    if confirm.called:raise RuntimeError("Stale voice reached confirmation")
+                ambient_level.set(original_state[6])
+                def changed_during_confirmation(*_,**__):
+                    voice_volume.set("79")
+                    return True
+                def stale_confirmation_bridge(_parent,*,on_audio,palette):
+                    try:on_audio(take,"Chào em!")
+                    except ValueError:pass
+                    else:raise AssertionError("Voice accepted after settings changed during confirmation")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=stale_confirmation_bridge),patch.object(messagebox,"askyesno",side_effect=changed_during_confirmation) as confirm:
+                    movie_voice_button.invoke()
+                    if confirm.call_count!=1 or sound.get()!=original_state[0]:raise RuntimeError("Stale voice confirmation changed source")
+                voice_volume.set(original_state[7])
+                def accepted_bridge(_parent,*,on_audio,palette):
+                    if not on_audio(take,"Chào em!"):raise AssertionError("Confirmed voice rejected")
+                    try:on_audio(take,"Chào em!")
+                    except ValueError:pass
+                    else:raise AssertionError("Voice applied twice")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=accepted_bridge),patch.object(messagebox,"askyesno",return_value=True) as confirm:
+                    movie_voice_button.invoke()
+                    if confirm.call_count!=1:raise RuntimeError("Voice confirmation count incorrect")
+                if sound.get()!=str(take.resolve()) or movie_voice_state()[1:]!=original_state[1:]:
+                    raise RuntimeError("Voice bridge changed unrelated movie settings")
+                options=collect_options()
+                if options is None or options["audio"]!=str(take.resolve()) or options["ambient_volume"]!=42 or options["voice_volume"]!=83:
+                    raise RuntimeError("Voice take missing from movie pipeline")
+                sound.set("mock.wav");music.set("");captions.set("")
+                dialogue[1]=("Piper","Chào em!")
+                with patch("voice_bridge_gui.open_voice_bridge") as bridge,patch.object(messagebox,"showwarning") as warn:
+                    movie_voice_button.invoke()
+                    if bridge.called or not warn.called:raise RuntimeError("Voice bridge implicitly replaced Piper dialogue")
+                dialogue.clear()
+                # A child which closes without using a take cannot later change settings.
+                callbacks=[]
+                def cancelled_bridge(_parent,*,on_audio,palette):
+                    callbacks.append(on_audio)
+                    return None
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=cancelled_bridge):
+                    movie_voice_button.invoke()
+                try:callbacks[0](take,"Chào em!")
+                except ValueError:pass
+                else:raise RuntimeError("Closed voice session changed settings")
+                if sound.get()!="mock.wav":raise RuntimeError("Cancelled voice changed source")
+            if not movie_voice_button.winfo_ismapped():raise RuntimeError("Movie voice button not mapped")
             sound.set("")
             with patch.object(messagebox,"showwarning"),patch.object(messagebox,"askyesno") as confirm:
                 if apply_movie_command("Dùng kinh nghiệm",settings) or confirm.called:
