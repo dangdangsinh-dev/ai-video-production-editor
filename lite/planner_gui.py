@@ -1192,7 +1192,6 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if scene_voice_conflict(settings):return
             from creative_studio_lite import LocalVoice,input_stat_signature
             from comfy_bridge import revise_movie_scene_dialogue
-            from voice_bridge_gui import open_voice_bridge
             count=len(movie_plan["shots"])
             w=tk.Toplevel(settings);scene_voice_window=w
             w.title("Giọng AI v4.0 theo cảnh");w.geometry("520x370");w.minsize(420,320)
@@ -1248,6 +1247,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             def create_scene_voice():
                 nonlocal voice_ticket
                 if draft_saving or voice_ticket is not None or scene_voice_conflict(w):return
+                from voice_bridge_gui import open_voice_bridge
                 n=number();before=movie_voice_state();old=dialogue.get(n)
                 ticket=object();voice_ticket=ticket
                 def current():
