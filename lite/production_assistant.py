@@ -30,7 +30,7 @@ COMMAND_ACTIONS={
     "load":"Chỉ nạp", "continue":"Tiếp tục phim", "plan":"Lập cảnh",
     "assistant":"Mở Trợ lý sản xuất", "review":"Kiểm tra kế hoạch",
     "pending":"Tạo cảnh thiếu/làm lại", "approval-review":"Duyệt cảnh còn lại", "reuse":"Dựng clip đã có",
-    "recover":"Phục hồi lần dựng", "run-recovery":"Mở nhật ký hậu kỳ",
+    "recover":"Phục hồi lần dựng", "run-recovery":"Mở nhật ký hậu kỳ", "draft-resume":"Tiếp tục hậu kỳ đã lưu",
 }
 _ACTION_ALIASES={
     "chi nap":"load","tiep tuc":"continue","tiep tuc phim":"continue",
@@ -42,6 +42,7 @@ _ACTION_ALIASES={
     "dung clip da co":"reuse","dung tu clip da co":"reuse","dung phim tu clip da co":"reuse",
     "phuc hoi lan dung":"recover","phuc hoi lan dung vua loi":"recover",
     "mo nhat ky hau ky":"run-recovery","mo nhat ky hau ky gan day":"run-recovery","mo nhat ky phuc hoi dung phim":"run-recovery",
+    "tiep tuc hau ky da luu":"draft-resume","mo nhap hau ky":"draft-resume","mo nhap hau ky da luu":"draft-resume",
 }
 
 
@@ -61,7 +62,7 @@ def _command_action(value):
 
 def planning_command_text(idea,skill,count,ratio,source,*,action="load"):
     """A local, editable template; the idea is data, never interpreted as an action."""
-    if not isinstance(action,str) or action not in COMMAND_ACTIONS or action in ("recover","run-recovery"):raise ValueError("Bước lập cảnh không hợp lệ.")
+    if not isinstance(action,str) or action not in COMMAND_ACTIONS or action in ("recover","run-recovery","draft-resume"):raise ValueError("Bước lập cảnh không hợp lệ.")
     return f"Skill: {skill}; Số cảnh: {count}; Tỷ lệ: {ratio}; Nguồn: {source}; Phong cách: Giữ hiện tại; Bước: {COMMAND_ACTIONS[action]}\nÝ tưởng: {idea}"
 
 
@@ -90,7 +91,7 @@ def resolve_planning_command(command,skills):
     if not {"skill","so canh","ty le","nguon"}<=set(fields):
         raise ValueError("Thiếu trường trong lệnh lập cảnh.")
     action=_command_action(fields.get("buoc","Chỉ nạp"))
-    if action in ("recover","run-recovery"):raise ValueError("Dùng lệnh phục hồi riêng, không nạp thiết lập mới.")
+    if action in ("recover","run-recovery","draft-resume"):raise ValueError("Dùng lệnh phục hồi riêng, không nạp thiết lập mới.")
     style_mode={"giu hien tai":"keep","hoc tu video":"learn"}.get(_fold(fields.get("phong cach","Giữ hiện tại")))
     if style_mode is None:raise ValueError("Phong cách: chọn ‘Giữ hiện tại’ hoặc ‘Học từ video’.")
     n=fields["so canh"];ratio=fields["ty le"]
@@ -244,11 +245,11 @@ def resolve_production_command(command,skills,*,defaults=None):
     return {"action":value["action"],"settings":value}
 
 
-def production_action_route(action,*,has_idea,model_selected,local_confirmed,plan_open,source,has_failure=False):
+def production_action_route(action,*,has_idea,model_selected,local_confirmed,plan_open,source,has_failure=False,has_draft=False):
     """Resolve to a supported existing UI step. Pure and rechecked immediately before dispatch."""
     from planning_workspace import SOURCES
     if not isinstance(action,str) or action not in COMMAND_ACTIONS or source not in SOURCES or any(type(x) is not bool for x in
-            (has_idea,model_selected,local_confirmed,plan_open,has_failure)):
+            (has_idea,model_selected,local_confirmed,plan_open,has_failure,has_draft)):
         raise ValueError("Trạng thái điều phối không hợp lệ.")
     routes={
         "load":("load","Chỉ nạp thiết lập; không chạy AI."),
@@ -269,6 +270,9 @@ def production_action_route(action,*,has_idea,model_selected,local_confirmed,pla
         if not plan_open:return "blocked","Cần danh sách cảnh hợp lệ trước khi tạo cảnh thiếu/làm lại."
         if source!=SOURCES[1]:return "blocked","Nguồn hiện tại không phải ComfyUI cục bộ. Chọn nguồn có chủ ý hoặc quản lý clip thủ công."
         return "comfy-pending","Quét bộ cảnh đang làm, chọn đúng số cảnh thiếu/làm lại và xác nhận ComfyUI cục bộ."
+    if action=="draft-resume":
+        if not has_draft:return "blocked","Chưa có nháp hậu kỳ gắn với đúng hồ sơ và thư mục clip đang mở. Mở dự án riêng hoặc lưu nháp mới."
+        return "draft-resume","Mở đúng nháp đã lưu sau khi xác nhận và đối chiếu SHA-256; giữ nguyên thiết lập âm thanh, không tự dựng hoặc gọi AI."
     if action=="recover":
         if not has_failure:return "blocked","Chưa có lần dựng lỗi được ghi nhận trong phiên này."
         return "recover","Mở chẩn đoán và phục hồi bản dự án đã lưu nếu có."

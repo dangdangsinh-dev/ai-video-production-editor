@@ -521,7 +521,7 @@ class ComfyTests(unittest.TestCase):
         from creative_studio_lite import LocalVoice,load_edit_project,load_recent_projects
         from production_planner import validate_plan
         from scene_progress import new_progress,review_existing_assembly
-        import os
+        import os,hashlib
         shot={"description":"Cảnh thử","prompt":"Test scene","motionPrompt":"Steady","characters":[],"environment":"Room"}
         plan=validate_plan({"shots":[shot,dict(shot,prompt="Other scene")]},2,"9:16","romance")
         with tempfile.TemporaryDirectory() as d:
@@ -541,8 +541,8 @@ class ComfyTests(unittest.TestCase):
                 options=dict(audio=audio,subtitles=srt,music=music,transition_ms=300,voice_volume=74,music_volume=18,ambient_volume=33,review_guard=(state,reviewed))
                 with self.assertRaises(ValueError):cb.save_existing_movie_draft(plan,source,dest,False,**options)
                 self.assertFalse(dest.exists())
-                saved,notice=cb.save_existing_movie_draft(plan,source,dest,True,**options)
-                self.assertEqual(saved,dest);self.assertEqual(notice,"")
+                saved,notice,digest=cb.save_existing_movie_draft(plan,source,dest,True,with_digest=True,**options)
+                self.assertEqual(saved,dest);self.assertEqual(notice,"");self.assertEqual(digest,hashlib.sha256(saved.read_bytes()).hexdigest())
                 checked=load_edit_project(saved)
                 self.assertEqual(checked.clips,tuple(clips));self.assertEqual(checked.audio,audio);self.assertEqual(checked.subtitles,srt)
                 self.assertEqual((checked.transition_ms,checked.music,checked.voice_volume,checked.music_volume,checked.ambient_volume),(300,music,74,18,33))

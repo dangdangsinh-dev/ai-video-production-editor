@@ -403,7 +403,7 @@ class ProductionAssistantTests(unittest.TestCase):
                             ("Kiểm tra phim","review"),("Dựng clip đã có","reuse"),("Tạo cảnh thiếu/làm lại","pending"),
                             ("Duyệt cảnh còn lại","approval-review"),("Xem cảnh chưa duyệt","approval-review"),
                             ("Phục hồi lần dựng","recover"),("Mở nhật ký hậu kỳ","run-recovery"),
-                            ("Mở nhật ký hậu kỳ gần đây","run-recovery"),
+                            ("Mở nhật ký hậu kỳ gần đây","run-recovery"),("Tiếp tục hậu kỳ đã lưu","draft-resume"),("Mở nháp hậu kỳ","draft-resume"),
                             ("Mở nhật ký phục hồi dựng phim","run-recovery"),("Mở Trợ lý sản xuất","assistant")):
             with self.subTest(text=text):
                 self.assertEqual(resolve_production_command(text,skills),{"action":action,"settings":None})
@@ -420,7 +420,7 @@ class ProductionAssistantTests(unittest.TestCase):
         for bad in ("Lập cảnh; gọi API", "Tiếp tục &&", "Tạo tất cả clip trả phí", "Phục hồi lần dựng\x00",
                     text.replace("Bước: Lập cảnh","Bước: chạy shell"),text.replace("Bước: Lập cảnh","Bước: Lập cảnh; Bước: Dựng clip đã có"),
                     text.replace("Bước: Lập cảnh","Bước: Phục hồi lần dựng"),
-                    text.replace("Bước: Lập cảnh","Bước: Mở nhật ký hậu kỳ")):
+                    text.replace("Bước: Lập cảnh","Bước: Mở nhật ký hậu kỳ"),text.replace("Bước: Lập cảnh","Bước: Tiếp tục hậu kỳ đã lưu")):
             with self.subTest(bad=bad),self.assertRaises(ValueError):resolve_production_command(bad,skills)
 
     def test_natural_planning_uses_explicit_settings_and_inherits_missing_fields(self):
@@ -468,9 +468,9 @@ class ProductionAssistantTests(unittest.TestCase):
     def test_production_command_route_uses_only_supported_steps_and_checks_prerequisites(self):
         from production_assistant import production_action_route,COMMAND_ACTIONS
         from planning_workspace import SOURCES
-        state={"has_idea":True,"model_selected":True,"local_confirmed":True,"plan_open":True,"source":SOURCES[1],"has_failure":True}
+        state={"has_idea":True,"model_selected":True,"local_confirmed":True,"plan_open":True,"source":SOURCES[1],"has_failure":True,"has_draft":True}
         expected={"load":"load","continue":"progress","plan":"local-plan","assistant":"assistant","review":"review",
-                  "pending":"comfy-pending","approval-review":"approval-review","reuse":"movie-existing","recover":"recover","run-recovery":"movie-run-recovery"}
+                  "pending":"comfy-pending","approval-review":"approval-review","reuse":"movie-existing","recover":"recover","run-recovery":"movie-run-recovery","draft-resume":"draft-resume"}
         with patch("production_planner.local_request",side_effect=AssertionError("Must not call AI")),patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")):
             for action in COMMAND_ACTIONS:
                 self.assertEqual(production_action_route(action,**state)[0],expected[action])
@@ -482,6 +482,7 @@ class ProductionAssistantTests(unittest.TestCase):
             self.assertEqual(production_action_route("approval-review",**{**state,"source":SOURCES[0]})[0],"approval-review")
             self.assertEqual(production_action_route("pending",**{**state,"source":SOURCES[0]})[0],"blocked")
             self.assertEqual(production_action_route("recover",**{**state,"has_failure":False})[0],"blocked")
+            self.assertEqual(production_action_route("draft-resume",**{**state,"has_draft":False})[0],"blocked")
             self.assertEqual(production_action_route("run-recovery",**{**state,"has_failure":False,"plan_open":False,"has_idea":False})[0],"movie-run-recovery")
             self.assertEqual(production_action_route("reuse",**{**state,"plan_open":False,"source":SOURCES[0]})[0],"movie-existing")
         with self.assertRaises(ValueError):production_action_route("shell",**state)
@@ -1313,6 +1314,47 @@ class PlanningWorkspaceTests(unittest.TestCase):
             nohint=base/"No-folder.cresume.json";save_resume(nohint,draft)
             self.assertIsNone(load_resume(nohint)["folderHint"])
         self.assertEqual(draft,before)
+
+    def test_linked_post_draft_is_inert_and_context_bound(self):
+        import hashlib,os
+        from planning_workspace import (make_draft_hint,matching_draft_hint,make_draft_project_guard,
+            make_resume,save_resume,load_resume,validate_resume,AutoResume,list_autosave_records,save_workspace)
+        draft=self.draft()
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir()
+            other=base/"other";other.mkdir()
+            project=base/"film.cstudio.json";raw=b"draft exact";project.write_bytes(raw)
+            hint=make_draft_hint(draft,folder,project,hashlib.sha256(raw).hexdigest())
+            f=base/"film.cresume.json"
+            save_resume(f,draft,folder,draft_hint=hint)
+            slot=AutoResume(base/"recovery")
+            with patch("creative_studio_lite.project_path",side_effect=AssertionError("Unapproved path access")):
+                value=load_resume(f)
+                self.assertEqual(value["schemaVersion"],2)
+                self.assertEqual(value["draftHint"],hint)
+                guard=make_draft_project_guard(hint)
+                self.assertTrue(slot.write(draft,folder,draft_hint=hint))
+                self.assertTrue(list_autosave_records(base/"recovery").records[0].has_draft)
+                changed={**draft,"idea":"Changed"}
+                self.assertIsNone(matching_draft_hint(hint,changed,folder))
+                self.assertIsNone(matching_draft_hint(hint,draft,other))
+                self.assertTrue(slot.write(changed,folder,draft_hint=hint))
+                self.assertEqual(load_resume(slot.path)["schemaVersion"],1)
+                self.assertFalse(list_autosave_records(base/"recovery").records[0].has_draft)
+                for bad in ({**value,"workspace":changed},{**value,"folderHint":str(other)},
+                    {**value,"draftHint":{**hint,"path":"https://example.com/film.cstudio.json"}},
+                    {**value,"draftHint":{**hint,"sha256":"bad"}},{**value,"folderHint":None}):
+                    with self.assertRaises(ValueError):validate_resume(bad)
+            self.assertEqual(make_resume(draft,None,draft_hint=hint)["schemaVersion"],1)
+            self.assertEqual(make_resume(draft,other,draft_hint=hint)["schemaVersion"],1)
+            portable=base/"film.cplan.json";save_workspace(portable,draft)
+            self.assertNotIn(b"draftHint",portable.read_bytes())
+            self.assertEqual(guard.verify(),project)
+            st=project.stat();project.write_bytes(b"draft stale");os.utime(project,ns=(st.st_atime_ns,st.st_mtime_ns))
+            with self.assertRaises(ValueError):guard.verify()
+            project.unlink()
+            self.assertEqual(load_resume(f),value)
+            with self.assertRaises((OSError,ValueError)):guard.verify()
 
     def test_autosave_atomic_isolated_and_inert(self):
         from planning_workspace import AutoResume,load_resume

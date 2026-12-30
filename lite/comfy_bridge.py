@@ -1204,8 +1204,8 @@ def movie_edit_project(clips,ratio,*,audio,subtitles,transition_ms,dialogue,asr_
 
 def save_existing_movie_draft(plan,folder,output,confirmed,cancelled=None,*,audio=None,subtitles=None,
         transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,
-        keep_original=False,ambient_volume=0,review_guard=None):
-    """Save an editable local project, not a render, approval, or quality receipt."""
+        keep_original=False,ambient_volume=0,review_guard=None,with_digest=False):
+    """Save an editable local project, optionally returning its exact published payload hash."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,VOLUME_LEVELS,LocalVoice,
         checked_project,project_path,save_edit_project,record_recent_project)
     from production_planner import find_scene_clips
@@ -1245,6 +1245,9 @@ def save_existing_movie_draft(plan,folder,output,confirmed,cancelled=None,*,audi
     dest=Path(output).expanduser().absolute()
     dest=project_path(dest.parent)/dest.name
     if cancel.is_set():raise RuntimeError("Đã dừng lưu bản nháp.")
+    if with_digest:
+        saved,digest=save_edit_project(dest,project,with_digest=True)
+        return saved,record_recent_project(saved),digest
     saved=save_edit_project(dest,project)
     return saved,record_recent_project(saved)
 

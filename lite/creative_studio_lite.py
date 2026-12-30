@@ -1279,7 +1279,7 @@ def encode_project(project,folder):
         **({"manualOrder":True} if p.manual_order else {})}
 
 
-def save_edit_project(path,project,*,before_publish=None):
+def save_edit_project(path,project,*,before_publish=None,with_digest=False):
     path=Path(path).expanduser().absolute()
     folder=path.parent.resolve(strict=True)
     dest=folder/path.name
@@ -1294,6 +1294,9 @@ def save_edit_project(path,project,*,before_publish=None):
         staged.write_bytes(payload)
         if before_publish is not None:before_publish()
         publish_exclusive(staged,dest)
+    if with_digest:
+        import hashlib
+        return dest,hashlib.sha256(payload).hexdigest()
     return dest
 
 
@@ -2798,7 +2801,8 @@ def gui(smoke=False):
         def verify_journal():
             if journal_guard is None:return
             from comfy_bridge import MovieRecoveryProjectGuard
-            if not isinstance(journal_guard,MovieRecoveryProjectGuard) or journal_guard.verify()!=Path(path):
+            from planning_workspace import PlanningDraftGuard
+            if not isinstance(journal_guard,(MovieRecoveryProjectGuard,PlanningDraftGuard)) or journal_guard.verify()!=Path(path):
                 raise ProjectVerificationError("Dự án không khớp nhật ký đã chọn.")
         if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=owner):return False
         recovered={}
@@ -4057,6 +4061,26 @@ def gui(smoke=False):
             with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
                 if not open_project_ui(direct_file,owner=root):raise RuntimeError("Direct recovery project failed to open")
             if files!=[new_video/moved_clip.name] or ratio.get()!="16:9" or audio.get():raise RuntimeError("Direct recovery restored wrong settings")
+            # A linked post-production draft is also bound to the exact saved bytes.
+            from planning_workspace import PlanningDraftGuard
+            import hashlib
+            direct_bytes=direct_file.read_bytes()
+            draft_guard=PlanningDraftGuard(direct_file,hashlib.sha256(direct_bytes).hexdigest())
+            ratio.set("9:16");before_linked_open=snapshot_project()
+            with patch.object(messagebox,"askyesno",return_value=False),patch.object(PlanningDraftGuard,"verify",side_effect=AssertionError("Unapproved draft access")):
+                if open_project_ui(direct_file,owner=root,journal_guard=draft_guard):raise RuntimeError("Declined linked draft reported success")
+            if snapshot_project()!=before_linked_open:raise RuntimeError("Declined linked draft replaced project")
+            def change_draft(*args,**kwargs):
+                direct_file.write_bytes(direct_bytes+b" ")
+                return False
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",side_effect=change_draft) as confirm,patch.object(messagebox,"showerror") as warning:
+                if open_project_ui(direct_file,owner=root,journal_guard=draft_guard):raise RuntimeError("Changed linked draft opened")
+                confirm.assert_called_once();warning.assert_called_once()
+            if snapshot_project()!=before_linked_open:raise RuntimeError("Changed linked draft replaced project")
+            direct_file.write_bytes(direct_bytes)
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
+                if not open_project_ui(direct_file,owner=root,journal_guard=draft_guard):raise RuntimeError("Exact linked draft failed to open")
+            if ratio.get()!="16:9":raise RuntimeError("Linked draft restored wrong settings")
             # Open from the historical journal, not just from an unbound path.
             from comfy_bridge import begin_movie_run,load_movie_run,movie_project_digest,make_movie_recovery_project_guard,record_movie_run_stage
             journal_folder=Path(test_dir).resolve()/"journal-open";journal_folder.mkdir()

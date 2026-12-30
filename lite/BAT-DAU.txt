@@ -369,3 +369,8 @@ trước khi dựng rồi xuất MP4 và kiểm tra sau xuất. Nếu có lỗi,
 clip, dự án và MP4 đã tạo. Báo cáo quality-before.txt và
 quality-after.txt cạnh dự án chỉ có khi từng lần kiểm tra hoàn tất.
 Kiểm tra kỹ thuật lấy mẫu, cần xem lại phim để đánh giá nội dung.
+
+Tiếp tục hậu kỳ: sau khi Lưu nháp hậu kỳ từ bộ clip đang dùng, lưu điểm
+tiếp tục kèm thư mục (hoặc bật tự lưu). Khi khôi phục, xác nhận thư mục rồi
+dùng lệnh Tiếp tục hậu kỳ đã lưu. Xác nhận mở; nếu tệp nháp đã thay đổi,
+mở dự án riêng để kiểm tra. Không tự xuất MP4 hoặc gọi AI.

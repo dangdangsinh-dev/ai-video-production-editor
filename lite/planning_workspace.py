@@ -139,15 +139,91 @@ def checked_resume_hint(value):
     return value
 
 
+def checked_draft_hint(value):
+    """Inert local project reference. No file or media access while parsing."""
+    if value is None:return None
+    if (not isinstance(value,dict) or set(value)!={"path","sha256","contextSha256"}
+            or any(not isinstance(value[k],str) or not re.fullmatch(r"[a-f0-9]{64}",value[k]) for k in ("sha256","contextSha256"))):
+        raise ValueError("Gợi ý nháp hậu kỳ không hợp lệ.")
+    path=checked_resume_hint(value["path"])
+    if path is None or not path.lower().endswith(".cstudio.json"):
+        raise ValueError("Gợi ý nháp hậu kỳ phải là tệp dự án cục bộ.")
+    return {"path":path,"sha256":value["sha256"],"contextSha256":value["contextSha256"]}
+
+
+def draft_context_digest(workspace,folder,skills=None):
+    if folder is None:raise ValueError("Cần thư mục clip đang dùng để gắn nháp hậu kỳ.")
+    data={"workspace":validate_workspace(workspace,skills),"folderHint":checked_resume_hint(str(folder))}
+    return hashlib.sha256(json.dumps(data,ensure_ascii=False,sort_keys=True,separators=(",",":"),allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def make_draft_hint(workspace,folder,path,digest,skills=None):
+    return checked_draft_hint({"path":str(path),"sha256":digest,"contextSha256":draft_context_digest(workspace,folder,skills)})
+
+
+def matching_draft_hint(hint,workspace,folder,skills=None):
+    """Drop the association on any workspace/folder change, without opening the draft."""
+    if hint is None or folder is None:return None
+    checked=checked_draft_hint(hint)
+    return checked if checked["contextSha256"]==draft_context_digest(workspace,folder,skills) else None
+
+
+@dataclass(frozen=True)
+class PlanningDraftGuard:
+    project: Path
+    digest: str
+
+    def verify(self):
+        """Read exact saved project bytes only after the user confirms opening."""
+        from creative_studio_lite import project_path
+        checked_resume_hint(str(self.project))
+        if (not self.project.name.lower().endswith(".cstudio.json")
+                or not isinstance(self.digest,str) or not re.fullmatch(r"[a-f0-9]{64}",self.digest)
+                or project_path(self.project)!=self.project):
+            raise ValueError("Đường dẫn nháp hậu kỳ đã thay đổi.")
+        info=self.project.lstat()
+        if not _autosave_regular(info) or not 1<=info.st_size<=1_000_000:
+            raise ValueError("Nháp hậu kỳ không còn là tệp hợp lệ.")
+        identity=_autosave_identity(info)
+        with self.project.open("rb") as stream:
+            if _autosave_identity(os.fstat(stream.fileno()))!=identity:raise ValueError("Nháp hậu kỳ vừa thay đổi.")
+            data=stream.read(1_000_001)
+            if _autosave_identity(os.fstat(stream.fileno()))!=identity:raise ValueError("Nháp hậu kỳ vừa thay đổi.")
+        if (_autosave_identity(self.project.lstat())!=identity or len(data)!=info.st_size
+                or hashlib.sha256(data).hexdigest()!=self.digest):
+            raise ValueError("Nháp hậu kỳ đã thay đổi sau khi lưu; mở dự án riêng để kiểm tra lại.")
+        return self.project
+
+
+def make_draft_project_guard(hint):
+    checked=checked_draft_hint(hint)
+    if checked is None:raise ValueError("Chưa gắn nháp hậu kỳ.")
+    return PlanningDraftGuard(Path(checked["path"]),checked["sha256"])
+
+
 def validate_resume(value,skills=None):
-    if (not isinstance(value,dict) or set(value)!={"schemaVersion","kind","workspace","folderHint"}
-            or type(value["schemaVersion"]) is not int or value["schemaVersion"]!=1 or value["kind"]!=RESUME_KIND):
+    keys={"schemaVersion","kind","workspace","folderHint"}
+    if (not isinstance(value,dict) or type(value.get("schemaVersion")) is not int or value["schemaVersion"] not in (1,2)
+            or set(value)!=(keys if value["schemaVersion"]==1 else keys|{"draftHint"}) or value["kind"]!=RESUME_KIND):
         raise ValueError("Điểm tiếp tục không đúng định dạng.")
-    return {"schemaVersion":1,"kind":RESUME_KIND,"workspace":validate_workspace(value["workspace"],skills),
+    result={"schemaVersion":value["schemaVersion"],"kind":RESUME_KIND,"workspace":validate_workspace(value["workspace"],skills),
             "folderHint":checked_resume_hint(value["folderHint"])}
+    if value["schemaVersion"]==2:
+        hint=matching_draft_hint(value["draftHint"],result["workspace"],result["folderHint"],skills)
+        if hint is None:raise ValueError("Gợi ý nháp hậu kỳ không khớp hồ sơ và thư mục clip.")
+        result["draftHint"]=hint
+    return result
 
 
-def make_resume(workspace,folder=None,skills=None):
+def resume_value(workspace,folder_hint,skills=None,*,draft_hint=None):
+    state=validate_workspace(workspace,skills)
+    hint=checked_resume_hint(folder_hint)
+    draft=matching_draft_hint(draft_hint,state,hint,skills)
+    return validate_resume({"schemaVersion":2 if draft else 1,"kind":RESUME_KIND,"workspace":state,
+                            "folderHint":hint,**({"draftHint":draft} if draft else {})},skills)
+
+
+def make_resume(workspace,folder=None,skills=None,*,draft_hint=None):
     """Store no credentials/source media; only an expressly selected local folder hint."""
     state=validate_workspace(workspace,skills)
     hint=None
@@ -157,7 +233,7 @@ def make_resume(workspace,folder=None,skills=None):
         path=project_path(raw)
         if not path.is_dir():raise ValueError("Chọn thư mục clip có sẵn.")
         hint=checked_resume_hint(str(path))
-    return validate_resume({"schemaVersion":1,"kind":RESUME_KIND,"workspace":state,"folderHint":hint},skills)
+    return resume_value(state,hint,skills,draft_hint=draft_hint)
 
 
 def load_resume(path,skills=None):
@@ -187,10 +263,10 @@ def confirmed_resume_folder(value):
     return folder
 
 
-def save_resume(path,workspace,folder=None,skills=None):
+def save_resume(path,workspace,folder=None,skills=None,*,draft_hint=None):
     path=Path(path).expanduser().absolute()
     if not path.name.lower().endswith(RESUME_SUFFIX):raise ValueError("Tên tệp cần kết thúc bằng .cresume.json.")
-    data=(json.dumps(make_resume(workspace,folder,skills),ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
+    data=(json.dumps(make_resume(workspace,folder,skills,draft_hint=draft_hint),ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
     if len(data)>RESUME_MAX_BYTES:raise ValueError("Điểm tiếp tục quá lớn.")
     if path.exists() or path.is_symlink():raise FileExistsError("Chọn tệp mới; không ghi đè điểm tiếp tục.")
     from creative_studio_lite import publish_exclusive
@@ -220,6 +296,7 @@ class AutosaveRecord:
     ratio: str
     source: str
     has_folder: bool
+    has_draft: bool=False
 
 
 @dataclass(frozen=True)
@@ -292,7 +369,7 @@ def list_autosave_records(folder=None,skills=None):
             if len(excerpt)>120:excerpt=excerpt[:120]+"…"
             records.append(AutosaveRecord(path,digest,modified,excerpt,state["count"],
                 len(state["plan"]["shots"]) if state["plan"] is not None else 0,
-                state["ratio"],state["source"],value["folderHint"] is not None))
+                state["ratio"],state["source"],value["folderHint"] is not None,value.get("draftHint") is not None))
         except (OSError,ValueError,TypeError,KeyError):invalid+=1
     records.sort(key=lambda x:(x.modified_ns,x.path.name),reverse=True)
     return AutosaveListing(tuple(records),invalid,max(0,len(candidates)-AUTOSAVE_LIST_LIMIT))
@@ -317,10 +394,10 @@ class AutoResume:
         self.path=self.folder/("Tu-luu-"+datetime.now().strftime("%Y%m%d-%H%M%S")+"-"+uuid.uuid4().hex+RESUME_SUFFIX)
         self._data=None
 
-    def write(self,workspace,folder_hint=None,skills=None):
+    def write(self,workspace,folder_hint=None,skills=None,*,draft_hint=None):
         # The hint is already user-selected; keep it inert even if the drive is gone.
         hint=checked_resume_hint(str(folder_hint)) if folder_hint is not None else None
-        value=validate_resume({"schemaVersion":1,"kind":RESUME_KIND,"workspace":workspace,"folderHint":hint},skills)
+        value=resume_value(workspace,hint,skills,draft_hint=draft_hint)
         data=(json.dumps(value,ensure_ascii=False,indent=2,allow_nan=False)+"\n").encode("utf-8")
         if len(data)>RESUME_MAX_BYTES:raise ValueError("Điểm tự lưu quá lớn.")
         if data==self._data:return False

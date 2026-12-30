@@ -19,7 +19,7 @@ from quality_gui import open_quality,open_production_progress
 from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
-from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder,list_autosave_records,load_autosave_record,dispatch_planner_startup
+from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder,list_autosave_records,load_autosave_record,dispatch_planner_startup,make_draft_hint,matching_draft_hint,make_draft_project_guard
 
 def choose_autosave_record(parent,palette,listing,*,smoke=False):
     """Display actual checkpoint summaries, never auto-select a production workspace."""
@@ -56,7 +56,8 @@ def choose_autosave_record(parent,palette,listing,*,smoke=False):
         record=selected()
         if record is None:detail.set("Chưa chọn bản tự lưu.");open_button.configure(state="disabled");return
         detail.set(f"{record.idea or 'Chưa có ý tưởng'}\n{record.saved_scenes} cảnh đã lưu / {record.count} cảnh thiết lập · {record.ratio} · {record.source}\n"
-                   +("Có gợi ý thư mục bộ clip; chỉ kiểm tra nếu bạn đồng ý." if record.has_folder else "Không lưu gợi ý thư mục bộ clip."))
+                   +("Có gợi ý thư mục bộ clip; chỉ kiểm tra nếu bạn đồng ý." if record.has_folder else "Không lưu gợi ý thư mục bộ clip.")
+                   +(" Có nháp hậu kỳ đã gắn; chưa kiểm tra tệp." if record.has_draft else ""))
         open_button.configure(state="normal")
     def go():
         record=selected()
@@ -225,6 +226,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action=="progress":production_overview()
         elif action=="recover":review_movie_failure()
         elif action=="movie-run-recovery":open_movie_recovery_file()
+        elif action=="draft-resume":
+            if offer_post_draft():close()
     def selected_local_model():
         return bool(model.get()) and model.get() in model.cget("values")
     def production_overview(*,smoke=False):
@@ -246,12 +249,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     review_menu.add_command(label="Dựng từ clip đã có…",command=lambda:start_movie(existing_only=True))
     review_menu.add_command(label="Kinh nghiệm phim vừa xuất…",command=lambda:review_last_movie(),state="disabled")
     review_menu.add_command(label="Phục hồi lần dựng vừa lỗi…",command=lambda:review_movie_failure(),state="disabled")
+    review_menu.add_command(label="Mở nháp hậu kỳ đã lưu…",command=lambda:perform_production_step("draft-resume"))
     review_menu.add_command(label="Mở nhật ký phục hồi dựng phim…",command=lambda:open_movie_recovery_file())
     review_button.configure(menu=review_menu);review_button.pack(side="right")
     status_label=ttk.Label(status_row,textvariable=status,style="Status.TLabel",wraplength=460)
     status_label.pack(side="left",fill="x",expand=True)
     status_row.bind("<Configure>",lambda e:status_label.configure(wraplength=max(180,e.width-review_button.winfo_reqwidth()-12)))
-    scene_progress=None;progress_folder=None;last_movie_receipt=None;last_movie_failure=None
+    scene_progress=None;progress_folder=None;last_movie_receipt=None;last_movie_failure=None;last_post_draft=None
     events=queue.Queue();busy=False;plan=None;used_skill=None;active=True;poll_id=None;batch_cancel=threading.Event();busy_kind=None;pending_skill=None
     def mark(text,kind="normal"):
         status.set(text);status_label.configure(style="Status.TLabel" if kind=="normal" else kind.capitalize()+".Status.TLabel")
@@ -362,7 +366,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         from production_assistant import production_action_route
         return production_action_route(action,has_idea=bool(value["idea"].strip() if value is not None else idea.get("1.0","end-1c").strip()),
             model_selected=selected_local_model(),local_confirmed=consent.get(),plan_open=plan is not None,
-            source=value["source"] if value is not None else source_mode.get(),has_failure=last_movie_failure is not None)
+            source=value["source"] if value is not None else source_mode.get(),has_failure=last_movie_failure is not None,
+            has_draft=bool(current_draft_hint()) if action=="draft-resume" else False)
     def command_route_stamp():
         # Session-only guard. Do not retain or record the API key itself.
         import hashlib
@@ -370,7 +375,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 provider_name.get(),model.get(),consent.get(),port.get(),
                 hashlib.sha256(token.get().encode("utf-8","surrogatepass")).digest(),
                 progress_folder,id(plan),id(scene_progress),id(memory),id(reference_profile),id(style_profile),
-                id(experience_profile),id(last_movie_failure))
+                id(experience_profile),id(last_movie_failure),id(last_post_draft))
     def apply_planning_command(command,owner):
         from production_assistant import resolve_production_command,COMMAND_ACTIONS
         if busy:return False
@@ -554,6 +559,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             "skillId":selected,"count":int(count.get()),"ratio":ratio.get(),"source":source_mode.get(),
             "memory":memory,"reference":reference_profile,"style":style_profile,"styleReferences":style_references,
             "styleSkill":style_skill,"experience":experience_profile,"plan":plan,**extra},skills)
+    def current_draft_hint(state=None,folder=None):
+        state=capture_workspace() if state is None else state
+        folder=progress_folder if folder is None else folder
+        return matching_draft_hint(last_post_draft,state,folder,skills)
     auto_enabled=tk.BooleanVar(value=True)
     auto_slot=AutoResume();auto_baseline=None;auto_failed=False;auto_id=None
     def checkpoint_now(*,force=False):
@@ -561,10 +570,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if smoke or not auto_enabled.get():return True
         try:
             state=capture_workspace()
-            current=(state,progress_folder)
+            draft=current_draft_hint(state)
+            current=(state,progress_folder,draft)
             if not force and current==auto_baseline:return True
             if progress_folder is None and state["plan"] is None and not state["idea"].strip() and not state["memory"]["characters"] and not state["memory"]["notes"] and not state["style"] and not state["reference"] and not state["experience"]:return True
-            auto_slot.write(state,progress_folder,skills)
+            auto_slot.write(state,progress_folder,skills,draft_hint=draft)
             from copy import deepcopy
             auto_baseline=deepcopy(current);auto_failed=False
             return True
@@ -610,7 +620,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             events.put(("batch-location",folder))
         return created
     def restore_workspace(value):
-        nonlocal plan,used_skill,style_references,style_skill,scene_progress,progress_folder,last_movie_receipt,last_movie_failure
+        nonlocal plan,used_skill,style_references,style_skill,scene_progress,progress_folder,last_movie_receipt,last_movie_failure,last_post_draft
         value=validate_workspace(value,skills)
         idea.delete("1.0","end");idea.insert("1.0",value["idea"])
         skill.set(next((x["title"] for x in skills if x["id"]==value["skillId"]),values[0]))
@@ -620,7 +630,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         set_experience(value["experience"])
         provider_name.set("Ollama trực tiếp");token.set("");port.set("8080");reset_provider()
         plan=value["plan"];scene_progress=sync_progress(value.get("sceneProgress"),plan);progress_folder=None
-        last_movie_receipt=last_movie_failure=None
+        last_movie_receipt=last_movie_failure=last_post_draft=None
         used_skill=next((x for x in skills if plan is not None and x["id"]==plan["skillId"]),None)
         if plan is not None:show_plan()
         else:
@@ -651,7 +661,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         except (ValueError,TypeError) as error:messagebox.showwarning("Điểm tiếp tục",str(error),parent=window);return
         detail="Lưu cả gợi ý thư mục clip đang chọn (đường dẫn cục bộ)?" if progress_folder else "Chọn một thư mục clip để lưu kèm điểm tiếp tục?"
         choice=messagebox.askyesnocancel("Lưu điểm tiếp tục",detail+
-            "\nCó: lưu gợi ý thư mục. Không: chỉ lưu hồ sơ. Hủy: không lưu. Không gửi AI hay lưu API key.",parent=window)
+            "\nCó: lưu gợi ý thư mục và nháp hậu kỳ khớp hồ sơ (nếu có). Không: chỉ lưu hồ sơ. Hủy: không lưu. Không gửi AI hay lưu API key.",parent=window)
         if choice is None:return
         folder=progress_folder if choice else None
         if choice and folder is None:
@@ -660,11 +670,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         path=filedialog.asksaveasfilename(parent=window,title="Lưu điểm tiếp tục mới",defaultextension=".cresume.json",
             initialfile="creative-studio.cresume.json",filetypes=[("Điểm tiếp tục cục bộ","*.cresume.json")])
         if not path:return
-        try:save_resume(path,value,folder,skills)
+        try:save_resume(path,value,folder,skills,draft_hint=last_post_draft if choice else None)
         except (ValueError,OSError) as error:messagebox.showerror("Không lưu được điểm tiếp tục",str(error),parent=window);return
         mark("Đã lưu điểm tiếp tục: "+Path(path).name,"success")
     def apply_checkpoint(value,owner,*,snapshot_guard=None):
-        nonlocal progress_folder
+        nonlocal progress_folder,last_post_draft
         def unchanged():
             if snapshot_guard is None:return True
             try:snapshot_guard();return True
@@ -674,7 +684,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if hint is not None:
             choice=messagebox.askyesnocancel("Mở điểm tiếp tục",
                 "Thay hồ sơ đang mở và kiểm tra thư mục cục bộ đã lưu?\n"+hint+
-                "\nCó: nạp hồ sơ và dùng gợi ý thư mục. Không: nạp hồ sơ không dùng thư mục. Hủy: giữ nguyên.",parent=owner)
+                "\nCó: nạp hồ sơ và dùng gợi ý thư mục (gắn nháp hậu kỳ nếu khớp, chưa mở tệp). Không: nạp hồ sơ không dùng thư mục/nháp. Hủy: giữ nguyên.",parent=owner)
             if choice is None:return False
             if not unchanged():return False
             if choice:
@@ -686,8 +696,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if not rotate_autosave():return False
         if not unchanged():return False
         restore_workspace(value["workspace"]);progress_folder=folder
+        last_post_draft=matching_draft_hint(value.get("draftHint"),capture_workspace(),folder,skills)
         mark("Đã mở điểm tiếp tục. "+("Đã chọn thư mục gợi ý; chưa xác minh clip." if folder else "Chọn thư mục clip khi cần.")+
-             " Mở Tiến độ sản xuất để tiếp tục.","success")
+             (" Có nháp hậu kỳ; dùng Tiếp tục hậu kỳ đã lưu (chưa kiểm tra tệp)." if last_post_draft else " Mở Tiến độ sản xuất để tiếp tục."),"success")
         return True
     def open_checkpoint(*,initialdir=None):
         if busy:return
@@ -890,6 +901,19 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         from quality_gui import open_recent_movie_recovery
         initialdir=str(last_movie_failure.recovery_path.parent) if last_movie_failure is not None and last_movie_failure.recovery_path is not None else None
         if open_recent_movie_recovery(window,palette,recent_projects_path(),on_open_project,initialdir=initialdir):close()
+    def offer_post_draft(opener=on_open_project):
+        if busy:return False
+        try:hint=current_draft_hint()
+        except (ValueError,TypeError) as error:messagebox.showwarning("Nháp hậu kỳ",str(error),parent=window);return False
+        if hint is None or opener is None:
+            messagebox.showwarning("Nháp hậu kỳ","Chưa có nháp đã gắn với đúng hồ sơ/thư mục đang mở. Lưu nháp mới hoặc mở dự án riêng.",parent=window);return False
+        guard=make_draft_project_guard(hint)
+        if not messagebox.askyesno("Tiếp tục hậu kỳ đã lưu",str(guard.project)+
+                "\nĐối chiếu SHA-256 rồi mở đúng dự án trong trình dựng chính; không tự xuất, duyệt clip hoặc gọi AI. Tiếp tục?",parent=window):return False
+        if current_draft_hint()!=hint:
+            messagebox.showwarning("Nháp hậu kỳ","Hồ sơ đã thay đổi trong lúc xác nhận.",parent=window);return False
+        # The editor verifies the guard before reading and immediately before applying.
+        return bool(opener(guard.project,window,guard))
     def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None):
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
@@ -1118,7 +1142,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if not dest:return
             if not messagebox.askyesno("Lưu nháp hậu kỳ",
                 "Lưu bộ clip và thiết lập hiện tại vào dự án cục bộ mới. Có thể chứa đường dẫn và lời thoại riêng tư. "
-                "Không tạo MP4, không gọi AI, không cấp dấu duyệt. Mở lại bằng Mở dự án ở trình dựng chính. Lưu?",parent=settings):return
+                "Không tạo MP4, không gọi AI, không cấp dấu duyệt. Gắn đường dẫn và SHA-256 của nháp với hồ sơ hiện tại để tiếp tục hậu kỳ (tự lưu cục bộ nếu bật). Lưu?",parent=settings):return
+            try:
+                draft_state=capture_workspace();draft_folder=progress_folder
+                if Path(existing_folder).resolve(strict=True)!=draft_folder:draft_folder=None
+            except (ValueError,TypeError,OSError):draft_state=draft_folder=None
             from comfy_bridge import save_existing_movie_draft
             cancel=threading.Event();results=queue.Queue()
             draft_saving=True
@@ -1128,18 +1156,27 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             stop=ttk.Button(area,text="Dừng lưu",command=cancel.set);stop.pack(anchor="e")
             wait.protocol("WM_DELETE_WINDOW",cancel.set)
             def worker():
-                try:results.put((True,save_existing_movie_draft(movie_plan,existing_folder,dest,True,cancel,**options)))
+                try:results.put((True,save_existing_movie_draft(movie_plan,existing_folder,dest,True,cancel,with_digest=True,**options)))
                 except Exception as error:results.put((False,str(error)))
             def poll_draft():
-                nonlocal draft_saving
+                nonlocal draft_saving,last_post_draft
                 try:ok,value=results.get_nowait()
                 except queue.Empty:
                     wait.after(100,poll_draft);return
                 draft_saving=False;wait.destroy();settings.grab_set()
                 if not ok:messagebox.showwarning("Chưa lưu bản nháp",value,parent=settings);return
-                path,notice=value
-                messagebox.showinfo("Đã lưu nháp hậu kỳ",f"{path}\nMở lại trong trình dựng chính (Mở dự án/Dự án gần đây). "
-                    "Chưa xuất phim; cần kiểm tra lại nguồn và chất lượng."+notice,parent=settings)
+                path,notice,digest=value
+                link_note=" Mở lại bằng Mở dự án/Dự án gần đây."
+                try:
+                    candidate=make_draft_hint(draft_state,draft_folder,path,digest,skills)
+                    if matching_draft_hint(candidate,capture_workspace(),progress_folder,skills) is not None:
+                        last_post_draft=candidate
+                        if checkpoint_now(force=True):
+                            link_note=" Đã gắn với hồ sơ. Dùng Tiếp tục hậu kỳ đã lưu; nếu tự lưu tắt, lưu điểm tiếp tục kèm thư mục để giữ liên kết."
+                        else:link_note=" Đã gắn trong phiên, nhưng tự lưu thất bại. Lưu điểm tiếp tục thủ công hoặc mở dự án riêng."
+                except (TypeError,ValueError,OSError):
+                    link_note=" Không gắn được nháp vào hồ sơ; dự án đã lưu, mở riêng bằng Mở dự án."
+                messagebox.showinfo("Đã lưu nháp hậu kỳ",f"{path}\nChưa xuất phim; cần kiểm tra lại nguồn và chất lượng."+link_note+notice,parent=settings)
             threading.Thread(target=worker,daemon=True).start();wait.after(100,poll_draft)
         if existing_folder:
             draft_button=ttk.Button(body,text="Lưu nháp hậu kỳ…",command=save_draft)
@@ -1605,6 +1642,30 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if not apply_checkpoint(checkpoint,window) or progress_folder!=Path(temp).resolve():
                     raise RuntimeError("Confirmed checkpoint folder was not restored")
             if capture_workspace()!=before_checkpoint:raise RuntimeError("Checkpoint changed saved project data")
+            import hashlib
+            draft_fixture=Path(temp).resolve()/"linked.cstudio.json"
+            draft_fixture.write_bytes(b"fixture")
+            linked_hint=make_draft_hint(before_checkpoint,progress_folder,draft_fixture,hashlib.sha256(b"fixture").hexdigest(),skills)
+            linked=make_resume(before_checkpoint,progress_folder,skills,draft_hint=linked_hint)
+            with patch.object(messagebox,"askyesnocancel",return_value=False):
+                if not apply_checkpoint(linked,window) or current_draft_hint() is not None:
+                    raise RuntimeError("Declined folder retained linked draft")
+            with patch.object(messagebox,"askyesnocancel",return_value=True):
+                if not apply_checkpoint(linked,window) or current_draft_hint()!=linked_hint:
+                    raise RuntimeError("Exact checkpoint did not restore linked draft")
+            opener=Mock(return_value=True)
+            with patch.object(messagebox,"askyesno",return_value=False):
+                if offer_post_draft(opener):raise RuntimeError("Declined linked draft reported success")
+                opener.assert_not_called()
+            with patch.object(messagebox,"askyesno",return_value=True):
+                if not offer_post_draft(opener):raise RuntimeError("Linked draft not offered")
+                opener.assert_called_once()
+                if opener.call_args.args[2].verify()!=draft_fixture:raise RuntimeError("Wrong linked draft")
+            idea.insert("end"," Changed")
+            if current_draft_hint() is not None:raise RuntimeError("Changed plan retained draft link")
+            with patch.object(messagebox,"askyesnocancel",return_value=True):
+                if not apply_checkpoint(checkpoint,window) or current_draft_hint() is not None:
+                    raise RuntimeError("Legacy checkpoint retained draft link")
             draft_command="Tiếp tục phim"
             # Exercise the actual catalog/confirmation path, not just routing.
             with patch("planner_gui.autosave_folder",return_value=catalog_folder),patch("planner_gui.choose_autosave_record",return_value=None):
@@ -1816,7 +1877,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             raise RuntimeError("Automatic checkpoint controls unavailable")
         window.destroy();return
     poll_id=window.after(100,poll)
-    auto_baseline=(capture_workspace(),progress_folder)
+    auto_baseline=(capture_workspace(),progress_folder,current_draft_hint())
     auto_id=window.after(5000,auto_tick)
     # Recovery is consent-gated. The next command is only a draft in the
     # established confirmation dialog, never a production action by itself.
