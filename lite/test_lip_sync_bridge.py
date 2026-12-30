@@ -114,6 +114,21 @@ class LipSyncTests(unittest.TestCase):
             self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
 
 
+    def test_result_digest_accepts_stable_handle_ctime_difference_but_not_mutation(self):
+        from lip_sync_bridge import _result_digest
+        from creative_studio_lite import input_stat_signature
+        from types import SimpleNamespace
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d).resolve()/"result.mp4";path.write_bytes(b"video result")
+            info=path.stat();signature=input_stat_signature(info)
+            def handle(ctime):return SimpleNamespace(st_size=info.st_size,st_mtime_ns=info.st_mtime_ns,
+                st_ctime_ns=ctime,st_dev=info.st_dev,st_ino=info.st_ino)
+            with patch("lip_sync_bridge.os.fstat",return_value=handle(signature[2]+100)):
+                self.assertEqual(_result_digest(path,threading.Event()),hashlib.sha256(b"video result").hexdigest())
+            with patch("lip_sync_bridge.os.fstat",side_effect=[handle(signature[2]+100),handle(signature[2]+200)]):
+                with self.assertRaises(ValueError):_result_digest(path,threading.Event())
+
     @unittest.skipUnless(FFMPEG and FFPROBE,"FFmpeg required")
     def test_scene_handoff_preserves_ambient_and_other_approval_rejects_stale_results(self):
         from comfy_bridge import inspect_movie_scene_voice,import_movie_scene_lip_sync

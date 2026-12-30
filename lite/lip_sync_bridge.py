@@ -42,13 +42,18 @@ def _result_digest(path, cancel):
     if expected[0]<=0:raise ValueError("Tệp kết quả trống.")
     digest=hashlib.sha256()
     with path.open("rb") as src:
-        if input_stat_signature(os.fstat(src.fileno()))!=expected:raise ValueError("Kết quả đã đổi.")
+        handle=input_stat_signature(os.fstat(src.fileno()))
+        # Windows path-stat and fstat may report different creation/change
+        # timestamps for a hard-linked file. Match size, mtime and identity
+        # across the two views; independently require each view to stay stable.
+        def identity(sig):return sig[:2]+sig[3:]
+        if identity(handle)!=identity(expected):raise ValueError("Kết quả đã đổi.")
         while True:
             _check_cancel(cancel)
             chunk=src.read(1024*1024)
             if not chunk:break
             digest.update(chunk)
-        if input_stat_signature(os.fstat(src.fileno()))!=expected:raise ValueError("Kết quả đã đổi.")
+        if input_stat_signature(os.fstat(src.fileno()))!=handle:raise ValueError("Kết quả đã đổi.")
     if input_stat_signature(path.stat())!=expected or path.is_symlink():raise ValueError("Kết quả đã đổi.")
     return digest.hexdigest()
 
