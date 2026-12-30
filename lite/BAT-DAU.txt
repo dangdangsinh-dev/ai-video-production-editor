@@ -389,3 +389,10 @@ Xuất nháp hậu kỳ đã lưu: chọn bản tự lưu, xác nhận thư mụ
 quét tiến độ. Nếu đủ điều kiện, xác nhận mở đúng nháp và đóng lập cảnh
 để chuyển sang kiểm tra xuất. Dấu duyệt, bộ clip và nháp được xác minh
 lại trước dựng. Không tự dựng, không tự duyệt hoặc chọn nháp khác.
+
+Hoàn thiện phim đã lưu: chọn bản tự lưu, xác nhận thư mục và lệnh.
+Studio quét tiến độ và đề xuất một bước hướng tới xuất MP4. Xử lý
+cảnh/batch/dấu duyệt trước; khi đủ, xuất đúng nháp qua kiểm tra bắt
+buộc hoặc chuẩn bị dựng clip đã có nếu chưa có nháp. Không tự chuyển
+sang dựng mới khi liên kết nháp không khớp. Mở Kiểm tra phim → Hoàn
+thiện phim… để quét lại sau khi xử lý. Mỗi bước vẫn cần xác nhận.

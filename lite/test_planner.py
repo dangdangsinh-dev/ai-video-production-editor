@@ -399,7 +399,7 @@ class ProductionAssistantTests(unittest.TestCase):
         from production_assistant import resolve_production_command,planning_command_text
         from planning_workspace import SOURCES
         skills=load_skills()
-        for text,action in (("Tiếp tục phim","continue"),("tiep tuc","continue"),("Lập cảnh","plan"),
+        for text,action in (("Tiếp tục phim","continue"),("tiep tuc","continue"),("Hoàn thiện phim","finish"),("Hoàn thiện phim đã lưu","finish"),("Lập cảnh","plan"),
                             ("Kiểm tra phim","review"),("Dựng clip đã có","reuse"),("Tạo cảnh thiếu/làm lại","pending"),
                             ("Duyệt cảnh còn lại","approval-review"),("Xem cảnh chưa duyệt","approval-review"),
                             ("Phục hồi lần dựng","recover"),("Mở nhật ký hậu kỳ","run-recovery"),
@@ -420,7 +420,7 @@ class ProductionAssistantTests(unittest.TestCase):
         for bad in ("Lập cảnh; gọi API", "Tiếp tục &&", "Tạo tất cả clip trả phí", "Phục hồi lần dựng\x00",
                     text.replace("Bước: Lập cảnh","Bước: chạy shell"),text.replace("Bước: Lập cảnh","Bước: Lập cảnh; Bước: Dựng clip đã có"),
                     text.replace("Bước: Lập cảnh","Bước: Phục hồi lần dựng"),
-                    text.replace("Bước: Lập cảnh","Bước: Mở nhật ký hậu kỳ"),text.replace("Bước: Lập cảnh","Bước: Tiếp tục hậu kỳ đã lưu"),text.replace("Bước: Lập cảnh","Bước: Xuất nháp hậu kỳ đã lưu")):
+                    text.replace("Bước: Lập cảnh","Bước: Mở nhật ký hậu kỳ"),text.replace("Bước: Lập cảnh","Bước: Tiếp tục hậu kỳ đã lưu"),text.replace("Bước: Lập cảnh","Bước: Xuất nháp hậu kỳ đã lưu"),text.replace("Bước: Lập cảnh","Bước: Hoàn thiện phim")):
             with self.subTest(bad=bad),self.assertRaises(ValueError):resolve_production_command(bad,skills)
 
     def test_natural_planning_uses_explicit_settings_and_inherits_missing_fields(self):
@@ -469,7 +469,7 @@ class ProductionAssistantTests(unittest.TestCase):
         from production_assistant import production_action_route,COMMAND_ACTIONS
         from planning_workspace import SOURCES
         state={"has_idea":True,"model_selected":True,"local_confirmed":True,"plan_open":True,"source":SOURCES[1],"has_failure":True,"has_draft":True}
-        expected={"load":"load","continue":"progress","plan":"local-plan","assistant":"assistant","review":"review",
+        expected={"load":"load","continue":"progress","finish":"finish-progress","plan":"local-plan","assistant":"assistant","review":"review",
                   "pending":"comfy-pending","approval-review":"approval-review","reuse":"movie-existing","recover":"recover","run-recovery":"movie-run-recovery","draft-resume":"draft-resume","draft-export":"draft-export-progress"}
         with patch("production_planner.local_request",side_effect=AssertionError("Must not call AI")),patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")):
             for action in COMMAND_ACTIONS:
@@ -484,6 +484,7 @@ class ProductionAssistantTests(unittest.TestCase):
             self.assertEqual(production_action_route("recover",**{**state,"has_failure":False})[0],"blocked")
             self.assertEqual(production_action_route("draft-resume",**{**state,"has_draft":False})[0],"blocked")
             self.assertEqual(production_action_route("draft-export",**{**state,"has_draft":False})[0],"blocked")
+            self.assertEqual(production_action_route("finish",**{**state,"has_draft":False,"plan_open":False,"model_selected":False,"local_confirmed":False})[0],"finish-progress")
             self.assertEqual(production_action_route("run-recovery",**{**state,"has_failure":False,"plan_open":False,"has_idea":False})[0],"movie-run-recovery")
             self.assertEqual(production_action_route("reuse",**{**state,"plan_open":False,"source":SOURCES[0]})[0],"movie-existing")
         with self.assertRaises(ValueError):production_action_route("shell",**state)
@@ -1595,6 +1596,45 @@ class PlanningReadinessTests(unittest.TestCase):
                 self.assertEqual(production_progress(no_plan,folder=folder,draft_hint=exact)["next_action"],"draft-resume")
             self.assertFalse(project.exists())
             self.assertEqual(state,before)
+
+    def test_guided_completion_preserves_blockers_and_never_switches_a_linked_draft(self):
+        from quality_check import production_progress,progress_next_action,production_progress_text,PROGRESS_ACTIONS
+        from planning_workspace import SOURCES,make_draft_hint
+        from scene_progress import progress_value
+        import hashlib
+        digest=hashlib.sha256(b"fixture").hexdigest()
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=self.draft(plan=plan,skillId="romance",schemaVersion=3,
+                         sceneProgress=progress_value(plan,[],{1:digest,2:digest}))
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir();other=base/"other";other.mkdir()
+            hint=make_draft_hint(state,folder,base/"saved.cstudio.json","a"*64)
+            def route(report):return progress_next_action(report,finish_movie=True)
+            with patch("production_planner.local_request",side_effect=AssertionError("no AI")),patch("subprocess.Popen",side_effect=AssertionError("no render")):
+                self.assertEqual(route(production_progress(state)), "scan")
+                (folder/"shot-001.mp4").write_bytes(b"fixture")
+                self.assertEqual(route(production_progress(state,folder=folder,draft_hint=hint)),"scene-review")
+                (folder/"shot-002.mp4").write_bytes(b"changed")
+                self.assertEqual(route(production_progress(state,folder=folder,draft_hint=hint)),"approval-review")
+                (folder/"shot-002.mp4").write_bytes(b"fixture")
+                report=production_progress(state,folder=folder,draft_hint=hint)
+                self.assertEqual(route(report),"draft-export")
+                self.assertIn("Mục tiêu: hoàn thiện phim",production_progress_text(report,finish_movie=True))
+                self.assertIn("Xuất nháp hậu kỳ đã lưu",production_progress_text(report,finish_movie=True))
+                for i in (1,2):(other/f"shot-{i:03}.mp4").write_bytes(b"fixture")
+                wrong=production_progress(state,folder=other,draft_hint=hint)
+                self.assertEqual(route(wrong),"draft-export-unavailable")
+                self.assertIn("không chuyển sang dựng nguồn khác",production_progress_text(wrong,finish_movie=True))
+                fresh=production_progress(state,folder=folder)
+                self.assertEqual(route(fresh),"movie")
+                self.assertIn("chuẩn bị dựng mới",production_progress_text(fresh,finish_movie=True))
+                self.assertEqual(progress_next_action(fresh,export_linked_draft=True,finish_movie=True),"draft-export-unavailable")
+                comfy=production_progress({**state,"source":SOURCES[1]},folder=folder)
+                self.assertEqual(route(comfy),"movie-existing")
+                # Every other existing blocker remains the same action, even when a link was supplied.
+                for action in set(PROGRESS_ACTIONS)-{"draft-resume","draft-export","draft-export-unavailable","movie","movie-existing"}:
+                    self.assertEqual(route({"next_action":action,"draft_link_present":True}),action)
+            self.assertFalse((base/"saved.cstudio.json").exists())
 
     def test_linked_export_rechecks_exact_draft_scene_approvals_and_opened_order(self):
         from dataclasses import replace

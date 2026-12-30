@@ -27,14 +27,14 @@ class ProductionBrief:
 
 # Explicit, finite action vocabulary. No arbitrary commands, paths or model-generated execution.
 COMMAND_ACTIONS={
-    "load":"Chỉ nạp", "continue":"Tiếp tục phim", "plan":"Lập cảnh",
+    "load":"Chỉ nạp", "continue":"Tiếp tục phim", "finish":"Hoàn thiện phim", "plan":"Lập cảnh",
     "assistant":"Mở Trợ lý sản xuất", "review":"Kiểm tra kế hoạch",
     "pending":"Tạo cảnh thiếu/làm lại", "approval-review":"Duyệt cảnh còn lại", "reuse":"Dựng clip đã có",
     "recover":"Phục hồi lần dựng", "run-recovery":"Mở nhật ký hậu kỳ", "draft-resume":"Tiếp tục hậu kỳ đã lưu", "draft-export":"Xuất nháp hậu kỳ đã lưu",
 }
 _ACTION_ALIASES={
     "chi nap":"load","tiep tuc":"continue","tiep tuc phim":"continue",
-    "tiep tuc san xuat":"continue","lap canh":"plan","ai lap canh":"plan",
+    "tiep tuc san xuat":"continue","hoan thien phim":"finish","hoan thien phim da luu":"finish","lap canh":"plan","ai lap canh":"plan",
     "tao danh sach canh":"plan","mo tro ly san xuat":"assistant",
     "tro ly san xuat":"assistant","kiem tra ke hoach":"review","kiem tra phim":"review",
     "tao canh thieu lam lai":"pending","tao canh thieu":"pending","tao lai canh thieu":"pending",
@@ -63,7 +63,7 @@ def _command_action(value):
 
 def planning_command_text(idea,skill,count,ratio,source,*,action="load"):
     """A local, editable template; the idea is data, never interpreted as an action."""
-    if not isinstance(action,str) or action not in COMMAND_ACTIONS or action in ("recover","run-recovery","draft-resume","draft-export"):raise ValueError("Bước lập cảnh không hợp lệ.")
+    if not isinstance(action,str) or action not in COMMAND_ACTIONS or action in ("recover","run-recovery","draft-resume","draft-export","finish"):raise ValueError("Bước lập cảnh không hợp lệ.")
     return f"Skill: {skill}; Số cảnh: {count}; Tỷ lệ: {ratio}; Nguồn: {source}; Phong cách: Giữ hiện tại; Bước: {COMMAND_ACTIONS[action]}\nÝ tưởng: {idea}"
 
 
@@ -92,7 +92,7 @@ def resolve_planning_command(command,skills):
     if not {"skill","so canh","ty le","nguon"}<=set(fields):
         raise ValueError("Thiếu trường trong lệnh lập cảnh.")
     action=_command_action(fields.get("buoc","Chỉ nạp"))
-    if action in ("recover","run-recovery","draft-resume","draft-export"):raise ValueError("Dùng lệnh phục hồi riêng, không nạp thiết lập mới.")
+    if action in ("recover","run-recovery","draft-resume","draft-export","finish"):raise ValueError("Dùng lệnh ngắn riêng cho hồ sơ hiện tại, không nạp thiết lập mới.")
     style_mode={"giu hien tai":"keep","hoc tu video":"learn"}.get(_fold(fields.get("phong cach","Giữ hiện tại")))
     if style_mode is None:raise ValueError("Phong cách: chọn ‘Giữ hiện tại’ hoặc ‘Học từ video’.")
     n=fields["so canh"];ratio=fields["ty le"]
@@ -255,6 +255,7 @@ def production_action_route(action,*,has_idea,model_selected,local_confirmed,pla
     routes={
         "load":("load","Chỉ nạp thiết lập; không chạy AI."),
         "continue":("progress","Mở Tiến độ sản xuất và chọn bước phù hợp với trạng thái phim."),
+        "finish":("finish-progress","Quét tiến độ hướng tới xuất MP4. Ưu tiên xử lý cảnh thiếu/lỗi, phục hồi và duyệt cảnh; nếu có nháp liên kết, kiểm tra xuất đúng nháp. Nếu chưa có nháp, chuẩn bị dựng bộ clip đã chọn. Mỗi bước vẫn cần xác nhận; không tự gọi AI hay xuất phim."),
         "review":("review","Kiểm tra kế hoạch hiện tại, không dựng hoặc tạo clip."),
         "run-recovery":("movie-run-recovery","Tìm nhật ký hậu kỳ từ lịch sử dự án cục bộ hoặc chọn tệp khác; không đổi kế hoạch, không tự dựng hay gọi AI."),
         "reuse":("movie-existing","Chuẩn bị dựng clip có sẵn; kiểm tra nguồn và xác nhận trước khi xuất. Không gọi ComfyUI."),

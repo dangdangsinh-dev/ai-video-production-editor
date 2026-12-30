@@ -805,16 +805,22 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     return {"title":f"{title} · {count} cảnh · {ratio}","source":source,"steps":rows,
             "next_action":next_action,"next_detail":next_detail,"inventory":counts,
             "saved_approvals":saved,"approval_check":approval_check,"redo":redo,"pending":pending,"recovery":recovery,
-            "draft_hint":linked if next_action=="draft-resume" else None}
+            "draft_hint":linked if next_action=="draft-resume" else None,
+            "draft_link_present":draft_hint is not None}
 
 
 
-def progress_next_action(report,*,export_linked_draft=False):
-    """Only an already eligible linked-draft route may become a checked-export intent."""
+def progress_next_action(report,*,export_linked_draft=False,finish_movie=False):
+    """Preserve blocker precedence; guided completion may export an eligible draft.
+
+    A supplied link must not silently fall back to a new assembly on a different
+    folder. Without any link, guided completion can prepare the existing clips.
+    """
     action=report["next_action"]
-    if export_linked_draft:
+    if export_linked_draft or finish_movie:
         if action=="draft-resume" and report.get("draft_hint") is not None:return "draft-export"
-        if action in ("draft-resume","movie","movie-existing"):return "draft-export-unavailable"
+        if action=="draft-resume" or (action in ("movie","movie-existing") and
+                (export_linked_draft or report.get("draft_link_present"))):return "draft-export-unavailable"
     return action
 
 
@@ -847,12 +853,16 @@ def verify_linked_draft_export(workspace,folder,hint,project,cancelled=None):
     return True
 
 
-def production_progress_text(report,*,export_linked_draft=False):
+def production_progress_text(report,*,export_linked_draft=False,finish_movie=False):
     lines=[report["title"],report["source"],""]
+    if finish_movie:
+        lines.extend(("Mục tiêu: hoàn thiện phim đến xuất MP4. Chỉ mở bước được xác nhận; quét lại sau khi xử lý.",""))
     for row in report["steps"]:
         lines.extend((row["stage"]+" — "+PROGRESS_STATUS[row["status"]],row["detail"],""))
-    action=progress_next_action(report,export_linked_draft=export_linked_draft)
+    action=progress_next_action(report,export_linked_draft=export_linked_draft,finish_movie=finish_movie)
     detail=report.get("next_detail","")
+    if finish_movie and action in ("movie","movie-existing"):
+        detail+=" Chưa có nháp liên kết; mở chuẩn bị dựng mới với thiết lập và đích xuất do bạn chọn."
     if action=="draft-export":detail+=" Sau khi xác nhận mở nháp, chuyển sang kiểm tra xuất bắt buộc; không tự xuất."
     if action=="draft-export-unavailable":detail="Chưa có nháp liên kết với đúng hồ sơ và thư mục đã quét. Chọn lại thư mục hoặc lưu nháp mới; không chuyển sang dựng nguồn khác."
     return "\n".join(lines)+"Bước tiếp theo đề xuất: "+PROGRESS_ACTIONS[action]+"."+("\n"+detail if detail else "")

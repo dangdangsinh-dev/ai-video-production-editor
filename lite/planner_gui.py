@@ -224,6 +224,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             source_combo.focus_set();mark("Nếu dùng bộ clip đã có, không cần tạo lại bằng ComfyUI.","warning")
         elif action in ("movie","movie-existing"):start_movie(folder_hint=folder,existing_only=True)
         elif action=="progress":production_overview()
+        elif action=="finish-progress":production_overview(finish_movie=True)
         elif action=="recover":review_movie_failure()
         elif action=="movie-run-recovery":open_movie_recovery_file()
         elif action=="draft-resume":
@@ -243,17 +244,28 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             offer_post_draft(handoff,expected_hint=action_hint,export_after=True)
     def selected_local_model():
         return bool(model.get()) and model.get() in model.cget("values")
-    def production_overview(*,smoke=False,export_linked_draft=False):
+    def production_overview(*,smoke=False,export_linked_draft=False,finish_movie=False):
         if busy:return
-        try:snapshot=capture_workspace();draft_hint=current_draft_hint(snapshot)
+        try:snapshot=capture_workspace();draft_hint=current_draft_hint(snapshot);stamp=command_route_stamp()
         except (ValueError,TypeError) as error:
             messagebox.showwarning("Tiến độ sản xuất",str(error),parent=window);return
+        def dispatch_scanned_step(action,folder=None,action_hint=None):
+            if not active or busy:return
+            # The modal scan is a snapshot, not permission to run against a changed planner.
+            try:unchanged=command_route_stamp()==stamp and capture_workspace()==snapshot
+            except (TypeError,ValueError,OSError):unchanged=False
+            if not unchanged:
+                messagebox.showwarning("Tiến độ sản xuất","Hồ sơ hoặc thiết lập đã thay đổi từ lần quét. Mở Tiến độ sản xuất và quét lại.",parent=window);return
+            if action=="draft-export" and on_checked_export is None:
+                messagebox.showwarning("Xuất nháp hậu kỳ","Cần mở Creative Studio để dùng bước này.",parent=window);return
+            perform_production_step(action,folder,action_hint)
         open_production_progress(window,palette,snapshot,folder=progress_folder,receipt=last_movie_receipt,
                                  model_selected=selected_local_model(),local_confirmed=consent.get(),
-                                 on_action=perform_production_step,smoke=smoke,draft_hint=draft_hint,export_linked_draft=export_linked_draft)
+                                 on_action=dispatch_scanned_step,smoke=smoke,draft_hint=draft_hint,export_linked_draft=export_linked_draft,finish_movie=finish_movie)
     review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
     review_menu=tk.Menu(review_button,tearoff=False)
     review_menu.add_command(label="Tiến độ sản xuất…",command=production_overview)
+    review_menu.add_command(label="Hoàn thiện phim…",command=lambda:production_overview(finish_movie=True))
     review_menu.add_command(label="Kiểm tra kế hoạch",command=review)
     review_menu.add_command(label="Kiểm tra nguồn video…",command=lambda:review(True))
     review_menu.add_command(label="Tiến độ từng cảnh…",command=lambda:progress_dialog(),state="disabled")
@@ -385,7 +397,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         # Session-only guard. Do not retain or record the API key itself.
         import hashlib
         return (idea.get("1.0","end-1c"),skill.get(),count.get(),ratio.get(),source_mode.get(),
-                provider_name.get(),model.get(),consent.get(),port.get(),
+                provider_name.get(),model.get(),selected_local_model(),consent.get(),port.get(),
                 hashlib.sha256(token.get().encode("utf-8","surrogatepass")).digest(),
                 progress_folder,id(plan),id(scene_progress),id(memory),id(reference_profile),id(style_profile),
                 id(experience_profile),id(last_movie_failure),id(last_post_draft))
@@ -1494,6 +1506,25 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if capture_workspace()!=before_short:raise RuntimeError("Quick command changed planning settings")
         handler.reset_mock()
         with patch.object(messagebox,"askyesno",return_value=True):
+            action=apply_planning_command("Hoàn thiện phim",window)
+            if not action or action[:2]!=("finish","finish-progress") or not dispatch_planning_command(action,handler):
+                raise RuntimeError("Guided completion command did not dispatch")
+        handler.assert_called_once_with("finish-progress",None)
+        if capture_workspace()!=before_short:raise RuntimeError("Guided completion changed planning settings")
+        with patch("planner_gui.open_production_progress") as overview:
+            perform_production_step("finish-progress")
+            overview.assert_called_once()
+            if overview.call_args.kwargs["finish_movie"] is not True:
+                raise RuntimeError("Guided completion lost the requested goal")
+            dispatch=overview.call_args.kwargs["on_action"]
+        idea.insert("end"," Changed after scan")
+        with patch.object(messagebox,"showwarning") as warn,patch.object(messagebox,"askyesno",side_effect=AssertionError("Stale scan reached action")):
+            dispatch("assistant")
+            warn.assert_called_once()
+        idea.delete("1.0","end");idea.insert("1.0",before_short["idea"])
+        if capture_workspace()!=before_short:raise RuntimeError("Stale scan test changed workspace")
+        handler.reset_mock()
+        with patch.object(messagebox,"askyesno",return_value=True):
             action=apply_planning_command("Duyệt cảnh còn lại",window)
             if not action or action[:2]!=("approval-review","approval-review") or not dispatch_planning_command(action,handler):
                 raise RuntimeError("Review-only command did not dispatch")
@@ -1693,6 +1724,17 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             callback.reset_mock()
             open_production_progress(window,palette,ready_state,folder=ready_folder,on_action=callback,smoke=True,smoke_dispatch=True,draft_hint=ready_hint,export_linked_draft=True)
             callback.assert_called_once_with("draft-export",ready_folder,ready_hint)
+            callback.reset_mock()
+            open_production_progress(window,palette,ready_state,folder=ready_folder,on_action=callback,smoke=True,smoke_dispatch=True,draft_hint=ready_hint,finish_movie=True)
+            callback.assert_called_once_with("draft-export",ready_folder,ready_hint)
+            callback.reset_mock()
+            open_production_progress(window,palette,ready_state,folder=ready_folder,on_action=callback,smoke=True,smoke_dispatch=True,finish_movie=True)
+            callback.assert_called_once_with("movie",ready_folder)
+            callback.reset_mock()
+            other_ready=Path(temp).resolve()/"other-ready-fixture";other_ready.mkdir()
+            (other_ready/"shot-001.mp4").write_bytes(b"fixture")
+            open_production_progress(window,palette,ready_state,folder=other_ready,on_action=callback,smoke=True,smoke_dispatch=True,draft_hint=ready_hint,finish_movie=True)
+            callback.assert_not_called()
             if on_checked_export is not None:
                 ready_checkpoint=make_resume(ready_state,ready_folder,skills,draft_hint=ready_hint)
                 with patch.object(messagebox,"askyesnocancel",return_value=True):

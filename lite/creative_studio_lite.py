@@ -1671,6 +1671,8 @@ def route_quick_local_command(command):
         "tiep tuc ban dung da luu":"resume",
         "xuat du an dang mo":"checked_export","kiem tra va xuat du an dang mo":"checked_export",
     }
+    if fold(draft).rstrip(".!?")=="hoan thien phim da luu":
+        return "planning_resume","Hoàn thiện phim"
     if fold(draft).rstrip(".!?")=="xuat nhap hau ky da luu":
         return "planning_resume","Xuất nháp hậu kỳ đã lưu"
     action=actions.get(fold(draft).rstrip(".!?"))
@@ -2393,7 +2395,7 @@ def choose_quick_local_command(parent,initial,*,smoke=False):
     heading.pack(anchor="w",pady=(0,5))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
     hint=ttk.Label(frame,text="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow\n"
-        "Tiếp tục hồ sơ phim: Tiếp tục phim · Xuất nháp hậu kỳ đã lưu\n"
+        "Hoàn thiện phim đã lưu · Xuất nháp hậu kỳ đã lưu\n"
         "Mở lập cảnh · Tiếp tục hồ sơ phim · Mở dự án · Kiểm tra MP4\n"
         "Xuất dự án đang mở · Mở nhật ký hậu kỳ · Chỉ chỉnh Timeline: …",
         wraplength=540,style="Muted.TLabel",justify="left")
@@ -3963,6 +3965,15 @@ def gui(smoke=False):
                     launch.call_args.kwargs["initial_command"]!="Xuất nháp hậu kỳ đã lưu" or
                     not callable(launch.call_args.kwargs["on_checked_export"])):
                     raise RuntimeError("Linked draft export did not route through recovery and progress")
+            finish_command="Hoàn thiện phim đã lưu"
+            if choose_quick_local_command(root,finish_command,smoke=True)!=(finish_command,"planning_resume","Hoàn thiện phim"):
+                raise RuntimeError("Completion command center did not preserve the recovery intent")
+            quick_text.set(finish_command)
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if (launch.call_args.kwargs["initial_recovery"] is not True or
+                    launch.call_args.kwargs["initial_command"]!="Hoàn thiện phim"):
+                    raise RuntimeError("Guided completion did not route through confirmed recovery")
             for text in ("Mở dự án","Tiếp tục bản dựng đã lưu"):
                 quick_text.set(text)
                 with patch.object(engine,"choose_recent_project",return_value=None) as recent,patch.object(engine,"assemble") as render:
