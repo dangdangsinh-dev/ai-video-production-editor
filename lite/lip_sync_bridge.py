@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import math
+import hashlib
 import os
 import shutil
 import signal
@@ -23,6 +24,53 @@ class LipSyncResult:
     folder: Path
     review: Path
     editor: Path
+
+
+@dataclass(frozen=True)
+class SealedLipSyncResult:
+    result: LipSyncResult
+    review_sha256: str
+    editor_sha256: str
+
+
+def _result_digest(path, cancel):
+    from creative_studio_lite import input_stat_signature, project_path
+    path=Path(path)
+    if path.is_symlink() or project_path(path)!=path or not path.is_file():
+        raise ValueError("Tệp kết quả khẩu hình không hợp lệ.")
+    expected=input_stat_signature(path.stat())
+    if expected[0]<=0:raise ValueError("Tệp kết quả trống.")
+    digest=hashlib.sha256()
+    with path.open("rb") as src:
+        if input_stat_signature(os.fstat(src.fileno()))!=expected:raise ValueError("Kết quả đã đổi.")
+        while True:
+            _check_cancel(cancel)
+            chunk=src.read(1024*1024)
+            if not chunk:break
+            digest.update(chunk)
+        if input_stat_signature(os.fstat(src.fileno()))!=expected:raise ValueError("Kết quả đã đổi.")
+    if input_stat_signature(path.stat())!=expected or path.is_symlink():raise ValueError("Kết quả đã đổi.")
+    return digest.hexdigest()
+
+
+def seal_lip_sync_result(result, cancelled=None):
+    """Capture the two distinct files produced by this run, not arbitrary paths."""
+    from creative_studio_lite import project_path
+    cancel=cancelled or threading.Event()
+    if not isinstance(result,LipSyncResult):raise ValueError("Thiếu kết quả khẩu hình của phiên này.")
+    folder=result.folder
+    if (folder.is_symlink() or project_path(folder)!=folder or not folder.is_dir()
+            or result.review!=folder/"Xem-thu-khau-hinh.mp4" or result.editor!=folder/"Canh-da-chinh.mp4"
+            or os.path.samefile(result.review,result.editor)):
+        raise ValueError("Hai bản kết quả khẩu hình không hợp lệ.")
+    sealed=SealedLipSyncResult(result,_result_digest(result.review,cancel),_result_digest(result.editor,cancel))
+    if sealed.review_sha256==sealed.editor_sha256:raise ValueError("Bản xem thử và bản dựng không phân biệt được.")
+    return sealed
+
+
+def verify_lip_sync_result(sealed,cancelled=None):
+    if not isinstance(sealed,SealedLipSyncResult) or seal_lip_sync_result(sealed.result,cancelled)!=sealed:
+        raise ValueError("Kết quả khẩu hình đã đổi sau khi xử lý. Chạy lại hoặc nhập riêng bằng Tiến độ cảnh.")
 
 
 def _file(value, suffixes):

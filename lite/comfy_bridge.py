@@ -1434,6 +1434,54 @@ def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,
         transition_ms=transition_ms,dialogue=dialogue,asr_model=asr_model,music=music,music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume,on_export=on_export,on_batch=on_batch)
 
 
+
+def import_movie_scene_lip_sync(timing,sealed,folder,*,plan=None,review_guard=None,cancelled=None):
+    """Explicit reviewed-result import. A successful publish is reported even if re-review fails."""
+    from lip_sync_bridge import verify_lip_sync_result
+    from scene_progress import prepare_clip_import,import_scene_clip,review_existing_assembly,set_redo
+    from quality_check import local_probe,local_scene_sample,duration
+    cancel=cancelled or threading.Event()
+    if (timing.clip is None or timing.blocked or scene_voice_lip_sync_reason(timing)
+            or (timing.scene>1 and timing.transition_ms)):
+        raise ValueError("Chỉ nhập trực tiếp khi lời thoại vừa cảnh và không bị lệch đầu thoại do mờ chồng.")
+    def guard():
+        if cancel.is_set():raise RuntimeError("Đã dừng nhập khẩu hình.")
+        verify_movie_scene_voice(timing,folder,timing.count,timing.scene,timing.take,timing.transition_ms)
+        verify_lip_sync_result(sealed,cancel)
+    guard()
+    state=None;previous=None
+    if review_guard is not None:
+        before,previous=review_guard
+        if plan is None or review_existing_assembly(plan,before,folder,cancel)!=previous:
+            raise ValueError("Bộ cảnh đã đổi từ lúc xác nhận. Kiểm tra lại trước khi nhập.")
+        state=set_redo(plan,before,[timing.scene])
+    prepared=prepare_clip_import(folder,timing.count,timing.scene,sealed.result.editor,source_digest=sealed.editor_sha256)
+    if prepared.old!=timing.clip:raise ValueError("Clip đích đã đổi.")
+    ffprobe=executable("ffprobe");ffmpeg=executable("ffmpeg")
+    def verify(staged):
+        data=local_probe(staged,ffprobe)
+        stream=next((x for x in data["streams"] if x.get("codec_type")=="video" and not x.get("disposition",{}).get("attached_pic")),None)
+        seconds=duration(stream,data) if stream else None
+        if seconds is None or abs(seconds-timing.clip_seconds)>.16:
+            raise ValueError("Bản dựng sai hoặc thiếu thời lượng video.")
+        fade=timing.transition_ms/1000
+        available=seconds-fade*((timing.scene>1)+(timing.scene<timing.count))
+        if timing.take_seconds>available+.02 or (fade and seconds<=2*fade+1/30):
+            raise ValueError("Bản dựng không còn đủ thời lượng lời thoại cho chuyển cảnh.")
+        local_scene_sample(staged,ffmpeg)
+        guard()
+    target,backup=import_scene_clip(prepared,cancelled=cancel,verify=verify)
+    # Publication is complete: no cancellation or rescan failure may hide a successful import.
+    checked=None;warning=None
+    if state is not None:
+        try:
+            checked=review_existing_assembly(plan,state,folder)
+            expected=dict(previous["hashes"]);expected[timing.scene]=sealed.editor_sha256
+            if dict(checked["hashes"])!=expected:raise ValueError("Có clip thay đổi ngoài kết quả đã xác nhận.")
+        except Exception as error:
+            checked=None;warning=str(error)
+    return target,backup,state,checked,warning
+
 def assemble_existing_movie(plan,folder,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,review_guard=None,keep_original=False,ambient_volume=0,on_export=None):
     """No AI video server needed: assemble numbered local clips from any source."""
     if folder is None:raise ValueError("Chọn thư mục clip có sẵn.")

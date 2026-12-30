@@ -114,6 +114,57 @@ class LipSyncTests(unittest.TestCase):
             self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
 
 
+    @unittest.skipUnless(FFMPEG and FFPROBE,"FFmpeg required")
+    def test_scene_handoff_preserves_ambient_and_other_approval_rejects_stale_results(self):
+        from comfy_bridge import inspect_movie_scene_voice,import_movie_scene_lip_sync
+        from lip_sync_bridge import seal_lip_sync_result
+        from scene_progress import review_existing_assembly,progress_value,approval_map,scene_review_digest
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"scenes";folder.mkdir()
+            video=folder/"shot-001.mp4";other=folder/"shot-002.mp4";voice=base/"voice.wav"
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=1.5",
+                "-f","lavfi","-i","sine=frequency=400:duration=1.5","-c:v","libx264","-pix_fmt","yuv420p",
+                "-c:a","aac","-shortest",str(video)],check=True)
+            shutil.copyfile(video,other)
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=900:duration=0.6",str(voice)],check=True)
+            original=video.read_bytes();other_bytes=other.read_bytes();voice_bytes=voice.read_bytes()
+            plan={"ratio":"16:9","shots":[{"shot":1},{"shot":2}]}
+            approvals={n:scene_review_digest(folder,2,n)[1] for n in (1,2)}
+            state=progress_value(plan,set(),approvals);checked=review_existing_assembly(plan,state,folder)
+            timing=inspect_movie_scene_voice(folder,2,1,voice,0)
+            repo=base/"engine";repo.mkdir()
+            (repo/"facefusion.py").write_text("import sys,shutil\na=sys.argv\nshutil.copyfile(a[a.index('--target-path')+1],a[a.index('--output-path')+1])\n",encoding="utf-8")
+            result=run_lip_sync(video,voice,sys.executable,repo,base,progress=lambda _:None)
+            sealed=seal_lip_sync_result(result)
+            # Tampering with the preview, editor result, or original scene cannot publish.
+            for path in (result.review,result.editor,video):
+                content=path.read_bytes();path.write_bytes(content+b"changed")
+                with self.assertRaises((ValueError,RuntimeError)):
+                    import_movie_scene_lip_sync(timing,sealed,folder,plan=plan,review_guard=(state,checked))
+                path.write_bytes(content)
+                self.assertEqual(list(folder.glob("creative-studio-backup-*")),[])
+                timing=inspect_movie_scene_voice(folder,2,1,voice,0)
+                checked=review_existing_assembly(plan,state,folder)
+            later=inspect_movie_scene_voice(folder,2,2,voice,300)
+            with self.assertRaisesRegex(ValueError,"mờ chồng"):
+                import_movie_scene_lip_sync(later,sealed,folder,plan=plan,review_guard=(state,checked))
+            cancel=threading.Event();cancel.set()
+            with self.assertRaises(RuntimeError):import_movie_scene_lip_sync(timing,sealed,folder,cancelled=cancel)
+            self.assertEqual(video.read_bytes(),original)
+            target,backup,updated,review,warning=import_movie_scene_lip_sync(timing,sealed,folder,plan=plan,review_guard=(state,checked))
+            self.assertIsNone(warning);self.assertEqual(target,video);self.assertEqual(backup.read_bytes(),original)
+            self.assertEqual(video.read_bytes(),result.editor.read_bytes());self.assertNotEqual(video.read_bytes(),result.review.read_bytes())
+            self.assertEqual(other.read_bytes(),other_bytes);self.assertEqual(voice.read_bytes(),voice_bytes)
+            self.assertEqual(updated["redo"],[1]);self.assertEqual(approval_map(updated),{2:approvals[2]})
+            self.assertEqual(review["approved"],(2,));self.assertEqual(dict(review["hashes"])[1],sealed.editor_sha256)
+            # The imported audio is still the original ambient tone, not the test speech.
+            raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(target),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
+            values=struct.unpack("<"+"h"*(len(raw)//2),raw)[1600:6400]
+            def magnitude(hz):return 2*abs(sum(v*complex(math.cos(2*math.pi*hz*i/16000),math.sin(2*math.pi*hz*i/16000)) for i,v in enumerate(values)))/len(values)/32768
+            self.assertGreater(magnitude(400),.02);self.assertLess(magnitude(900),.005)
+            with self.assertRaises(ValueError):import_movie_scene_lip_sync(timing,sealed,folder)
+
+
 class CPUSetupHelperTests(unittest.TestCase):
     def test_setup_cli_handles_legacy_console_encoding(self):
         # The real CLI configures its output; exercise that path without installing.

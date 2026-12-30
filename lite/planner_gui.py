@@ -37,14 +37,13 @@ def scoped_variable_traces(owner):
     return register
 
 
-def read_movie_scene_timing(parent,folder,count,scene,take,transition_ms):
-    """Run bounded, read-only media probes off Tk's thread; cancellation never applies a take."""
-    from comfy_bridge import inspect_movie_scene_voice
+def wait_movie_media(parent,title,detail,task,*,wait_cancel=False):
+    """Run a media task off Tk; a publishing task must report its actual outcome."""
     previous=parent.grab_current()
-    dialog=tk.Toplevel(parent);dialog.title("Kiểm tra thời lượng lời thoại")
+    dialog=tk.Toplevel(parent);dialog.title(title)
     dialog.transient(previous if previous is not None else parent);dialog.grab_set()
     area=ttk.Frame(dialog,padding=16);area.pack(fill="both",expand=True)
-    ttk.Label(area,text=f"Đang đọc metadata clip và bản thu cảnh {scene}…",wraplength=330).pack(anchor="w",pady=(0,8))
+    ttk.Label(area,text=detail,wraplength=330).pack(anchor="w",pady=(0,8))
     cancel=threading.Event();results=queue.Queue();outcome=[];poll_id=None
     def cleanup(event=None):
         nonlocal poll_id
@@ -57,10 +56,13 @@ def read_movie_scene_timing(parent,folder,count,scene,take,transition_ms):
     def close():
         cleanup();dialog.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
-    ttk.Button(area,text="Dừng kiểm tra",command=close).pack(anchor="e")
-    dialog.protocol("WM_DELETE_WINDOW",close);dialog.bind("<Destroy>",cleanup,add="+")
+    def stop():
+        if not wait_cancel:close();return
+        cancel.set();stop_button.configure(state="disabled",text="Đang dừng…")
+    stop_button=ttk.Button(area,text="Dừng",command=stop);stop_button.pack(anchor="e")
+    dialog.protocol("WM_DELETE_WINDOW",stop);dialog.bind("<Destroy>",cleanup,add="+")
     def worker():
-        try:results.put((True,inspect_movie_scene_voice(folder,count,scene,take,transition_ms,cancelled=cancel)))
+        try:results.put((True,task(cancel)))
         except Exception as error:results.put((False,error))
     def poll():
         nonlocal poll_id
@@ -73,6 +75,11 @@ def read_movie_scene_timing(parent,folder,count,scene,take,transition_ms):
     ok,value=outcome[0]
     if not ok:raise value
     return value
+
+def read_movie_scene_timing(parent,folder,count,scene,take,transition_ms):
+    from comfy_bridge import inspect_movie_scene_voice
+    return wait_movie_media(parent,"Kiểm tra thời lượng lời thoại",f"Đang đọc metadata clip và bản thu cảnh {scene}…",
+        lambda cancel:inspect_movie_scene_voice(folder,count,scene,take,transition_ms,cancelled=cancel))
 
 def choose_autosave_record(parent,palette,listing,*,smoke=False):
     """Display actual checkpoint summaries, never auto-select a production workspace."""
@@ -1032,6 +1039,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         # The editor verifies the guard before reading and immediately before applying.
         return bool(opener(guard.project,window,guard))
     def setup_movie(graph,run_movie,movie_plan,existing_folder=None,*,check_layout=False,review_guard=None,on_return=None):
+        nonlocal scene_progress,last_post_draft,progress_folder
+        review_failed=False;imported_alignment={}
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
         settings.configure(bg=palette["bg"])
@@ -1053,8 +1062,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             ttk.Label(body,text="Thư mục clip: "+str(existing_folder),wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=(4,0))
         ttk.Label(body,text="Chọn tiếng gốc, lời thoại, nhạc nền và phụ đề nếu cần.",wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=8)
         review_text=assembly_review_summary(review_guard[1]) if review_guard is not None else ""
-        if review_text:
-            ttk.Label(body,text=review_text,wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=(0,5))
+        review_notice=tk.StringVar(master=settings,value=review_text)
+        review_label=ttk.Label(body,textvariable=review_notice,wraplength=450,style="Muted.TLabel");review_label.pack(anchor="w",pady=(0,5))
+        def refresh_import_review():
+            nonlocal review_guard,review_failed,review_text
+            if not review_failed or not existing_folder or plan!=movie_plan:return
+            state=sync_progress(scene_progress,plan)
+            try:
+                checked=wait_movie_media(settings,"Kiểm tra lại bộ cảnh","Đang đối chiếu SHA-256 và dấu duyệt của toàn bộ cảnh…",
+                    lambda cancel:review_existing_assembly(movie_plan,state,existing_folder,cancel))
+                if checked is None:return
+                note=assembly_review_summary(checked)
+                if not messagebox.askyesno("Xác nhận bộ cảnh hiện tại",note+"\nDùng bộ cảnh hiện tại, giữ lời thoại và âm lượng?",parent=settings):return
+                if plan!=movie_plan or sync_progress(scene_progress,plan)!=state:
+                    raise ValueError("Tiến độ đã đổi; kiểm tra lại.")
+                review_guard=(state,checked);review_failed=False;review_text=note;review_notice.set(note)
+                recheck_button.pack_forget()
+            except Exception as error:messagebox.showwarning("Chưa kiểm tra lại bộ cảnh",str(error),parent=settings)
+        recheck_button=ttk.Button(body,text="Kiểm tra lại bộ cảnh…",command=refresh_import_review)
         sound=tk.StringVar(master=settings);captions=tk.StringVar(master=settings);fade=tk.StringVar(master=settings,value="Không")
         music=tk.StringVar(master=settings);music_volume=tk.StringVar(master=settings,value="25");voice_volume=tk.StringVar(master=settings,value="100")
         keep_original=tk.BooleanVar(master=settings,value=False);ambient_level=tk.IntVar(master=settings,value=25)
@@ -1369,7 +1394,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     if check_layout:raise
                     messagebox.showerror("Giọng AI theo cảnh",str(error),parent=w)
             def check_assigned_voice(*,lip=False):
-                nonlocal voice_ticket
+                nonlocal voice_ticket,review_guard,review_failed,review_text,scene_progress,last_post_draft,progress_folder
                 if draft_saving or voice_ticket is not None:return
                 n=number();old=dialogue.get(n)
                 if old is None or isinstance(old[0],LocalVoice):return
@@ -1394,13 +1419,55 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         messagebox.showwarning("Chưa thể mở khẩu hình",note+"\n"+reason,parent=w);return
                     if not messagebox.askyesno("Mở khẩu hình cho cảnh",
                         note+f"\nClip: {timing.clip.name} · bản thu: {timing.take.name}."
-                        "\nMở công cụ CPU đã cài riêng; chưa chạy mô hình, không thay clip gốc. Tiếp tục?",parent=w):return
+                        "\nMở công cụ CPU đã cài riêng; chưa chạy mô hình, không thay clip gốc."
+                        +("\nChỉ xem thử; giảm mờ chồng về 0 để nhập cảnh sau cảnh đầu (tránh lệch lời thoại)." if n>1 and transition else "")+" Tiếp tục?",parent=w):return
                     if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi trong lúc xác nhận.")
                     def input_guard():
                         verify_movie_scene_voice(timing,existing_folder,count,n,take,transition)
                     input_guard()
                     from lip_sync_gui import open_lip_sync
-                    child=open_lip_sync(w,video=str(timing.clip),voice=str(timing.take),settings=lip_sync_settings,input_guard=input_guard)
+                    def use_result(owner,sealed):
+                        nonlocal review_guard,review_failed,review_text,scene_progress,last_post_draft,progress_folder
+                        from comfy_bridge import import_movie_scene_lip_sync
+                        if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi. Mở lại khẩu hình.")
+                        input_guard()
+                        held=review_guard
+                        if held is not None and (plan!=movie_plan or sync_progress(scene_progress,plan)!=held[0]):
+                            raise ValueError("Tiến độ bộ cảnh đã đổi. Mở lại hậu kỳ.")
+                        if not messagebox.askyesno("Nhập bản dựng khẩu hình",
+                            f"Cảnh {n}: bạn đã xem và nghe hết bản thử, khẩu hình đạt yêu cầu?\n"
+                            "Chỉ nhập Canh-da-chinh.mp4 (tiếng gốc), không nhập bản xem thử có giọng. "
+                            "Giữ bản thu và các âm lượng; sao lưu clip cũ, bỏ dấu duyệt cảnh này và bỏ liên kết nháp cũ. "
+                            "Bản dựng thử CPU có thể giảm độ phân giải. Xác nhận nhập?",parent=owner):return False
+                        if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi khi xác nhận.")
+                        input_guard()
+                        outcome=wait_movie_media(owner,"Nhập bản dựng khẩu hình","Đang xác minh SHA-256, kiểm tra video và sao lưu clip cũ…",
+                            lambda cancel:import_movie_scene_lip_sync(timing,sealed,existing_folder,plan=movie_plan if held else None,
+                                review_guard=held,cancelled=cancel),wait_cancel=True)
+                        if outcome is None:return False
+                        target,backup,state,checked,warning=outcome
+                        last_post_draft=None
+                        imported_alignment[n]=(take,transition)
+                        if state is not None:
+                            scene_progress=state;progress_folder=Path(existing_folder).resolve()
+                            if checked is not None:
+                                review_guard=(state,checked);review_text=assembly_review_summary(checked)
+                            else:
+                                review_failed=True;review_text="Đã nhập cảnh nhưng chưa đối chiếu lại bộ clip. Bấm Kiểm tra lại bộ cảnh để giữ thiết lập."
+                                recheck_button.pack(anchor="w",after=review_label,pady=(0,5))
+                        else:review_text="Đã nhập cảnh; cần xem và duyệt lại trước khi xuất."
+                        review_notice.set(review_text)
+                        saved=checkpoint_now(force=True) if not check_layout else True
+                        mark(f"Đã nhập bản dựng khẩu hình cảnh {n}; cần duyệt lại.","success")
+                        messagebox.showinfo("Đã nhập clip",f"{target.name}\nBản cũ: {backup}\nGiữ bản thu và thiết lập hiện tại. Cần xem/duyệt lại cảnh."
+                            +(f"\nChưa hoàn tất kiểm tra toàn bộ cảnh: {warning}. Bấm Kiểm tra lại bộ cảnh." if warning else "")
+                            +( "\nTự lưu chưa thành công; lưu hồ sơ thủ công." if not saved else ""),parent=owner)
+                        return True
+                    # The editor starts speech after the incoming crossfade; the current engine starts at 0.
+                    # Do not silently import a timing-misaligned result.
+                    can_import=not timing.blocked and (n==1 or not transition) and not review_failed
+                    child=open_lip_sync(w,video=str(timing.clip),voice=str(timing.take),settings=lip_sync_settings,input_guard=input_guard,
+                        on_import=use_result if can_import else None)
                     if child is not None:
                         def lip_closed(event):
                             nonlocal voice_ticket
@@ -1549,6 +1616,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             settings.destroy();window.grab_set()
             if rescan and on_return is not None:on_return()
         def collect_options():
+            if review_failed:
+                messagebox.showwarning("Cần kiểm tra lại bộ cảnh","Đã nhập clip nhưng chưa đối chiếu lại toàn bộ. Bấm Kiểm tra lại bộ cảnh trước khi lưu/xuất.",parent=settings);return
+            for n,(take,transition) in imported_alignment.items():
+                entry=dialogue.get(n)
+                if entry is None or entry[0]!=take or (n>1 and fades[fade.get()]!=transition):
+                    if not messagebox.askyesno("Khẩu hình có thể lệch",f"Cảnh {n}: bản thu hoặc mờ chồng đã đổi sau nhập khẩu hình. Cần xem lại kết quả; tiếp tục lưu/xuất với thay đổi này?",parent=settings):return
             if dialogue and (sound.get() or captions.get() or whisper.get()):
                 messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng theo cảnh tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
             if whisper.get() and (not sound.get() or captions.get()):
@@ -1894,10 +1967,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     with patch("lip_sync_gui.open_lip_sync") as opener,patch.object(messagebox,"askyesno",return_value=False):
                         lip_button.invoke()
                         if opener.called:raise RuntimeError("Declined lip-sync started tool")
-                    def open_locked(_parent,*,video,voice,settings,input_guard):
+                    def open_locked(_parent,*,video,voice,settings,input_guard,on_import=None):
                         if video!=str(test_clip.resolve()) or voice!=str(take.resolve()):
                             raise AssertionError("Wrong scene inputs handed to lip-sync")
                         input_guard()
+                        if not callable(on_import):raise AssertionError("Scene result import callback missing")
                         return None
                     with patch("lip_sync_gui.open_lip_sync",side_effect=open_locked) as opener,patch.object(messagebox,"askyesno",return_value=True):
                         lip_button.invoke()

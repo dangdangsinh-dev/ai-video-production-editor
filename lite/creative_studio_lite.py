@@ -4240,7 +4240,7 @@ def gui(smoke=False):
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync
         open_lip_sync(root,smoke=True)
-        open_lip_sync(root,smoke=True,video="shot-001.mp4",voice="voice.wav",input_guard=lambda:None)
+        open_lip_sync(root,smoke=True,video="shot-001.mp4",voice="voice.wav",input_guard=lambda:None,on_import=lambda *_:True)
         modal=tk.Toplevel(root);modal.transient(root);modal.update_idletasks();modal.grab_set()
         open_voice_bridge(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS,character="Ninh")
         if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")
