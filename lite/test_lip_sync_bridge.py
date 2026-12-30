@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import wave
 from unittest.mock import patch
 
 from creative_studio_lite import probe
@@ -58,6 +59,7 @@ class LipSyncTests(unittest.TestCase):
             sealed=seal_lip_sync_result(result)
             self.assertEqual((result.speech_delay_ms,result.speech_tail_ms),(300,300))
             self.assertEqual((result.assessment.compared_frames,result.assessment.changed_frames),(15,15))
+            self.assertEqual((result.assessment.active_frames,result.assessment.active_changed_frames),(15,15))
             def tone(path,start,end,hz):
                 raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(path),"-vn","-ac","1","-ar","16000","-f","s16le","-"])
                 values=struct.unpack("<"+"h"*(len(raw)//2),raw)[int(start*16000):int(end*16000)]
@@ -164,6 +166,7 @@ class LipSyncTests(unittest.TestCase):
             result=run_lip_sync(video,voice,sys.executable,repo,output,progress=lambda _:None)
             self.assertEqual(set(p.name for p in result.folder.iterdir()),{result.review.name,result.editor.name,result.comparison.name,result.report.name})
             self.assertEqual((result.assessment.compared_frames,result.assessment.changed_frames),(15,0))
+            self.assertEqual((result.assessment.active_frames,result.assessment.active_changed_frames),(15,0))
             self.assertFalse(result.assessment.can_import)
             self.assertIn("không chứng minh",result.report.read_text(encoding="utf-8"))
             compared=next(s for s in probe(result.comparison,FFPROBE)["streams"] if s["codec_type"]=="video")
@@ -202,6 +205,58 @@ class LipSyncTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"FaceFusion"):
                 run_lip_sync(video,voice,sys.executable,repo,output,progress=lambda _:None)
             self.assertEqual([x.resolve() for x in output.iterdir()],[result.folder.resolve()])
+
+    def test_activity_pcm_exact_grid_and_cancellation(self):
+        from lip_sync_bridge import _active_pcm_frames
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"input.wav"
+            with wave.open(str(path),"wb") as w:
+                w.setparams((1,2,16000,0,"NONE","not compressed"))
+                # Four 40ms frames: silence, too quiet, active, negative active.
+                w.writeframes(struct.pack("<2560h",*([0]*640+[1]*640+[300]*640+[-300]*640)))
+            cancel=threading.Event()
+            self.assertEqual(_active_pcm_frames(path,0,4,cancel),(2,3))
+            self.assertEqual(_active_pcm_frames(path,1,3,cancel),(2,))
+            cancel.set()
+            with self.assertRaisesRegex(RuntimeError,"Đã dừng"):_active_pcm_frames(path,0,4,cancel)
+
+    @unittest.skipUnless(FFMPEG and FFPROBE,"FFmpeg required")
+    def test_silent_voice_stops_before_inference_and_silence_only_changes_cannot_import(self):
+        from comfy_bridge import inspect_movie_scene_voice,import_movie_scene_lip_sync
+        from lip_sync_bridge import seal_lip_sync_result
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"scenes";folder.mkdir();out=base/"results";out.mkdir()
+            video=folder/"shot-001.mp4";voice=base/"voice.wav"
+            subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=25:d=1.2",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(video)],check=True)
+            repo=base/"engine";repo.mkdir();(repo/"facefusion.py").write_text("# mock\n",encoding="utf-8")
+            def write_voice(samples):
+                with wave.open(str(voice),"wb") as w:
+                    w.setparams((1,2,16000,0,"NONE","not compressed"));w.writeframes(struct.pack(f"<{len(samples)}h",*samples))
+            write_voice([0]*12800)
+            with patch("lip_sync_bridge._run_engine") as run:
+                with self.assertRaisesRegex(ValueError,"im lặng"):
+                    run_lip_sync(video,voice,sys.executable,repo,out,progress=lambda _:None)
+                run.assert_not_called()
+            self.assertEqual(list(out.iterdir()),[])
+            # First 8 frames contain signal, the following 12 are silent. Only
+            # change picture after the active region; lossless encoding avoids
+            # counting compression noise as a change in this synthetic fixture.
+            write_voice([1200,-1200]*2560+[0]*7680)
+            (repo/"facefusion.py").write_text(
+                "import sys,subprocess\na=sys.argv\n"
+                "subprocess.run(['ffmpeg','-v','error','-i',a[a.index('--target-path')+1],'-vf',"
+                "\"drawbox=x=0:y=0:w=24:h=24:color=red:t=fill:enable='gte(t,0.32)'\","
+                "'-c:v','libx264','-crf','0','-pix_fmt','yuv420p','-threads','1',a[a.index('--output-path')+1]],check=True)\n",encoding="utf-8")
+            original=video.read_bytes()
+            result=run_lip_sync(video,voice,sys.executable,repo,out,progress=lambda _:None)
+            a=result.assessment
+            self.assertEqual((a.compared_frames,a.active_frames,a.active_changed_frames),(20,8,0))
+            self.assertGreater(a.changed_frames,0);self.assertFalse(a.can_import)
+            timing=inspect_movie_scene_voice(folder,1,1,voice,0)
+            with self.assertRaisesRegex(ValueError,"không đổi tại phần có tín hiệu"):
+                import_movie_scene_lip_sync(timing,seal_lip_sync_result(result),folder)
+            self.assertEqual(video.read_bytes(),original)
 
 
     def test_result_digest_accepts_stable_handle_ctime_difference_but_not_mutation(self):

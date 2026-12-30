@@ -1458,7 +1458,7 @@ def import_movie_scene_lip_sync(timing,sealed,folder,*,plan=None,review_guard=No
         verify_movie_scene_voice(timing,folder,timing.count,timing.scene,timing.take,timing.transition_ms)
         verify_lip_sync_result(sealed,cancel)
         if not sealed.result.assessment.can_import:
-            raise ValueError("Khung hình không đổi trong lời thoại; không nhập tự động.")
+            raise ValueError("Khung hình không đổi tại phần có tín hiệu âm thanh; không nhập tự động.")
         if sealed.result.video_sha256!=lip_sync_voice_digest(timing.clip,cancel):
             raise ValueError("Kết quả khẩu hình không khớp clip gốc của cảnh.")
         if (sealed.result.speech_delay_ms,sealed.result.speech_tail_ms)!=scene_voice_lip_sync_window(timing):

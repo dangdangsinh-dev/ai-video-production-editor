@@ -13,12 +13,15 @@ import subprocess
 import tempfile
 import threading
 import time
+import struct
+import wave
 
 from creative_studio_lite import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, executable, probe, run_ffmpeg, publish_exclusive
 
 MAX_CLIP_SECONDS = 8.1
 MAX_ENGINE_SECONDS = 45 * 60
 LIP_SYNC_METADATA_KEY = "creative_studio_lip_sync"
+PCM_ACTIVITY_DBFS = -55
 
 
 @dataclass(frozen=True)
@@ -26,15 +29,18 @@ class LipSyncAssessment:
     compared_frames: int
     changed_frames: int
     inference_seconds: float
+    active_frames: int
+    active_changed_frames: int
 
     @property
     def can_import(self):
-        return self.compared_frames > 0 and 0 < self.changed_frames <= self.compared_frames
+        return 0 < self.active_changed_frames <= self.active_frames <= self.compared_frames
 
     @property
     def status(self):
-        return (f"Khung hình khác: {self.changed_frames}/{self.compared_frames}; xử lý {self.inference_seconds:.1f} giây. "
-                + ("Cần xem và duyệt khẩu hình bằng mắt." if self.can_import else "Không đổi trong lời thoại; không nhập tự động."))
+        return (f"Khung khác: {self.changed_frames}/{self.compared_frames}; có tín hiệu: {self.active_changed_frames}/{self.active_frames} khung khác; "
+                f"xử lý {self.inference_seconds:.1f} giây. "
+                + ("Cần xem và duyệt khẩu hình bằng mắt." if self.can_import else "Không đổi tại phần có tín hiệu; không nhập tự động."))
 
 
 @dataclass(frozen=True)
@@ -102,8 +108,11 @@ def seal_lip_sync_result(result, cancelled=None):
     if any(not isinstance(sha,str) or not re.fullmatch(r"[a-f0-9]{64}",sha) for sha in (result.voice_sha256,result.video_sha256)):
         raise ValueError("Thiếu dấu SHA-256 nguồn của phiên khẩu hình.")
     a=result.assessment
-    if (not isinstance(a,LipSyncAssessment) or type(a.compared_frames) is not int or type(a.changed_frames) is not int
-            or not 0<=a.changed_frames<=a.compared_frames<=205 or not math.isfinite(a.inference_seconds) or a.inference_seconds<0):
+    if (not isinstance(a,LipSyncAssessment) or any(type(n) is not int for n in (a.compared_frames,a.changed_frames,a.active_frames,a.active_changed_frames))
+            or not 0<=a.changed_frames<=a.compared_frames<=205 or not 0<a.active_frames<=a.compared_frames
+            or not 0<=a.active_changed_frames<=min(a.active_frames,a.changed_frames)
+            or a.changed_frames-a.active_changed_frames>a.compared_frames-a.active_frames
+            or not math.isfinite(a.inference_seconds) or a.inference_seconds<0):
         raise ValueError("Thiếu báo cáo kiểm tra khẩu hình hợp lệ.")
     folder=result.folder
     if (folder.is_symlink() or project_path(folder)!=folder or not folder.is_dir()
@@ -376,8 +385,34 @@ def _frame_hashes(ffmpeg,path,output,cancel):
 def _assessment_report(a):
     return ("KIỂM TRA KỸ THUẬT KHẨU HÌNH\n"+a.status+"\n"
             "So sánh SHA-256 khung hình giải mã 25 fps trong khoảng lời thoại.\n"
+            f"Khung có tín hiệu: RMS PCM mono 16 kHz trong 40 ms đạt ít nhất {PCM_ACTIVITY_DBFS} dBFS. "
+            "Đây là kiểm tra năng lượng, không phải nhận dạng tiếng nói; tiếng ồn/nhạc cũng có thể được tính.\n"
             "Khác biệt có thể do nén hoặc thay đổi hình ảnh bất kỳ; không chứng minh chuyển động môi, độ khớp hay mô hình AI thật.\n"
             "Video đối chiếu: bên trái là gốc đã chuẩn hóa, bên phải là kết quả.\n")
+
+
+def _active_pcm_frames(path,first,end,cancel):
+    """Use exactly the normalized 25 fps time grid; no model, ASR or VAD claim."""
+    if type(first) is not int or type(end) is not int or not 0<=first<end<=205:
+        raise ValueError("Khoảng khung hình lời thoại không hợp lệ.")
+    frame_samples=640  # 16000 / 25
+    threshold_sq=32768**2*10**(PCM_ACTIVITY_DBFS/10)
+    active=[]
+    with wave.open(str(path),"rb") as wav:
+        if (wav.getnchannels(),wav.getsampwidth(),wav.getframerate(),wav.getcomptype())!=(1,2,16000,"NONE"):
+            raise RuntimeError("Không kiểm tra được PCM mono 16 kHz của khẩu hình.")
+        if first*frame_samples>=wav.getnframes():
+            raise ValueError("Không đủ mẫu âm thanh trong khoảng lời thoại.")
+        wav.setpos(first*frame_samples)
+        for i in range(first,end):
+            _check_cancel(cancel)
+            data=wav.readframes(frame_samples)
+            if not data or len(data)%2:
+                raise ValueError("Không đủ mẫu âm thanh trong khoảng lời thoại.")
+            samples=struct.unpack(f"<{len(data)//2}h",data)
+            if sum(s*s for s in samples)>=len(samples)*threshold_sq:
+                active.append(i)
+    return tuple(active)
 
 
 def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, cancelled=None,
@@ -427,6 +462,11 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
         padding=(f"adelay={delay}:all=1,apad" if delay else "apad")
         run_ffmpeg(ffmpeg,["-i",decoded,"-map","0:a:0","-vn","-ac","1","-ar","16000","-c:a","pcm_s16le",
                            "-af",padding,"-t",f"{length:.6f}",source],cancel)
+        first=math.ceil(delay/1000*25-1e-8)
+        end=math.ceil((delay/1000+spoken)*25-1e-8)
+        active_frames=_active_pcm_frames(source,first,end,cancel)
+        if not active_frames:
+            raise ValueError(f"Bản thu quá nhỏ hoặc im lặng (không có khung PCM đạt {PCM_ACTIVITY_DBFS} dBFS). Kiểm tra giọng đọc trước khi chạy AI.")
         (work/"bridge.ini").write_text("[processors]\nprocessors = lip_syncer\n",encoding="utf-8")
         raw=work/"engine-output.mp4"
         progress("Đang chạy FaceFusion EDTalk trên CPU · có thể mất nhiều phút…")
@@ -444,11 +484,10 @@ def run_lip_sync(video, voice, python, repo, output_parent, *, progress=print, c
         progress("Đối chiếu khung hình trong khoảng lời thoại…")
         before=_frame_hashes(ffmpeg,target,work/"before.hash",cancel)
         after=_frame_hashes(ffmpeg,raw,work/"after.hash",cancel)
-        first=math.ceil(delay/1000*25-1e-8)
-        end=math.ceil((delay/1000+spoken)*25-1e-8)
         if end>min(len(before),len(after)) or first>=end:
             raise RuntimeError("Không đủ khung hình đối chiếu toàn bộ lời thoại.")
-        assessment=LipSyncAssessment(end-first,sum(before[i]!=after[i] for i in range(first,end)),elapsed)
+        assessment=LipSyncAssessment(end-first,sum(before[i]!=after[i] for i in range(first,end)),elapsed,
+                                     len(active_frames),sum(before[i]!=after[i] for i in active_frames))
         comparison,report=work/"So-sanh-khau-hinh.mp4",work/"Kiem-tra-khau-hinh.txt"
         run_ffmpeg(ffmpeg,["-i",target,"-i",raw,"-i",source,"-filter_complex_threads","1","-filter_complex",
             "[0:v]setpts=PTS-STARTPTS,fps=25,format=yuv420p[l];[1:v]setpts=PTS-STARTPTS,fps=25,format=yuv420p[r];[l][r]hstack=inputs=2:shortest=1[v]",

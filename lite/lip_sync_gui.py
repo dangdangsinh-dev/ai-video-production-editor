@@ -36,8 +36,8 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
         raise ValueError("Chỉ dùng mờ chồng với cảnh đã khóa.")
     window=tk.Toplevel(parent)
     window.title("Khẩu hình AI · CPU thử nghiệm")
-    window.geometry("600x555" if on_import else "600x520")
-    window.minsize(500,510 if on_import else 480)
+    window.geometry("600x575" if on_import else "600x540")
+    window.minsize(500,530 if on_import else 500)
     window.transient(parent)
     previous=parent.grab_current()
     window.grab_set()
@@ -182,7 +182,7 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
         import_button=ttk.Button(compare_row,text="Dùng bản dựng cho cảnh…",command=apply_result,state="disabled")
         import_button.pack(side="left",padx=4)
     ttk.Label(body,textvariable=notice,style="Muted.TLabel",wraplength=490).pack(anchor="w",pady=4)
-    ttk.Label(body,text="Đối chiếu: trái là gốc, phải là kết quả. Khác khung hình không chứng minh khớp môi. Bản dựng giữ tiếng gốc; xem cả hai bản trước khi nhập.",
+    ttk.Label(body,text="Đối chiếu: trái là gốc, phải là kết quả. Kiểm tra khung có năng lượng âm thanh, không nhận dạng tiếng nói hay chứng minh khớp môi. Bản dựng giữ tiếng gốc; xem cả hai bản trước khi nhập.",
               wraplength=490).pack(anchor="w")
     poll_id=None
     def poll():
@@ -233,7 +233,7 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
             from unittest.mock import patch
             from lip_sync_bridge import LipSyncResult,SealedLipSyncResult,LipSyncAssessment
             result=LipSyncResult(Path.cwd(),Path.cwd()/"Xem-thu-khau-hinh.mp4",Path.cwd()/"Canh-da-chinh.mp4",
-                comparison=Path.cwd()/"So-sanh-khau-hinh.mp4",assessment=LipSyncAssessment(15,15,1))
+                comparison=Path.cwd()/"So-sanh-khau-hinh.mp4",assessment=LipSyncAssessment(15,15,1,10,10))
             sealed=SealedLipSyncResult(result,"a"*64,"b"*64);busy(False)
             if not import_button.instate(["disabled"]):raise RuntimeError("Import enabled before preview")
             with patch(__name__+".verify_lip_sync_result"),patch(__name__+".open_local_video") as playback:
@@ -243,8 +243,8 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,inpu
             if import_button.instate(["disabled"]):raise RuntimeError("Reviewed result cannot be imported")
             from dataclasses import replace
             changed_result,changed_seal=result,sealed
-            result=replace(result,assessment=LipSyncAssessment(15,0,1));sealed=replace(sealed,result=result);busy(False)
-            if not import_button.instate(["disabled"]):raise RuntimeError("Unchanged result can be imported")
+            result=replace(result,assessment=LipSyncAssessment(15,5,1,10,0));sealed=replace(sealed,result=result);busy(False)
+            if not import_button.instate(["disabled"]):raise RuntimeError("Result changed only outside the active audio can be imported")
             result,sealed=changed_result,changed_seal;busy(False)
             import_button.invoke()
             if not imported or not import_button.instate(["disabled"]):raise RuntimeError("Imported result could be applied twice")
