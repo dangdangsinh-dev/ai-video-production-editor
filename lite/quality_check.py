@@ -617,6 +617,7 @@ PROGRESS_ACTIONS={
     "source":"Xem lựa chọn nguồn video", "movie":"Chuẩn bị dựng phim",
     "comfy-pending":"Tạo cảnh thiếu/làm lại", "movie-existing":"Dựng clip đã có",
     "batch-recover":"Nhập cảnh đã tải", "job-recover":"Khôi phục tác vụ ComfyUI",
+    "approval-review":"Duyệt cảnh còn lại",
 }
 PROGRESS_STATUS={
     "available":"Đã có dữ liệu", "optional":"Tùy chọn", "attention":"Cần xử lý",
@@ -625,10 +626,10 @@ PROGRESS_STATUS={
 
 
 def production_progress(workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,cancelled=None):
-    """Read-only production snapshot. File presence and saved approvals are not validation."""
+    """Read-only snapshot. Verify saved approval bytes, never approve content or run engines."""
     from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch
     from production_planner import load_skills,suggest_skill,scan_scene_clips,scene_file_status
-    from scene_progress import sync_progress,approval_map,discover_scene_recovery,inspect_scene_batch,scene_batch_summary,empty_scene_recovery
+    from scene_progress import sync_progress,approval_map,discover_scene_recovery,inspect_scene_batch,scene_batch_summary,empty_scene_recovery,verify_approvals
     from production_memory import experience_context,verify_movie_receipt
     cancel=cancelled or threading.Event()
     def stop():
@@ -654,7 +655,8 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
             f"{count} cảnh · {ratio}. "+("Khác thiết lập hiện tại; cần rà soát." if mismatch else "Có danh sách, chưa xác nhận nội dung đúng ý tưởng."))
     progress=sync_progress(state.get("sceneProgress"),plan)
     redo=list(progress["redo"]) if progress else []
-    saved=len(approval_map(progress)) if progress else 0
+    approvals=approval_map(progress) if progress else {}
+    saved=len(approvals)
     visual=[]
     if state["memory"]["characters"] or state["memory"]["notes"]:visual.append("bộ nhớ nhân vật")
     if state["reference"] is not None:visual.append("hồ sơ video mẫu")
@@ -704,11 +706,30 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
         except (OSError,ValueError):
             recovery=empty_scene_recovery();recovery["uncertain"]=True
             add("Phục hồi cảnh đã tải","attention","Không xác minh được nhật ký; kiểm tra thủ công trước khi tạo lại.")
+    approval_check=None
     if plan is None:add("Duyệt cảnh","optional","Không có danh sách cảnh để lưu dấu duyệt; vẫn cần xem thử clip.")
     else:
+        status="attention" if redo else "unknown"
         text=f"{saved}/{count} dấu duyệt đã lưu, chưa xác minh nội dung tệp."
+        if counts is not None and not mismatch:
+            present=set(counts["present"])
+            checked={n:d for n,d in approvals.items() if n in present}
+            stop()
+            verified=verify_approvals(inventory["folder"],count,checked,cancel) if checked else set()
+            stop()
+            unmatched=sorted(set(checked)-verified)
+            unavailable=sorted(set(approvals)-present)
+            review_needed=sorted(present-verified)
+            approval_check={"verified":sorted(verified),"unmatched":unmatched,
+                            "unavailable":unavailable,"review_needed":review_needed}
+            text=f"{len(verified)}/{count} cảnh có dấu duyệt khớp SHA-256 tại lần quét ({saved} dấu đã lưu)."
+            if unmatched:text+=" Dấu duyệt không khớp/chưa xác minh được: "+", ".join(map(str,unmatched))+"."
+            if unavailable:text+=" Chưa có đúng một tệp để đối chiếu cảnh: "+", ".join(map(str,unavailable))+"."
+            if review_needed:text+=" Có clip cần xem/duyệt: "+", ".join(map(str,review_needed))+"."
+            text+=" Không xác nhận chất lượng nội dung; các bước sau vẫn kiểm tra lại."
+            status="available" if len(verified)==count else "attention"
         if redo:text+=" Cần làm lại: "+", ".join(map(str,redo))+"."
-        add("Duyệt cảnh","attention" if redo else "unknown",text)
+        add("Duyệt cảnh",status,text)
     experience=state["experience"]
     if experience is not None:
         try:experience_context(experience,state["count"],state["ratio"])
@@ -758,13 +779,14 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
             next_detail+=" Cảnh đã ghi lỗi: "+", ".join(map(str,recovery["failed"]))+". Kiểm tra mới máy chủ trước khi thử lại; không tự lặp."
     elif redo:next_action="scene-review"
     elif counts is None:
-        next_action="comfy" if source==SOURCES[1] else "scan"
-        if next_action=="comfy":next_detail="Có thể chọn thư mục clip đang làm trước để tránh tạo lại cảnh."
+        next_action="scan"
+        if source==SOURCES[1]:next_detail="Chọn bộ cảnh đang làm hoặc một thư mục trống trước khi đề xuất tạo cảnh. Không tự đề xuất tạo lại toàn bộ khi chưa quét."
     elif counts["missing"]:
         next_action="scene-review" if plan is not None else "scan"
-    elif plan is not None and saved<count:
-        next_action="scene-review"
-        next_detail="Đủ tệp theo tên nhưng chưa đủ dấu duyệt lưu; kiểm tra từng cảnh."
+    elif plan is not None and (approval_check is None or approval_check["review_needed"]):
+        next_action="approval-review"
+        next_detail="Mở Tiến độ từng cảnh với bộ lọc Cần xem/duyệt. Giữ cảnh đã khớp SHA-256, không tự tạo lại hoặc duyệt clip."
+        if approval_check is not None:next_detail+=" Cảnh cần xem/duyệt: "+", ".join(map(str,approval_check["review_needed"]))+"."
     elif source==SOURCES[1]:
         next_action="movie-existing"
         next_detail="Sử dụng bộ clip đã chọn, không gọi lại ComfyUI và không đổi nguồn video đã lưu. Vẫn phải xác minh dấu duyệt và kiểm tra kỹ thuật."
@@ -774,7 +796,7 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     stop()
     return {"title":f"{title} · {count} cảnh · {ratio}","source":source,"steps":rows,
             "next_action":next_action,"next_detail":next_detail,"inventory":counts,
-            "saved_approvals":saved,"redo":redo,"pending":pending,"recovery":recovery}
+            "saved_approvals":saved,"approval_check":approval_check,"redo":redo,"pending":pending,"recovery":recovery}
 
 
 

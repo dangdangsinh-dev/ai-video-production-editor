@@ -29,7 +29,7 @@ class ProductionBrief:
 COMMAND_ACTIONS={
     "load":"Chỉ nạp", "continue":"Tiếp tục phim", "plan":"Lập cảnh",
     "assistant":"Mở Trợ lý sản xuất", "review":"Kiểm tra kế hoạch",
-    "pending":"Tạo cảnh thiếu/làm lại", "reuse":"Dựng clip đã có",
+    "pending":"Tạo cảnh thiếu/làm lại", "approval-review":"Duyệt cảnh còn lại", "reuse":"Dựng clip đã có",
     "recover":"Phục hồi lần dựng", "run-recovery":"Mở nhật ký hậu kỳ",
 }
 _ACTION_ALIASES={
@@ -38,6 +38,7 @@ _ACTION_ALIASES={
     "tao danh sach canh":"plan","mo tro ly san xuat":"assistant",
     "tro ly san xuat":"assistant","kiem tra ke hoach":"review","kiem tra phim":"review",
     "tao canh thieu lam lai":"pending","tao canh thieu":"pending","tao lai canh thieu":"pending",
+    "duyet canh con lai":"approval-review","xem canh chua duyet":"approval-review",
     "dung clip da co":"reuse","dung tu clip da co":"reuse","dung phim tu clip da co":"reuse",
     "phuc hoi lan dung":"recover","phuc hoi lan dung vua loi":"recover",
     "mo nhat ky hau ky":"run-recovery","mo nhat ky hau ky gan day":"run-recovery","mo nhat ky phuc hoi dung phim":"run-recovery",
@@ -261,6 +262,9 @@ def production_action_route(action,*,has_idea,model_selected,local_confirmed,pla
         if action=="plan" and model_selected and local_confirmed:
             return "local-plan","Dùng bộ não AI cục bộ đã chọn; vẫn giữ xác nhận trước khi gửi nội dung."
         return "assistant","Mở Trợ lý sản xuất không cần mô hình. Không tự chuyển nhà cung cấp hoặc gửi dữ liệu."
+    if action=="approval-review":
+        if not plan_open:return "blocked","Cần danh sách cảnh hợp lệ trước khi duyệt các cảnh còn lại."
+        return "approval-review","Mở bộ lọc Cần xem/duyệt; quét và xác minh dấu duyệt đã lưu, không tự duyệt hoặc tạo lại clip."
     if action=="pending":
         if not plan_open:return "blocked","Cần danh sách cảnh hợp lệ trước khi tạo cảnh thiếu/làm lại."
         if source!=SOURCES[1]:return "blocked","Nguồn hiện tại không phải ComfyUI cục bộ. Chọn nguồn có chủ ý hoặc quản lý clip thủ công."

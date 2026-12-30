@@ -35,6 +35,7 @@
 - Trong **Tiến độ từng cảnh**, chọn thư mục clip và một cảnh có đúng một tệp. Bấm **Xem clip** để mở trình phát mặc định của hệ điều hành. Không mở tệp thiếu, trùng hay liên kết.
 - Sau khi kiểm tra nội dung, bấm **Duyệt clip** và xác nhận; phần mềm bỏ cờ làm lại của cảnh nếu có. Dấu duyệt được lưu cùng mã SHA-256 của nội dung clip; khi quét lại, chỉ khôi phục nếu clip khớp chính xác. Không kiểm tra nội dung bằng AI và không tự bảo đảm chất lượng clip.
 - Nếu clip bị thay thế sau khi mở hoặc khi quét lại, phải xem lại trước khi duyệt. Bấm **Đánh dấu làm lại** nếu clip sai; sửa cảnh hoặc đánh dấu làm lại sẽ bỏ dấu duyệt của cảnh đó. Lưu Hồ sơ phim mới để giữ dấu duyệt và cờ làm lại. Hồ sơ v3 không chứa đường dẫn hay dữ liệu video, chỉ lưu mã SHA-256 và số cảnh; cần chọn lại thư mục để xác minh khi mở hồ sơ.
+- Bộ lọc **Cần xem/duyệt** chỉ hiện cảnh có một tệp nhưng chưa có dấu duyệt khớp SHA-256 trong lần quét hiện tại. Cảnh đã xác minh được ẩn; nếu tệp thay đổi, quét lại để cảnh xuất hiện. Không tác động cảnh bị ẩn.
 - Quy trình xuất MP4 không bị thay đổi; dấu duyệt là xác nhận thủ công tại thời điểm xem, không phải kiểm tra nội dung tự động. Nếu sửa tệp bên ngoài cần quét lại trước khi dựng.
 
 ## So sánh nối cảnh
@@ -519,10 +520,11 @@ Mở **AI lập cảnh → Trợ lý sản xuất → Công cụ**. Danh sách �
 
 ### Theo dõi tiến độ sản xuất
 
-Mở **AI lập cảnh → Kiểm tra phim → Tiến độ sản xuất**. Màn hình tổng hợp ý tưởng/Skill, danh sách cảnh, bộ nhớ/phong cách, tình trạng bộ clip, dấu duyệt, hậu kỳ và bằng chứng bản xuất trong phiên. Có thể chọn thư mục clip để quét chỉ tên/tình trạng tệp (không giải mã, không băm nội dung). Thư mục không được ghi vào hồ sơ phim chỉ vì đã quét. Dấu duyệt đã lưu vẫn phải xác minh nội dung ở Tiến độ từng cảnh hoặc khi chuẩn bị dựng.
+Mở **AI lập cảnh → Kiểm tra phim → Tiến độ sản xuất**. Màn hình tổng hợp ý tưởng/Skill, danh sách cảnh, bộ nhớ/phong cách, tình trạng bộ clip, dấu duyệt, hậu kỳ và bằng chứng bản xuất trong phiên. Có thể chọn thư mục clip để quét tên/tình trạng tệp, xác minh dấu duyệt SHA-256 đã lưu và đọc nhật ký phục hồi phù hợp. Không giải mã hay tự xác nhận nội dung. Thư mục không được ghi vào hồ sơ phim chỉ vì đã quét. Hiển thị cảnh khớp, cảnh không khớp/chưa xác minh được, cảnh thiếu tệp và cảnh còn cần xem/duyệt. Bước sau vẫn kiểm tra lại; có thể mất thời gian khi clip lớn, đóng hộp để dừng.
 - Nếu chưa có danh sách cảnh cho ComfyUI, Tiến độ sản xuất gợi ý AI lập cảnh khi đã chọn mô hình và xác nhận cục bộ; nếu thiếu điều kiện, mở Trợ lý sản xuất. Chưa xác minh máy chủ chạy được.
+- Khi đã có danh sách cảnh ComfyUI nhưng chưa có thư mục đã quét, ưu tiên **Chọn thư mục clip**, kể cả thư mục trống nếu bắt đầu mới, thay vì tự đề xuất tạo lại toàn bộ.
 - Khi quét bộ cảnh ComfyUI, ưu tiên xử lý tệp trùng/lỗi/ngoài danh sách; nếu chỉ thiếu cảnh hoặc có cờ làm lại, **Tạo cảnh thiếu/làm lại** dùng đúng thư mục đã chọn, quét lại và xác nhận số cảnh. Không tự gửi lại tác vụ hoặc ghi đè.
-- Khi bộ cảnh đã đủ và có đủ dấu duyệt lưu, **Dựng clip đã có** đi thẳng vào xác minh dấu duyệt và chuẩn bị dựng, không gọi lại ComfyUI hay đổi nguồn video. Có thể chọn riêng **Kiểm tra phim → Dựng từ clip đã có…**. Nếu bấm tạo phim với nguồn ComfyUI khi đã có thư mục bộ cảnh đang làm, chọn dùng lại clip, tạo mới toàn bộ hoặc hủy.
+- Khi bộ cảnh đã đủ nhưng còn clip chưa duyệt hoặc không khớp SHA-256, **Duyệt cảnh còn lại** mở Tiến độ từng cảnh với bộ lọc Cần xem/duyệt. Có thể dùng lệnh sản xuất `Duyệt cảnh còn lại` trực tiếp hoặc `Tiếp tục hồ sơ phim: Duyệt cảnh còn lại`; vẫn cần xác nhận. Chỉ khi đủ dấu duyệt khớp, mới đề xuất **Dựng clip đã có** và tiếp tục xác minh nguồn, không gọi lại ComfyUI hay đổi nguồn video. Vẫn có lựa chọn dựng thủ công với xác nhận riêng. Có thể chọn riêng **Kiểm tra phim → Dựng từ clip đã có…**. Nếu bấm tạo phim với nguồn ComfyUI khi đã có thư mục bộ cảnh đang làm, chọn dùng lại clip, tạo mới toàn bộ hoặc hủy.
 
 
 Nút bước tiếp theo đề xuất mở đúng màn hình hiện có: lập cảnh, kiểm tra kế hoạch, chọn nguồn, quản lý từng cảnh hoặc chuẩn bị dựng. Không tự đổi nguồn, gọi ComfyUI, thay clip, lưu hồ sơ hoặc xuất phim; tất cả xác nhận và kiểm tra nguồn hiện có vẫn được giữ nguyên. Bản xuất trước trong phiên không xác nhận kế hoạch đang mở đã hoàn thành.

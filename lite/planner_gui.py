@@ -214,6 +214,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action=="local-plan":generate_plan()
         elif action in ("plan-review","review"):review()
         elif action=="scene-review":progress_dialog(folder_hint=folder)
+        elif action=="approval-review":progress_dialog(folder_hint=folder,initial_filter="review")
         elif action=="batch-recover":progress_dialog(folder_hint=folder,batch_hint=batch_hint)
         elif action=="job-recover":progress_dialog(folder_hint=folder,job_hint=batch_hint)
         elif action=="comfy":start_comfy()
@@ -423,7 +424,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if target=="blocked" or target!=approved_target or command_route_stamp()!=stamp:
             messagebox.showwarning("Lệnh sản xuất","Trạng thái đã thay đổi sau khi duyệt. Kiểm tra và xác nhận lại lệnh.\n"+note,parent=window);return False
         if target!="load":
-            handler(target,progress_folder if target in ("movie-existing","comfy-pending") else None)
+            handler(target,progress_folder if target in ("movie-existing","comfy-pending","approval-review") else None)
         return True
     def planning_command_dialog(*,smoke=False,initial_command=None):
         from production_assistant import planning_command_text,COMMAND_ACTIONS
@@ -526,7 +527,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         updated=sync_progress(scene_progress,plan)
         if updated!=scene_progress:progress_folder=None
         scene_progress=updated
-    def progress_dialog(*,smoke=False,folder_hint=None,batch_hint=None,job_hint=None):
+    def progress_dialog(*,smoke=False,folder_hint=None,batch_hint=None,job_hint=None,initial_filter="all"):
         nonlocal scene_progress,progress_folder
         if plan is None or busy:return
         sync_scene_progress()
@@ -538,7 +539,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             nonlocal plan,scene_progress,progress_folder
             plan,scene_progress,progress_folder=new_plan,new_progress,folder
             show_plan()
-        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke,batch_hint=batch_hint,job_hint=job_hint)
+        open_scene_progress(window,palette,plan,used_skill,scene_progress,updated,folder=folder_hint if folder_hint is not None else progress_folder,on_edit=revised,on_play=on_play,smoke=smoke,batch_hint=batch_hint,job_hint=job_hint,initial_filter=initial_filter)
     def show_plan():
         sync_scene_progress()
         result.configure(state="normal");result.delete("1.0","end")
@@ -1412,6 +1413,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if capture_workspace()!=before_short:raise RuntimeError("Quick command changed planning settings")
         handler.reset_mock()
         with patch.object(messagebox,"askyesno",return_value=True):
+            action=apply_planning_command("Duyệt cảnh còn lại",window)
+            if not action or action[:2]!=("approval-review","approval-review") or not dispatch_planning_command(action,handler):
+                raise RuntimeError("Review-only command did not dispatch")
+        handler.assert_called_once_with("approval-review",progress_folder)
+        if capture_workspace()!=before_short:raise RuntimeError("Review-only command changed planning settings")
+        handler.reset_mock()
+        with patch.object(messagebox,"askyesno",return_value=True):
             action=apply_planning_command("Mở nhật ký hậu kỳ",window)
             if not action or action[:2]!=("run-recovery","movie-run-recovery") or not dispatch_planning_command(action,handler):
                 raise RuntimeError("Persistent recovery command did not dispatch")
@@ -1648,6 +1656,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 opener.assert_called_once()
                 if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["batch_hint"]!=suggested:
                     raise RuntimeError("Recovery route lost the verified batch or target")
+            with patch(__name__+".open_scene_progress") as opener:
+                perform_production_step("approval-review",progress_folder)
+                opener.assert_called_once()
+                if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["initial_filter"]!="review":
+                    raise RuntimeError("Review route lost folder or unresolved-scene filter")
             # Acknowledged jobs use their own hint, not the import hint or target folder.
             with patch(__name__+".open_scene_progress") as opener:
                 perform_production_step("job-recover",progress_folder,suggested)

@@ -5,12 +5,14 @@ from production_planner import scan_scene_clips,scene_file_status,prompt_pack
 from scene_progress import validate_progress,pending_numbers,visible_scene_numbers,edit_scene,scene_review_digest,verify_approvals,approval_map,progress_value,set_redo,prepare_clip_import,import_scene_clip,list_scene_backups,validate_scene_backup,prepare_backup_restore,prepare_numbered_import,import_numbered_batch,inspect_scene_batch,scene_batch_summary,SCENE_BATCH_FOLDER
 
 LABELS={"present":"Có tệp","missing":"Thiếu clip","invalid":"Tệp lỗi","duplicate":"Trùng tệp","unchecked":"Chưa quét"}
-FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present"}
+FILTERS={"Tất cả cảnh":"all","Thiếu / làm lại":"pending","Tệp lỗi / trùng":"conflicts","Đã đánh dấu làm lại":"redo","Có tệp":"present","Cần xem/duyệt":"review"}
 
 
-def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False,batch_hint=None,job_hint=None):
+def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=None,on_edit=None,on_play=None,smoke=False,batch_hint=None,job_hint=None,initial_filter="all"):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
+    initial_label=next((label for label,key in FILTERS.items() if key==initial_filter),None)
+    if initial_label is None:raise ValueError("Bộ lọc cảnh không hợp lệ.")
     window=tk.Toplevel(parent);window.title("Tiến độ từng cảnh")
     window.geometry("760x510");window.minsize(570,380);window.transient(parent)
     previous=parent.grab_current();window.grab_set()
@@ -54,7 +56,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         if not success:raise value
         return value
     summary=tk.StringVar();source_label=tk.StringVar();message=tk.StringVar()
-    filter_name=tk.StringVar(value="Tất cả cảnh");selection_label=tk.StringVar()
+    filter_name=tk.StringVar(value=initial_label);selection_label=tk.StringVar()
     summary_widget=ttk.Label(body,textvariable=summary,style="Section.TLabel",wraplength=620)
     summary_widget.pack(anchor="w",pady=(0,4))
     toolbar=ttk.Frame(body);toolbar.pack(fill="x")
@@ -92,7 +94,7 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
         on_change(progress_value(plan,redo,saved),folder)
     def redraw():
         statuses=[]
-        visible=visible_scene_numbers(plan,inventory,redo,FILTERS[filter_name.get()])
+        visible=visible_scene_numbers(plan,inventory,redo,FILTERS[filter_name.get()],approved=approved)
         # A filtered-out scene must never be affected by a selection action.
         keep=set(tree.selection()) & {str(i) for i in visible}
         if tree.selection():tree.selection_remove(*tree.selection())
@@ -535,10 +537,14 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             scan()
             if "Đã duyệt" not in tree.item("1","values")[0] or not approve_button.instate(["disabled"]):
                 raise RuntimeError("Unchanged clip approval was not verified after rescan")
+            filter_name.set("Cần xem/duyệt");redraw()
+            if "1" in tree.get_children() or selected():
+                raise RuntimeError("Verified scene was still in review filter or remained selected")
             (Path(folder)/"shot-001.mp4").write_bytes(b"changed fixture")
             scan()
-            if "Đã duyệt" in tree.item("1","values")[0] or "Chưa khớp" not in tree.item("1","values")[0]:
-                raise RuntimeError("Replaced clip incorrectly retained approval")
+            if "1" not in tree.get_children() or "Đã duyệt" in tree.item("1","values")[0] or "Chưa khớp" not in tree.item("1","values")[0]:
+                raise RuntimeError("Replaced clip was not returned to review filter")
+            filter_name.set("Tất cả cảnh");redraw()
             tree.selection_set("1");flag()
             if saved:raise RuntimeError("Redo must discard the persisted approval")
             from scene_progress import import_scene_clip as real_import

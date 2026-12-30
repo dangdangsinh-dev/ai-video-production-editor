@@ -99,11 +99,11 @@ def generation_selection(plan,progress,folder):
             "extra":len(inventory["extra"]),"redo":list(state["redo"])}
 
 
-def visible_scene_numbers(plan,inventory,redo,mode="all"):
+def visible_scene_numbers(plan,inventory,redo,mode="all",*,approved=()):
     """Filter the checklist, without changing scene identities or redo flags."""
-    if mode not in ("all","pending","conflicts","redo","present"):
+    if mode not in ("all","pending","conflicts","redo","present","review"):
         raise ValueError("Bộ lọc cảnh không hợp lệ.")
-    marked=set(redo)
+    marked=set(redo);verified=set(approved)-marked
     pending=set(pending_numbers(inventory,marked))
     result=[]
     for shot in plan["shots"]:
@@ -111,7 +111,8 @@ def visible_scene_numbers(plan,inventory,redo,mode="all"):
         status=scene_file_status(inventory["rows"][i]) if inventory is not None else "unchecked"
         if (mode=="all" or (mode=="pending" and i in pending)
                 or (mode=="conflicts" and status in ("invalid","duplicate"))
-                or (mode=="redo" and i in marked) or (mode=="present" and status=="present")):
+                or (mode=="redo" and i in marked) or (mode=="present" and status=="present")
+                or (mode=="review" and status=="present" and i not in verified)):
             result.append(i)
     return result
 

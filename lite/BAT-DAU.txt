@@ -80,6 +80,11 @@ Ví dụ "Tiếp tục hồ sơ phim: Tiếp tục phim" sẽ mở hộp lệnh 
 với bản nháp sau khi khôi phục thành công. Nếu hủy hoặc khôi phục lỗi,
 không mở hộp lệnh. Hủy hộp lệnh vẫn giữ hồ sơ vừa khôi phục; chỉ thực
 hiện bước sản xuất sau khi kiểm tra và xác nhận lệnh.
+Tiếp tục phim: chọn thư mục clip trước; Studio xác minh dấu duyệt
+SHA-256 đã lưu. Khi đủ clip nhưng còn cảnh chưa duyệt hoặc dấu duyệt
+không khớp, Duyệt cảnh còn lại mở bộ lọc Cần xem/duyệt. Quét lại nếu
+tệp thay đổi. Lệnh "Tiếp tục hồ sơ phim: Duyệt cảnh còn lại" cũng mở
+bản nháp lệnh để xác nhận sau khôi phục. Không tự duyệt, tạo lại hoặc xuất phim.
 Bấm Xem thử phim để kiểm tra cả lời thoại, tiếng nền, nhạc nền và
 phụ đề trước khi xuất MP4. Bản tạm có độ phân giải thấp hơn và mở
 bằng trình phát mặc định. Sau khi xuất MP4, chọn mở phim vừa xuất. 
