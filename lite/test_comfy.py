@@ -497,7 +497,8 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual((video["width"],video["height"]),(720,1280))
             self.assertFalse(any(x["codec_type"]=="audio" for x in info["streams"]))
             # A real FFmpeg run with a partially approved storyboard exercises all
-            # three post-confirmation content checks and the export receipt.
+            # five post-confirmation content checks and the export receipt,
+            # including the new pre-encode and pre-publication gates.
             from production_planner import validate_plan
             from scene_progress import progress_value,review_existing_assembly
             from production_memory import verify_movie_receipt
@@ -514,7 +515,10 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual(guarded_movie,guarded_dest.resolve());self.assertTrue(guarded_project.is_file())
             self.assertEqual(len(receipt),1);self.assertEqual(verify_movie_receipt(receipt[0]),guarded_movie)
             self.assertEqual(cb.load_movie_run(guarded_project.parent/cb.MOVIE_RUN_NAME)["stage"],"reviewed")
-            self.assertEqual(sum("SHA-256 toàn bộ" in msg for msg in messages),3)
+            checks=[i for i,msg in enumerate(messages) if "SHA-256 toàn bộ" in msg]
+            self.assertEqual(len(checks),5)
+            self.assertEqual(messages[checks[2]-1],"Đối chiếu SHA-256 nguồn trước khi mã hóa…")
+            self.assertEqual(messages[checks[3]-1],"Đối chiếu SHA-256 nguồn trước khi công bố video…")
             self.assertEqual({x.name:x.read_bytes() for x in source.iterdir()},original)
 
     def test_save_existing_movie_draft_roundtrip_and_no_processing(self):
