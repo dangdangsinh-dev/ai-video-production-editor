@@ -1899,6 +1899,53 @@ class SceneProgressTests(unittest.TestCase):
             self.assertNotEqual(generation_selection(plan,state,folder),selected)
             self.assertEqual(generation_selection(plan,state,folder)["selected"],[2])
 
+    def test_pending_batch_handoff_keeps_exact_child_and_both_actions(self):
+        from scene_progress import begin_scene_batch,pending_batch_handoff,record_scene_download,record_scene_intent,record_scene_ack
+        plan=self.plan()
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"main";folder.mkdir()
+            bid="a"*32;batch=folder/("CreativeStudio-"+bid[:10]);batch.mkdir()
+            begin_scene_batch(batch,plan,[2,4],batch_id=bid,save_node="3")
+            record_scene_intent(batch,plan,2);record_scene_ack(batch,plan,2,"job-2")
+            record_scene_intent(batch,plan,4);record_scene_ack(batch,plan,4,"job-4")
+            self.assertEqual(pending_batch_handoff(plan,folder,batch,[],selected=[2,4],interrupted=True),
+                {"folder":folder,"batch_hint":None,"job_hint":batch})
+            (batch/"shot-002.mp4").write_bytes(b"fixture");record_scene_download(batch,plan,2)
+            self.assertEqual(pending_batch_handoff(plan,folder,batch,[2],selected=[2,4],interrupted=True),
+                {"folder":folder,"batch_hint":batch,"job_hint":batch})
+            for invalid in ([2],[3,4],[2,2],[True,4]):
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                    pending_batch_handoff(plan,folder,batch,invalid)
+            with self.assertRaises(ValueError):pending_batch_handoff(plan,folder,batch,[2],selected=[1,2],interrupted=True)
+            (batch/"shot-004.mp4").write_bytes(b"fixture");record_scene_download(batch,plan,4)
+            self.assertEqual(pending_batch_handoff(plan,folder,batch,[2,4]),
+                {"folder":folder,"batch_hint":batch,"job_hint":None})
+            other=base/"other";other.mkdir()
+            with self.assertRaises(ValueError):pending_batch_handoff(plan,other,batch,[2,4])
+            with self.assertRaises(ValueError):pending_batch_handoff(plan,batch,batch,[2,4])
+
+    def test_suggested_import_refuses_missing_journal_without_manual_fallback(self):
+        from scene_progress import begin_scene_batch,record_scene_download,prepare_numbered_import,new_progress,SCENE_BATCH_FOLDER
+        plan=self.plan();state=new_progress(plan)
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d).resolve();batch=target/"CreativeStudio-bbbbbbbbbb";batch.mkdir()
+            begin_scene_batch(batch,plan,[2])
+            clip=batch/"shot-002.mp4";clip.write_bytes(b"new")
+            record_scene_download(batch,plan,2)
+            self.assertEqual([x.number for x in prepare_numbered_import(plan,state,target,batch,require_batch=True)["jobs"]],[2])
+            import shutil
+            shutil.rmtree(batch/SCENE_BATCH_FOLDER)
+            with self.assertRaisesRegex(ValueError,"Thiếu nhật ký"):
+                prepare_numbered_import(plan,state,target,batch,require_batch=True)
+            # A deliberately chosen manual input remains possible. Nothing is copied yet.
+            self.assertEqual([x.number for x in prepare_numbered_import(plan,state,target,batch)["jobs"]],[2])
+            self.assertFalse((target/"shot-002.mp4").exists());self.assertEqual(clip.read_bytes(),b"new")
+            with self.assertRaises(ValueError):prepare_numbered_import(plan,state,target,batch,require_batch="yes")
+            link=target/"linked"
+            try:link.symlink_to(batch,target_is_directory=True)
+            except OSError:return  # Windows CI may not permit creating symlinks.
+            with self.assertRaises(ValueError):prepare_numbered_import(plan,state,target,link,require_batch=True)
+
     def test_numbered_batch_import_keeps_approved_and_archives_replaced(self):
         from scene_progress import prepare_numbered_import,import_numbered_batch,progress_value
         plan=self.plan();state=progress_value(plan,[2,4,5],{1:"a"*64})

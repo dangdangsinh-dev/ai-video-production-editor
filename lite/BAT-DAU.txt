@@ -85,6 +85,10 @@ SHA-256 đã lưu. Khi đủ clip nhưng còn cảnh chưa duyệt hoặc dấu 
 không khớp, Duyệt cảnh còn lại mở bộ lọc Cần xem/duyệt. Quét lại nếu
 tệp thay đổi. Lệnh "Tiếp tục hồ sơ phim: Duyệt cảnh còn lại" cũng mở
 bản nháp lệnh để xác nhận sau khôi phục. Không tự duyệt, tạo lại hoặc xuất phim.
+Sau khi ComfyUI tạo cảnh thiếu/làm lại hoặc bị dừng, chọn mở đúng
+batch vừa chạy: Nhập batch (clip đã tải), Khôi phục batch (tác vụ cũ).
+Hủy không làm mất gợi ý, Bỏ gợi ý để chọn batch khác. Không phát lại
+prompt; bộ cảnh chính thay đổi sẽ dừng trước lần gửi tiếp theo.
 Bấm Xem thử phim để kiểm tra cả lời thoại, tiếng nền, nhạc nền và
 phụ đề trước khi xuất MP4. Bản tạm có độ phân giải thấp hơn và mở
 bằng trình phát mặc định. Sau khi xuất MP4, chọn mở phim vừa xuất. 

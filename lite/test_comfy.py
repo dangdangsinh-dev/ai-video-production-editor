@@ -249,6 +249,39 @@ class ComfyTests(unittest.TestCase):
             self.assertEqual(list(inspect_scene_batch(folder,PLAN)["verified"]),[1])
             self.assertFalse((folder/"shot-002.mp4").exists())
 
+    def test_pending_scene_guard_stops_before_prompt_when_main_clip_arrives(self):
+        from scene_progress import new_progress,generation_selection,guard_pending_scene,read_scene_jobs,inspect_scene_batch
+        posts=[];records={}
+        def request(path,payload=None):
+            if path.startswith("/object_info/"):
+                cls=path.rsplit("/",1)[1];return {cls:{"python_module":"nodes"}}
+            if path=="/prompt":
+                posts.append(payload);prefix=payload["prompt"]["3"]["inputs"]["filename_prefix"]
+                folder,stem=prefix.rsplit("/",1)
+                records["job-1"]={"status":{"completed":True},"outputs":{"3":{"videos":[
+                    {"filename":stem+"_001.mp4","subfolder":folder,"type":"output"}]}}}
+                return {"prompt_id":"job-1"}
+            return records
+        with tempfile.TemporaryDirectory() as d:
+            target=Path(d).resolve();state=new_progress(PLAN);selection=generation_selection(PLAN,state,target)
+            def download(_n,_s,path,_cancel):
+                path.write_bytes(b"fixture")
+                # A user or another worker imported the next missing scene while waiting.
+                (target/"shot-002.mp4").write_bytes(b"arrived")
+            with patch.object(cb,"probe",return_value={"format":{"format_name":"mp4","duration":"1"},"streams":[{"codec_type":"video"}]}),patch.object(cb,"executable",return_value="ffprobe"):
+                with self.assertRaises(cb.BatchInterrupted) as interruption:
+                    cb.generate_batch(PLAN,GRAPH,target,True,request=request,download=download,
+                                      progress=lambda _:None,scene_numbers=selection["selected"],
+                                      before_scene=lambda n:guard_pending_scene(PLAN,state,selection,n))
+            self.assertIn("Bộ cảnh đã thay đổi",str(interruption.exception))
+            batch=interruption.exception.folder
+            self.assertEqual(len(posts),1)
+            self.assertEqual(interruption.exception.completed,(1,))
+            self.assertEqual(read_scene_jobs(batch,PLAN)[1][2],("not-submitted",None))
+            self.assertEqual(list(inspect_scene_batch(batch,PLAN)["verified"]),[1])
+            self.assertEqual((target/"shot-002.mp4").read_bytes(),b"arrived")
+            self.assertFalse((batch/"shot-002.mp4").exists())
+
     def test_confirmed_terminal_failure_is_recorded_and_rechecked_before_retry(self):
         from scene_progress import begin_scene_batch,record_scene_intent,record_scene_ack,read_scene_jobs,SCENE_BATCH_FOLDER
         bid="d"*32;namespace="CreativeStudioLite/"+bid

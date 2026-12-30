@@ -812,6 +812,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             batch_cancel.clear()
             snapshot=plan;state=sync_progress(scene_progress,plan)
             def run_pending():
+                from scene_progress import guard_pending_scene
                 failed_refs=[]
                 if guarded:
                     from scene_progress import guard_recommended_generation
@@ -822,14 +823,17 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         failed_refs.extend(refs)
                         return result
                     guard_recommended_generation(snapshot,state,selection,batch_cancel,verify_failed=verify_retry)
-                def before_retry(number):
-                    # An earlier scene may have taken minutes. Check the exact failed attempts again.
+                def before_scene(number):
+                    # A previous scene may take minutes. Stop before a new POST if
+                    # the selected target changed, even on the direct pending route.
+                    guard_pending_scene(snapshot,state,selection,number,batch_cancel)
                     relevant=[ref for ref in failed_refs if ref[1]==number]
                     if relevant:
                         events.put(("progress",f"Xác minh lại tác vụ lỗi cảnh {number} trước khi gửi…"))
                         verify_failed_scene_jobs(snapshot,relevant,True,batch_cancel)
-                return generate_batch(snapshot,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),scene_numbers=selected,
-                    **({"before_scene":before_retry} if failed_refs else {}))
+                        guard_pending_scene(snapshot,state,selection,number,batch_cancel)
+                return generate_batch(snapshot,graph,dest,True,batch_cancel,lambda v:events.put(("progress",v)),
+                                      scene_numbers=selected,before_scene=before_scene)
             launch("comfy-pending",run_pending)
             return
         dest=filedialog.askdirectory(parent=window,title="Chọn thư mục lưu clip")
@@ -1236,6 +1240,24 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     source_combo.pack(side="left",padx=6);source_combo.bind("<<ComboboxSelected>>",update_movie_button)
     movie_button=ttk.Button(movie_row,text="Tạo phim MP4 tự động",style="Primary.TButton",command=start_movie);movie_button.pack(side="left")
     update_movie_button()
+    def offer_pending_batch(source,completed,*,interrupted=False,selected=None,detail=""):
+        """Open only the exact consented batch handoff, preserving the main clip folder."""
+        from scene_progress import pending_batch_handoff
+        try:
+            if plan is None or progress_folder is None:raise ValueError("Chưa có bộ cảnh đang làm.")
+            hints=pending_batch_handoff(plan,progress_folder,source,completed,selected=selected,interrupted=interrupted)
+        except (OSError,ValueError,TypeError) as error:
+            messagebox.showwarning("Kiểm tra batch",detail+"\n"+str(error)+
+                "\nGiữ nguyên bộ clip; mở Tiến độ sản xuất để kiểm tra thủ công.",parent=window)
+            return False
+        note="\nBatch: "+str(source)+"\nBộ cảnh chính: "+str(hints["folder"])+"."
+        if hints["batch_hint"] is not None:note+="\nNhập batch để xem đề xuất nhập những cảnh đã tải."
+        if hints["job_hint"] is not None:note+="\nKhôi phục batch để kiểm tra các cảnh chưa ghi nhận tải."
+        if not messagebox.askyesno("Tiếp tục batch",detail+note+
+                "\nMở Tiến độ từng cảnh với đúng batch này? Chưa nhập clip, gọi AI hoặc gửi lại tác vụ.",parent=window):
+            return False
+        progress_dialog(folder_hint=hints["folder"],batch_hint=hints["batch_hint"],job_hint=hints["job_hint"])
+        return True
     def poll():
         nonlocal plan,used_skill,poll_id,progress_folder,last_movie_receipt,last_movie_failure
         if not active:return
@@ -1271,20 +1293,26 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                                 set_busy(False);close();return
                         except Exception as error:messagebox.showerror("Không nhập được clip",str(error),parent=window)
                 elif kind=="comfy-pending":
-                    mark(f"Đã tạo {len(value)} bản clip riêng. Nhập/thay clip trong Tiến độ từng cảnh.","success")
-                    messagebox.showinfo("Đã tạo cảnh cần làm lại/thiếu",
-                        f"Bản clip mới: {value[0].parent}\nDùng Tiến độ từng cảnh → Nhập/thay clip đúng số cảnh. "
-                        "Clip đang dùng và dấu duyệt không tự thay đổi.",parent=window)
+                    stop_comfy.configure(state="disabled");set_busy(False)
+                    mark(f"Đã tạo {len(value)} bản clip riêng. Nhập batch trong Tiến độ từng cảnh.","success")
+                    try:
+                        source=Path(value[0]).parent
+                        completed=[int(Path(path).stem.split("-")[1]) for path in value]
+                        if any(Path(path).parent!=source or Path(path).name!=f"shot-{n:03}.mp4" for path,n in zip(value,completed)):
+                            raise ValueError("Đường dẫn clip không khớp batch.")
+                    except (IndexError,ValueError,TypeError) as error:
+                        messagebox.showwarning("Kiểm tra batch",str(error)+"\nMở Tiến độ sản xuất để kiểm tra thủ công.",parent=window)
+                    else:
+                        offer_pending_batch(source,completed,detail=f"Đã tải {len(completed)} bản clip riêng.")
+                    continue
                 elif kind=="batch-interrupted":
                     interrupted_kind=busy_kind
                     stop_comfy.configure(state="disabled");set_busy(False)
                     mark("Tạo clip bị gián đoạn; giữ các bản đã tải.","warning")
-                    if not value.completed or plan is None:
+                    if interrupted_kind=="comfy-pending" and plan is not None:
+                        offer_pending_batch(value.folder,value.completed,interrupted=True,selected=value.selected,detail=str(value))
+                    elif not value.completed or plan is None:
                         messagebox.showwarning("Tạo phim chưa hoàn tất",str(value),parent=window)
-                    elif interrupted_kind=="comfy-pending":
-                        if messagebox.askyesno("Có cảnh mới chưa nhập",str(value)+
-                            "\nBản mới là thư mục riêng. Giữ nguyên bộ clip đang dùng. Mở Tiến độ từng cảnh để nhập các bản đã tải?",parent=window):
-                            progress_dialog()
                     elif messagebox.askyesno("Tiếp tục bộ clip dang dở",str(value)+
                             "\nDùng thư mục mới làm bộ cảnh đang làm? Không xóa bộ clip cũ; dấu duyệt phải xác minh lại. Lưu điểm tiếp tục nếu cần đóng phần mềm.",parent=window):
                         progress_folder=value.folder
@@ -1656,6 +1684,25 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 opener.assert_called_once()
                 if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["batch_hint"]!=suggested:
                     raise RuntimeError("Recovery route lost the verified batch or target")
+            # Test the exact completion and interruption handoff, including a declined dialog.
+            with patch.object(messagebox,"askyesno",return_value=False),patch(__name__+".open_scene_progress") as opener:
+                if offer_pending_batch(suggested,[1],detail="Fixture batch complete"):
+                    raise RuntimeError("Declined batch handoff reported success")
+                opener.assert_not_called()
+            with patch.object(messagebox,"askyesno",return_value=True),patch(__name__+".open_scene_progress") as opener:
+                if not offer_pending_batch(suggested,[1],detail="Fixture batch complete"):
+                    raise RuntimeError("Completed batch handoff did not open")
+                opener.assert_called_once()
+                if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["batch_hint"]!=suggested or opener.call_args.kwargs["job_hint"] is not None:
+                    raise RuntimeError("Completed batch changed the main folder or lost its source hint")
+            pending_id="f"*32;pending_folder=progress_folder/("CreativeStudio-"+pending_id[:10]);pending_folder.mkdir()
+            begin_scene_batch(pending_folder,plan,[1],batch_id=pending_id,save_node="3")
+            with patch.object(messagebox,"askyesno",return_value=True),patch(__name__+".open_scene_progress") as opener:
+                if not offer_pending_batch(pending_folder,[],selected=[1],interrupted=True,detail="Fixture before download"):
+                    raise RuntimeError("Interrupted batch without downloaded clips did not open")
+                opener.assert_called_once()
+                if opener.call_args.kwargs["folder"]!=progress_folder or opener.call_args.kwargs["job_hint"]!=pending_folder or opener.call_args.kwargs["batch_hint"] is not None:
+                    raise RuntimeError("Interrupted batch redirected target or lost job hint")
             with patch(__name__+".open_scene_progress") as opener:
                 perform_production_step("approval-review",progress_folder)
                 opener.assert_called_once()

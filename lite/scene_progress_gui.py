@@ -75,7 +75,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     def fit_labels(event):
         for widget in (summary_widget,message_widget):
             widget.configure(wraplength=max(200,event.width-24))
-        source_widget.configure(wraplength=max(160,event.width-recover_button.winfo_reqwidth()-40))
+        hint_width=clear_hint_button.winfo_reqwidth()+8 if batch_hint is not None or job_hint is not None else 0
+        source_widget.configure(wraplength=max(160,event.width-recover_button.winfo_reqwidth()-hint_width-40))
     body.bind("<Configure>",fit_labels)
     table=ttk.Frame(body);table.pack(fill="both",expand=True)
     tree=ttk.Treeview(table,columns=("status","files","description"),show="tree headings",selectmode="extended",height=7)
@@ -177,11 +178,21 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             on_flag=lambda number,remove:flag_numbers([number],remove),
             on_copy=lambda number:copy_numbers([number]),
             on_edit=(lambda number,owner,changed:revise_scene(number,owner=owner,changed=changed)) if on_edit else None)
+    def sync_hint_controls():
+        batch_import_button.configure(text="Nhập batch" if batch_hint is not None else "Nhập nhiều clip")
+        recover_button.configure(text="Khôi phục batch" if job_hint is not None else "Khôi phục ComfyUI")
+        if batch_hint is not None or job_hint is not None:
+            if not clear_hint_button.winfo_manager():clear_hint_button.pack(side="right",padx=(4,0))
+        else:clear_hint_button.pack_forget()
+    def clear_hints():
+        nonlocal batch_hint,job_hint
+        batch_hint=job_hint=None;sync_hint_controls()
+        message.set("Đã bỏ gợi ý batch. Có thể chọn nguồn khác; các tệp và nhật ký vẫn giữ nguyên.")
     def choose():
-        nonlocal folder,batch_hint,job_hint
+        nonlocal folder
         path=filedialog.askdirectory(parent=window,title="Chọn thư mục clip shot-001…",initialdir=str(folder) if folder else None)
         if path:
-            folder=Path(path);batch_hint=job_hint=None;batch_import_button.configure(text="Nhập nhiều clip");recover_button.configure(text="Khôi phục ComfyUI")
+            folder=Path(path);clear_hints()
             scan();publish()
     def recover_jobs():
         nonlocal batch_hint,job_hint
@@ -207,18 +218,23 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 "legacy":"Batch cũ chưa lưu mã tác vụ","conflict":"Tệp hoặc kết quả xung đột"}
         lines=[label+": "+", ".join(str(n) for n,v in outcome.items() if v==key)+"." for key,label in labels.items() if key in outcome.values()]
         same=folder is not None and Path(folder).resolve()==source
-        job_hint=None;recover_button.configure(text="Khôi phục ComfyUI")
-        if folder:scan()
+        # Keep the exact batch for another explicit check while jobs are unresolved.
+        unresolved={"running","queued","unknown","failed","conflict"}
+        job_hint=source if any(v in unresolved for v in outcome.values()) else None
         if not same and any(v in ("downloaded","verified") for v in outcome.values()):
             if folder:
-                batch_hint=source;batch_import_button.configure(text="Nhập batch")
+                batch_hint=source
                 lines.append("Có thể bấm Nhập batch để xem đề xuất nhập riêng.")
             else:lines.append("Chọn thư mục clip để dùng batch này hoặc nhập vào bộ cảnh chính.")
+        sync_hint_controls()
+        if folder:scan()
+        if job_hint is not None:lines.append("Giữ gợi ý Khôi phục batch để kiểm tra lại đúng batch khi cần. Không tự thăm dò máy chủ.")
         if "failed-confirmed" in outcome.values():lines.append("Mở Tiếp tục phim để xem đề xuất thử lại; sẽ kiểm tra mới máy chủ sau xác nhận.")
         lines.append("Không tự tạo lại hoặc duyệt cảnh. Trạng thái có thể thay đổi sau khi kiểm tra.")
         messagebox.showinfo("Kết quả kiểm tra tác vụ","\n".join(lines),parent=window)
     recover_button=ttk.Button(source_row,text="Khôi phục batch" if job_hint is not None else "Khôi phục ComfyUI",command=recover_jobs)
     recover_button.pack(side="right",padx=(8,0))
+    clear_hint_button=ttk.Button(source_row,text="Bỏ gợi ý",command=clear_hints)
     def replace_selected():
         ids=selected()
         if len(ids)!=1 or not folder:return
@@ -236,7 +252,8 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                                        initialdir=str(folder))
         if not source:return
         try:prepared=digest_task("Chuẩn bị nhập nhiều clip",lambda cancel:prepare_numbered_import(
-            plan,progress_value(plan,redo,saved),folder,source,cancelled=cancel),detail="Đối chiếu số cảnh và nhật ký SHA-256 nếu có.")
+            plan,progress_value(plan,redo,saved),folder,source,cancelled=cancel,require_batch=source_hint is not None),
+            detail="Đối chiếu số cảnh và nhật ký SHA-256 của batch đã đề xuất." if source_hint is not None else "Đối chiếu số cảnh và nhật ký SHA-256 nếu có.")
         except (ValueError,OSError,RuntimeError) as error:
             messagebox.showwarning("Nhập nhiều clip",str(error),parent=window);return
         jobs=prepared["jobs"]
@@ -428,11 +445,11 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
     approve_button=ttk.Button(toolbar,text="Duyệt clip",command=approve_selected);approve_button.pack(side="left",padx=5)
     audit_button=ttk.Button(toolbar,text="Kiểm tra clip",command=audit_clips);audit_button.pack(side="left")
     def import_batch_action():
-        nonlocal batch_hint
-        hint=batch_hint;batch_hint=None
-        batch_import_button.configure(text="Nhập nhiều clip")
-        import_batch(hint)
+        # Keep the exact hint when confirmation is declined, a task fails, or
+        # more clips may arrive. The user can explicitly clear the suggestion.
+        import_batch(batch_hint)
     batch_import_button=ttk.Button(toolbar,text="Nhập batch" if batch_hint is not None else "Nhập nhiều clip",command=import_batch_action);batch_import_button.pack(side="left",padx=5)
+    sync_hint_controls()
     select_all_button=ttk.Button(filter_row,text="Chọn tất cả",command=select_all);select_all_button.pack(side="left")
     boundary_button=ttk.Button(filter_row,text="So sánh nối cảnh",command=compare_boundaries);boundary_button.pack(side="left",padx=5)
     ttk.Label(filter_row,textvariable=selection_label,style="Muted.TLabel").pack(side="right")
@@ -494,13 +511,21 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
             recover_button.invoke();recover.assert_called_once()
             if "Đã ghi lỗi kết thúc" not in info.call_args.args[1] or "Tiếp tục phim" not in info.call_args.args[1]:
                 raise RuntimeError("Confirmed error did not show controlled retry route")
-        job_hint=Path.cwd().resolve();recover_button.configure(text="Khôi phục batch")
+        job_hint=Path.cwd().resolve();sync_hint_controls()
         with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Suggested batch must not reopen chooser")),patch.object(messagebox,"askyesno",return_value=False) as confirm,patch("comfy_bridge.recover_scene_jobs") as recover:
             recover_button.invoke();recover.assert_not_called()
             if str(job_hint) not in confirm.call_args.args[1]:raise RuntimeError("Job hint missing from confirmation")
         with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Suggested batch must not reopen chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"showinfo"),patch("comfy_bridge.recover_scene_jobs",return_value={1:"queued"}) as recover:
             recover_button.invoke()
-            if recover.call_args.args[:3]!=(plan,Path.cwd().resolve(),True) or job_hint is not None:raise RuntimeError("Suggested job recovery dispatched incorrectly")
+            if recover.call_args.args[:3]!=(plan,Path.cwd().resolve(),True) or job_hint!=Path.cwd().resolve():
+                raise RuntimeError("Suggested job recovery lost an unresolved batch")
+        with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Unresolved batch must remain selected")),patch.object(messagebox,"askyesno",return_value=False),patch("comfy_bridge.recover_scene_jobs") as recover:
+            recover_button.invoke();recover.assert_not_called()
+        if job_hint!=Path.cwd().resolve() or not clear_hint_button.winfo_manager():
+            raise RuntimeError("Cancelled recovery lost exact hint or clear control")
+        clear_hint_button.invoke()
+        if job_hint is not None or batch_hint is not None or clear_hint_button.winfo_manager():
+            raise RuntimeError("Clear batch hint did not restore manual selection")
         with patch.object(window,"clipboard_clear") as clear, patch.object(window,"clipboard_append") as append:
             copy_button.invoke()
             clear.assert_called_once_with()
@@ -567,6 +592,24 @@ def open_scene_progress(parent,palette,plan,skill,progress,on_change,*,folder=No
                 raise RuntimeError("History restore did not preserve the archive or restore the chosen bytes")
             if len(list_scene_backups(folder,len(plan["shots"]),1))!=2 or 1 not in redo or 1 in saved:
                 raise RuntimeError("History restore lost the previous version or incorrectly approved it")
+            # A suggested source survives a declined import and cannot silently
+            # become a manually selected folder if its journal disappears.
+            from scene_progress import begin_scene_batch,record_scene_download
+            hint=Path(folder).resolve()/"hinted-batch";hint.mkdir()
+            begin_scene_batch(hint,plan,[1]);(hint/"shot-001.mp4").write_bytes(b"hinted fixture")
+            record_scene_download(hint,plan,1)
+            batch_hint=hint;sync_hint_controls()
+            with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Hinted import must not browse")),patch.object(messagebox,"askyesno",return_value=False),patch(__name__+".import_numbered_batch") as imported_hint:
+                batch_import_button.invoke();imported_hint.assert_not_called()
+            if batch_hint!=hint or str(batch_import_button.cget("text"))!="Nhập batch" or not clear_hint_button.winfo_manager():
+                raise RuntimeError("Declined import lost its exact batch hint")
+            import shutil
+            shutil.rmtree(hint/SCENE_BATCH_FOLDER)
+            with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Missing journal must not browse")),patch.object(messagebox,"showwarning") as warn,patch(__name__+".import_numbered_batch") as imported_hint:
+                batch_import_button.invoke();warn.assert_called_once();imported_hint.assert_not_called()
+            if batch_hint!=hint or restored.read_bytes()!=b"changed fixture":
+                raise RuntimeError("Missing journal discarded hint or changed target")
+            clear_hint_button.invoke()
             batch=Path(folder)/"new-batch";batch.mkdir()
             new_clip=batch/"shot-001.mp4";new_clip.write_bytes(b"batch replacement")
             if batch_import_button.instate(["disabled"]) or not batch_import_button.winfo_ismapped():

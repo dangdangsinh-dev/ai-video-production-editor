@@ -99,6 +99,16 @@ def generation_selection(plan,progress,folder):
             "extra":len(inventory["extra"]),"redo":list(state["redo"])}
 
 
+def guard_pending_scene(plan,progress,selection,number,cancelled=None):
+    """Stop before a new prompt if the target inventory changed during the batch."""
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng.")
+    if type(number) is not int or number not in selection["selected"]:
+        raise ValueError("Cảnh không thuộc lựa chọn đã xác nhận.")
+    if generation_selection(plan,progress,selection["folder"])!=selection:
+        raise ValueError("Bộ cảnh đã thay đổi trong lúc tạo clip; kiểm tra lại trước khi gửi cảnh tiếp theo.")
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng.")
+
+
 def visible_scene_numbers(plan,inventory,redo,mode="all",*,approved=()):
     """Filter the checklist, without changing scene identities or redo flags."""
     if mode not in ("all","pending","conflicts","redo","present","review"):
@@ -306,6 +316,28 @@ def read_scene_jobs(folder,plan):
             raise ValueError("Mốc lỗi không khớp mã tác vụ.")
         ids.add(pid);jobs[number]=("failed" if failed is not None else "acknowledged",pid)
     return scope,jobs
+
+
+def pending_batch_handoff(plan,target,source,completed,*,selected=None,interrupted=False):
+    """Resolve the exact new child batch, without reading media or contacting the server."""
+    from creative_studio_lite import project_path
+    target=project_path(Path(target).expanduser().absolute())
+    candidate=Path(source).expanduser().absolute()
+    source=project_path(candidate)
+    if (candidate.is_symlink() or source!=candidate or source.parent!=target
+            or not re.fullmatch(r"CreativeStudio-[a-f0-9]{10}",source.name)):
+        raise ValueError("Batch không còn là thư mục con đúng của bộ cảnh đang làm.")
+    scope,jobs=read_scene_jobs(source,plan)
+    if selected is not None and list(selected)!=scope["selected"]:
+        raise ValueError("Danh sách cảnh batch không khớp tác vụ vừa chạy.")
+    completed=tuple(completed)
+    if (any(type(n) is not int or n not in scope["selected"] for n in completed)
+            or len(set(completed))!=len(completed)
+            or (not interrupted and sorted(completed)!=scope["selected"])):
+        raise ValueError("Danh sách cảnh đã tải không khớp nhật ký batch.")
+    # No clip approval is implied here. Import and recovery must revalidate.
+    return {"folder":target,"batch_hint":source if completed else None,
+            "job_hint":source if interrupted and set(completed)!=set(scope["selected"]) else None}
 
 
 def record_scene_failure(folder,plan,number,prompt_id):
@@ -631,15 +663,23 @@ def import_scene_clip(prepared,*,cancelled=None,verify=None):
     return prepared.target,backup
 
  
-def prepare_numbered_import(plan,progress,folder,source,*,cancelled=None):
+def prepare_numbered_import(plan,progress,folder,source,*,cancelled=None,require_batch=False):
     """Plan a batch for missing/redo scenes only; skip conflicts on either side."""
+    if type(require_batch) is not bool:raise ValueError("Chế độ nhập batch không hợp lệ.")
+    expected=Path(source).expanduser().absolute() if require_batch else None
+    if expected is not None and (expected.is_symlink() or expected.resolve(strict=True)!=expected):
+        raise ValueError("Thư mục batch đã thay đổi; chọn lại nguồn.")
     state=validate_progress(progress,plan)
     if state is None:raise ValueError("Chưa có danh sách cảnh.")
     count=len(plan["shots"])
     target=scan_scene_clips(folder,count);incoming=scan_scene_clips(source,count)
     if target["folder"]==incoming["folder"]:
         raise ValueError("Chọn thư mục bản clip mới khác thư mục clip đang dùng.")
+    if expected is not None and incoming["folder"]!=expected:
+        raise ValueError("Thư mục batch đã thay đổi; chọn lại nguồn.")
     batch=inspect_scene_batch(incoming["folder"],plan,cancelled)
+    if require_batch and batch is None:
+        raise ValueError("Thiếu nhật ký batch đã đề xuất; không chuyển sang nhập clip thủ công.")
     jobs=[];skipped={"conflict":[],"notNeeded":[],"noSource":[],"unavailable":[]}
     marked=set(state["redo"])
     for n in range(1,count+1):
