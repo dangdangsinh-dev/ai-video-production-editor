@@ -207,7 +207,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         selected=bool(model.get());confirmed=consent.get()
         open_quality(window,palette,lambda cancel:audit_planning(snapshot,model_selected=selected,
                      local_confirmed=confirmed,source_path=path,cancelled=cancel),title="Kiểm tra kế hoạch phim",smoke=smoke)
-    def perform_production_step(action,folder=None,batch_hint=None):
+    def perform_production_step(action,folder=None,action_hint=None):
         """One shared dispatcher for the progress screen and explicit commands."""
         if busy:return
         if action=="idea":idea.focus_set();mark("Nhập ý tưởng hoặc mở Lệnh sản xuất rồi lập danh sách cảnh.")
@@ -216,8 +216,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action in ("plan-review","review"):review()
         elif action=="scene-review":progress_dialog(folder_hint=folder)
         elif action=="approval-review":progress_dialog(folder_hint=folder,initial_filter="review")
-        elif action=="batch-recover":progress_dialog(folder_hint=folder,batch_hint=batch_hint)
-        elif action=="job-recover":progress_dialog(folder_hint=folder,job_hint=batch_hint)
+        elif action=="batch-recover":progress_dialog(folder_hint=folder,batch_hint=action_hint)
+        elif action=="job-recover":progress_dialog(folder_hint=folder,job_hint=action_hint)
         elif action=="comfy":start_comfy()
         elif action=="comfy-pending":start_comfy(pending=True,folder_hint=folder,guarded=True)
         elif action=="source":
@@ -227,17 +227,17 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action=="recover":review_movie_failure()
         elif action=="movie-run-recovery":open_movie_recovery_file()
         elif action=="draft-resume":
-            if offer_post_draft():close()
+            if offer_post_draft(expected_hint=action_hint):close()
     def selected_local_model():
         return bool(model.get()) and model.get() in model.cget("values")
     def production_overview(*,smoke=False):
         if busy:return
-        try:snapshot=capture_workspace()
+        try:snapshot=capture_workspace();draft_hint=current_draft_hint(snapshot)
         except (ValueError,TypeError) as error:
             messagebox.showwarning("Tiến độ sản xuất",str(error),parent=window);return
         open_production_progress(window,palette,snapshot,folder=progress_folder,receipt=last_movie_receipt,
                                  model_selected=selected_local_model(),local_confirmed=consent.get(),
-                                 on_action=perform_production_step,smoke=smoke)
+                                 on_action=perform_production_step,smoke=smoke,draft_hint=draft_hint)
     review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
     review_menu=tk.Menu(review_button,tearoff=False)
     review_menu.add_command(label="Tiến độ sản xuất…",command=production_overview)
@@ -901,12 +901,14 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         from quality_gui import open_recent_movie_recovery
         initialdir=str(last_movie_failure.recovery_path.parent) if last_movie_failure is not None and last_movie_failure.recovery_path is not None else None
         if open_recent_movie_recovery(window,palette,recent_projects_path(),on_open_project,initialdir=initialdir):close()
-    def offer_post_draft(opener=on_open_project):
+    def offer_post_draft(opener=on_open_project,*,expected_hint=None):
         if busy:return False
         try:hint=current_draft_hint()
         except (ValueError,TypeError) as error:messagebox.showwarning("Nháp hậu kỳ",str(error),parent=window);return False
         if hint is None or opener is None:
             messagebox.showwarning("Nháp hậu kỳ","Chưa có nháp đã gắn với đúng hồ sơ/thư mục đang mở. Lưu nháp mới hoặc mở dự án riêng.",parent=window);return False
+        if expected_hint is not None and expected_hint!=hint:
+            messagebox.showwarning("Nháp hậu kỳ","Liên kết đã thay đổi từ lần quét tiến độ. Mở Tiến độ sản xuất và quét lại.",parent=window);return False
         guard=make_draft_project_guard(hint)
         if not messagebox.askyesno("Tiếp tục hậu kỳ đã lưu",str(guard.project)+
                 "\nĐối chiếu SHA-256 rồi mở đúng dự án trong trình dựng chính; không tự xuất, duyệt clip hoặc gọi AI. Tiếp tục?",parent=window):return False
@@ -1661,6 +1663,19 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if not offer_post_draft(opener):raise RuntimeError("Linked draft not offered")
                 opener.assert_called_once()
                 if opener.call_args.args[2].verify()!=draft_fixture:raise RuntimeError("Wrong linked draft")
+            opener.reset_mock()
+            with patch.object(messagebox,"showwarning") as warn,patch.object(messagebox,"askyesno",side_effect=AssertionError("Stale hint confirmed")):
+                if offer_post_draft(opener,expected_hint={**linked_hint,"sha256":"0"*64}):
+                    raise RuntimeError("Stale progress hint opened a draft")
+                opener.assert_not_called();warn.assert_called_once()
+            ready_folder=Path(temp).resolve()/"draft-progress-fixture";ready_folder.mkdir()
+            (ready_folder/"shot-001.mp4").write_bytes(b"fixture")
+            ready_state={**before_checkpoint,"schemaVersion":1,"plan":None,"count":1,"source":SOURCES[0]}
+            ready_state.pop("sceneProgress",None)
+            ready_hint=make_draft_hint(ready_state,ready_folder,draft_fixture,hashlib.sha256(b"fixture").hexdigest(),skills)
+            callback=Mock()
+            open_production_progress(window,palette,ready_state,folder=ready_folder,on_action=callback,smoke=True,smoke_dispatch=True,draft_hint=ready_hint)
+            callback.assert_called_once_with("draft-resume",ready_folder,ready_hint)
             idea.insert("end"," Changed")
             if current_draft_hint() is not None:raise RuntimeError("Changed plan retained draft link")
             with patch.object(messagebox,"askyesnocancel",return_value=True):

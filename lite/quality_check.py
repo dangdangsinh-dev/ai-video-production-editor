@@ -617,7 +617,7 @@ PROGRESS_ACTIONS={
     "source":"Xem lựa chọn nguồn video", "movie":"Chuẩn bị dựng phim",
     "comfy-pending":"Tạo cảnh thiếu/làm lại", "movie-existing":"Dựng clip đã có",
     "batch-recover":"Nhập cảnh đã tải", "job-recover":"Khôi phục tác vụ ComfyUI",
-    "approval-review":"Duyệt cảnh còn lại",
+    "approval-review":"Duyệt cảnh còn lại", "draft-resume":"Tiếp tục hậu kỳ đã lưu",
 }
 PROGRESS_STATUS={
     "available":"Đã có dữ liệu", "optional":"Tùy chọn", "attention":"Cần xử lý",
@@ -625,9 +625,9 @@ PROGRESS_STATUS={
 }
 
 
-def production_progress(workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,cancelled=None):
+def production_progress(workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,cancelled=None,draft_hint=None):
     """Read-only snapshot. Verify saved approval bytes, never approve content or run engines."""
-    from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch
+    from planning_workspace import SOURCES,validate_workspace,plan_settings_mismatch,matching_draft_hint
     from production_planner import load_skills,suggest_skill,scan_scene_clips,scene_file_status
     from scene_progress import sync_progress,approval_map,discover_scene_recovery,inspect_scene_batch,scene_batch_summary,empty_scene_recovery,verify_approvals
     from production_memory import experience_context,verify_movie_receipt
@@ -736,6 +736,11 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
         except ValueError:add("Hậu kỳ","attention","Kinh nghiệm không phù hợp thiết lập hiện tại; duyệt lại.")
         else:add("Hậu kỳ","available","Có kinh nghiệm đã duyệt; chưa chọn hoặc kiểm tra âm thanh/phụ đề cho lần dựng này.")
     else:add("Hậu kỳ","unknown","Chọn âm thanh, phụ đề, chuyển cảnh khi chuẩn bị dựng; kiểm tra trước xuất.")
+    # Only associate the draft with this exact validated workspace and scanned
+    # canonical folder. A matching hint is not proof the draft file exists.
+    linked=matching_draft_hint(draft_hint,state,inventory["folder"] if counts is not None else None,skills)
+    if linked is not None:
+        add("Nháp hậu kỳ","unknown","Có liên kết khớp hồ sơ và thư mục clip; chưa đọc hoặc xác minh tệp nháp. Cần xác nhận khi mở.")
     stop()
     if receipt is not None:
         try:verify_movie_receipt(receipt)
@@ -787,6 +792,9 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
         next_action="approval-review"
         next_detail="Mở Tiến độ từng cảnh với bộ lọc Cần xem/duyệt. Giữ cảnh đã khớp SHA-256, không tự tạo lại hoặc duyệt clip."
         if approval_check is not None:next_detail+=" Cảnh cần xem/duyệt: "+", ".join(map(str,approval_check["review_needed"]))+"."
+    elif linked is not None:
+        next_action="draft-resume"
+        next_detail="Tiếp tục thiết lập hậu kỳ đã lưu thay vì nhập lại. Xác nhận trước khi đọc và đối chiếu SHA-256 tệp nháp; vẫn phải kiểm tra nguồn, không tự xuất hoặc gọi AI."
     elif source==SOURCES[1]:
         next_action="movie-existing"
         next_detail="Sử dụng bộ clip đã chọn, không gọi lại ComfyUI và không đổi nguồn video đã lưu. Vẫn phải xác minh dấu duyệt và kiểm tra kỹ thuật."
@@ -796,7 +804,8 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
     stop()
     return {"title":f"{title} · {count} cảnh · {ratio}","source":source,"steps":rows,
             "next_action":next_action,"next_detail":next_detail,"inventory":counts,
-            "saved_approvals":saved,"approval_check":approval_check,"redo":redo,"pending":pending,"recovery":recovery}
+            "saved_approvals":saved,"approval_check":approval_check,"redo":redo,"pending":pending,"recovery":recovery,
+            "draft_hint":linked if next_action=="draft-resume" else None}
 
 
 

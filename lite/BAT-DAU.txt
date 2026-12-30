@@ -374,3 +374,8 @@ Tiếp tục hậu kỳ: sau khi Lưu nháp hậu kỳ từ bộ clip đang dùn
 tiếp tục kèm thư mục (hoặc bật tự lưu). Khi khôi phục, xác nhận thư mục rồi
 dùng lệnh Tiếp tục hậu kỳ đã lưu. Xác nhận mở; nếu tệp nháp đã thay đổi,
 mở dự án riêng để kiểm tra. Không tự xuất MP4 hoặc gọi AI.
+
+Tiếp tục phim / Tiến độ sản xuất: nếu nháp hậu kỳ khớp hồ sơ và thư mục
+đã quét, ưu tiên Tiếp tục hậu kỳ đã lưu sau khi xử lý các cảnh thiếu,
+lỗi, chưa duyệt hoặc batch cần phục hồi. Chỉ tiếp tục khi xác nhận mở
+đúng nháp; quét tiến độ không đọc nháp hoặc tự xuất phim.

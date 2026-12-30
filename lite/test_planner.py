@@ -1531,6 +1531,70 @@ class PlanningReadinessTests(unittest.TestCase):
                 self.assertEqual(extra["next_action"],"scan")
             self.assertEqual(blank,before)
 
+    def test_progress_prefers_exact_post_draft_only_after_scene_blockers(self):
+        from quality_check import production_progress,production_progress_text
+        from planning_workspace import SOURCES,make_draft_hint,PlanningDraftGuard
+        from scene_progress import progress_value
+        import hashlib,os
+        digest=hashlib.sha256(b"fixture").hexdigest()
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=self.draft(plan=plan,skillId="romance",schemaVersion=3,
+                         sceneProgress=progress_value(plan,[],{1:digest,2:digest}))
+        before=copy.deepcopy(state)
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir()
+            other=base/"other";other.mkdir()
+            # Deliberately missing: progress must never read or resolve the draft.
+            project=base/"not-opened.cstudio.json"
+            hint=make_draft_hint(state,folder,project,"a"*64)
+            for root in (folder,other):
+                for i in (1,2):(root/f"shot-{i:03}.mp4").write_bytes(b"fixture")
+            with patch.object(PlanningDraftGuard,"verify",side_effect=AssertionError("Unapproved draft check")), \
+                 patch("creative_studio_lite.load_edit_project",side_effect=AssertionError("Unapproved draft read")), \
+                 patch("production_planner.local_request",side_effect=AssertionError("No AI")), \
+                 patch("subprocess.Popen",side_effect=AssertionError("No render")):
+                report=production_progress(state,folder=folder,draft_hint=hint)
+                self.assertEqual((report["next_action"],report["draft_hint"]),("draft-resume",hint))
+                self.assertIn("chưa đọc hoặc xác minh",production_progress_text(report))
+                self.assertNotIn(str(project),production_progress_text(report))
+                self.assertIsNone(production_progress(state,draft_hint=hint)["draft_hint"])
+                changed=production_progress({**state,"idea":"Changed"},folder=folder,draft_hint=hint)
+                self.assertEqual((changed["next_action"],changed["draft_hint"]),("movie",None))
+                switched=production_progress(state,folder=other,draft_hint=hint)
+                self.assertEqual((switched["next_action"],switched["draft_hint"]),("movie",None))
+                self.assertEqual(production_progress(state,folder=folder)["next_action"],"movie")
+                for source in SOURCES:
+                    workspace={**state,"source":source}
+                    exact=make_draft_hint(workspace,folder,project,"a"*64)
+                    self.assertEqual(production_progress(workspace,folder=folder,draft_hint=exact)["next_action"],"draft-resume")
+                # Even a context-matching draft cannot skip an unresolved review,
+                # pending generation, missing clip, or conflict.
+                clip=folder/"shot-002.mp4";st=clip.stat()
+                clip.write_bytes(b"changed");os.utime(clip,ns=(st.st_atime_ns,st.st_mtime_ns))
+                stale=production_progress(state,folder=folder,draft_hint=hint)
+                self.assertEqual((stale["next_action"],stale["draft_hint"]),("approval-review",None))
+                clip.unlink()
+                missing=production_progress(state,folder=folder,draft_hint=hint)
+                self.assertEqual((missing["next_action"],missing["draft_hint"]),("scene-review",None))
+                comfy={**state,"source":SOURCES[1]}
+                pending=production_progress(comfy,folder=folder,draft_hint=make_draft_hint(comfy,folder,project,"a"*64))
+                self.assertEqual((pending["next_action"],pending["draft_hint"]),("comfy-pending",None))
+                clip.write_bytes(b"fixture");extra=folder/"shot-002.mov";extra.write_bytes(b"duplicate")
+                conflict=production_progress(state,folder=folder,draft_hint=hint)
+                self.assertEqual((conflict["next_action"],conflict["draft_hint"]),("scene-review",None))
+                extra.unlink()
+                mismatch={**state,"count":3}
+                review=production_progress(mismatch,folder=folder,draft_hint=make_draft_hint(mismatch,folder,project,"a"*64))
+                self.assertEqual((review["next_action"],review["draft_hint"]),("plan-review",None))
+                redo={**state,"sceneProgress":progress_value(plan,[2],{1:digest})}
+                review=production_progress(redo,folder=folder,draft_hint=make_draft_hint(redo,folder,project,"a"*64))
+                self.assertEqual((review["next_action"],review["draft_hint"]),("scene-review",None))
+                no_plan=self.draft()
+                exact=make_draft_hint(no_plan,folder,project,"a"*64)
+                self.assertEqual(production_progress(no_plan,folder=folder,draft_hint=exact)["next_action"],"draft-resume")
+            self.assertFalse(project.exists())
+            self.assertEqual(state,before)
+
     def test_production_progress_preserves_redo_and_saved_approval_distinction(self):
         from quality_check import production_progress,production_progress_text
         from scene_progress import progress_value
