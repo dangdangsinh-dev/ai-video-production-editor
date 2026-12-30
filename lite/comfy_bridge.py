@@ -1179,6 +1179,79 @@ def parse_movie_dialogue(text,count,profiles):
     return result
 
 
+
+def read_movie_dialogue_text(path,count,profiles):
+    """Read the same bounded UTF-8 manifest used by the command editor."""
+    from creative_studio_lite import project_path
+    source=project_path(Path(path).expanduser().absolute())
+    if not source.is_file() or source.suffix.lower()!=".txt":
+        raise ValueError("Chọn một tệp danh sách cảnh TXT.")
+    with source.open("rb") as handle:raw=handle.read(48004)
+    if len(raw)>48003:raise ValueError("Danh sách cảnh quá lớn.")
+    try:text=raw.decode("utf-8-sig")
+    except UnicodeError as error:raise ValueError("Danh sách cảnh cần mã hóa UTF-8.") from error
+    return text,parse_movie_dialogue(text,count,profiles)
+
+
+def numbered_movie_recordings(folder,count,existing):
+    """Match shot numbers independently of clip names/order; never replace assigned scenes."""
+    from creative_studio_lite import AUDIO_EXTENSIONS,project_path
+    if type(count) is not int or not 1<=count<=30 or not isinstance(existing,dict) or any(
+            type(n) is not int or not 1<=n<=count for n in existing):
+        raise ValueError("Số cảnh lời thoại không hợp lệ.")
+    source=project_path(Path(folder).expanduser().absolute())
+    if not source.is_dir():raise ValueError("Chọn thư mục bản thu và TXT theo số cảnh.")
+    groups={}
+    for i,path in enumerate(source.iterdir(),1):
+        if i>5000:raise ValueError("Thư mục quá nhiều mục; chọn thư mục riêng.")
+        kind="text" if path.suffix.lower()==".txt" else "audio" if path.suffix.lower() in AUDIO_EXTENSIONS else None
+        match=re.fullmatch(r"shot[-_]([0-9]{1,4})",path.stem,re.IGNORECASE)
+        if not kind or not match:continue
+        number=int(match[1])
+        if not 1<=number<=count:raise ValueError(f"Tệp {path.name} có số cảnh ngoài kế hoạch.")
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"Tệp cảnh cần là tệp cục bộ thường: {path.name}")
+        if number in existing:continue
+        groups.setdefault(number,{}).setdefault(kind,[]).append(project_path(path.name,source))
+    added={}
+    for number,group in sorted(groups.items()):
+        audio=group.get("audio",[]);texts=group.get("text",[])
+        if len(audio)!=1 or len(texts)!=1:
+            raise ValueError(f"Cảnh {number}: cần đúng một bản thu và một TXT, không trùng hoặc thiếu.")
+        if not audio[0].stat().st_size:raise ValueError(f"Bản thu rỗng: {audio[0].name}")
+        with texts[0].open("rb") as handle:raw=handle.read(4097)
+        if len(raw)>4096:raise ValueError(f"Tệp lời thoại quá lớn: {texts[0].name}")
+        try:line=raw.decode("utf-8-sig").strip()
+        except UnicodeError as error:raise ValueError(f"TXT phải dùng UTF-8: {texts[0].name}") from error
+        if not line or len(line)>160 or any(ord(c)<32 for c in line):
+            raise ValueError(f"Cảnh {number}: lời thoại cần một dòng, tối đa 160 ký tự.")
+        added[number]=(audio[0],line)
+    return added
+
+
+def checked_numbered_movie_dialogue(dialogue,count):
+    """Normalize Piper and saved local audio entries, without running any engine."""
+    from creative_studio_lite import LocalVoice,checked_voice,project_path,AUDIO_EXTENSIONS
+    if dialogue is None:return {}
+    if not isinstance(dialogue,dict) or len(dialogue)>count:
+        raise ValueError("Danh sách lời thoại không hợp lệ.")
+    lines={}
+    for scene,entry in dialogue.items():
+        if type(scene) is not int or not 1<=scene<=count or not isinstance(entry,(tuple,list)) or len(entry)!=2:
+            raise ValueError("Số cảnh lời thoại không hợp lệ.")
+        voice,text=entry
+        if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
+            raise ValueError(f"Lời thoại cảnh {scene} cần nội dung một dòng, tối đa 160 ký tự.")
+        if isinstance(voice,LocalVoice):
+            source=checked_voice(LocalVoice(project_path(voice.model),voice.speaker))
+        elif isinstance(voice,(str,Path)) and voice:
+            source=project_path(Path(voice).expanduser().absolute())
+            if not source.is_file() or source.suffix.lower() not in AUDIO_EXTENSIONS or not source.stat().st_size:
+                raise ValueError(f"Cảnh {scene}: bản thu không hợp lệ.")
+        else:raise ValueError(f"Cảnh {scene}: chọn Piper cục bộ hoặc bản thu đã lưu.")
+        lines[scene]=(source,text.strip())
+    return lines
+
 def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0,on_export=None,on_batch=None):
     """Create clips with ComfyUI, then assemble a recoverable local movie."""
     return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,
@@ -1206,7 +1279,7 @@ def save_existing_movie_draft(plan,folder,output,confirmed,cancelled=None,*,audi
         transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,
         keep_original=False,ambient_volume=0,review_guard=None,with_digest=False):
     """Save an editable local project, optionally returning its exact published payload hash."""
-    from creative_studio_lite import (RATIOS,TRANSITIONS,VOLUME_LEVELS,LocalVoice,
+    from creative_studio_lite import (RATIOS,TRANSITIONS,VOLUME_LEVELS,
         checked_project,project_path,save_edit_project,record_recent_project)
     from production_planner import find_scene_clips
     from scene_progress import review_existing_assembly
@@ -1219,10 +1292,6 @@ def save_existing_movie_draft(plan,folder,output,confirmed,cancelled=None,*,audi
         or type(keep_original) is not bool or any(type(v) is not int or v not in VOLUME_LEVELS for v in (music_volume,voice_volume,ambient_volume))):
         raise ValueError("Thiết lập hậu kỳ không hợp lệ.")
     if cancel.is_set():raise RuntimeError("Đã dừng lưu bản nháp.")
-    if dialogue is None:dialogue={}
-    if not isinstance(dialogue,dict) or any(type(i) is not int or not 1<=i<=count or
-        not isinstance(entry,(tuple,list)) or len(entry)!=2 or not isinstance(entry[0],LocalVoice) for i,entry in dialogue.items()):
-        raise ValueError("Lời thoại phải gắn với số cảnh và giọng Piper cục bộ.")
     if (dialogue and (audio or subtitles or asr_model)) or (asr_model and (not audio or subtitles)):
         raise ValueError("Chọn một kiểu âm thanh/phụ đề tương thích.")
     def asset(value):
@@ -1231,7 +1300,7 @@ def save_existing_movie_draft(plan,folder,output,confirmed,cancelled=None,*,audi
     if sound is not None and sound==background:raise ValueError("Âm thanh chính và nhạc nền phải là hai tệp khác nhau.")
     source=project_path(Path(folder).expanduser().absolute())
     clips=find_scene_clips(source,count)
-    lines={i:(LocalVoice(asset(voice.model),voice.speaker),words) for i,(voice,words) in dialogue.items()}
+    lines=checked_numbered_movie_dialogue(dialogue,count)
     project=checked_project(movie_edit_project(clips,plan["ratio"],audio=sound,subtitles=asset(subtitles),
         transition_ms=transition_ms,dialogue=lines,asr_model=asset(asr_model),music=background,
         music_volume=music_volume,voice_volume=voice_volume,keep_original=keep_original,ambient_volume=ambient_volume))
@@ -1268,7 +1337,7 @@ def save_movie_quality_report(folder,stage,report):
 def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,subtitles,transition_ms,dialogue,asr_model,music,music_volume,voice_volume,existing_folder=None,review_guard=None,keep_original=False,ambient_volume=0,on_export=None,on_batch=None):
     """Common validation, project persistence and render for both source modes."""
     from creative_studio_lite import (RATIOS,TRANSITIONS,AUDIO_EXTENSIONS,
-        project_path,save_edit_project,render_edit_project,LocalVoice,checked_voice,piper_command,checked_asr_model,asr_worker_command,
+        project_path,save_edit_project,render_edit_project,LocalVoice,piper_command,checked_asr_model,asr_worker_command,
         VOLUME_LEVELS,record_recent_project,verify_h264_engine)
     from assembly_workflow import read_subtitles
     if confirmed is not True:raise ValueError("Cần xác nhận nguồn clip/workflow cục bộ tin cậy.")
@@ -1304,17 +1373,13 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
     if subtitles:
         captions=project_path(Path(subtitles).expanduser().absolute())
         read_subtitles(captions)
-    lines={}
-    if dialogue:
-        if not isinstance(dialogue,dict) or len(dialogue)>len(shots) or sound or captions or asr_model:
-            raise ValueError("Lồng tiếng theo cảnh không dùng cùng âm thanh mới, SRT hoặc Whisper.")
-        for scene,entry in dialogue.items():
-            if type(scene) is not int or not 1<=scene<=len(shots) or not isinstance(entry,(tuple,list)) or len(entry)!=2:
-                raise ValueError("Số cảnh lời thoại không hợp lệ.")
-            voice,text=entry
-            if not isinstance(voice,LocalVoice) or not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
-                raise ValueError(f"Lời thoại cảnh {scene} cần giọng Piper cục bộ và nội dung một dòng.")
-            lines[scene]=(checked_voice(LocalVoice(project_path(voice.model),voice.speaker)),text.strip())
+    if dialogue and (sound or captions or asr_model):
+        raise ValueError("Lồng tiếng theo cảnh không dùng cùng âm thanh mới, SRT hoặc Whisper.")
+    lines=checked_numbered_movie_dialogue(dialogue,len(shots))
+    for scene,(voice,_) in lines.items():
+        if not isinstance(voice,LocalVoice):
+            checked_audio(voice,f"bản thu cảnh {scene}")
+    if any(isinstance(voice,LocalVoice) for voice,_ in lines.values()):
         piper_command()
     asr=None
     if asr_model:

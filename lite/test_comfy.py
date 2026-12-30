@@ -727,6 +727,105 @@ class ComfyTests(unittest.TestCase):
         for bad in ("1 | Đinh | x\n1 | Ninh | y","3 | Ninh | x","1 | unknown | x","1 | Đinh |","1 | Đinh | "+"a"*161,"x"):
             with self.subTest(bad=bad),self.assertRaises(ValueError):cb.parse_movie_dialogue(bad,2,voices)
 
+    def test_movie_manifest_reader_matches_command_format_and_bounds(self):
+        from creative_studio_lite import LocalVoice
+        profiles={"Ninh":LocalVoice(Path("voice.onnx"),0)}
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);txt=base/"loi-thoai.txt"
+            line="2 | Ninh | Chào anh!"
+            txt.write_text(line,encoding="utf-8-sig")
+            self.assertEqual(cb.read_movie_dialogue_text(txt,2,profiles),
+                (line,{2:(profiles["Ninh"],"Chào anh!")}))
+            for raw in (b"\xff",b"x"*48004,b"3 | Ninh | Invalid",b"1 | unknown | Missing"):
+                txt.write_bytes(raw)
+                with self.assertRaises(ValueError):cb.read_movie_dialogue_text(txt,2,profiles)
+            wrong=base/"dialogue.csv";wrong.write_text(line,encoding="utf-8")
+            with self.assertRaises(ValueError):cb.read_movie_dialogue_text(wrong,2,profiles)
+
+    def test_numbered_movie_recordings_match_missing_scenes_atomically(self):
+        from creative_studio_lite import LocalVoice
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            audio=base/"SHOT_0002.WAV";audio.write_bytes(b"fixture")
+            txt=base/"shot-02.txt";txt.write_text("Chào anh!",encoding="utf-8-sig")
+            existing={1:(LocalVoice(Path("voice.onnx"),0),"Đinh")}
+            (base/"shot-001.wav").write_bytes(b"ignored")
+            (base/"loi-thoai.txt").write_text("unrelated",encoding="utf-8")
+            self.assertEqual(cb.numbered_movie_recordings(base,3,existing),{2:(audio.resolve(),"Chào anh!")})
+            self.assertEqual(set(existing),{1})
+            duplicate=base/"shot-002.mp3";duplicate.write_bytes(b"duplicate")
+            with self.assertRaisesRegex(ValueError,"Cảnh 2"):cb.numbered_movie_recordings(base,3,existing)
+            duplicate.unlink()
+            outside=base/"shot-004.txt";outside.write_text("outside",encoding="utf-8")
+            with self.assertRaisesRegex(ValueError,"ngoài kế hoạch"):cb.numbered_movie_recordings(base,3,existing)
+            outside.unlink()
+            for value in (b"\xff",b"",b"two\nlines",b"x"*161,b"x"*4097):
+                txt.write_bytes(value)
+                with self.assertRaises(ValueError):cb.numbered_movie_recordings(base,3,existing)
+            txt.unlink()
+            with self.assertRaisesRegex(ValueError,"Cảnh 2"):cb.numbered_movie_recordings(base,3,existing)
+            txt.write_text("Chào anh!",encoding="utf-8");audio.write_bytes(b"")
+            with self.assertRaisesRegex(ValueError,"rỗng"):cb.numbered_movie_recordings(base,3,existing)
+            for count,rows in ((0,{}),(3,{4:("x","y")}),(3,{True:("x","y")})):
+                with self.assertRaises(ValueError):cb.numbered_movie_recordings(base,count,rows)
+            self.assertEqual(set(existing),{1})
+
+    def test_mixed_movie_scene_dialogue_draft_validates_without_engines(self):
+        from creative_studio_lite import LocalVoice,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);clips=base/"clips";clips.mkdir()
+            for i in (1,2):(clips/f"shot-{i:03}.mp4").write_bytes(b"fixture")
+            model=base/"voice.onnx";model.write_bytes(b"mock")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":2}),encoding="utf-8")
+            take=base/"shot-002.wav";take.write_bytes(b"mock")
+            (base/"shot-002.txt").write_text("Chào anh!",encoding="utf-8")
+            lines={1:(LocalVoice(model.resolve(),0),"Xin chào!")}
+            lines.update(cb.numbered_movie_recordings(base,2,lines))
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("No generation")),patch.object(cb,"probe",side_effect=AssertionError("No probe")),patch("creative_studio_lite.piper_command",side_effect=AssertionError("No synthesis")):
+                dest,_=cb.save_existing_movie_draft(PLAN,clips,base/"film.cstudio.json",True,dialogue=lines,voice_volume=74,ambient_volume=37)
+                project=load_edit_project(dest)
+                self.assertEqual(project.dialogue,{(clips/f"shot-{n:03}.mp4").resolve():entry for n,entry in lines.items()})
+                self.assertEqual((project.ambient_volume,project.voice_volume),(37,74))
+                with self.assertRaises(ValueError):cb.save_existing_movie_draft(PLAN,clips,base/"bad.cstudio.json",True,dialogue=lines,audio=take)
+                with self.assertRaises(ValueError):cb.save_existing_movie_draft(PLAN,clips,base/"bad.cstudio.json",True,dialogue={3:lines[1]})
+                self.assertFalse((base/"bad.cstudio.json").exists())
+            with patch.object(cb,"generate_batch") as batch,patch.object(cb,"probe",return_value={"streams":[]}):
+                with self.assertRaisesRegex(ValueError,"bản thu cảnh 2"):
+                    cb.generate_movie(PLAN,GRAPH,base/"invalid.mp4",True,dialogue={2:lines[2]})
+                batch.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_numbered_recording_movie_real_offline_export_and_preserves_original_audio(self):
+        import hashlib,math,struct
+        from creative_studio_lite import load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);clips=base/"clips";clips.mkdir()
+            inputs=[clips/f"shot-{i:03}.mp4" for i in (1,2)]
+            for clip in inputs:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=1",
+                    "-f","lavfi","-i","sine=frequency=340:duration=1","-c:v","libx264","-pix_fmt","yuv420p",
+                    "-c:a","aac","-shortest",str(clip)],check=True)
+            take=base/"shot-002.wav"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=840:duration=1",str(take)],check=True)
+            (base/"shot-002.txt").write_text("Chào anh!",encoding="utf-8")
+            hashes={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in [*inputs,take]}
+            plan={**PLAN,"ratio":"16:9"}
+            dialogue=cb.numbered_movie_recordings(base,2,{})
+            with patch.object(cb,"generate_batch",side_effect=AssertionError("No AI")),patch("creative_studio_lite.piper_command",side_effect=AssertionError("No Piper")),patch("vietnamese_voice_bridge._request",side_effect=AssertionError("No bridge request")):
+                movie,project=cb.assemble_existing_movie(plan,clips,base/"movie.mp4",True,dialogue=dialogue,
+                    ambient_volume=37,voice_volume=74,progress=lambda _:None)
+            reopened=load_edit_project(project)
+            self.assertEqual(reopened.dialogue,{inputs[1].resolve():(take.resolve(),"Chào anh!")})
+            self.assertEqual((reopened.ambient_volume,reopened.voice_volume),(37,74))
+            self.assertTrue(all(hashlib.sha256(p.read_bytes()).hexdigest()==sha for p,sha in hashes.items()))
+            # Analyze both independent diagnostic tones over the second scene, away from edges.
+            data=subprocess.run(["ffmpeg","-v","error","-i",str(movie),"-vn","-ac","1","-ar","16000","-f","s16le","-"],check=True,capture_output=True).stdout
+            samples=struct.unpack("<"+"h"*(len(data)//2),data)[18400:28000]
+            self.assertGreater(len(samples),9000)
+            for freq in (340,840):
+                amp=2*abs(sum(s*complex(math.cos(2*math.pi*freq*i/16000),math.sin(2*math.pi*freq*i/16000)) for i,s in enumerate(samples)))/len(samples)
+                self.assertGreater(amp,100,(freq,amp))
+
     def test_movie_voice_or_asr_validation_before_generation(self):
         from creative_studio_lite import LocalVoice
         with tempfile.TemporaryDirectory() as d:

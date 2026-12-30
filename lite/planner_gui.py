@@ -1025,7 +1025,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if draft_saving or voice_ticket is not None:return
             if dialogue:
                 messagebox.showwarning("Lồng tiếng theo cảnh",
-                    "Đang có lời thoại Piper. Bỏ lời thoại Piper một cách chủ động trước khi dùng bản thu chung cho cả phim.",parent=settings)
+                    "Đang có lời thoại theo cảnh. Chủ động bỏ lời thoại theo cảnh trước khi dùng bản thu chung cho cả phim.",parent=settings)
                 return
             from voice_bridge_gui import open_voice_bridge
             from vietnamese_voice_bridge import checked_movie_take
@@ -1098,34 +1098,99 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         ttk.Button(row,text="Phụ đề Whisper",command=select_whisper).pack(side="left")
         ttk.Label(row,textvariable=whisper,width=1).pack(side="left",fill="x",expand=True,padx=6)
         ttk.Button(row,text="Bỏ",command=lambda:whisper.set("")).pack(side="left")
+        def update_movie_dialogue():
+            from creative_studio_lite import LocalVoice
+            piper=sum(isinstance(voice,LocalVoice) for voice,_ in dialogue.values())
+            voice_status.set(f"{piper} Piper · {len(dialogue)-piper} bản thu" if dialogue else "Chưa có lời thoại")
+            sync_sound_mode();refresh_movie_experience()
+        def scene_voice_conflict(parent):
+            if sound.get() or captions.get() or whisper.get():
+                messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề",
+                    "Bỏ âm thanh chung, SRT và Whisper trước khi áp dụng lời thoại theo cảnh. Không tự xóa nguồn đang chọn.",parent=parent)
+                return True
+            return False
         def edit_movie_dialogue():
-            from creative_studio_lite import load_voice_library,voice_library_path
-            from comfy_bridge import parse_movie_dialogue
+            from creative_studio_lite import LocalVoice,load_voice_library,voice_library_path
+            from comfy_bridge import parse_movie_dialogue,read_movie_dialogue_text
             try:profiles=load_voice_library(voice_library_path())
             except Exception as error:messagebox.showerror("Thư viện giọng",str(error),parent=settings);return
             if not profiles:
                 messagebox.showwarning("Chưa có giọng","Vào Thư viện giọng ở màn hình chính để lưu mô hình Piper tiếng Việt trước.",parent=settings);return
-            w=tk.Toplevel(settings);w.title("Lời thoại theo số cảnh");w.geometry("640x450");w.transient(settings);w.grab_set()
+            before=movie_voice_state()
+            recordings={n:entry for n,entry in dialogue.items() if not isinstance(entry[0],LocalVoice)}
+            w=tk.Toplevel(settings);w.title("Lời thoại Piper theo số cảnh");w.geometry("640x450")
+            w.minsize(480,350);w.transient(settings);w.grab_set()
             area=ttk.Frame(w,padding=16);area.pack(fill="both",expand=True)
-            ttk.Label(area,text="Mỗi dòng: số cảnh | tên giọng đã lưu | lời thoại",style="Section.TLabel",wraplength=600).pack(anchor="w")
-            ttk.Label(area,text="Giọng đang có: "+", ".join(profiles),style="Muted.TLabel",wraplength=600).pack(anchor="w",pady=6)
-            ttk.Label(area,text="Ví dụ: 1 | "+next(iter(profiles))+" | Chúc mừng năm mới!",wraplength=600).pack(anchor="w")
+            ttk.Label(area,text="Mỗi dòng: số cảnh | tên giọng đã lưu | lời thoại",style="Section.TLabel",wraplength=550).pack(anchor="w")
+            ttk.Label(area,text="Giọng đang có: "+", ".join(profiles),style="Muted.TLabel",wraplength=550).pack(anchor="w",pady=6)
+            if recordings:
+                ttk.Label(area,text="Cảnh đã có bản thu (giữ nguyên): "+", ".join(map(str,sorted(recordings))),
+                          style="Muted.TLabel",wraplength=550).pack(anchor="w")
+            ttk.Label(area,text="Ví dụ: 1 | "+next(iter(profiles))+" | Chúc mừng năm mới!",wraplength=550).pack(anchor="w")
             editor=tk.Text(area,height=9,wrap="word",bg=palette["field"],fg=palette["text"],insertbackground=palette["text"],font=("Segoe UI",11))
             editor.pack(fill="both",expand=True,pady=8);editor.insert("1.0",dialogue_text.get())
+            def check_rows(rows):
+                if set(rows)&set(recordings):
+                    raise ValueError("Một số cảnh đã có bản thu. Không thay bản thu bằng Piper trong cửa sổ này.")
+            def import_txt():
+                path=filedialog.askopenfilename(parent=w,title="Chọn danh sách lời thoại theo số cảnh",filetypes=[("TXT","*.txt")])
+                if not path:return
+                try:
+                    value,rows=read_movie_dialogue_text(path,len(movie_plan["shots"]),profiles);check_rows(rows)
+                    previous=editor.get("1.0","end-1c")
+                    if not rows:raise ValueError("Danh sách không có lời thoại.")
+                    if not messagebox.askyesno("Nạp TXT",f"Nạp lời thoại Piper cho {len(rows)} cảnh vào ô chỉnh sửa? "
+                        "Thay nội dung Piper trong ô, chưa áp dụng vào phim.",parent=w):return
+                    if not w.winfo_exists() or movie_voice_state()!=before or editor.get("1.0","end-1c")!=previous:
+                        raise ValueError("Nội dung đã đổi trong lúc xác nhận. Nạp lại.")
+                    editor.delete("1.0","end");editor.insert("1.0",value)
+                except Exception as error:messagebox.showwarning("Không nạp TXT",str(error),parent=w)
             def done_dialogue():
-                try:checked=parse_movie_dialogue(editor.get("1.0","end-1c"),len(movie_plan["shots"]),profiles)
+                try:
+                    if movie_voice_state()!=before:raise ValueError("Thiết lập phim đã đổi. Mở lại lời thoại.")
+                    value=editor.get("1.0","end-1c")
+                    checked=parse_movie_dialogue(value,len(movie_plan["shots"]),profiles);check_rows(checked)
                 except Exception as error:messagebox.showerror("Lời thoại chưa hợp lệ",str(error),parent=w);return
-                dialogue.clear();dialogue.update(checked);dialogue_text.set(editor.get("1.0","end-1c"))
-                voice_status.set(f"{len(dialogue)} cảnh có lời thoại" if dialogue else "Chưa có lời thoại");sync_sound_mode();refresh_movie_experience()
-                close_dialogue()
+                if (checked or recordings) and scene_voice_conflict(w):return
+                dialogue.clear();dialogue.update(recordings);dialogue.update(checked);dialogue_text.set(value)
+                update_movie_dialogue();close_dialogue()
             def close_dialogue():w.destroy();settings.grab_set()
-            ttk.Button(area,text="Áp dụng lời thoại",style="Primary.TButton",command=done_dialogue).pack(anchor="e")
+            actions=ttk.Frame(area);actions.pack(fill="x")
+            import_button=ttk.Button(actions,text="Nạp TXT…",command=import_txt);import_button.pack(side="left")
+            apply_button=ttk.Button(actions,text="Áp dụng Piper",style="Primary.TButton",command=done_dialogue);apply_button.pack(side="right")
+            ttk.Button(actions,text="Hủy",command=close_dialogue).pack(side="right",padx=5)
             w.protocol("WM_DELETE_WINDOW",close_dialogue)
+            if check_layout:return w,editor,import_button,apply_button
+
+        def import_movie_recordings():
+            from comfy_bridge import numbered_movie_recordings
+            if draft_saving or scene_voice_conflict(settings):return
+            before=movie_voice_state()
+            folder=filedialog.askdirectory(parent=settings,title="Thư mục shot-001.wav + shot-001.txt")
+            if not folder:return
+            try:
+                if movie_voice_state()!=before:raise ValueError("Thiết lập phim đã đổi. Chọn lại thư mục.")
+                count=len(movie_plan["shots"])
+                added=numbered_movie_recordings(folder,count,dialogue)
+                if not added:raise ValueError("Không có cặp bản thu/TXT mới cho cảnh chưa có lời thoại.")
+                def signatures(rows):
+                    return {n:(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns) for n,(path,_) in rows.items()
+                        for st in (path.stat(),)}
+                checked=signatures(added)
+                remaining=count-len(dialogue)-len(added)
+                note="Cảnh sẽ nạp: "+", ".join(map(str,sorted(added)))+f". Giữ {len(dialogue)} cảnh đã gán, còn {remaining} cảnh không có lời thoại."
+                note+="\nĐọc bản thu và TXT theo số cảnh; không gọi AI, không thay âm lượng hoặc xuất phim. Áp dụng?"
+                if not messagebox.askyesno("Nhập bản thu theo cảnh",note,parent=settings):return
+                if movie_voice_state()!=before or numbered_movie_recordings(folder,count,dialogue)!=added or signatures(added)!=checked:
+                    raise ValueError("Dữ liệu đã đổi trong lúc xác nhận. Chọn lại thư mục.")
+                dialogue.update(added);update_movie_dialogue()
+            except Exception as error:messagebox.showwarning("Không nhập bản thu",str(error),parent=settings)
         row=ttk.Frame(body);row.pack(fill="x",pady=6)
         ttk.Button(row,text="Lồng tiếng Piper",command=edit_movie_dialogue).pack(side="left")
+        recording_button=ttk.Button(row,text="Nhập bản thu…",command=import_movie_recordings);recording_button.pack(side="left",padx=6)
         ttk.Label(row,textvariable=voice_status).pack(side="left",padx=6)
         def clear_dialogue():
-            dialogue.clear();dialogue_text.set("");voice_status.set("Chưa có lời thoại");sync_sound_mode();refresh_movie_experience()
+            dialogue.clear();dialogue_text.set("");update_movie_dialogue()
         ttk.Button(row,text="Bỏ",command=clear_dialogue).pack(side="left")
         row=ttk.Frame(body);row.pack(fill="x",pady=8)
         ttk.Label(row,text="Chuyển cảnh:").pack(side="left")
@@ -1235,7 +1300,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if rescan and on_return is not None:on_return()
         def collect_options():
             if dialogue and (sound.get() or captions.get() or whisper.get()):
-                messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng Piper tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
+                messagebox.showwarning("Chọn một kiểu âm thanh/phụ đề","Lồng tiếng theo cảnh tự tạo phụ đề từ lời thoại. Bỏ âm thanh mới, SRT và Whisper.",parent=settings);return
             if whisper.get() and (not sound.get() or captions.get()):
                 messagebox.showwarning("Chọn một kiểu phụ đề","Whisper cần âm thanh mới và không dùng cùng SRT.",parent=settings);return
             try:
@@ -1311,7 +1376,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             confirmation+="\nChuyển cảnh: "+fade.get()
             if review_text:confirmation+="\n"+review_text+"\nTiếp tục với trạng thái duyệt hiện tại? Không tự duyệt cảnh."
             if sound.get():confirmation+=f"\nÂm thanh chính: {Path(sound.get()).name} · {voice_level}%"
-            if dialogue:confirmation+=f"\nPiper: {len(dialogue)} cảnh · {voice_level}%"
+            if dialogue:confirmation+=f"\nLời thoại: {voice_status.get()} · {voice_level}%"
             if sound.get() or dialogue:confirmation+=f"\nNền gốc dưới lời thoại: {ambient}%"
             else:confirmation+="\nTiếng gốc: "+("giữ nguyên" if keep_original.get() else "tắt")
             if music.get():confirmation+=f"\nNhạc nền: {Path(music.get()).name} · {music_level}%"
@@ -1434,6 +1499,51 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 except ValueError:pass
                 else:raise RuntimeError("Closed voice session changed settings")
                 if sound.get()!="mock.wav":raise RuntimeError("Cancelled voice changed source")
+                # Import numbered offline recordings, without replacing the current audio mode.
+                with patch.object(filedialog,"askdirectory") as choose,patch.object(messagebox,"showwarning") as warn:
+                    recording_button.invoke()
+                    if choose.called or not warn.called:raise RuntimeError("Recording import ignored whole-film audio")
+                sound.set("")
+                count=len(movie_plan["shots"])
+                recording=Path(folder)/f"shot-{count:03}.wav";recording.write_bytes(take.read_bytes())
+                (Path(folder)/f"shot-{count:03}.txt").write_text("Chào em!",encoding="utf-8-sig")
+                with patch.object(filedialog,"askdirectory",return_value=folder),patch.object(messagebox,"askyesno",return_value=False):
+                    recording_button.invoke()
+                if dialogue:raise RuntimeError("Declined recording import changed dialogue")
+                with patch.object(filedialog,"askdirectory",return_value=folder),patch.object(messagebox,"askyesno",return_value=True):
+                    recording_button.invoke()
+                if dialogue!={count:(recording.resolve(),"Chào em!")} or voice_status.get()!="0 Piper · 1 bản thu":
+                    raise RuntimeError("Numbered recording did not reach movie settings")
+                with patch.object(filedialog,"askdirectory",return_value=folder),patch.object(messagebox,"askyesno") as confirm,patch.object(messagebox,"showwarning") as warn:
+                    recording_button.invoke()
+                    if confirm.called or not warn.called:raise RuntimeError("Recording import tried to replace an assigned scene")
+                from creative_studio_lite import LocalVoice
+                model=Path(folder)/"voice.onnx";profile=LocalVoice(model,0)
+                manifest=Path(folder)/"loi-thoai.txt"
+                manifest.write_text(f"{count} | Ninh | Trùng cảnh",encoding="utf-8")
+                with patch("creative_studio_lite.load_voice_library",return_value={"Ninh":profile}):
+                    child,editor,load_button,apply_button=edit_movie_dialogue()
+                    with patch.object(filedialog,"askopenfilename",return_value=str(manifest)),patch.object(messagebox,"askyesno") as confirm,patch.object(messagebox,"showwarning") as warn:
+                        load_button.invoke()
+                        if confirm.called or not warn.called or editor.get("1.0","end-1c"):raise RuntimeError("Piper TXT collided with recorded scene")
+                    child.destroy();settings.grab_set()
+                    if count==1:clear_dialogue()
+                    manifest.write_text("1 | Ninh | Xin chào!",encoding="utf-8-sig")
+                    child,editor,load_button,apply_button=edit_movie_dialogue()
+                    with patch.object(filedialog,"askopenfilename",return_value=str(manifest)),patch.object(messagebox,"askyesno",return_value=False):
+                        load_button.invoke()
+                    if editor.get("1.0","end-1c"):raise RuntimeError("Declined TXT changed draft")
+                    with patch.object(filedialog,"askopenfilename",return_value=str(manifest)),patch.object(messagebox,"askyesno",return_value=True):
+                        load_button.invoke()
+                    if editor.get("1.0","end-1c")!="1 | Ninh | Xin chào!":raise RuntimeError("TXT not loaded into editor")
+                    if 1 in dialogue:raise RuntimeError("TXT was applied before review")
+                    apply_button.invoke()
+                wanted={1:(profile,"Xin chào!")}
+                if count>1:wanted[count]=(recording.resolve(),"Chào em!")
+                if dialogue!=wanted or collect_options()["dialogue"]!=wanted:
+                    raise RuntimeError("Piper and recorded dialogue did not survive application")
+                if ambient_level.get()!=42 or voice_volume.get()!="83":raise RuntimeError("Dialogue import changed mix")
+                clear_dialogue()
             if not movie_voice_button.winfo_ismapped():raise RuntimeError("Movie voice button not mapped")
             sound.set("")
             with patch.object(messagebox,"showwarning"),patch.object(messagebox,"askyesno") as confirm:

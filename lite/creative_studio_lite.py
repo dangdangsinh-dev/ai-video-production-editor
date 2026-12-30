@@ -1440,7 +1440,7 @@ def default_piper_manifest(clips):
 
 def match_piper_manifest(clips,script,existing,profiles):
     """Match planner-format dialogue by explicit shot number, never list position."""
-    from comfy_bridge import parse_movie_dialogue
+    from comfy_bridge import read_movie_dialogue_text
     by_scene={}
     for clip in clips:
         match=re.match(r"shot[-_](\d{1,4})(?=[_.-]|$)",clip.stem,re.IGNORECASE)
@@ -1448,14 +1448,7 @@ def match_piper_manifest(clips,script,existing,profiles):
         if not 1<=number<=30 or number in by_scene:
             raise ValueError(f"Tên clip cần số cảnh shot-1 đến shot-30 không trùng: {clip.name}")
         by_scene[number]=clip
-    path=project_path(Path(script).expanduser().absolute())
-    if not path.is_file() or path.suffix.lower()!=".txt":
-        raise ValueError("Chọn một tệp danh sách cảnh TXT.")
-    with path.open("rb") as handle: raw=handle.read(48004)
-    if len(raw)>48003:raise ValueError("Danh sách cảnh quá lớn.")
-    try:text=raw.decode("utf-8-sig")
-    except UnicodeError as error:raise ValueError("Danh sách cảnh cần mã hóa UTF-8.") from error
-    rows=parse_movie_dialogue(text,max(by_scene),profiles)
+    _,rows=read_movie_dialogue_text(script,max(by_scene),profiles)
     if set(rows)-set(by_scene):raise ValueError("Danh sách có số cảnh không thuộc các clip đã chọn.")
     added={}
     for number,clip in by_scene.items():
