@@ -1241,6 +1241,32 @@ class ExperienceAdvisorTests(unittest.TestCase):
         self.assertNotIn("Kinh nghiệm hậu kỳ",provider.complete.call_args.args[1][1]["content"])
 
 class PlanningWorkspaceTests(unittest.TestCase):
+    def test_startup_recovery_hands_off_only_after_success(self):
+        from planning_workspace import dispatch_planner_startup
+        from unittest.mock import Mock,call
+        command="Tiếp tục phim"
+        for outcome in (False,None,1,"success"):
+            with self.subTest(outcome=outcome):
+                flow=Mock();flow.restore.return_value=outcome
+                self.assertFalse(dispatch_planner_startup(command,True,flow.restore,flow.compose))
+                self.assertEqual(flow.mock_calls,[call.restore()])
+        flow=Mock();flow.restore.return_value=True
+        self.assertTrue(dispatch_planner_startup(command,True,flow.restore,flow.compose))
+        self.assertEqual(flow.mock_calls,[call.restore(),call.compose(initial_command=command)])
+        flow.reset_mock()
+        self.assertTrue(dispatch_planner_startup(None,True,flow.restore,flow.compose))
+        self.assertEqual(flow.mock_calls,[call.restore()])
+        flow.reset_mock()
+        self.assertTrue(dispatch_planner_startup(command,False,flow.restore,flow.compose))
+        self.assertEqual(flow.mock_calls,[call.compose(initial_command=command)])
+        flow.reset_mock()
+        self.assertTrue(dispatch_planner_startup(None,False,flow.restore,flow.compose))
+        self.assertEqual(flow.mock_calls,[])
+        flow.restore.side_effect=ValueError("Invalid checkpoint")
+        with self.assertRaises(ValueError):
+            dispatch_planner_startup(command,True,flow.restore,flow.compose)
+        flow.compose.assert_not_called()
+
     def draft(self):
         from planning_workspace import KIND,SOURCES
         from character_memory import parse_editor

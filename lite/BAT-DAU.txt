@@ -76,6 +76,10 @@ Tiếp tục hồ sơ phim mở danh sách điểm tự lưu gần đây; xem ng
 ý tưởng, số cảnh, tỷ lệ và nguồn rồi chọn bản cần mở. Chọn tệp khác
 nếu không thấy bản cần dùng. Không tự đọc thư mục clip, gọi AI
 hoặc tạo lại cảnh khi mới mở danh sách. Bản đã thay đổi cần chọn lại.
+Ví dụ "Tiếp tục hồ sơ phim: Tiếp tục phim" sẽ mở hộp lệnh sản xuất
+với bản nháp sau khi khôi phục thành công. Nếu hủy hoặc khôi phục lỗi,
+không mở hộp lệnh. Hủy hộp lệnh vẫn giữ hồ sơ vừa khôi phục; chỉ thực
+hiện bước sản xuất sau khi kiểm tra và xác nhận lệnh.
 Bấm Xem thử phim để kiểm tra cả lời thoại, tiếng nền, nhạc nền và
 phụ đề trước khi xuất MP4. Bản tạm có độ phân giải thấp hơn và mở
 bằng trình phát mặc định. Sau khi xuất MP4, chọn mở phim vừa xuất. 

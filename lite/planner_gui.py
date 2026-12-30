@@ -19,7 +19,7 @@ from quality_gui import open_quality,open_production_progress
 from scene_progress import sync_progress,update_continuity,update_style,generation_selection,review_existing_assembly,assembly_review_summary
 from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
-from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder,list_autosave_records,load_autosave_record
+from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder,list_autosave_records,load_autosave_record,dispatch_planner_startup
 
 def choose_autosave_record(parent,palette,listing,*,smoke=False):
     """Display actual checkpoint summaries, never auto-select a production workspace."""
@@ -90,7 +90,6 @@ def choose_autosave_record(parent,palette,listing,*,smoke=False):
 
 
 def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None,initial_command=None,initial_recovery=False):
-    if initial_command is not None and initial_recovery:raise ValueError("Chọn soạn lệnh hoặc khôi phục hồ sơ, không thực hiện cùng lúc.")
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -1570,6 +1569,31 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if not apply_checkpoint(checkpoint,window) or progress_folder!=Path(temp).resolve():
                     raise RuntimeError("Confirmed checkpoint folder was not restored")
             if capture_workspace()!=before_checkpoint:raise RuntimeError("Checkpoint changed saved project data")
+            draft_command="Tiếp tục phim"
+            # Exercise the actual catalog/confirmation path, not just routing.
+            with patch("planner_gui.autosave_folder",return_value=catalog_folder),patch("planner_gui.choose_autosave_record",return_value=None):
+                next_dialog=Mock()
+                if dispatch_planner_startup(draft_command,True,open_autosave,next_dialog):
+                    raise RuntimeError("Cancelled catalog reported success")
+                next_dialog.assert_not_called()
+            with patch("planner_gui.autosave_folder",return_value=catalog_folder),patch("planner_gui.choose_autosave_record",return_value=chosen),patch.object(messagebox,"askyesnocancel",return_value=None):
+                if dispatch_planner_startup(draft_command,True,open_autosave,next_dialog):
+                    raise RuntimeError("Cancelled checkpoint reported success")
+                next_dialog.assert_not_called()
+            with patch("planner_gui.autosave_folder",return_value=catalog_folder),patch("planner_gui.choose_autosave_record",return_value=chosen),patch("planner_gui.load_autosave_record",side_effect=[checkpoint,ValueError("Changed fixture")]),patch.object(messagebox,"askyesnocancel",return_value=True),patch.object(messagebox,"showwarning") as warn:
+                if dispatch_planner_startup(draft_command,True,open_autosave,next_dialog):
+                    raise RuntimeError("Changed checkpoint reported success")
+                warn.assert_called_once();next_dialog.assert_not_called()
+            # Deliberately change the active draft so ordering is observable.
+            idea.insert("end"," Changed before recovery")
+            def compose_recovered(*,initial_command):
+                if capture_workspace()!=before_checkpoint or progress_folder!=Path(temp).resolve():
+                    raise RuntimeError("Command opened before checkpoint restored")
+                planning_command_dialog(smoke=True,initial_command=initial_command)
+            with patch("planner_gui.autosave_folder",return_value=catalog_folder),patch("planner_gui.choose_autosave_record",return_value=chosen),patch.object(messagebox,"askyesnocancel",return_value=True):
+                if not dispatch_planner_startup(draft_command,True,open_autosave,compose_recovered):
+                    raise RuntimeError("Confirmed recovery did not open the command draft")
+            if capture_workspace()!=before_checkpoint:raise RuntimeError("Dismissed draft changed recovered project")
             progress_dialog(smoke=True)
             if capture_workspace()["sceneProgress"]["redo"]!=[1]:raise RuntimeError("Progress flag did not persist")
             if capture_workspace()["plan"]["shots"][0]["prompt"]!="Revised outdoor scene" or "Revised outdoor scene" not in result.get("1.0","end"):
@@ -1734,9 +1758,6 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
     poll_id=window.after(100,poll)
     auto_baseline=(capture_workspace(),progress_folder)
     auto_id=window.after(5000,auto_tick)
-    if initial_command is not None:
-        # Prefill only after the new planner is initialized. The existing
-        # dialog retains its validation and explicit production confirmation.
-        planning_command_dialog(initial_command=initial_command)
-    elif initial_recovery:
-        open_autosave()
+    # Recovery is consent-gated. The next command is only a draft in the
+    # established confirmation dialog, never a production action by itself.
+    dispatch_planner_startup(initial_command,initial_recovery,open_autosave,planning_command_dialog)

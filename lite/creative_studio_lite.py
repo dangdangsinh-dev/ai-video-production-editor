@@ -1652,6 +1652,10 @@ def route_quick_local_command(command):
         if not separator or not body.strip():
             raise ValueError("Nhập Chỉ chỉnh Timeline: rồi ghi thiết lập cần chỉnh.")
         return "timeline",body.strip()
+    if separator and actions.get(fold(prefix))=="planning_resume":
+        if not body.strip():
+            raise ValueError("Nhập lệnh sản xuất sau dấu hai chấm hoặc bỏ dấu hai chấm để chỉ khôi phục hồ sơ.")
+        return "planning_resume",body.strip()
     if fold(prefix)=="lenh san xuat":
         if not separator or not body.strip():
             raise ValueError("Nhập Lệnh sản xuất: rồi ghi yêu cầu lập cảnh hoặc bước sản xuất.")
@@ -2361,6 +2365,7 @@ def choose_quick_local_command(parent,initial,*,smoke=False):
     heading.pack(anchor="w",pady=(0,5))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
     hint=ttk.Label(frame,text="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow\n"
+        "Tiếp tục hồ sơ phim: Tiếp tục phim\n"
         "Mở lập cảnh · Tiếp tục hồ sơ phim · Mở dự án · Kiểm tra MP4\n"
         "Mở nhật ký hậu kỳ · Tiếp tục bản dựng đã lưu · Chỉ chỉnh Timeline: …",
         wraplength=540,style="Muted.TLabel",justify="left")
@@ -3499,7 +3504,7 @@ def gui(smoke=False):
         elif route=="undo":undo_timeline_command()
         elif route=="planner":planner()
         elif route=="planning":planner(initial_command=draft)
-        elif route=="planning_resume":planner(initial_recovery=True)
+        elif route=="planning_resume":planner(initial_recovery=True,initial_command=draft)
         elif route=="open_project":open_project_ui()
         elif route=="source_check":quality_dialog()
         elif route=="movie_check":postflight_dialog()
@@ -3847,7 +3852,17 @@ def gui(smoke=False):
             quick_text.set("Tiếp tục hồ sơ phim")
             with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
                 quick_button.invoke();launch.assert_called_once();render.assert_not_called()
-                if launch.call_args.kwargs["initial_recovery"] is not True:raise RuntimeError("Planning resume did not open checkpoint selection")
+                if launch.call_args.kwargs["initial_recovery"] is not True or launch.call_args.kwargs["initial_command"] is not None:
+                    raise RuntimeError("Plain planning resume did not open checkpoint selection alone")
+            resume_command="Tiếp tục hồ sơ phim: Tiếp tục phim"
+            if choose_quick_local_command(root,resume_command,smoke=True)!=(resume_command,"planning_resume","Tiếp tục phim"):
+                raise RuntimeError("Resume command center did not preserve the production draft")
+            quick_text.set(resume_command)
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if launch.call_args.kwargs["initial_recovery"] is not True or launch.call_args.kwargs["initial_command"]!="Tiếp tục phim":
+                    raise RuntimeError("Resume production draft not forwarded to planner")
+            if snapshot_project()!=editor_before:raise RuntimeError("Resume command changed editor state")
             for text in ("Mở dự án","Tiếp tục bản dựng đã lưu"):
                 quick_text.set(text)
                 with patch.object(engine,"choose_recent_project",return_value=None) as recent,patch.object(engine,"assemble") as render:

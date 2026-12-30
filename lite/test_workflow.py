@@ -22,6 +22,9 @@ class WorkflowTests(unittest.TestCase):
             ("mo ai lap canh!",("planner",None)),
             ("Tiếp tục hồ sơ phim",("planning_resume",None)),
             ("khoi phuc ban tu luu!",("planning_resume",None)),
+            ("Tiếp tục hồ sơ phim: Tiếp tục phim",("planning_resume","Tiếp tục phim")),
+            (" KHOI PHUC BAN TU LUU : Bước: Lập cảnh\nÝ tưởng: nhớ nhau ",("planning_resume","Bước: Lập cảnh\nÝ tưởng: nhớ nhau")),
+            ("Tiếp tục hồ sơ phim; xuất MP4",("render","Tiếp tục hồ sơ phim; xuất MP4")),
             ("Mở dự án",("open_project",None)),
             ("Kiểm tra kỹ thuật dự án",("source_check",None)),
             ("Kiểm tra MP4",("movie_check",None)),
@@ -34,7 +37,7 @@ class WorkflowTests(unittest.TestCase):
         )
         for draft,expected in cases:
             with self.subTest(draft=draft):self.assertEqual(route_quick_local_command(draft),expected)
-        for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  ","Lệnh sản xuất","Lệnh sản xuất:  "):
+        for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  ","Lệnh sản xuất","Lệnh sản xuất:  ","Tiếp tục hồ sơ phim:","Khôi phục bản tự lưu:  "):
             with self.subTest(draft=draft),self.assertRaises(ValueError):route_quick_local_command(draft)
 
     def test_movie_settings_commands_reuse_parser_without_changing_media(self):

@@ -26,6 +26,15 @@ KEYS={"schemaVersion","kind","idea","skillId","count","ratio","source","memory",
       "style","styleReferences","styleSkill","experience","plan"}
 
 
+def dispatch_planner_startup(initial_command,initial_recovery,restore,compose):
+    """Offer a draft only after an explicitly successful recovery (or fresh planning)."""
+    if initial_recovery and restore() is not True:
+        return False
+    if initial_command is not None:
+        compose(initial_command=initial_command)
+    return True
+
+
 def validate_workspace(value,skills=None):
     if (not isinstance(value,dict) or type(value.get("schemaVersion")) is not int
             or value["schemaVersion"] not in (1,2,3) or value.get("kind")!=KIND
