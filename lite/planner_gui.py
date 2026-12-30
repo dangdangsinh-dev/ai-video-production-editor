@@ -21,6 +21,21 @@ from scene_progress_gui import open_scene_progress
 from production_memory import experience_context,settings_text,audio_context,choose_movie_experience,memory_folder,list_records
 from planning_workspace import KIND, SOURCES, validate_workspace, load_workspace, save_workspace, workspace_warnings, plan_settings_mismatch,save_resume,load_resume,confirmed_resume_folder,AutoResume,autosave_folder,list_autosave_records,load_autosave_record,dispatch_planner_startup,make_draft_hint,matching_draft_hint,make_draft_project_guard
 
+
+def scoped_variable_traces(owner):
+    """Remove Tcl variable callbacks on the owning window's main-thread destruction."""
+    traces=[]
+    def register(variable,callback):
+        traces.append((variable,variable.trace_add("write",callback)))
+    def cleanup(event):
+        if event.widget is not owner:return
+        for variable,trace in traces:
+            try:variable.trace_remove("write",trace)
+            except tk.TclError:pass
+        traces.clear()
+    owner.bind("<Destroy>",cleanup,add="+")
+    return register
+
 def choose_autosave_record(parent,palette,listing,*,smoke=False):
     """Display actual checkpoint summaries, never auto-select a production workspace."""
     from datetime import datetime
@@ -381,8 +396,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         launch("models",provider.models)
 
     provider_combo.bind("<<ComboboxSelected>>",reset_provider)
+    planner_trace=scoped_variable_traces(window)
     for var in (port,token):
-        var.trace_add("write",reset_provider)
+        planner_trace(var,reset_provider)
     def generate_plan(*,on_return=None):
         nonlocal pending_skill
         if not consent.get():
@@ -980,6 +996,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         settings=tk.Toplevel(window);settings.title("Tạo phim MP4 tự động");settings.geometry("650x490")
         settings.minsize(500,350);settings.transient(window);settings.grab_set()
         settings.configure(bg=palette["bg"])
+        movie_trace=scoped_variable_traces(settings)
         footer=ttk.Frame(settings,padding=(16,8));footer.pack(side="bottom",fill="x")
         host=ttk.Frame(settings);host.pack(fill="both",expand=True)
         scroll=ttk.Scrollbar(host,orient="vertical");scroll.pack(side="right",fill="y")
@@ -999,10 +1016,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         review_text=assembly_review_summary(review_guard[1]) if review_guard is not None else ""
         if review_text:
             ttk.Label(body,text=review_text,wraplength=450,style="Muted.TLabel").pack(anchor="w",pady=(0,5))
-        sound=tk.StringVar();captions=tk.StringVar();fade=tk.StringVar(value="Không")
-        music=tk.StringVar();music_volume=tk.StringVar(value="25");voice_volume=tk.StringVar(value="100")
-        keep_original=tk.BooleanVar(value=False);ambient_level=tk.IntVar(value=25)
-        whisper=tk.StringVar();dialogue_text=tk.StringVar();voice_status=tk.StringVar(value="Chưa có lời thoại")
+        sound=tk.StringVar(master=settings);captions=tk.StringVar(master=settings);fade=tk.StringVar(master=settings,value="Không")
+        music=tk.StringVar(master=settings);music_volume=tk.StringVar(master=settings,value="25");voice_volume=tk.StringVar(master=settings,value="100")
+        keep_original=tk.BooleanVar(master=settings,value=False);ambient_level=tk.IntVar(master=settings,value=25)
+        whisper=tk.StringVar(master=settings);dialogue_text=tk.StringVar(master=settings);voice_status=tk.StringVar(master=settings,value="Chưa có lời thoại")
         dialogue={}
         def select_file(var,kinds):
             path=filedialog.askopenfilename(parent=settings,filetypes=kinds)
@@ -1073,8 +1090,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         original_check.pack(anchor="w",pady=(4,0))
         ambient_row=ttk.Frame(body);ambient_row.pack(fill="x",pady=4)
         ttk.Label(ambient_row,text="Nền gốc khi có thoại").pack(side="left")
-        ambient_readout=tk.StringVar(value="25%")
-        ambient_level.trace_add("write",lambda *_:ambient_readout.set(f"{ambient_level.get()}%"))
+        ambient_readout=tk.StringVar(master=settings,value="25%")
+        movie_trace(ambient_level,lambda *_:ambient_readout.set(f"{ambient_level.get()}%"))
         ttk.Label(ambient_row,textvariable=ambient_readout,width=5,anchor="e").pack(side="right")
         ambient_slider=tk.Scale(ambient_row,from_=0,to=100,resolution=1,orient="horizontal",variable=ambient_level,
             length=150,width=9,sliderlength=16,showvalue=False,takefocus=True,bg=palette["bg"],
@@ -1085,7 +1102,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             has_voice=bool(sound.get() or dialogue)
             original_check.configure(state="disabled" if has_voice else "normal")
             ambient_slider.configure(state="normal" if has_voice else "disabled")
-        sound.trace_add("write",sync_sound_mode);sync_sound_mode()
+        movie_trace(sound,sync_sound_mode);sync_sound_mode()
         levels=ttk.Frame(body);levels.pack(fill="x",pady=6)
         ttk.Label(levels,text="Lời thoại %").pack(side="left")
         ttk.Spinbox(levels,from_=0,to=100,textvariable=voice_volume,width=5).pack(side="left",padx=(4,14))
@@ -1192,19 +1209,27 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if scene_voice_conflict(settings):return
             from creative_studio_lite import LocalVoice,input_stat_signature
             from comfy_bridge import revise_movie_scene_dialogue
+            from vietnamese_voice_bridge import scene_character_names
             count=len(movie_plan["shots"])
             w=tk.Toplevel(settings);scene_voice_window=w
-            w.title("Giọng AI v4.0 theo cảnh");w.geometry("520x370");w.minsize(420,320)
+            w.title("Giọng AI v4.0 theo cảnh");w.geometry("520x410");w.minsize(420,355)
             w.transient(settings);w.grab_set()
             area=ttk.Frame(w,padding=14);area.pack(fill="both",expand=True)
             labels=[f"Cảnh {i:02}" for i in range(1,count+1)]
-            selected=tk.StringVar(value=labels[next((i for i in range(count) if i+1 not in dialogue),0)])
+            selected=tk.StringVar(master=w,value=labels[next((i for i in range(count) if i+1 not in dialogue),0)])
             header=ttk.Frame(area);header.pack(fill="x")
             ttk.Label(header,text="Chọn cảnh:").pack(side="left")
             scene_box=ttk.Combobox(header,textvariable=selected,values=labels,width=12,state="readonly")
             scene_box.pack(side="left",padx=8)
-            assigned=tk.StringVar();ttk.Label(header,textvariable=assigned,style="Muted.TLabel").pack(side="right")
-            description=tk.StringVar();source_status=tk.StringVar()
+            assigned=tk.StringVar(master=w);ttk.Label(header,textvariable=assigned,style="Muted.TLabel").pack(side="right")
+            speaker_row=ttk.Frame(area);speaker_row.pack(fill="x",pady=(6,0))
+            ttk.Label(speaker_row,text="Nhân vật đọc:").pack(side="left")
+            no_character="Không gán"
+            speaker_choice=tk.StringVar(master=w,value=no_character)
+            speaker_box=ttk.Combobox(speaker_row,textvariable=speaker_choice,state="readonly",width=22)
+            speaker_box.pack(side="left",padx=8,fill="x",expand=True)
+            speaker_options={no_character:None};speaker_by_scene={};speaker_scene=None
+            description=tk.StringVar(master=w);source_status=tk.StringVar(master=w)
             ttk.Label(area,textvariable=description,wraplength=390,style="Muted.TLabel").pack(anchor="w",pady=(8,4))
             ttk.Label(area,textvariable=source_status,wraplength=390,style="Section.TLabel").pack(anchor="w",pady=(4,4))
             preview=tk.Text(area,height=5,wrap="word",bg=palette["field"],fg=palette["text"],font=("Segoe UI",11),state="disabled")
@@ -1215,8 +1240,17 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             def summary(entry):
                 if entry is None:return "Chưa có lời thoại"
                 return "Giọng Piper đã gán" if isinstance(entry[0],LocalVoice) else "Bản thu: "+Path(entry[0]).name
+            def chosen_character():return speaker_options.get(speaker_choice.get())
             def refresh(*_):
+                nonlocal speaker_scene,speaker_options
                 n=number();shot=movie_plan["shots"][n-1]
+                if speaker_scene!=n:
+                    if speaker_scene is not None:speaker_by_scene[speaker_scene]=speaker_choice.get()
+                    speaker_options={no_character:None,**{f"Nhân vật: {name}":name for name in scene_character_names(shot,memory)}}
+                    speaker_box.configure(values=tuple(speaker_options))
+                    previous=speaker_by_scene.get(n,no_character)
+                    speaker_choice.set(previous if previous in speaker_options else no_character)
+                    speaker_scene=n
                 desc=str(shot.get("description") or shot.get("prompt") or "")
                 description.set(desc[:180]+("…" if len(desc)>180 else ""))
                 entry=dialogue.get(n);source_status.set(summary(entry))
@@ -1248,17 +1282,18 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 nonlocal voice_ticket
                 if draft_saving or voice_ticket is not None or scene_voice_conflict(w):return
                 from voice_bridge_gui import open_voice_bridge
-                n=number();before=movie_voice_state();old=dialogue.get(n)
+                n=number();before=movie_voice_state();old=dialogue.get(n);character=chosen_character()
                 ticket=object();voice_ticket=ticket
                 def current():
                     return (voice_ticket is ticket and scene_voice_window is w and w.winfo_exists()
-                        and settings.winfo_exists() and not draft_saving and number()==n and movie_voice_state()==before)
+                        and settings.winfo_exists() and not draft_saving and number()==n and chosen_character()==character
+                        and movie_voice_state()==before)
                 def use_take(path,caption):
                     nonlocal voice_ticket
                     if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại cảnh cần lồng tiếng.")
                     rows,text=revise_movie_scene_dialogue(dialogue,dialogue_text.get(),count,n,take=path,caption=caption,music=music.get())
                     take,line=rows[n];signature=input_stat_signature(take.stat())
-                    note=f"Cảnh {n}: "+("thay lời thoại đang gán?" if old else "dùng bản thu này?")+f"\n{summary(old)} → {take.name}\n{line}"
+                    note=f"Cảnh {n}"+(f" · {character}" if character else "")+": "+("thay lời thoại đang gán?" if old else "dùng bản thu này?")+f"\n{summary(old)} → {take.name}\n{line}"
                     note+=f"\nGiữ các cảnh khác, nền gốc {ambient_level.get()}% và lời thoại {voice_volume.get()}%. Chưa xuất phim."
                     if not messagebox.askyesno("Gán bản thu vào cảnh",note,parent=w):return False
                     if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi trong lúc xác nhận.")
@@ -1268,7 +1303,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     apply_revision(rows,text)
                     return True
                 try:
-                    child=open_voice_bridge(w,on_audio=use_take,initial_text=old[1] if old else "",scene=True,palette=palette)
+                    kwargs={"character":character} if character else {}
+                    child=open_voice_bridge(w,on_audio=use_take,initial_text=old[1] if old else "",scene=True,palette=palette,**kwargs)
                     if child is not None:
                         def bridge_closed(event):
                             nonlocal voice_ticket
@@ -1295,8 +1331,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             remove_button=ttk.Button(actions,text="Bỏ thoại",command=remove_scene);remove_button.pack(side="left")
             close_button=ttk.Button(actions,text="Đóng",command=close);close_button.pack(side="right")
             w.protocol("WM_DELETE_WINDOW",close);w.bind("<Destroy>",destroyed,add="+")
-            selected.trace_add("write",refresh);refresh()
-            if check_layout:return w,selected,create_button,next_button,remove_button,close_button
+            scoped_variable_traces(w)(selected,refresh);refresh()
+            if check_layout:return w,selected,speaker_choice,create_button,next_button,remove_button,close_button
 
         scene_bridge_row=ttk.Frame(body);scene_bridge_row.pack(fill="x",pady=(4,0))
         scene_voice_button=ttk.Button(scene_bridge_row,text="Giọng AI v4.0 theo cảnh…",command=open_scene_voice_dialog)
@@ -1324,7 +1360,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 records=[{"schemaVersion":1,"name":"Kiểm thử",**export_snapshot(sample)} for _ in range(2)]
             else:stored,invalid=list_records(memory_folder());records=list(stored.values())
         except (ValueError,OSError) as error:record_error=str(error)
-        experience_status=tk.StringVar()
+        experience_status=tk.StringVar(master=settings)
         row=ttk.Frame(body);row.pack(fill="x",pady=(2,4))
         experience_button=ttk.Button(row,text="Dùng kinh nghiệm",command=lambda:apply_movie_experience())
         experience_button.pack(side="left")
@@ -1352,7 +1388,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             for key,var in (("ambient_volume",ambient_level),("voice_volume",voice_volume),("music_volume",music_volume)):
                 if key in controls:var.set(controls[key])
             experience_status.set("Đã nạp thiết lập; có thể chỉnh lại.")
-        for var in (sound,music,keep_original):var.trace_add("write",refresh_movie_experience)
+        for var in (sound,music,keep_original):movie_trace(var,refresh_movie_experience)
         refresh_movie_experience()
 
         def movie_command_context():
@@ -1660,17 +1696,30 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if dialogue!=wanted or collect_options()["dialogue"]!=wanted:
                     raise RuntimeError("Piper and recorded dialogue did not survive application")
                 if ambient_level.get()!=42 or voice_volume.get()!="83":raise RuntimeError("Dialogue import changed mix")
-                manager,selected,create,next_missing,remove,close=open_scene_voice_dialog()
+                with patch("vietnamese_voice_bridge.scene_character_names",return_value=("Đinh","Ninh")):
+                    manager,selected,speaker_choice,create,next_missing,remove,close=open_scene_voice_dialog()
                 selected.set("Cảnh 01");before=movie_voice_state()
+                if speaker_choice.get()!="Không gán":raise RuntimeError("Character was automatically selected")
+                speaker_choice.set("Nhân vật: Ninh")
                 callbacks=[]
-                def declined_scene(_parent,*,on_audio,initial_text,scene,palette):
-                    if not scene or initial_text!="Xin chào!":raise AssertionError("Wrong scene dialogue passed to bridge")
+                def declined_scene(_parent,*,on_audio,initial_text,scene,palette,character=None):
+                    if not scene or initial_text!="Xin chào!" or character!="Ninh":raise AssertionError("Wrong scene dialogue or character passed to bridge")
                     callbacks.append(on_audio)
                     if on_audio(take,"Lời mới"):raise AssertionError("Declined scene voice applied")
                 with patch("voice_bridge_gui.open_voice_bridge",side_effect=declined_scene),patch.object(messagebox,"askyesno",return_value=False) as confirm:
                     create.invoke()
                     if confirm.call_count!=1:raise RuntimeError("Scene voice confirmation count incorrect")
                 if movie_voice_state()!=before:raise RuntimeError("Declined scene voice changed settings")
+                def changed_character(_parent,*,on_audio,initial_text,scene,palette,character=None):
+                    if character!="Ninh":raise AssertionError("Wrong saved character selected")
+                    speaker_choice.set("Nhân vật: Đinh")
+                    try:on_audio(take,"Lời mới")
+                    except ValueError:pass
+                    else:raise AssertionError("Changed character selection accepted")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=changed_character),patch.object(messagebox,"askyesno") as confirm:
+                    create.invoke()
+                    if confirm.called or dialogue!=wanted:raise RuntimeError("Stale character received a take")
+                speaker_choice.set("Không gán")
                 try:callbacks[0](take,"Lời mới")
                 except ValueError:pass
                 else:raise RuntimeError("Closed scene bridge callback was accepted")
@@ -1737,7 +1786,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 next_missing.invoke()
                 if int(selected.get().split()[-1]) in dialogue:raise RuntimeError("Next missing selected an assigned scene")
                 close.invoke()
-                if manager.winfo_exists():raise RuntimeError("Scene voice window did not close")
+                if manager.winfo_exists() or selected.trace_info():raise RuntimeError("Scene voice window retained callbacks")
                 clear_dialogue()
             if not movie_voice_button.winfo_ismapped():raise RuntimeError("Movie voice button not mapped")
             sound.set("")
@@ -1755,6 +1804,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             if (canvas.yview()[1]<.99 or hint_y<0 or hint_y+final_hint.winfo_height()>canvas.winfo_height()+1):
                 raise RuntimeError("Movie options cannot scroll to final settings")
             dismiss()
+            if any(var.trace_info() for var in (sound,music,keep_original,ambient_level)):
+                raise RuntimeError("Movie settings retained Tcl variable callbacks")
         return settings
     comfy_button=ttk.Button(video_actions,text="Tạo clip ComfyUI cục bộ",command=start_comfy,state="disabled");comfy_button.pack(side="left")
     stop_comfy=ttk.Button(video_actions,text="Dừng chờ",command=batch_cancel.set,state="disabled");stop_comfy.pack(side="left",padx=8)

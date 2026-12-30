@@ -9,6 +9,21 @@ from production_planner import load_skills,suggest_skill,list_models,create_plan
 LOCAL={"name":"qwen:7b","size":1000,"details":{"format":"gguf"}}
 SHOT={"description":"Cảnh thật","prompt":"Original scene","motionPrompt":"Steady camera","characters":["Đinh","Ninh"],"environment":"Cafe"}
 class PlannerTests(unittest.TestCase):
+    def test_scoped_variable_traces_are_removed_only_with_owning_window(self):
+        from planner_gui import scoped_variable_traces
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        owner=Mock();var=Mock();var.trace_add.return_value="trace-1"
+        callback=Mock()
+        register=scoped_variable_traces(owner)
+        register(var,callback)
+        var.trace_add.assert_called_once_with("write",callback)
+        cleanup=owner.bind.call_args.args[1]
+        cleanup(SimpleNamespace(widget=object()))
+        var.trace_remove.assert_not_called()
+        cleanup(SimpleNamespace(widget=owner));cleanup(SimpleNamespace(widget=owner))
+        var.trace_remove.assert_called_once_with("write","trace-1")
+
     def setUp(self):
         self.skills=load_skills()
         self.skill=next(x for x in self.skills if x["id"]=="romance")

@@ -109,6 +109,60 @@ class VoiceBridgeTests(unittest.TestCase):
                 p.write_text(bad,encoding="utf-8")
                 self.assertEqual(bridge.load_voice_preferences(p),bridge.VoicePreferences())
 
+    def test_character_voice_names_offer_cast_or_memory_without_guessing(self):
+        memory={"characters":[{"name":"Đinh"},{"name":"Ninh"},{"name":"đinh"},{"name":"Bad\nName"}]}
+        self.assertEqual(bridge.scene_character_names({"characters":[" Ninh ","ninh","Đinh"]},memory),("Ninh","Đinh"))
+        self.assertEqual(bridge.scene_character_names({"characters":[]},memory),("Đinh","Ninh"))
+        self.assertEqual(bridge.scene_character_names({"characters":[None,"a|b"]},None),())
+        self.assertEqual(bridge.character_voice_key("ĐI\u0302NH"),"đînh")
+        self.assertEqual(bridge.character_voice_key(" ĐINH "),"đinh")
+
+    def test_character_preferences_roundtrip_independent_explicit_save_and_stale_guard(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);path=base/"characters.json"
+            ding=bridge.VoicePreferences("Minh Quân","v3nano","wav",1.0)
+            ninh=bridge.VoicePreferences("Giọng Ninh","v3turbo","mp3",0.9)
+            generic=base/"scene.json";bridge.save_voice_preferences(generic,ding)
+            original=generic.read_bytes()
+            with patch.object(bridge,"_request",side_effect=AssertionError("Must not contact provider")):
+                self.assertEqual(bridge.load_character_voice_preferences(path),{})
+                self.assertFalse(path.exists())
+                bridge.save_character_voice_preferences(path,"Đinh",ding)
+                bridge.save_character_voice_preferences(path,"Ninh",ninh)
+                self.assertEqual(bridge.load_character_voice_preferences(path),{"đinh":ding,"ninh":ninh})
+                changed=bridge.VoicePreferences("Giọng mới","v3nano","wav",0.85)
+                with self.assertRaisesRegex(ValueError,"đã đổi"):
+                    bridge.save_character_voice_preferences(path,"ĐINH",changed)
+                self.assertEqual(bridge.save_character_voice_preferences(path,"ĐINH",changed,expected=ding),changed)
+                self.assertEqual(bridge.load_character_voice_preferences(path),{"đinh":changed,"ninh":ninh})
+                self.assertEqual(generic.read_bytes(),original)
+                self.assertFalse(any(base.glob(".voice-bridge-*.tmp")))
+                with self.assertRaisesRegex(ValueError,"đã đổi"):
+                    bridge.save_character_voice_preferences(path,"Đinh",ding,expected=ding)
+
+    def test_character_preferences_invalid_library_never_overwritten_and_bounded(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"characters.json";prefs=bridge.VoicePreferences()
+            for bad in (b"not json",b'{"version":2,"profiles":{}}',
+                        b'{"version":true,"profiles":{}}',b'{"version":1,"profiles":{},"profiles":{}}',
+                        b'{"version":1,"profiles":{"Ninh":{"voice":"X","mode":"v3nano","format":"wav","speed":1}}}',
+                        b'{"version":1,"profiles":{"ninh":{"voice":"X","mode":"bad","format":"wav","speed":1}}}',
+                        b'x'*(bridge.MAX_CHARACTER_VOICE_BYTES+1)):
+                path.write_bytes(bad)
+                with self.assertRaises(ValueError):bridge.load_character_voice_preferences(path)
+                with self.assertRaises(ValueError):bridge.save_character_voice_preferences(path,"Ninh",prefs)
+                self.assertEqual(path.read_bytes(),bad)
+            path.unlink()
+            with patch.object(bridge,"MAX_CHARACTER_VOICES",2):
+                bridge.save_character_voice_preferences(path,"Đinh",prefs);bridge.save_character_voice_preferences(path,"Ninh",prefs)
+                before=path.read_bytes()
+                with self.assertRaises(ValueError):bridge.save_character_voice_preferences(path,"Khác",prefs)
+                self.assertEqual(path.read_bytes(),before)
+            for name in ("","a|b","a\nb","ß"*80):
+                with self.assertRaises(ValueError):bridge.save_character_voice_preferences(path,name,prefs)
+            with self.assertRaises(ValueError):
+                bridge.save_character_voice_preferences(path,"Đinh",bridge.VoicePreferences(speed=float("nan")),expected=prefs)
+
     def test_request_defaults_and_validation(self):
         body = bridge.voice_request("  Chào em  ")
         self.assertEqual(body["text"], "Chào em")
