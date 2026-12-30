@@ -620,7 +620,8 @@ class ComfyTests(unittest.TestCase):
                 if change_at=="before-save":change()
                 def audit(*args,**kwargs):
                     if change_at=="before-render":change()
-                    return Report("Before"),{}
+                    from creative_studio_lite import command_input_manifest
+                    return Report("Before"),command_input_manifest(args[0],full=True)
                 def encode(*args,**kwargs):
                     dest.write_bytes(b"completed movie")
                     if change_at=="after-render":change()
@@ -1341,7 +1342,7 @@ with wave.open(a.f,'wb') as w:
                     output.write_bytes(b"completed movie")
                     return output
                 with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
-                     patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.audit_guarded_command",return_value=(Report("Before"),{})), \
+                     patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.audit_guarded_command",side_effect=lambda p,*_: (Report("Before"),__import__("creative_studio_lite").command_input_manifest(p,full=True))), \
                      patch("creative_studio_lite.verify_command_inputs"),patch("creative_studio_lite.assemble",side_effect=assemble), \
                      patch("creative_studio_lite.command_output_review",side_effect=KeyboardInterrupt("simulate abrupt stop")):
                     with self.assertRaises(KeyboardInterrupt):
@@ -1350,6 +1351,7 @@ with wave.open(a.f,'wb') as w:
                 self.assertFalse((journal.parent/cb.MOVIE_RECOVERY_NAME).exists())
                 state=cb.load_movie_run(journal)
                 self.assertEqual(state["stage"],"prepared" if stop_at=="encode" else "encoded")
+                self.assertEqual(state["sourceProof"][0],1)
                 self.assertEqual(output.exists(),stop_at=="postflight")
                 self.assertTrue(cb.verify_movie_run_project(state).is_file())
 
@@ -1365,7 +1367,7 @@ with wave.open(a.f,'wb') as w:
             def assemble(*args,**kwargs):
                 output.write_bytes(b"completed movie");return output
             with patch.object(cb,"executable",return_value="ffmpeg"),patch.object(cb,"probe",return_value={"streams":[{"codec_type":"video"}]}), \
-                 patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.audit_guarded_command",return_value=(Report("Before"),{})), \
+                 patch("creative_studio_lite.verify_h264_engine"),patch("creative_studio_lite.audit_guarded_command",side_effect=lambda p,*_: (Report("Before"),__import__("creative_studio_lite").command_input_manifest(p,full=True))), \
                  patch("creative_studio_lite.verify_command_inputs"),patch("creative_studio_lite.assemble",side_effect=assemble), \
                  patch("creative_studio_lite.command_output_review",return_value=Report("After")),patch.object(cb,"_write_run_marker",side_effect=marker):
                 movie,project=cb.assemble_existing_movie({"ratio":"9:16","shots":[{"shot":1}]},source,output,True,progress=notices.append)
@@ -1374,6 +1376,51 @@ with wave.open(a.f,'wb') as w:
             self.assertEqual(state["stage"],"saved")
             self.assertIn("chưa có mốc xuất",cb.verify_movie_run_output(state))
             self.assertTrue(any("test marker write error" in n for n in notices))
+
+    def test_movie_run_full_source_proof_and_new_run_gate(self):
+        from creative_studio_lite import EditProject,save_edit_project,command_input_manifest,load_edit_project,confirm_saved_source_use
+        from quality_check import Report
+        import os
+        for prepared in ("v2","v1","saved"):
+            with self.subTest(prepared=prepared),tempfile.TemporaryDirectory() as d:
+                base=Path(d).resolve();clip=base/"shot-001.mp4";clip.write_bytes(b"fixture")
+                project=save_edit_project(base/"film.cstudio.json",EditProject((clip,)))
+                draft=load_edit_project(project);output=base/"film.mp4"
+                path=cb.begin_movie_run(project,output,cb.movie_project_digest(project))
+                if prepared=="v2":
+                    cb.record_movie_run_stage(path,"prepared",source_guard=command_input_manifest(draft,full=True))
+                    marker=cb._run_marker_path(base,"prepared")
+                    row=json.loads(marker.read_text(encoding="utf-8"))
+                    self.assertEqual(row["version"],2)
+                    self.assertEqual(set(row["sourceProof"]),{"algorithm","fileCount","sha256"})
+                    self.assertNotIn(str(clip),marker.read_text(encoding="utf-8"))
+                elif prepared=="v1":cb.record_movie_run_stage(path,"prepared")
+                state=cb.load_movie_run(path)
+                journal=cb.make_movie_recovery_project_guard(state)
+                originals={p.name:p.read_bytes() for p in base.iterdir()}
+                with patch("creative_studio_lite.audit_command_plan",side_effect=lambda *_:Report("Fresh")):
+                    report,guard,comparison=cb.audit_movie_run_resume(state,draft)
+                    self.assertIsNotNone(guard)
+                    self.assertEqual(comparison[0],"match" if prepared=="v2" else "unverified")
+                    self.assertTrue(any(code=="resume_sources" for _,code,_ in report.issues))
+                    self.assertEqual({p.name:p.read_bytes() for p in base.iterdir()},originals)
+                    stat=clip.stat();clip.write_bytes(b"changed")
+                    os.utime(clip,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+                    report,guard,comparison=cb.audit_movie_run_resume(state,draft)
+                    self.assertEqual(comparison[0],"changed" if prepared=="v2" else "unverified")
+                    self.assertFalse(confirm_saved_source_use(comparison,lambda _:False))
+                    review=cb.audit_movie_recovery_project(journal)
+                    self.assertTrue(any(code=="recovery_sources" and level==("warning" if prepared=="v2" else "info") for level,code,_ in review.issues))
+                    output.write_bytes(b"old output appeared")
+                    with self.assertRaises(ValueError):cb.audit_movie_run_resume(state,draft)
+                    self.assertEqual(output.read_bytes(),b"old output appeared")
+                if prepared=="v2":
+                    row["sourceProof"]["sha256"]="0"*64
+                    marker.write_text(json.dumps(row),encoding="utf-8")
+                    with self.assertRaises(ValueError):journal.verify()
+                    row["sourceProof"]["fileCount"]=True
+                    marker.write_text(json.dumps(row),encoding="utf-8")
+                    with self.assertRaises(ValueError):cb.load_movie_run(path)
 
     def test_movie_run_routes_and_independent_audit_require_fresh_confirmation(self):
         from quality_check import Report

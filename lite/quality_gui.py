@@ -291,7 +291,7 @@ def open_movie_recovery(parent,palette,failure,on_open_project=None,*,smoke=Fals
     return opened
 
 
-def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=False):
+def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=False,on_resume_run=None):
     """Show durable run evidence without reading media until an explicit action."""
     from tkinter import messagebox
     from comfy_bridge import movie_run_text,make_movie_recovery_project_guard,movie_run_output_route,audit_movie_run_output
@@ -301,8 +301,9 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
     previous=parent.grab_current();window.grab_set()
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     actions=ttk.Frame(body);actions.pack(side="bottom",fill="x",pady=(8,0))
-    source_button=ttk.Button(body,text="Kiểm tra nguồn dự án",command=lambda:open_movie_recovery_source_check(window,palette,project_guard))
-    source_button.pack(anchor="w",pady=(0,6))
+    source_actions=ttk.Frame(body);source_actions.pack(fill="x",pady=(0,6))
+    source_button=ttk.Button(source_actions,text="Kiểm tra nguồn dự án",command=lambda:open_movie_recovery_source_check(window,palette,project_guard))
+    source_button.pack(side="left")
     area=ttk.Frame(body);area.pack(fill="both",expand=True)
     text=tk.Text(area,wrap="word",bg=palette["field"],fg=palette["text"],padx=10,pady=8,relief="flat",font=("Segoe UI",11))
     scroll=ttk.Scrollbar(area,command=text.yview);scroll.pack(side="right",fill="y");text.configure(yscrollcommand=scroll.set)
@@ -327,6 +328,18 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
             if not on_open_project(project_guard.verify(),window,project_guard):return
         except Exception as error:messagebox.showerror("Không mở được dự án",str(error),parent=window);return
         opened=True;close()
+    def resume_run():
+        if on_resume_run is None:return
+        try:decision=movie_run_output_route(state)
+        except (OSError,ValueError,TypeError) as error:messagebox.showwarning("Chưa xác minh được MP4",str(error),parent=window);return
+        if decision["action"]!="open-project":
+            messagebox.showinfo("MP4 đã có",decision["detail"],parent=window);return
+        if not messagebox.askyesno("Dựng bản mới","Chỉ tiếp tục nếu lần dựng cũ đã dừng. Tạo phiên mới từ dự án đã lưu, không ghi đè hay thay editor. Tiếp tục kiểm tra?",parent=window):return
+        close();on_resume_run(state)
+    resume_button=None
+    if on_resume_run is not None:
+        resume_button=ttk.Button(source_actions,text="Dựng bản mới…",command=resume_run)
+        resume_button.pack(side="left",padx=6)
     output_button=ttk.Button(actions,text="Kiểm tra MP4",command=inspect_output);output_button.pack(side="left")
     ttk.Button(actions,text="Đóng",command=close).pack(side="right")
     project_button=ttk.Button(actions,text="Mở dự án",command=open_project,style="Primary.TButton",
@@ -354,6 +367,12 @@ def open_movie_run_recovery(parent,palette,state,on_open_project=None,*,smoke=Fa
                 if (not callable(audit.call_args.args[2]) or audit.call_args.kwargs.get("on_report") is not None
                     or audit.call_args.kwargs.get("allow_lessons") is not False):
                     raise RuntimeError("Independent audit must not attach an original-run report")
+        if resume_button is not None:
+            if not resume_button.winfo_ismapped():raise RuntimeError("Movie resume control clipped")
+            with patch.object(messagebox,"askyesno",return_value=False) as no,patch.object(messagebox,"showinfo") as info:
+                resume_button.invoke()
+                if Path(state["output"]).exists():info.assert_called_once();no.assert_not_called()
+                else:no.assert_called_once();info.assert_not_called()
         close()
         return False
     parent.wait_window(window)
@@ -452,7 +471,7 @@ def choose_recent_movie_recovery(parent,palette,history,*,smoke=False):
     return result[0] if result else None
 
 
-def open_recent_movie_recovery(parent,palette,history,on_open_project=None,*,initialdir=None):
+def open_recent_movie_recovery(parent,palette,history,on_open_project=None,*,initialdir=None,on_resume_run=None):
     """Shared planner/editor entry: discovery or manual browse, no automatic open."""
     from tkinter import filedialog,messagebox
     from pathlib import Path
@@ -481,7 +500,7 @@ def open_recent_movie_recovery(parent,palette,history,on_open_project=None,*,ini
         open_quality(parent,palette,lambda cancel:review_movie_repair_receipt(value,cancel),
                      title="Hồ sơ bản sửa đã lưu (lịch sử)",allow_lessons=False)
         return False
-    if kind=="run":return open_movie_run_recovery(parent,palette,value,on_open_project)
+    if kind=="run":return open_movie_run_recovery(parent,palette,value,on_open_project,**({"on_resume_run":on_resume_run} if on_resume_run is not None else {}))
     return open_movie_recovery(parent,palette,value,on_open_project)
 
 def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False,smoke_dispatch=False,draft_hint=None,export_linked_draft=False,finish_movie=False):

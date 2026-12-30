@@ -1395,7 +1395,7 @@ class ProjectVerificationError(RuntimeError):
     """The requested technical quality gate could not be completed successfully."""
 
 
-def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None,verify_reviewed_source=None,on_prepared=None):
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None,verify_reviewed_source=None,on_prepared=None,on_prepared_sources=None):
     """Render saved settings, with optional technical and reviewed-source gates."""
     if verify_reviewed_source is not None and not verify:
         raise ValueError("Xác minh bộ cảnh cần bật kiểm tra trước/sau xuất.")
@@ -1415,6 +1415,7 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
         if verify_reviewed_source is not None:verify_reviewed_source(project)
         verify_command_inputs(project,guard,cancelled)
         if on_prepared is not None:on_prepared()
+        if on_prepared_sources is not None:on_prepared_sources(project,guard)
     def check_source():
         verify_command_inputs(project,guard,cancelled)
         if verify_reviewed_source is not None:verify_reviewed_source(project)
@@ -3452,7 +3453,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,resume_evidence=None,expected_editor=None,planning_check=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,resume_evidence=None,expected_editor=None,planning_check=None,forbidden_output=None):
         nonlocal worker
         if worker and worker.is_alive():return
         if expected_editor is not None and snapshot_project()!=expected_editor:
@@ -3478,6 +3479,8 @@ def gui(smoke=False):
                 return
             if expected_editor is not None and snapshot_project()!=expected_editor:
                 messagebox.showwarning("Dự án đã thay đổi","Thiết lập đã đổi trong lúc chọn nơi xuất. Kiểm tra lại trước khi dựng.",parent=root);return
+            if forbidden_output is not None and Path(dest).resolve()==Path(forbidden_output).resolve():
+                messagebox.showwarning("Chọn tên mới","Không dùng lại đường dẫn MP4 của nhật ký cũ.",parent=root);return
             if Path(dest).exists():
                 messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
                 return
@@ -3875,11 +3878,37 @@ def gui(smoke=False):
             start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
                   initial_output_name="Creative-Studio-tiep-tuc.mp4",resume_receipt=receipt,resume_evidence=evidence)
         except Exception as error:messagebox.showerror("Không tiếp tục được",str(error)+"\nNếu thiếu nguồn, dùng Mở dự án để nối lại tệp.",parent=root)
+    def resume_movie_run_ui(state):
+        if worker and worker.is_alive():return
+        from comfy_bridge import verify_movie_run_resume,audit_movie_run_resume
+        try:
+            source=verify_movie_run_resume(state)
+            plan=parse_project_command("Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",source)
+            clips=source.clips
+            media=resolve_command_media(plan,clips,audio=source.audio,subtitles=source.subtitles,music=source.music)
+            effective_dialogue=resolve_command_dialogue(plan,clips,source.dialogue)
+            mode,details=describe_assembly_plan(plan,ordered_inputs(clips,plan.reverse,preserve_order=plan.preserve_order),**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            snapshot=command_project_snapshot(plan,clips,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            guard=None;comparison=None
+            def check(cancel_event):
+                nonlocal guard,comparison
+                guard=comparison=None
+                report,checked,result=audit_movie_run_resume(state,snapshot,cancel_event)
+                if not cancel_event.is_set():guard,comparison=checked,result
+                return report
+            if not confirm_assembly_plan(root,mode,"Dựng phiên mới từ dự án trong nhật ký. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở hoặc MP4 cũ.\n\n"+details,check_task=check,require_check=True,title="Dựng bản phục hồi mới"):return
+            if guard is None or comparison is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
+            verify_movie_run_resume(state,snapshot)
+            if not confirm_saved_source_use(comparison,lambda notice:messagebox.askyesno("Xác nhận nguồn hiện tại",notice,parent=root)):return
+            start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
+                  initial_output_name="Creative-Studio-phuc-hoi.mp4",forbidden_output=state["output"],
+                  planning_check=lambda project,cancel:verify_movie_run_resume(state,project))
+        except Exception as error:messagebox.showerror("Không dựng được bản phục hồi",str(error),parent=root)
     def recent_movie_recovery_ui():
         if worker and worker.is_alive():return
         from quality_gui import open_recent_movie_recovery
         open_recent_movie_recovery(root,UI_COLORS,recent_projects_path(),
-            lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard))
+            lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard),on_resume_run=resume_movie_run_ui)
     command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
     command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
         activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])

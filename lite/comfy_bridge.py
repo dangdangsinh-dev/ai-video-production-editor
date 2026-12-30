@@ -488,15 +488,20 @@ def load_movie_run(path):
         raise ValueError("Mốc lưu dự án dựng phim không hợp lệ.")
     output=checked_resume_hint(root["output"])
     if output is None or Path(output).suffix.lower()!=".mp4":raise ValueError("Đường dẫn MP4 không hợp lệ.")
-    stage="saved";identity=None;warnings=None;missing=False
+    stage="saved";identity=None;warnings=None;proof=None;missing=False
     for name in MOVIE_RUN_STAGES:
         marker=_run_marker_path(path.parent,name)
         if not os.path.lexists(marker):missing=True;continue
         row=_read_run_marker(marker)
         extra={"prepared":set(),"encoded":{"movieIdentity"},"reviewed":{"movieIdentity","warnings"}}[name]
+        version=row.get("version") if isinstance(row,dict) else None
+        if name=="prepared" and version==2:extra={"sourceProof"}
         if (missing or not isinstance(row,dict) or set(row)!=common|extra or type(row["version"]) is not int or
-            row["version"]!=1 or row["stage"]!=name or row["runId"]!=root["runId"] or row["projectSha256"]!=root["projectSha256"]):
+            row["version"] not in ((1,2) if name=="prepared" else (1,)) or row["stage"]!=name or row["runId"]!=root["runId"] or row["projectSha256"]!=root["projectSha256"]):
             raise ValueError("Chuỗi mốc dựng phim thiếu hoặc không khớp.")
+        if name=="prepared" and version==2:
+            from creative_studio_lite import _checked_source_proof
+            proof=_checked_source_proof(row["sourceProof"])
         if name=="encoded":
             identity=row["movieIdentity"]
             if (not isinstance(identity,list) or len(identity)!=6 or any(type(v) is not int for v in identity[:5]) or
@@ -507,7 +512,7 @@ def load_movie_run(path):
                 raise ValueError("Mốc kiểm tra MP4 không khớp.")
         stage=name
     return {"path":path,"project":path.parent/"film.cstudio.json","output":Path(output),"stage":stage,
-            "projectSha256":root["projectSha256"],"runId":root["runId"],"movieIdentity":identity,"warnings":warnings}
+            "projectSha256":root["projectSha256"],"runId":root["runId"],"movieIdentity":identity,"warnings":warnings,"sourceProof":proof}
 
 
 def begin_movie_run(project,output,digest):
@@ -523,7 +528,7 @@ def begin_movie_run(project,output,digest):
     return path
 
 
-def record_movie_run_stage(path,stage,*,movie=None,warnings=None):
+def record_movie_run_stage(path,stage,*,movie=None,warnings=None,source_guard=None,cancelled=None):
     """Record actual milestones, never infer them from an existing filename."""
     import os
     state=load_movie_run(path)
@@ -533,6 +538,13 @@ def record_movie_run_stage(path,stage,*,movie=None,warnings=None):
     row={"version":1,"runId":state["runId"],"projectSha256":state["projectSha256"],"stage":stage}
     if stage=="prepared":
         if os.path.lexists(state["output"]):raise ValueError("MP4 xuất hiện trước khi dựng.")
+        if source_guard is not None:
+            from creative_studio_lite import load_edit_project,command_source_proof,verify_command_inputs
+            proof=command_source_proof(source_guard)
+            verify_command_inputs(load_edit_project(state["project"]),source_guard,cancelled)
+            if movie_project_digest(state["project"])!=state["projectSha256"] or os.path.lexists(state["output"]):
+                raise ValueError("Dự án hoặc MP4 thay đổi khi ghi dấu nguồn.")
+            row.update(version=2,sourceProof=proof)
     else:
         if movie is None or Path(movie)!=state["output"]:raise ValueError("MP4 không khớp đích dựng.")
         row["movieIdentity"]=_movie_run_identity(movie)
@@ -548,7 +560,7 @@ def movie_run_text(state):
             "prepared":"Đã kiểm tra nguồn; chưa ghi nhận xuất MP4.",
             "encoded":"Đã ghi nhận xuất MP4; chưa có mốc kiểm tra đạt.",
             "reviewed":f"Đã ghi nhận kiểm tra kỹ thuật đạt, {state['warnings']} cảnh báo."}
-    return labels[state["stage"]]+"\n\nDự án: "+str(state["project"])+"\nMP4 dự kiến: "+str(state["output"])+(
+    return labels[state["stage"]]+"\n\nDự án: "+str(state["project"])+"\nMP4 dự kiến: "+str(state["output"])+("\n\nCó dấu SHA-256 toàn bộ nguồn; chưa đối chiếu hiện tại." if state.get("sourceProof") else "\n\nChưa có dấu SHA-256 toàn bộ nguồn.")+(
         "\n\nĐây là mốc lịch sử, không xác nhận tệp hiện còn nguyên, không chứng minh tác vụ đã dừng. "
         "Kiểm tra MP4 hiện có trước khi dựng lại; không ghi đè hay tự gửi AI. Kiểm tra kỹ thuật không thay thế xem thử phim.")
 
@@ -587,7 +599,7 @@ def _movie_recovery_snapshot(path,value):
                   value.cancelled,value.cause,value.checks)
         return MovieRecoveryCandidate(path,"interrupted",value.stage,evidence)
     evidence=(value["project"],value["output"],value["projectSha256"],value["runId"],
-              tuple(value["movieIdentity"] or ()),value["warnings"])
+              tuple(value["movieIdentity"] or ()),value["warnings"],value.get("sourceProof"))
     return MovieRecoveryCandidate(path,"run",value["stage"],evidence)
 
 
@@ -971,6 +983,26 @@ def save_movie_recovery_transition_copy(proposal,dest,confirmed,cancelled=None):
     return report
 
 
+def movie_run_source_evidence(state):
+    from creative_studio_lite import SavedSourceEvidence
+    proof=state.get("sourceProof")
+    return SavedSourceEvidence("recorded",proof) if proof else SavedSourceEvidence("missing" if state["stage"]=="saved" else "legacy")
+
+
+def movie_recovery_source_evidence(guard):
+    """Use only the bound run, or a matching sibling journal for an interrupted run."""
+    from creative_studio_lite import SavedSourceEvidence
+    import os
+    if guard.journal is not None and guard.journal.kind=="run":
+        state=reopen_recent_movie_recovery(guard.journal)
+        return movie_run_source_evidence(state),guard.journal
+    path=guard.project.parent/MOVIE_RUN_NAME
+    if not os.path.lexists(path):return SavedSourceEvidence("missing"),None
+    # An interruption journal has no run ID; do not attribute a sibling's
+    # history to it merely because the project bytes happen to match.
+    return SavedSourceEvidence("unverified"),None
+
+
 def audit_movie_recovery_project(guard,cancelled=None):
     """Run a new, read-only preflight on exactly the chosen saved draft.
 
@@ -979,7 +1011,7 @@ def audit_movie_recovery_project(guard,cancelled=None):
     even if technical review reports an error.
     """
     from creative_studio_lite import (MissingProjectMedia,load_edit_project,command_input_manifest,
-                                      audit_command_plan,verify_command_inputs)
+                                      audit_command_plan,verify_command_inputs,compare_saved_source_evidence)
     from quality_check import Report,recovery_transition_recommendation,RecoveryTechnicalSnapshot
     if not isinstance(guard,MovieRecoveryProjectGuard):raise ValueError("Chưa chọn dự án phục hồi hợp lệ.")
     cancel=cancelled or threading.Event()
@@ -1004,7 +1036,10 @@ def audit_movie_recovery_project(guard,cancelled=None):
         report.add("error","recovery_project",str(error))
         return next_step(report,"Bước tiếp theo: xem lỗi và chọn dự án hợp lệ; không tự sửa hoặc xuất phim.")
     stop();guard.verify()
-    try:manifest=command_input_manifest(project)
+    evidence=movie_recovery_source_evidence(guard)
+    try:
+        manifest=command_input_manifest(project)
+        full_manifest=command_input_manifest(project,full=True,cancelled=cancel)
     except (OSError,ValueError) as error:
         stop();guard.verify()
         report=Report("Chưa xác minh được nguồn dự án phục hồi")
@@ -1017,6 +1052,8 @@ def audit_movie_recovery_project(guard,cancelled=None):
             raise ValueError("Đường dẫn nguồn đã thay đổi; kiểm tra lại: "+str(error)) from error
         if fresh!=project:raise ValueError("Đường dẫn nguồn đã đổi trong lúc kiểm tra; không dùng kết quả.")
         verify_command_inputs(project,manifest)
+        verify_command_inputs(project,full_manifest,cancel)
+        if movie_recovery_source_evidence(guard)!=evidence:raise ValueError("Dấu nguồn đã đổi; kiểm tra lại.")
         guard.verify();stop()
     verify_current()
     report=audit_command_plan(project,cancel)
@@ -1027,7 +1064,9 @@ def audit_movie_recovery_project(guard,cancelled=None):
     if recommended is not None and recommended<project.transition_ms:
         report.recovery_transition=MovieRecoveryTransition(guard,tuple(manifest.items()),project.transition_ms,recommended,
             RecoveryTechnicalSnapshot.capture(report,len(project.clips)))
-    report.add("info","recovery_scope","Dự án khớp SHA-256 của nhật ký; nguồn được đối chiếu bằng metadata và dấu vân tay lấy mẫu trong lần kiểm tra này. Không chứng minh đúng nguồn cũ hoặc nghiệm thu MP4.")
+    state,notice=compare_saved_source_evidence(evidence[0],full_manifest)
+    report.add("warning" if state=="changed" else "info","recovery_sources",notice)
+    report.add("info","recovery_scope","Dự án khớp SHA-256 của nhật ký; kiểm tra toàn bộ nội dung nguồn hiện tại, đối chiếu dấu cũ nếu có; dấu lấy mẫu chỉ dùng cho hồ sơ sửa cũ. Không nghiệm thu MP4.")
     if report.counts()["error"]:
         return next_step(report,"Bước tiếp theo: Mở dự án để sửa lỗi nếu cần dựng lại, lưu bản mới và kiểm tra lại trước khi dựng.")
     return next_step(report,"Bước tiếp theo: Mở dự án nếu cần chỉnh sửa, rà soát cảnh báo và xem/nghe thử; kiểm tra lại trước khi xuất bằng tên mới. Không tự dựng.")
@@ -1050,6 +1089,30 @@ def movie_run_output_route(state):
     else:
         status="matching";detail="MP4 khớp dấu vân tay lấy mẫu của mốc xuất. Cần kiểm tra chất lượng và xem thử; chưa nghiệm thu."
     return {"status":status,"action":"audit-output","identity":actual,"detail":detail}
+
+
+def verify_movie_run_resume(state,expected=None):
+    """Validate the displayed journal, exact project and missing original output."""
+    from creative_studio_lite import load_edit_project,checked_project,absolute_command_project
+    guard=make_movie_recovery_project_guard(state)
+    project=load_edit_project(guard.verify())
+    if movie_run_output_route(state)["action"]!="open-project":
+        raise ValueError("MP4 cũ đã xuất hiện; chỉ kiểm tra độc lập, không dựng lại.")
+    if expected is not None and checked_project(absolute_command_project(expected))!=project:
+        raise ValueError("Thiết lập dựng không khớp dự án trong nhật ký.")
+    guard.verify()
+    return project
+
+
+def audit_movie_run_resume(state,project,cancelled=None):
+    from creative_studio_lite import audit_guarded_command,compare_saved_source_evidence
+    verify_movie_run_resume(state,project)
+    report,guard=audit_guarded_command(project,cancelled)
+    verify_movie_run_resume(state,project)
+    if guard is None or report.counts()["error"]:return report,None,None
+    comparison=compare_saved_source_evidence(movie_run_source_evidence(state),guard)
+    report.add("info" if comparison[0]=="match" else "warning","resume_sources",comparison[1])
+    return report,guard,comparison
 
 
 def verify_movie_run_output(state):
@@ -1714,7 +1777,7 @@ def _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,*,audio,su
             nonlocal written_movie,stage
             written_movie=path;stage="after";record_run("encoded",movie=path)
         movie=render_edit_project(project,dest,progress=progress,cancelled=cancelled,verify=True,on_report=store_report,on_export=on_export,on_written=movie_written,
-            on_prepared=lambda:record_run("prepared"),
+            on_prepared_sources=lambda p,g:record_run("prepared",source_guard=g,cancelled=cancelled),
             **({"verify_reviewed_source":verify_reviewed_source} if verify_reviewed_source is not None else {}))
         if not cancelled.is_set() and checks and checks[-1].phase=="after" and not any(level=="error" for level,_,_ in checks[-1].issues):
             record_run("reviewed",movie=movie,warnings=sum(level=="warning" for level,_,_ in checks[-1].issues))

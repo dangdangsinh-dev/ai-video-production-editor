@@ -2382,10 +2382,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             from comfy_bridge import begin_movie_run,load_movie_run
             from quality_gui import open_movie_run_recovery
             run=begin_movie_run(saved,progress_folder/"unwritten.mp4",movie_project_digest(saved))
-            if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True):
+            if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True,on_resume_run=lambda _:(_ for _ in ()).throw(AssertionError("Unconfirmed resume"))):
                 raise RuntimeError("Run journal smoke must not open project")
             candidate=progress_folder/"unwritten.mp4";candidate.write_bytes(b"independent audit candidate")
-            if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True):
+            if open_movie_run_recovery(window,palette,load_movie_run(run),smoke=True,on_resume_run=lambda _:(_ for _ in ()).throw(AssertionError("Unconfirmed resume"))):
                 raise RuntimeError("Independent audit smoke must not open project")
             candidate.unlink()
             from creative_studio_lite import write_recent_projects
