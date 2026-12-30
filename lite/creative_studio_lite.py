@@ -1812,6 +1812,34 @@ def render_journal_folder(receipt):
     return receipt.plan_path.with_name(receipt.plan_path.name+".crender")
 
 
+def command_source_proof(guard):
+    """Aggregate canonical resolved paths, sizes and full SHA-256; no paths in the saved proof."""
+    import hashlib
+    entries={}
+    for value in guard.values():
+        if (not isinstance(value,tuple) or len(value)!=7 or not isinstance(value[0],Path) or not value[0].is_absolute()
+                or type(value[1]) is not int or value[1]<0 or not isinstance(value[-1],str)
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}",value[-1])):
+            raise ValueError("Cần dấu SHA-256 toàn bộ nguồn; không dùng dấu lấy mẫu cũ.")
+        name=os.path.normcase(str(value[0]))
+        item=(value[1],value[-1])
+        if name in entries and entries[name]!=item:raise ValueError("Dấu nguồn không đồng nhất.")
+        entries[name]=item
+    if not 1<=len(entries)<=256:raise ValueError("Số nguồn trong dấu kiểm tra không hợp lệ.")
+    payload=json.dumps(sorted(entries.items()),ensure_ascii=False,separators=(",",":")).encode("utf-8")
+    return {"algorithm":"sha256-canonical-sources-v1","fileCount":len(entries),
+            "sha256":hashlib.sha256(b"cstudio-render-sources-v1\0"+payload).hexdigest()}
+
+
+def _checked_source_proof(value):
+    if (not isinstance(value,dict) or set(value)!={"algorithm","fileCount","sha256"}
+            or value["algorithm"]!="sha256-canonical-sources-v1" or type(value["fileCount"]) is not int
+            or not 1<=value["fileCount"]<=256 or not isinstance(value["sha256"],str)
+            or not re.fullmatch(r"[a-f0-9]{64}",value["sha256"])):
+        raise ValueError("Dấu nguồn của nhật ký không hợp lệ.")
+    return value["fileCount"],value["sha256"]
+
+
 def _journal_stage(receipt,stage):
     folder=render_journal_folder(receipt)
     if folder.is_symlink() or not folder.is_dir() or project_path(folder)!=folder:
@@ -1825,10 +1853,13 @@ def _journal_stage(receipt,stage):
     fields={"version","stage","planIdentity"}
     extras={"prepared":{"postflightRequested"},"encoded":{"movieIdentity","settings","joinedDuration"},
             "reviewed":{"movieIdentity","errors","warnings"}}[stage]
-    if not isinstance(data,dict) or set(data)!=fields|extras or type(data["version"]) is not int or data["version"]!=1 or data["stage"]!=stage or data["planIdentity"]!=list(receipt.plan_identity):
+    version=data.get("version") if isinstance(data,dict) else None
+    if stage=="prepared" and version==2:extras=extras|{"sourceProof"}
+    if not isinstance(data,dict) or set(data)!=fields|extras or type(version) is not int or version not in ((1,2) if stage=="prepared" else (1,)) or data["stage"]!=stage or data["planIdentity"]!=list(receipt.plan_identity):
         raise ValueError("Mốc nhật ký không khớp kế hoạch hiện tại.")
     if stage=="prepared":
         if type(data["postflightRequested"]) is not bool:raise ValueError("Mốc chuẩn bị không hợp lệ.")
+        if version==2:_checked_source_proof(data["sourceProof"])
     else:
         identity=data["movieIdentity"]
         if not isinstance(identity,list) or len(identity)!=6 or any(type(x) is not int for x in identity[:5]) or not isinstance(identity[-1],str) or not re.fullmatch(r"[a-f0-9]{64}",identity[-1]):
@@ -1843,11 +1874,11 @@ def _journal_stage(receipt,stage):
     return data
 
 
-def _write_render_stage(receipt,stage,**fields):
+def _write_render_stage(receipt,stage,*,version=1,**fields):
     folder=render_journal_folder(receipt)
     if folder.is_symlink() or not folder.is_dir() or project_path(folder)!=folder:
         raise ValueError("Thư mục nhật ký không hợp lệ.")
-    data={"version":1,"stage":stage,"planIdentity":list(receipt.plan_identity),**fields}
+    data={"version":version,"stage":stage,"planIdentity":list(receipt.plan_identity),**fields}
     with tempfile.TemporaryDirectory(prefix=".stage-",dir=folder) as temp:
         staged=Path(temp)/"stage.json"
         with staged.open("w",encoding="utf-8",newline="\n") as stream:
@@ -1855,15 +1886,78 @@ def _write_render_stage(receipt,stage,**fields):
         publish_exclusive(staged,folder/(stage+".json"))
 
 
-def begin_render_journal(saved_plan,postflight_requested,*,expected_project=None):
+def begin_render_journal(saved_plan,postflight_requested,*,expected_project=None,source_guard=None,cancelled=None):
     """Only call after preflight succeeded and the approved plan was saved."""
     receipt=inspect_saved_render(saved_plan)
     if receipt.movie_identity is not None:raise ValueError("MP4 đã tồn tại trước khi dựng.")
-    if expected_project is not None and receipt.project!=checked_project(expected_project):
+    if expected_project is not None and receipt.project!=checked_project(absolute_command_project(expected_project)):
         raise ValueError("Kế hoạch đã lưu không khớp thiết lập được duyệt.")
+    proof=None
+    if source_guard is not None:
+        proof=command_source_proof(source_guard)
+        verify_command_inputs(expected_project if expected_project is not None else receipt.project,source_guard,cancelled)
     render_journal_folder(receipt).mkdir()
-    _write_render_stage(receipt,"prepared",postflightRequested=bool(postflight_requested))
+    _write_render_stage(receipt,"prepared",postflightRequested=bool(postflight_requested),
+                        **({"version":2,"sourceProof":proof} if proof is not None else {}))
     return receipt
+
+
+@dataclass(frozen=True)
+class SavedSourceEvidence:
+    state: str
+    proof: tuple | None = None
+    prepared_digest: str | None = None
+
+
+def read_saved_source_evidence(receipt):
+    """Read only the bounded prepared marker. Never inspect media or assume output provenance."""
+    import hashlib
+    if not os.path.lexists(render_journal_folder(receipt)):return SavedSourceEvidence("missing")
+    try:
+        prepared=_journal_stage(receipt,"prepared")
+        if prepared is None:return SavedSourceEvidence("invalid")
+        digest=hashlib.sha256(json.dumps(prepared,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")).hexdigest()
+        if prepared["version"]==1:return SavedSourceEvidence("legacy",prepared_digest=digest)
+        return SavedSourceEvidence("recorded",_checked_source_proof(prepared["sourceProof"]),digest)
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
+        return SavedSourceEvidence("invalid")
+
+
+def verify_saved_source_evidence(receipt,expected):
+    if read_saved_source_evidence(receipt)!=expected:
+        raise ProjectVerificationError("Dấu nguồn của lần dựng trước đã đổi; hãy mở lại kế hoạch để kiểm tra.")
+
+
+def compare_saved_source_evidence(evidence,guard):
+    """Use a fresh full-content guard; no metadata-only or sampled match claims."""
+    current=_checked_source_proof(command_source_proof(guard))
+    if evidence.state=="recorded":
+        if current==evidence.proof:
+            return "match","SHA-256 toàn bộ nguồn hiện tại khớp dấu lần chuẩn bị trước. Vẫn cần kiểm tra kỹ thuật mới và xuất bằng tên mới."
+        return "changed","Nguồn hiện tại không khớp dấu SHA-256 lần chuẩn bị trước. Chỉ dựng phiên mới nếu bạn xác nhận dùng nguồn hiện tại."
+    notices={"legacy":"Nhật ký cũ chưa lưu SHA-256 toàn bộ nguồn.","invalid":"Dấu nguồn của nhật ký không hợp lệ hoặc không đọc được.","missing":"Chưa có nhật ký nguồn của lần dựng trước."}
+    return "unverified",notices.get(evidence.state,"Chưa xác minh được dấu nguồn lần trước.")+" Chỉ dựng phiên mới nếu bạn xác nhận dùng nguồn hiện tại."
+
+
+def confirm_saved_source_use(comparison,confirm):
+    """Only a verified match may proceed without a separate current-source decision."""
+    if not isinstance(comparison,tuple) or len(comparison)!=2 or comparison[0] not in ("match","changed","unverified"):
+        raise ProjectVerificationError("Chưa có kết quả đối chiếu nguồn hợp lệ.")
+    if comparison[0]=="match":return True
+    return confirm(comparison[1]+"\n\nTạo kế hoạch và MP4 tên mới, không sửa nhật ký cũ. Bạn đã kiểm tra nguồn và muốn tiếp tục?") is True
+
+
+def audit_saved_render_resume(receipt,project,evidence,cancelled=None):
+    """Fresh preflight and comparison against the same prepared marker observed on opening."""
+    verify_saved_render_resume(receipt);verify_saved_source_evidence(receipt,evidence)
+    if receipt.project is None or checked_project(absolute_command_project(project))!=receipt.project:
+        raise ProjectVerificationError("Thiết lập dựng lại không khớp kế hoạch đã lưu.")
+    report,guard=audit_guarded_command(project,cancelled)
+    verify_saved_render_resume(receipt);verify_saved_source_evidence(receipt,evidence)
+    if guard is None or report.counts()["error"]:return report,None,None
+    state,notice=compare_saved_source_evidence(evidence,guard)
+    report.add("info" if state=="match" else "warning","resume_sources",notice)
+    return report,guard,(state,notice)
 
 
 def record_render_encoded(prepared,movie,settings,review_info):
@@ -1904,7 +1998,7 @@ def render_journal_status(receipt):
             raise ValueError("Chuỗi mốc không đầy đủ.")
         if receipt.movie_identity is None:
             return ("Nhật ký: từng xuất MP4 nhưng tệp hiện không còn; kiểm tra lại nguồn trước khi dựng." if encoded else
-                    "Nhật ký: đã lưu kế hoạch sau kiểm tra nguồn; chưa ghi nhận xuất MP4. Kiểm tra lại nguồn trước khi dựng."),None
+                    "Nhật ký: đã lưu kế hoạch sau kiểm tra nguồn; chưa ghi nhận xuất MP4. Kiểm tra lại nguồn trước khi dựng.")+(" Có dấu SHA-256 nguồn cũ, chưa đối chiếu hiện tại." if prepared["version"]==2 else " Nhật ký cũ chưa lưu dấu toàn bộ nguồn."),None
         if encoded is None or encoded["movieIdentity"]!=list(receipt.movie_identity):
             return "Nhật ký: MP4 hiện có chưa khớp mốc xuất; chỉ kiểm tra độc lập.",None
         if reviewed:
@@ -3358,7 +3452,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,expected_editor=None,planning_check=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,resume_evidence=None,expected_editor=None,planning_check=None):
         nonlocal worker
         if worker and worker.is_alive():return
         if expected_editor is not None and snapshot_project()!=expected_editor:
@@ -3435,16 +3529,17 @@ def gui(smoke=False):
                 def check_source():
                     if guard is not None:verify_command_inputs(project,guard,cancel)
                     if planning_check is not None:planning_check(project,cancel)
-                if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
+                    if resume_receipt is not None:
+                        verify_saved_render_resume(resume_receipt)
+                        verify_saved_source_evidence(resume_receipt,resume_evidence)
                 if input_guard is not None or planning_check is not None:check_source()
                 if plan and plan.save_plan:
                     if cancel.is_set():raise RuntimeError("Đã dừng.")
                     saved_plan,history_warning=save_command_recovery(values[1],project)
                     events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
-                if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
                 if saved_plan is not None:check_source()
                 if saved_plan is not None and input_guard is not None:
-                    try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project)
+                    try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project,source_guard=guard,cancelled=cancel)
                     except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được nhật ký chuẩn bị: "+str(error)
                 assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order,
                     source_check=check_source if guard is not None or planning_check is not None else None)
@@ -3764,20 +3859,21 @@ def gui(smoke=False):
             effective_dialogue=resolve_command_dialogue(plan,clips,source.dialogue)
             mode,details=describe_assembly_plan(plan,ordered_inputs(clips,plan.reverse,preserve_order=plan.preserve_order),**media,asr_model=source.asr_model,dialogue=effective_dialogue)
             snapshot=command_project_snapshot(plan,clips,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
-            guard=None
+            guard=None;comparison=None
+            evidence=read_saved_source_evidence(receipt)
             def check(cancel_event):
-                nonlocal guard
-                guard=None
-                verify_saved_render_resume(receipt)
-                report,checked=audit_guarded_command(snapshot,cancel_event)
-                verify_saved_render_resume(receipt)
-                if not cancel_event.is_set():guard=checked
+                nonlocal guard,comparison
+                guard=comparison=None
+                report,checked,result=audit_saved_render_resume(receipt,snapshot,evidence,cancel_event)
+                if not cancel_event.is_set():guard,comparison=checked,result
                 return report
             description=f"Không thấy MP4 cùng tên: {receipt.movie_path}\n{journal_status}\nDựng từ kế hoạch đã lưu {receipt.plan_path.name}. Kiểm tra lại nguồn, chọn tên MP4 mới và lưu kế hoạch mới. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở.\n\n"+details
             if not confirm_assembly_plan(root,mode,description,check_task=check,require_check=True,title="Tiếp tục bản dựng đã lưu"):return
-            if guard is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
+            if guard is None or comparison is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
+            verify_saved_source_evidence(receipt,evidence)
+            if not confirm_saved_source_use(comparison,lambda notice:messagebox.askyesno("Xác nhận nguồn hiện tại",notice,parent=root)):return
             start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
-                  initial_output_name="Creative-Studio-tiep-tuc.mp4",resume_receipt=receipt)
+                  initial_output_name="Creative-Studio-tiep-tuc.mp4",resume_receipt=receipt,resume_evidence=evidence)
         except Exception as error:messagebox.showerror("Không tiếp tục được",str(error)+"\nNếu thiếu nguồn, dùng Mở dự án để nối lại tệp.",parent=root)
     def recent_movie_recovery_ui():
         if worker and worker.is_alive():return
@@ -4317,6 +4413,19 @@ if __name__ == "__main__":
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,"reconfigure"):
             stream.reconfigure(encoding="utf-8",errors="backslashreplace")
+    if len(sys.argv)>1 and sys.argv[1]=="check-resume":
+        resume_parser=argparse.ArgumentParser(description="Đối chiếu nguồn kế hoạch đã lưu mà không dựng hay ghi tệp.")
+        resume_parser.add_argument("project")
+        resume_args=resume_parser.parse_args(sys.argv[2:])
+        try:
+            receipt=inspect_saved_render(resume_args.project)
+            if receipt.movie_identity is not None:
+                resume_parser.exit(2,"MP4 cùng tên đã có; chỉ kiểm tra phim độc lập, không giả định nguồn khớp.\n")
+            evidence=read_saved_source_evidence(receipt)
+            report,guard,comparison=audit_saved_render_resume(receipt,receipt.project,evidence)
+            print(report.text())
+            raise SystemExit(0 if guard is not None and comparison is not None and comparison[0]=="match" else 2)
+        except (OSError,ValueError,RuntimeError) as error:resume_parser.exit(2,"Chưa xác minh được nguồn: "+str(error)+"\n")
     if len(sys.argv)>1 and sys.argv[1]=="render-project":
         project_parser=argparse.ArgumentParser(description="Dựng MP4 từ dự án Creative Studio Lite đã lưu.")
         project_parser.add_argument("project");project_parser.add_argument("--out",required=True)
@@ -4390,7 +4499,7 @@ if __name__ == "__main__":
                 try:verify_command_inputs(project,guard)
                 except ProjectVerificationError as error:parser.exit(2,"Chưa xuất MP4: "+str(error)+"\n")
             if saved_plan is not None and checked_inputs is not None:
-                try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project)
+                try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project,source_guard=guard)
                 except (OSError,ValueError,RuntimeError) as error:print("Không lưu được nhật ký chuẩn bị: "+str(error))
             review_info={}
             try:

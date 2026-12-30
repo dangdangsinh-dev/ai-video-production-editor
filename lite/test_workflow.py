@@ -1209,10 +1209,81 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("không còn khớp",render_journal_status(changed)[0])
             self.assertEqual(movie.read_bytes(),b"other")
 
+    def test_persisted_source_proof_matches_content_and_detects_replacements(self):
+        import json,os
+        from unittest.mock import patch,Mock
+        from creative_studio_lite import (EditProject,save_edit_project,inspect_saved_render,begin_render_journal,render_journal_folder,
+            command_input_manifest,command_source_proof,read_saved_source_evidence,verify_saved_source_evidence,
+            audit_saved_render_resume,compare_saved_source_evidence,confirm_saved_source_use,ProjectVerificationError)
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"private-shot.mp4";voice=root/"private-voice.wav"
+            clip.write_bytes(b"a"*262144);voice.write_bytes(b"voice")
+            draft=EditProject((clip,),dialogue={clip:(voice,"Lời thoại riêng tư")})
+            saved=save_edit_project(root/"film.cstudio.json",draft)
+            guard=command_input_manifest(draft,full=True)
+            self.assertEqual(command_source_proof(guard)["fileCount"],2)
+            with self.assertRaisesRegex(ValueError,"lấy mẫu"):
+                begin_render_journal(saved,True,source_guard=command_input_manifest(draft))
+            self.assertFalse(render_journal_folder(inspect_saved_render(saved)).exists())
+            prepared=begin_render_journal(saved,True,expected_project=draft,source_guard=guard)
+            marker=render_journal_folder(prepared)/"prepared.json";raw=marker.read_bytes();data=json.loads(raw)
+            self.assertEqual(data["version"],2);self.assertEqual(data["sourceProof"],command_source_proof(guard))
+            for secret in (clip.name,voice.name,"Lời thoại riêng tư",str(root)):
+                self.assertNotIn(secret,raw.decode("utf-8"))
+            with patch("creative_studio_lite.command_input_manifest",side_effect=AssertionError("Must not read media")):
+                evidence=read_saved_source_evidence(prepared)
+            self.assertEqual(evidence.state,"recorded")
+            # Metadata-only edits do not change the aggregate content proof.
+            st=clip.stat();os.utime(clip,ns=(st.st_atime_ns,st.st_mtime_ns+2_000_000_000))
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")):
+                reopened=inspect_saved_render(saved)
+                report,new_guard,comparison=audit_saved_render_resume(reopened,reopened.project,evidence)
+                self.assertEqual(comparison[0],"match");self.assertNotEqual(new_guard,guard)
+                ask=Mock(return_value=False);self.assertTrue(confirm_saved_source_use(comparison,ask));ask.assert_not_called()
+                with clip.open("r+b") as f:f.seek(65536);f.write(b"b")
+                report,new_guard,comparison=audit_saved_render_resume(reopened,reopened.project,evidence)
+                self.assertEqual(comparison[0],"changed");self.assertTrue(any(level=="warning" and code=="resume_sources" for level,code,_ in report.issues))
+                self.assertFalse(confirm_saved_source_use(comparison,ask));ask.assert_called_once()
+                ask.return_value=True;self.assertTrue(confirm_saved_source_use(comparison,ask))
+            self.assertEqual(marker.read_bytes(),raw);self.assertFalse(prepared.movie_path.exists())
+            stale_path=save_edit_project(root/"stale.cstudio.json",draft)
+            with self.assertRaisesRegex(ProjectVerificationError,"Nguồn đã thay đổi"):
+                begin_render_journal(stale_path,True,expected_project=draft,source_guard=guard)
+            self.assertFalse(render_journal_folder(inspect_saved_render(stale_path)).exists())
+            data["sourceProof"]["sha256"]="0"*64;marker.write_text(json.dumps(data),encoding="utf-8")
+            with self.assertRaisesRegex(ProjectVerificationError,"đã đổi"):verify_saved_source_evidence(prepared,evidence)
+            marker.write_text("broken",encoding="utf-8")
+            invalid=read_saved_source_evidence(prepared)
+            self.assertEqual(invalid.state,"invalid");self.assertEqual(compare_saved_source_evidence(invalid,new_guard)[0],"unverified")
+            legacy_path=save_edit_project(root/"legacy.cstudio.json",draft)
+            legacy=begin_render_journal(legacy_path,True)
+            legacy_evidence=read_saved_source_evidence(legacy)
+            self.assertEqual(legacy_evidence.state,"legacy");self.assertEqual(compare_saved_source_evidence(legacy_evidence,new_guard)[0],"unverified")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_cli_check_resume_is_read_only_and_refuses_changed_sources(self):
+        import os,sys
+        from creative_studio_lite import EditProject,save_edit_project,begin_render_journal,command_input_manifest,render_journal_folder
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=blue:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+            draft=EditProject((clip,));saved=save_edit_project(root/"film.cstudio.json",draft)
+            receipt=begin_render_journal(saved,True,expected_project=draft,source_guard=command_input_manifest(draft,full=True))
+            marker=render_journal_folder(receipt)/"prepared.json";before=(saved.read_bytes(),marker.read_bytes())
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),"check-resume",str(saved)]
+            env={**os.environ,"PYTHONIOENCODING":"utf-8"}
+            match=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertEqual(match.returncode,0,match.stdout+match.stderr);self.assertIn("khớp dấu lần chuẩn bị trước",match.stdout)
+            clip.write_bytes(clip.read_bytes()+b"changed")
+            changed=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertEqual(changed.returncode,2,changed.stdout+changed.stderr);self.assertIn("không khớp dấu SHA-256",changed.stdout)
+            self.assertFalse(receipt.movie_path.exists());self.assertEqual((saved.read_bytes(),marker.read_bytes()),before)
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
     def test_saved_render_journal_cli_real_pipeline(self):
         import os,sys
-        from creative_studio_lite import inspect_saved_render,render_journal_status,render_journal_folder
+        from creative_studio_lite import inspect_saved_render,render_journal_status,render_journal_folder,read_saved_source_evidence
         with tempfile.TemporaryDirectory() as d:
             root=Path(d).resolve();clip=root/"shot-1.mp4"
             subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
@@ -1228,6 +1299,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("đã xuất và kiểm tra MP4, 0 lỗi",status)
             self.assertEqual(encoded["settings"]["ratio"],"9:16")
             self.assertEqual(set(p.name for p in render_journal_folder(receipt).iterdir()),{"prepared.json","encoded.json","reviewed.json"})
+            self.assertEqual(read_saved_source_evidence(receipt).state,"recorded")
             self.assertEqual(clip.read_bytes(),source)
             self.assertTrue(movie.is_file())
 
