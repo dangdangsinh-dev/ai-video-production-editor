@@ -30,6 +30,9 @@ class WorkflowTests(unittest.TestCase):
             ("Kiểm tra MP4",("movie_check",None)),
             ("Mở nhật ký hậu kỳ",("journal",None)),
             ("Tiếp tục bản dựng đã lưu",("resume",None)),
+            ("Xuất dự án đang mở",("checked_export",None)),
+            ("KIEM TRA VA XUAT DU AN DANG MO!",("checked_export",None)),
+            ("Xuất dự án đang mở; bỏ kiểm tra",("render","Xuất dự án đang mở; bỏ kiểm tra")),
             ("Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow",("planning","Tạo phim tình cảm 8 cảnh 9:16 bằng Flow")),
             ("LENH SAN XUAT : Bước: Lập cảnh\nÝ tưởng: nhớ nhau",("planning","Bước: Lập cảnh\nÝ tưởng: nhớ nhau")),
             ("Mở dự án; xuất MP4",("render","Mở dự án; xuất MP4")),
@@ -39,6 +42,60 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(draft=draft):self.assertEqual(route_quick_local_command(draft),expected)
         for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  ","Lệnh sản xuất","Lệnh sản xuất:  ","Tiếp tục hồ sơ phim:","Khôi phục bản tự lưu:  "):
             with self.subTest(draft=draft),self.assertRaises(ValueError):route_quick_local_command(draft)
+
+    def test_checked_export_preserves_editor_settings_without_discovery(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,LocalVoice,prepare_checked_project_export
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a,b=(base/"shot-10.mp4",base/"shot-2.mp4")
+            voice=base/"voice.wav";music=base/"music.wav";srt=base/"subtitles.srt";model=base/"model.onnx"
+            first=EditProject((a,b),ratio="16:9",mute=False,reverse=True,manual_order=True,
+                transition_ms=300,audio=voice,subtitles=srt,music=music,music_volume=18,dialogue={},
+                voice_volume=74,ambient_volume=33)
+            sources=(first,replace(first,manual_order=False,subtitles=None,asr_model=base/"whisper"),
+                replace(first,mute=True,audio=None,subtitles=None,dialogue={a:(LocalVoice(model,3),"Xin chào"),b:(voice,"Tạm biệt")}),
+                replace(first,mute=True,audio=None,subtitles=None,music=None,manual_order=False,dialogue=None))
+            # Paths do not exist. Preparing a preset cannot scan or read media,
+            # choose any new files, run AI, or write a project.
+            with patch("creative_studio_lite.ordered_inputs",side_effect=AssertionError("No media scan")), \
+                 patch("creative_studio_lite.audit_guarded_command",side_effect=AssertionError("No preflight before review")), \
+                 patch("subprocess.Popen",side_effect=AssertionError("No render")), \
+                 patch("creative_studio_lite.save_edit_project",side_effect=AssertionError("No write")):
+                for source in sources:
+                    with self.subTest(source=source):
+                        plan,project=prepare_checked_project_export(source)
+                        self.assertEqual(project,replace(source,dialogue=dict(source.dialogue or {})))
+                        self.assertIsNot(project.dialogue,source.dialogue)
+                        self.assertEqual((plan.reverse,plan.preserve_order), (source.reverse,source.manual_order))
+                        self.assertTrue(plan.check_before and plan.save_plan and plan.audit_after)
+                        self.assertFalse(plan.check_only or plan.preview_only or plan.auto_output or plan.auto_dialogue or
+                                         plan.find_audio or plan.find_subtitles or plan.find_music)
+                for invalid in (None,EditProject(())):
+                    with self.assertRaises(ValueError):prepare_checked_project_export(invalid)
+            self.assertEqual(list(base.iterdir()),[])
+
+    def test_checked_export_preflight_guard_detects_changed_sources(self):
+        from unittest.mock import patch
+        from creative_studio_lite import (EditProject,prepare_checked_project_export,audit_guarded_command,
+            verify_command_inputs,ProjectVerificationError)
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-001.mp4";voice=base/"voice.wav"
+            clip.write_bytes(b"fixture");voice.write_bytes(b"dialogue")
+            source=EditProject((clip,),audio=voice,dialogue={},voice_volume=74,ambient_volume=33)
+            plan,project=prepare_checked_project_export(source)
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Fixture")):
+                report,guard=audit_guarded_command(project)
+            self.assertEqual(report.counts()["error"],0)
+            self.assertIsNotNone(guard);verify_command_inputs(project,guard)
+            before=voice.stat()
+            voice.write_bytes(b"changed!")
+            import os
+            os.utime(voice,ns=(before.st_atime_ns,before.st_mtime_ns))
+            with self.assertRaises(ProjectVerificationError):verify_command_inputs(project,guard)
+            self.assertEqual(set(base.iterdir()),{clip,voice})
+            self.assertEqual(project,source)
 
     def test_movie_settings_commands_reuse_parser_without_changing_media(self):
         from assembly_workflow import parse_movie_settings_command,movie_settings_command_text

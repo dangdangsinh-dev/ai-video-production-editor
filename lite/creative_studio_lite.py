@@ -1626,6 +1626,17 @@ def parse_project_command(command,source):
         voice_volume=source.voice_volume,dialogue=bool(source.dialogue))
 
 
+def prepare_checked_project_export(source):
+    """Fixed checked export of the open editor snapshot; no discovery or mutations."""
+    if not isinstance(source,EditProject) or not source.clips:
+        raise ValueError("Mở dự án hoặc chọn clip trước khi xuất.")
+    plan=parse_project_command(
+        "Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",source)
+    project=command_project_snapshot(plan,source.clips,audio=source.audio,subtitles=source.subtitles,
+        music=source.music,asr_model=source.asr_model,dialogue=source.dialogue)
+    return plan,project
+
+
 def is_timeline_render_command(command):
     from assembly_workflow import fold
     prefix,separator,_=command.partition(":")
@@ -1647,6 +1658,7 @@ def route_quick_local_command(command):
         "kiem tra mp4":"movie_check",
         "mo nhat ky hau ky":"journal",
         "tiep tuc ban dung da luu":"resume",
+        "xuat du an dang mo":"checked_export","kiem tra va xuat du an dang mo":"checked_export",
     }
     action=actions.get(fold(draft).rstrip(".!?"))
     if action:return action,None
@@ -2370,7 +2382,7 @@ def choose_quick_local_command(parent,initial,*,smoke=False):
     hint=ttk.Label(frame,text="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow\n"
         "Tiếp tục hồ sơ phim: Tiếp tục phim\n"
         "Mở lập cảnh · Tiếp tục hồ sơ phim · Mở dự án · Kiểm tra MP4\n"
-        "Mở nhật ký hậu kỳ · Tiếp tục bản dựng đã lưu · Chỉ chỉnh Timeline: …",
+        "Xuất dự án đang mở · Mở nhật ký hậu kỳ · Chỉ chỉnh Timeline: …",
         wraplength=540,style="Muted.TLabel",justify="left")
     hint.pack(side="bottom",fill="x",pady=(6,0))
     body=ttk.Frame(frame);body.pack(fill="both",expand=True)
@@ -2866,7 +2878,7 @@ def gui(smoke=False):
         update_project_indicator();refresh()
         if recovered:set_status(f"Đã nối lại {len(recovered)} nguồn. Kiểm tra nội dung và lưu dự án mới trước khi đóng.","success")
         elif journal_guard is not None:
-            set_status(f"Đã mở dự án phục hồi: {len(files)} clip. Bấm Kiểm tra trước khi dựng; kết quả lịch sử không cấp phép xuất."+record_recent_project(path),"success")
+            set_status(f"Đã mở dự án phục hồi: {len(files)} clip. Dùng Xuất dự án đang mở để kiểm tra và xuất; kết quả lịch sử không cấp phép xuất."+record_recent_project(path),"success")
         else:set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4."+record_recent_project(path),"success")
         return True
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
@@ -3286,9 +3298,11 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,expected_editor=None):
         nonlocal worker
         if worker and worker.is_alive():return
+        if expected_editor is not None and snapshot_project()!=expected_editor:
+            messagebox.showwarning("Dự án đã thay đổi","Kiểm tra lại dự án đang mở trước khi xuất.",parent=root);return
         source=command_source if command_source is not None else snapshot_project()
         selected_files=list(source.clips)
         if not selected_files:
@@ -3308,6 +3322,8 @@ def gui(smoke=False):
                 dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile=initial_output_name)
             if not dest:
                 return
+            if expected_editor is not None and snapshot_project()!=expected_editor:
+                messagebox.showwarning("Dự án đã thay đổi","Thiết lập đã đổi trong lúc chọn nơi xuất. Kiểm tra lại trước khi dựng.",parent=root);return
             if Path(dest).exists():
                 messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
                 return
@@ -3493,6 +3509,34 @@ def gui(smoke=False):
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
+    def checked_export_ui():
+        """Explicit one-step export review; never fall back to another source."""
+        if worker and worker.is_alive():return
+        source=snapshot_project()
+        if not source.clips:
+            messagebox.showwarning("Chưa có clip","Mở dự án hoặc chọn clip trước khi xuất.",parent=root);return
+        try:
+            plan,project=prepare_checked_project_export(source)
+            media={"audio":project.audio,"subtitles":project.subtitles,"music":project.music}
+            mode,description=describe_assembly_plan(plan,ordered_inputs(project.clips,plan.reverse,preserve_order=plan.preserve_order),
+                **media,asr_model=project.asr_model,dialogue=project.dialogue)
+            description="XUẤT DỰ ÁN ĐANG MỞ — giữ nguyên các thiết lập hiện tại.\nChọn tên MP4 mới sau khi kiểm tra và xác nhận. Không đổi dự án hoặc clip nguồn.\n\n"+description
+            checked_inputs=None
+            def review(cancel_event):
+                nonlocal checked_inputs
+                checked_inputs=None
+                report,guard=audit_guarded_command(project,cancel_event)
+                if not cancel_event.is_set() and not report.counts()["error"]:checked_inputs=guard
+                return report
+            if not confirm_assembly_plan(root,mode,description,check_task=review,require_check=True,
+                    title="Kiểm tra và xuất dự án đang mở"):return
+            if checked_inputs is None:raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
+            if snapshot_project()!=source:raise ProjectVerificationError("Dự án đã thay đổi sau khi kiểm tra; mở lại lệnh.")
+            verify_command_inputs(project,checked_inputs)
+            start(plan,dialogue_override=project.dialogue,media_override=media,command_source=project,input_guard=checked_inputs,
+                  expected_editor=source)
+        except (RuntimeError,OSError,ValueError,TypeError) as error:
+            messagebox.showerror("Không xuất được dự án",str(error),parent=root)
     # Both command entry points route into existing editors or confirmations;
     # the launcher itself never sends a prompt to a model or starts rendering.
     quick_command=ttk.Frame(preview_panel)
@@ -3514,6 +3558,7 @@ def gui(smoke=False):
         elif route=="movie_check":postflight_dialog()
         elif route=="journal":recent_movie_recovery_ui()
         elif route=="resume":resume_saved_render_ui()
+        elif route=="checked_export":checked_export_ui()
         elif route=="render":command_dialog(initial_command=draft)
     def open_quick_command():
         if worker and worker.is_alive():return
@@ -3669,6 +3714,7 @@ def gui(smoke=False):
     command_menu.add_command(label="Hoàn tác lệnh Timeline…",command=undo_timeline_command)
     command_menu.add_command(label="Tiếp tục bản dựng đã lưu…",command=resume_saved_render_ui)
     command_menu.add_command(label="Nhật ký hậu kỳ gần đây…",command=recent_movie_recovery_ui)
+    command_menu.add_command(label="Kiểm tra và xuất dự án đang mở…",command=checked_export_ui)
     command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
@@ -3821,6 +3867,9 @@ def gui(smoke=False):
             from unittest.mock import patch
             engine=sys.modules[__name__]
             before_journal=snapshot_project()
+            with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Must not choose unrelated folder")),patch.object(messagebox,"showwarning") as warn,patch.object(engine,"assemble") as render:
+                command_menu.invoke(6)
+                warn.assert_called_once();render.assert_not_called()
             with patch("quality_gui.open_recent_movie_recovery",return_value=False) as journal,patch.object(engine,"assemble",side_effect=AssertionError("Journal must not render")):
                 command_menu.invoke(5)
                 journal.assert_called_once()
@@ -4081,6 +4130,33 @@ def gui(smoke=False):
             with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
                 if not open_project_ui(direct_file,owner=root,journal_guard=draft_guard):raise RuntimeError("Exact linked draft failed to open")
             if ratio.get()!="16:9":raise RuntimeError("Linked draft restored wrong settings")
+            checked_before=snapshot_project()
+            quick_text.set("Xuất dự án đang mở")
+            with patch.object(engine,"choose_assembly_command",side_effect=AssertionError("Preset must not ask for command again")),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(filedialog,"asksaveasfilename",side_effect=AssertionError("Unconfirmed export opened picker")),patch.object(engine,"assemble") as render:
+                quick_button.invoke()
+                if not review.call_args.kwargs["require_check"] or "Lưu kế hoạch cạnh MP4" not in review.call_args.args[2] or "Sau xuất:" not in review.call_args.args[2]:
+                    raise RuntimeError("Checked export disabled required steps")
+                review.assert_called_once();render.assert_not_called()
+            with patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(messagebox,"showerror") as error,patch.object(engine,"assemble") as render:
+                command_menu.invoke(6);error.assert_called_once();render.assert_not_called()
+            from quality_check import Report
+            def approve_checked_export(parent,mode,description,**kwargs):
+                report=kwargs["check_task"](threading.Event())
+                if report.counts()["error"]:raise RuntimeError("Fixture preflight failed")
+                return True
+            def valid_checked_export(project,cancel_event):
+                if project!=checked_before:raise RuntimeError("Export changed saved editor settings")
+                return Report("Fixture"),command_input_manifest(project)
+            with patch.object(engine,"confirm_assembly_plan",side_effect=approve_checked_export),patch.object(engine,"audit_guarded_command",side_effect=valid_checked_export),patch.object(filedialog,"asksaveasfilename",return_value="") as output,patch.object(engine,"assemble") as render:
+                quick_button.invoke();output.assert_called_once();render.assert_not_called()
+            # Mutating editor settings while the output picker is open must block.
+            def change_in_picker(**kwargs):
+                ratio.set("9:16")
+                return str(Path(test_dir)/"must-not-exist.mp4")
+            with patch.object(engine,"confirm_assembly_plan",side_effect=approve_checked_export),patch.object(engine,"audit_guarded_command",side_effect=valid_checked_export),patch.object(filedialog,"asksaveasfilename",side_effect=change_in_picker),patch.object(messagebox,"showwarning") as warn,patch.object(engine,"assemble") as render:
+                command_menu.invoke(6);warn.assert_called_once();render.assert_not_called()
+            ratio.set("16:9")
+            if snapshot_project()!=checked_before or (Path(test_dir)/"must-not-exist.mp4").exists():raise RuntimeError("Checked export changed project or wrote cancelled output")
             # Open from the historical journal, not just from an unbound path.
             from comfy_bridge import begin_movie_run,load_movie_run,movie_project_digest,make_movie_recovery_project_guard,record_movie_run_stage
             journal_folder=Path(test_dir).resolve()/"journal-open";journal_folder.mkdir()

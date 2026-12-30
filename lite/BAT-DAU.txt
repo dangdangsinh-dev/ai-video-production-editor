@@ -379,3 +379,8 @@ Tiếp tục phim / Tiến độ sản xuất: nếu nháp hậu kỳ khớp h�
 đã quét, ưu tiên Tiếp tục hậu kỳ đã lưu sau khi xử lý các cảnh thiếu,
 lỗi, chưa duyệt hoặc batch cần phục hồi. Chỉ tiếp tục khi xác nhận mở
 đúng nháp; quét tiến độ không đọc nháp hoặc tự xuất phim.
+
+Sau khi mở nháp hậu kỳ, nhập Xuất dự án đang mở hoặc chọn Dựng theo
+lệnh → Kiểm tra và xuất dự án đang mở. Giữ nguyên toàn bộ thiết lập;
+kiểm tra kỹ thuật, xác nhận, chọn tên MP4 mới. Lưu kế hoạch phục hồi
+trước dựng và kiểm tra sau xuất. Không tự chọn nguồn, sửa hoặc ghi đè.
