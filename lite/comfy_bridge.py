@@ -1252,6 +1252,46 @@ def checked_numbered_movie_dialogue(dialogue,count):
         lines[scene]=(source,text.strip())
     return lines
 
+def revise_movie_scene_dialogue(dialogue,piper_text,count,scene,*,take=None,caption=None,music=None):
+    """Prepare a copy with exactly one scene replaced or removed, without contacting any provider.
+
+    Preserve the editor manifest for every other Piper scene; refuse a stale or
+    inconsistent manifest instead of silently removing its lines.
+    """
+    from creative_studio_lite import LocalVoice,project_path
+    from vietnamese_voice_bridge import checked_movie_take,checked_scene_text
+    if (type(count) is not int or not 1<=count<=30 or type(scene) is not int or not 1<=scene<=count
+            or not isinstance(dialogue,dict) or not isinstance(piper_text,str) or len(piper_text)>12000):
+        raise ValueError("Số cảnh hoặc danh sách lời thoại không hợp lệ.")
+    if any(type(n) is not int or not 1<=n<=count or not isinstance(entry,(tuple,list)) or len(entry)!=2
+           for n,entry in dialogue.items()):
+        raise ValueError("Danh sách lời thoại không hợp lệ.")
+    piper={n:entry[1] for n,entry in dialogue.items() if isinstance(entry[0],LocalVoice)}
+    seen=set();kept=[]
+    for raw in piper_text.splitlines(keepends=True):
+        if not raw.strip():kept.append(raw);continue
+        parts=[x.strip() for x in raw.split("|",2)]
+        if (len(parts)!=3 or not re.fullmatch(r"[0-9]{1,2}",parts[0]) or not parts[1]):
+            raise ValueError("Danh sách Piper không khớp; mở lại lời thoại Piper.")
+        number=int(parts[0])
+        if number in seen or number not in piper or piper[number]!=parts[2]:
+            raise ValueError("Danh sách Piper không khớp; mở lại lời thoại Piper.")
+        seen.add(number)
+        if number!=scene:kept.append(raw)
+    if seen!=set(piper):raise ValueError("Danh sách Piper không khớp; mở lại lời thoại Piper.")
+    updated=dict(dialogue)
+    if take is None:
+        if caption is not None:raise ValueError("Cần chọn bản thu cho lời thoại.")
+        updated.pop(scene,None)
+    else:
+        if not isinstance(take,(str,Path)) or not take or not isinstance(caption,str):
+            raise ValueError("Chọn bản thu và nội dung lời thoại.")
+        source=project_path(Path(take).expanduser().absolute())
+        source=checked_movie_take(source,music)
+        updated[scene]=(source,checked_scene_text(caption))
+    return updated,"".join(kept)
+
+
 def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0,on_export=None,on_batch=None):
     """Create clips with ComfyUI, then assemble a recoverable local movie."""
     return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,

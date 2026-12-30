@@ -727,6 +727,52 @@ class ComfyTests(unittest.TestCase):
         for bad in ("1 | Đinh | x\n1 | Ninh | y","3 | Ninh | x","1 | unknown | x","1 | Đinh |","1 | Đinh | "+"a"*161,"x"):
             with self.subTest(bad=bad),self.assertRaises(ValueError):cb.parse_movie_dialogue(bad,2,voices)
 
+    def test_scene_voice_revision_preserves_other_piper_rows_and_recorded_scenes(self):
+        import wave
+        from creative_studio_lite import LocalVoice
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);take=base/"selected.wav"
+            with wave.open(str(take),"wb") as w:
+                w.setparams((1,2,16000,0,"NONE","not compressed"));w.writeframes(b"\0\0"*1600)
+            piper=LocalVoice(base/"voice.onnx",0);other=base/"other.wav"
+            dialogue={1:(piper,"Xin chào"),2:(piper,"Chào anh"),3:(other,"Bản thu khác")}
+            text="2 | Ninh | Chào anh\r\n\r\n 1 | Ninh | Xin chào\n"
+            with patch("vietnamese_voice_bridge._request",side_effect=AssertionError("Must not call AI")),patch("creative_studio_lite.piper_command",side_effect=AssertionError("Must not synthesize")):
+                revised,manifest=cb.revise_movie_scene_dialogue(dialogue,text,3,2,take=take,caption=" Lời mới ")
+                self.assertEqual(revised,{**dialogue,2:(take.resolve(),"Lời mới")})
+                self.assertEqual(manifest,"\r\n 1 | Ninh | Xin chào\n")
+                # Removing the selected recording does not change the remaining Piper manifest.
+                removed,untouched=cb.revise_movie_scene_dialogue(revised,manifest,3,2)
+                self.assertEqual(removed,{1:dialogue[1],3:dialogue[3]})
+                self.assertEqual(untouched,manifest)
+                # Replacing a recorded scene preserves every Piper row, including exact formatting.
+                changed,same=cb.revise_movie_scene_dialogue(dialogue,text,3,3,take=take,caption="Chào em")
+                self.assertEqual(changed[3],(take.resolve(),"Chào em"));self.assertEqual(same,text)
+                added,unchanged=cb.revise_movie_scene_dialogue({}, "",3,1,take=take,caption="Chào em")
+                self.assertEqual((added,unchanged),({1:(take.resolve(),"Chào em")},""))
+            self.assertEqual(dialogue[2],(piper,"Chào anh"))
+
+    def test_scene_voice_revision_rejects_stale_manifest_and_invalid_take(self):
+        import wave
+        from creative_studio_lite import LocalVoice
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);take=base/"selected.wav"
+            with wave.open(str(take),"wb") as w:
+                w.setparams((1,2,16000,0,"NONE","not compressed"));w.writeframes(b"\0\0"*1600)
+            dialogue={1:(LocalVoice(base/"voice.onnx",0),"Chào em")}
+            good="1 | Ninh | Chào em"
+            for bad in ("","1 | Ninh | Khác","2 | Ninh | Chào em",good+"\n"+good):
+                with self.assertRaisesRegex(ValueError,"Piper không khớp"):cb.revise_movie_scene_dialogue(dialogue,bad,2,1,take=take,caption="Mới")
+            for caption in ("","a\nb","a"*161,None):
+                with self.assertRaises(ValueError):cb.revise_movie_scene_dialogue(dialogue,good,2,1,take=take,caption=caption)
+            for number in (True,0,3):
+                with self.assertRaises(ValueError):cb.revise_movie_scene_dialogue(dialogue,good,2,number,take=take,caption="Mới")
+            with self.assertRaises(ValueError):cb.revise_movie_scene_dialogue(dialogue,good,2,1,take=take,caption="Mới",music=take)
+            bad=base/"bad.wav";bad.write_bytes(b"not audio")
+            with self.assertRaises(ValueError):cb.revise_movie_scene_dialogue(dialogue,good,2,1,take=bad,caption="Mới")
+            with self.assertRaises(FileNotFoundError):cb.revise_movie_scene_dialogue(dialogue,good,2,1,take=base/"missing.mp3",caption="Mới")
+            self.assertEqual(dialogue[1][1],"Chào em")
+
     def test_movie_manifest_reader_matches_command_format_and_bounds(self):
         from creative_studio_lite import LocalVoice
         profiles={"Ninh":LocalVoice(Path("voice.onnx"),0)}

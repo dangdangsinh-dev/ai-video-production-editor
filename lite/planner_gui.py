@@ -1185,6 +1185,123 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     raise ValueError("Dữ liệu đã đổi trong lúc xác nhận. Chọn lại thư mục.")
                 dialogue.update(added);update_movie_dialogue()
             except Exception as error:messagebox.showwarning("Không nhập bản thu",str(error),parent=settings)
+        scene_voice_window=None
+        def open_scene_voice_dialog():
+            nonlocal scene_voice_window,voice_ticket
+            if draft_saving or voice_ticket is not None or scene_voice_window is not None:return
+            if scene_voice_conflict(settings):return
+            from creative_studio_lite import LocalVoice,input_stat_signature
+            from comfy_bridge import revise_movie_scene_dialogue
+            from voice_bridge_gui import open_voice_bridge
+            count=len(movie_plan["shots"])
+            w=tk.Toplevel(settings);scene_voice_window=w
+            w.title("Giọng AI v4.0 theo cảnh");w.geometry("520x370");w.minsize(420,320)
+            w.transient(settings);w.grab_set()
+            area=ttk.Frame(w,padding=14);area.pack(fill="both",expand=True)
+            labels=[f"Cảnh {i:02}" for i in range(1,count+1)]
+            selected=tk.StringVar(value=labels[next((i for i in range(count) if i+1 not in dialogue),0)])
+            header=ttk.Frame(area);header.pack(fill="x")
+            ttk.Label(header,text="Chọn cảnh:").pack(side="left")
+            scene_box=ttk.Combobox(header,textvariable=selected,values=labels,width=12,state="readonly")
+            scene_box.pack(side="left",padx=8)
+            assigned=tk.StringVar();ttk.Label(header,textvariable=assigned,style="Muted.TLabel").pack(side="right")
+            description=tk.StringVar();source_status=tk.StringVar()
+            ttk.Label(area,textvariable=description,wraplength=390,style="Muted.TLabel").pack(anchor="w",pady=(8,4))
+            ttk.Label(area,textvariable=source_status,wraplength=390,style="Section.TLabel").pack(anchor="w",pady=(4,4))
+            preview=tk.Text(area,height=5,wrap="word",bg=palette["field"],fg=palette["text"],font=("Segoe UI",11),state="disabled")
+            preview.pack(fill="both",expand=True,pady=(0,8))
+            ttk.Label(area,text="Nội dung gửi đi là lời thoại trong cầu nối khi bạn bấm tạo. "
+                       "Chưa áp dụng bản thu hoặc xuất phim.",wraplength=390,style="Muted.TLabel").pack(anchor="w",pady=(0,6))
+            def number():return labels.index(selected.get())+1
+            def summary(entry):
+                if entry is None:return "Chưa có lời thoại"
+                return "Giọng Piper đã gán" if isinstance(entry[0],LocalVoice) else "Bản thu: "+Path(entry[0]).name
+            def refresh(*_):
+                n=number();shot=movie_plan["shots"][n-1]
+                desc=str(shot.get("description") or shot.get("prompt") or "")
+                description.set(desc[:180]+("…" if len(desc)>180 else ""))
+                entry=dialogue.get(n);source_status.set(summary(entry))
+                assigned.set(f"{len(dialogue)}/{count} cảnh có thoại")
+                preview.configure(state="normal");preview.delete("1.0","end")
+                if entry:preview.insert("1.0",entry[1])
+                preview.configure(state="disabled")
+                remove_button.configure(state="normal" if entry else "disabled")
+                next_button.configure(state="normal" if len(dialogue)<count else "disabled")
+            def next_missing():
+                if voice_ticket is not None:return
+                n=number()
+                for candidate in (*range(n+1,count+1),*range(1,n+1)):
+                    if candidate not in dialogue:selected.set(labels[candidate-1]);break
+            def apply_revision(rows,text):
+                dialogue.clear();dialogue.update(rows);dialogue_text.set(text)
+                update_movie_dialogue();refresh()
+            def remove_scene():
+                if voice_ticket is not None or number() not in dialogue:return
+                n=number();before=movie_voice_state()
+                try:
+                    rows,text=revise_movie_scene_dialogue(dialogue,dialogue_text.get(),count,n)
+                    if not messagebox.askyesno("Bỏ lời thoại cảnh",f"Bỏ lời thoại cảnh {n}? Giữ các cảnh khác và không xóa tệp nguồn.",parent=w):return
+                    if scene_voice_window is not w or not w.winfo_exists() or number()!=n or movie_voice_state()!=before:
+                        raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại.")
+                    apply_revision(rows,text)
+                except Exception as error:messagebox.showwarning("Chưa bỏ lời thoại",str(error),parent=w)
+            def create_scene_voice():
+                nonlocal voice_ticket
+                if draft_saving or voice_ticket is not None or scene_voice_conflict(w):return
+                n=number();before=movie_voice_state();old=dialogue.get(n)
+                ticket=object();voice_ticket=ticket
+                def current():
+                    return (voice_ticket is ticket and scene_voice_window is w and w.winfo_exists()
+                        and settings.winfo_exists() and not draft_saving and number()==n and movie_voice_state()==before)
+                def use_take(path,caption):
+                    nonlocal voice_ticket
+                    if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại cảnh cần lồng tiếng.")
+                    rows,text=revise_movie_scene_dialogue(dialogue,dialogue_text.get(),count,n,take=path,caption=caption,music=music.get())
+                    take,line=rows[n];signature=input_stat_signature(take.stat())
+                    note=f"Cảnh {n}: "+("thay lời thoại đang gán?" if old else "dùng bản thu này?")+f"\n{summary(old)} → {take.name}\n{line}"
+                    note+=f"\nGiữ các cảnh khác, nền gốc {ambient_level.get()}% và lời thoại {voice_volume.get()}%. Chưa xuất phim."
+                    if not messagebox.askyesno("Gán bản thu vào cảnh",note,parent=w):return False
+                    if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi trong lúc xác nhận.")
+                    if revise_movie_scene_dialogue(dialogue,dialogue_text.get(),count,n,take=path,caption=caption,music=music.get())!=(rows,text) or input_stat_signature(take.stat())!=signature:
+                        raise ValueError("Bản thu đã đổi trong lúc xác nhận. Chọn lại.")
+                    voice_ticket=None
+                    apply_revision(rows,text)
+                    return True
+                try:
+                    child=open_voice_bridge(w,on_audio=use_take,initial_text=old[1] if old else "",scene=True,palette=palette)
+                    if child is not None:
+                        def bridge_closed(event):
+                            nonlocal voice_ticket
+                            if event.widget is child and voice_ticket is ticket:voice_ticket=None
+                        child.bind("<Destroy>",bridge_closed,add="+")
+                    elif voice_ticket is ticket:voice_ticket=None
+                except Exception as error:
+                    if voice_ticket is ticket:voice_ticket=None
+                    if check_layout:raise
+                    messagebox.showerror("Giọng AI theo cảnh",str(error),parent=w)
+            def close():
+                nonlocal scene_voice_window
+                if voice_ticket is not None:return
+                if scene_voice_window is w:scene_voice_window=None
+                w.destroy()
+                if settings.winfo_exists():settings.grab_set()
+            def destroyed(event):
+                nonlocal scene_voice_window,voice_ticket
+                if event.widget is w and scene_voice_window is w:
+                    scene_voice_window=None;voice_ticket=None
+            actions=ttk.Frame(area);actions.pack(fill="x")
+            create_button=ttk.Button(actions,text="Tạo giọng AI…",style="Primary.TButton",command=create_scene_voice);create_button.pack(side="left")
+            next_button=ttk.Button(actions,text="Cảnh thiếu tiếp",command=next_missing);next_button.pack(side="left",padx=5)
+            remove_button=ttk.Button(actions,text="Bỏ thoại",command=remove_scene);remove_button.pack(side="left")
+            close_button=ttk.Button(actions,text="Đóng",command=close);close_button.pack(side="right")
+            w.protocol("WM_DELETE_WINDOW",close);w.bind("<Destroy>",destroyed,add="+")
+            selected.trace_add("write",refresh);refresh()
+            if check_layout:return w,selected,create_button,next_button,remove_button,close_button
+
+        scene_bridge_row=ttk.Frame(body);scene_bridge_row.pack(fill="x",pady=(4,0))
+        scene_voice_button=ttk.Button(scene_bridge_row,text="Giọng AI v4.0 theo cảnh…",command=open_scene_voice_dialog)
+        scene_voice_button.pack(side="left")
+        ttk.Label(scene_bridge_row,text="Chọn cảnh, tạo và gán bản thu",style="Muted.TLabel").pack(side="left",padx=6)
         row=ttk.Frame(body);row.pack(fill="x",pady=6)
         ttk.Button(row,text="Lồng tiếng Piper",command=edit_movie_dialogue).pack(side="left")
         recording_button=ttk.Button(row,text="Nhập bản thu…",command=import_movie_recordings);recording_button.pack(side="left",padx=6)
@@ -1543,6 +1660,84 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if dialogue!=wanted or collect_options()["dialogue"]!=wanted:
                     raise RuntimeError("Piper and recorded dialogue did not survive application")
                 if ambient_level.get()!=42 or voice_volume.get()!="83":raise RuntimeError("Dialogue import changed mix")
+                manager,selected,create,next_missing,remove,close=open_scene_voice_dialog()
+                selected.set("Cảnh 01");before=movie_voice_state()
+                callbacks=[]
+                def declined_scene(_parent,*,on_audio,initial_text,scene,palette):
+                    if not scene or initial_text!="Xin chào!":raise AssertionError("Wrong scene dialogue passed to bridge")
+                    callbacks.append(on_audio)
+                    if on_audio(take,"Lời mới"):raise AssertionError("Declined scene voice applied")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=declined_scene),patch.object(messagebox,"askyesno",return_value=False) as confirm:
+                    create.invoke()
+                    if confirm.call_count!=1:raise RuntimeError("Scene voice confirmation count incorrect")
+                if movie_voice_state()!=before:raise RuntimeError("Declined scene voice changed settings")
+                try:callbacks[0](take,"Lời mới")
+                except ValueError:pass
+                else:raise RuntimeError("Closed scene bridge callback was accepted")
+                def stale_scene(_parent,*,on_audio,initial_text,scene,palette):
+                    ambient_level.set(41)
+                    try:on_audio(take,"Lời mới")
+                    except ValueError:pass
+                    else:raise AssertionError("Stale scene voice callback accepted")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=stale_scene),patch.object(messagebox,"askyesno") as confirm:
+                    create.invoke()
+                    if confirm.called:raise RuntimeError("Stale scene voice reached confirmation")
+                ambient_level.set(before[6])
+                def changed_during_scene_confirmation(*_,**__):
+                    voice_volume.set("79")
+                    return True
+                def stale_scene_confirm(_parent,*,on_audio,initial_text,scene,palette):
+                    try:on_audio(take,"Lời mới")
+                    except ValueError:pass
+                    else:raise AssertionError("Stale scene voice confirmation accepted")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=stale_scene_confirm),patch.object(messagebox,"askyesno",side_effect=changed_during_scene_confirmation) as confirm:
+                    create.invoke()
+                    if confirm.call_count!=1 or dialogue!=wanted:raise RuntimeError("Stale scene confirmation changed dialogue")
+                voice_volume.set(before[7])
+                # Simulate the saved file changing during the confirmation dialog.
+                original_take=take.read_bytes()
+                def changed_take_during_confirmation(*_,**__):
+                    take.write_bytes(original_take+b"changed")
+                    return True
+                def stale_file_confirm(_parent,*,on_audio,initial_text,scene,palette):
+                    try:on_audio(take,"Lời mới")
+                    except ValueError:pass
+                    else:raise AssertionError("Changed take was accepted")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=stale_file_confirm),patch.object(messagebox,"askyesno",side_effect=changed_take_during_confirmation) as confirm:
+                    create.invoke()
+                    if confirm.call_count!=1 or dialogue!=wanted:raise RuntimeError("Changed take altered assigned scene")
+                take.write_bytes(original_take)
+                if count>1:
+                    def changed_scene(_parent,*,on_audio,initial_text,scene,palette):
+                        selected.set("Cảnh 02")
+                        try:on_audio(take,"Lời mới")
+                        except ValueError:pass
+                        else:raise AssertionError("Changed scene selection accepted")
+                    with patch("voice_bridge_gui.open_voice_bridge",side_effect=changed_scene),patch.object(messagebox,"askyesno") as confirm:
+                        create.invoke()
+                        if confirm.called or dialogue!=wanted:raise RuntimeError("Wrong scene received voice")
+                    selected.set("Cảnh 01")
+                def accepted_scene(_parent,*,on_audio,initial_text,scene,palette):
+                    if not on_audio(take,"Lời mới"):raise AssertionError("Confirmed scene voice was rejected")
+                    try:on_audio(take,"Lời mới")
+                    except ValueError:pass
+                    else:raise AssertionError("Scene voice callback applied twice")
+                with patch("voice_bridge_gui.open_voice_bridge",side_effect=accepted_scene),patch.object(messagebox,"askyesno",return_value=True) as confirm:
+                    create.invoke()
+                    if confirm.call_count!=1:raise RuntimeError("Scene voice applied without one confirmation")
+                revised={**wanted,1:(take.resolve(),"Lời mới")}
+                if dialogue!=revised or dialogue_text.get() or movie_voice_state()[:9]!=before[:9]:
+                    raise RuntimeError("Scene replacement modified other sources or left stale Piper text")
+                with patch.object(messagebox,"askyesno",return_value=False):remove.invoke()
+                if dialogue!=revised:raise RuntimeError("Declined scene removal changed dialogue")
+                with patch.object(messagebox,"askyesno",return_value=True):remove.invoke()
+                del revised[1]
+                if dialogue!=revised or collect_options()["dialogue"]!=revised:
+                    raise RuntimeError("Scene removal changed unrelated scenes")
+                next_missing.invoke()
+                if int(selected.get().split()[-1]) in dialogue:raise RuntimeError("Next missing selected an assigned scene")
+                close.invoke()
+                if manager.winfo_exists():raise RuntimeError("Scene voice window did not close")
                 clear_dialogue()
             if not movie_voice_button.winfo_ismapped():raise RuntimeError("Movie voice button not mapped")
             sound.set("")

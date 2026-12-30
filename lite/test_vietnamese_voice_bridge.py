@@ -283,6 +283,54 @@ class VoiceBridgeTests(unittest.TestCase):
             self.assertEqual(take.path.read_bytes(),data.getvalue())
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
+    def test_direct_scene_bridge_replacement_survives_draft_and_verified_render(self):
+        from comfy_bridge import revise_movie_scene_dialogue,save_existing_movie_draft
+        from creative_studio_lite import LocalVoice,load_edit_project,render_edit_project,probe
+        from production_planner import validate_plan
+        import hashlib
+        with tempfile.TemporaryDirectory() as folder:
+            base=Path(folder);source=base/"clips";source.mkdir()
+            clips=[source/f"shot-{n:03}.mp4" for n in (1,2)]
+            for clip in clips:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=1",
+                    "-f","lavfi","-i","sine=frequency=340:duration=1","-c:v","libx264","-pix_fmt","yuv420p",
+                    "-c:a","aac","-shortest",str(clip)],check=True)
+            data=io.BytesIO()
+            with wave.open(data,"wb") as wav:
+                wav.setnchannels(1);wav.setsampwidth(2);wav.setframerate(16000)
+                wav.writeframes(b"\0\0"*8000)
+            with patch.object(bridge,"_request",side_effect=[b'{"filename":"voice.wav"}',data.getvalue()]):
+                take=bridge.create_voice_take(base/"new.wav",scene=True,text="[trầm buồn: Chào anh!]")
+            self.assertEqual(take.caption,"Chào anh!")
+            other=base/"preserved.wav";other.write_bytes(data.getvalue())
+            existing={1:(LocalVoice(base/"unused.onnx",0),"Lời cũ"),2:(other.resolve(),"Lời cảnh hai")}
+            manifest="1 | Ninh | Lời cũ"
+            inputs={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in [*clips,take.path,other]}
+            shot={"description":"Cảnh thử","prompt":"Original scene","motionPrompt":"Steady camera",
+                "characters":[],"environment":"Studio"}
+            plan=validate_plan({"shots":[shot,dict(shot,prompt="Another scene")]},2,"16:9","romance")
+            with patch.object(bridge,"_request",side_effect=AssertionError("Must render offline")) as network,patch("creative_studio_lite.piper_command",side_effect=AssertionError("Replaced Piper must not run")),patch("creative_studio_lite.record_recent_project",return_value=""):
+                revised,updated_manifest=revise_movie_scene_dialogue(existing,manifest,2,1,take=take.path,caption=take.caption)
+                self.assertEqual(updated_manifest,"")
+                self.assertEqual(revised,{1:(take.path.resolve(),"Chào anh!"),2:existing[2]})
+                draft,_,draft_hash=save_existing_movie_draft(plan,source,base/"film.cstudio.json",True,
+                    dialogue=revised,ambient_volume=37,voice_volume=74,with_digest=True)
+                self.assertEqual(hashlib.sha256(draft.read_bytes()).hexdigest(),draft_hash)
+                project=load_edit_project(draft)
+                self.assertEqual(project.dialogue,{clips[0].resolve():revised[1],clips[1].resolve():revised[2]})
+                self.assertEqual((project.ambient_volume,project.voice_volume),(37,74))
+                self.assertTrue(project.mute)
+                output=base/"movie.mp4"
+                reports=[]
+                render_edit_project(draft,output,progress=lambda _:None,verify=True,on_report=lambda stage,report:reports.append((stage,report.counts())))
+                network.assert_not_called()
+            self.assertTrue(output.exists())
+            self.assertEqual([stage for stage,_ in reports],["before","after"])
+            self.assertTrue(all(counts["error"]==0 for _,counts in reports))
+            self.assertTrue(any(x["codec_type"]=="audio" for x in probe(output,shutil.which("ffprobe"))["streams"]))
+            self.assertTrue(all(hashlib.sha256(p.read_bytes()).hexdigest()==sha for p,sha in inputs.items()))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg required")
     def test_saved_bridge_take_is_usable_offline_in_real_scene_export(self):
         from creative_studio_lite import assemble, probe, validate_dialogue
         with tempfile.TemporaryDirectory() as folder:
