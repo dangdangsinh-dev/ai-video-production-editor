@@ -11,16 +11,20 @@ from lip_sync_bridge import run_lip_sync,check_lip_sync_setup,suggest_python,ava
 from creative_studio_lite import open_local_video
 
 
-def run_selected_lip_sync(*, video, voice, repo, python, output_parent, progress, cancelled):
+def run_selected_lip_sync(*, video, voice, repo, python, output_parent, progress, cancelled,input_guard=None):
     """Use named fields from the dialog; its visual order differs from the bridge."""
+    if input_guard is not None:input_guard()
     check_lip_sync_setup(python=python, repo=repo, cancelled=cancelled)
+    if input_guard is not None:input_guard()
     return run_lip_sync(video=video, voice=voice, python=python, repo=repo,
                         output_parent=output_parent, progress=progress, cancelled=cancelled)
 
 
-def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False):
+def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False,input_guard=None):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
+    if input_guard is not None and (not callable(input_guard) or not video or not voice):
+        raise ValueError("Chọn clip và bản thu theo cảnh đã kiểm tra.")
     window=tk.Toplevel(parent)
     window.title("Khẩu hình AI · CPU thử nghiệm")
     window.geometry("600x480")
@@ -30,10 +34,10 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False):
     window.grab_set()
     body=ttk.Frame(window,padding=12);body.pack(fill="both",expand=True)
     settings = settings if settings is not None else {}
-    values=[tk.StringVar(value=v) for v in
+    values=[tk.StringVar(master=window,value=v) for v in
             (str(video),str(voice),settings.get("repo",""),settings.get("python",""),settings.get("output_parent",""))]
-    notice=tk.StringVar(value="Cần cài riêng FaceFusion CPU. Không gọi dịch vụ trả phí.")
-    controls=[]
+    notice=tk.StringVar(master=window,value="Clip và bản thu đã khóa theo cảnh. Chưa chạy CPU." if input_guard else "Cần cài riêng FaceFusion CPU. Không gọi dịch vụ trả phí.")
+    controls=[];locked_controls=[]
     for i,(label,kind,types) in enumerate((
         ("Clip (tối đa 8 giây)","file",[("Video","*.mp4 *.mov *.mkv *.webm *.avi")]),
         ("Bản giọng đọc","file",[("Âm thanh","*.wav *.mp3 *.m4a *.aac *.flac *.ogg")]),
@@ -52,6 +56,8 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False):
                     values[3].set(str(suggested) if suggested else "")
         button=ttk.Button(row,text="Chọn",command=pick);button.pack(side="right",padx=(4,0))
         controls.extend((entry,button))
+        if input_guard is not None and i<2:
+            locked_controls.extend((entry,button));entry.configure(state="disabled");button.configure(state="disabled")
 
     ttk.Label(body,text="Chỉ dùng một khuôn mặt rõ. Thử CPU 1 luồng, video tối đa 720 px cạnh dài. "
             "Tắt ứng dụng không cần thiết để giải phóng RAM. Lần đầu FaceFusion có thể tải mô hình.",
@@ -90,7 +96,7 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False):
     def busy(value):
         nonlocal active
         active=value
-        for item in controls:item.configure(state="disabled" if value else "normal")
+        for item in controls:item.configure(state="disabled" if value or item in locked_controls else "normal")
         start.configure(state="disabled" if value else "normal")
         stop.configure(state="normal" if value else "disabled")
         play.configure(state="normal" if result and not value else "disabled")
@@ -102,18 +108,25 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False):
                         (v.get().strip() for v in values)))
         if not all(fields.values()):
             messagebox.showwarning("Thiếu dữ liệu","Chọn đủ clip, giọng đọc, FaceFusion, Python và thư mục kết quả.",parent=window);return
+        if input_guard is not None and (fields["video"]!=str(video) or fields["voice"]!=str(voice)):
+            messagebox.showwarning("Nguồn đã đổi","Mở lại khẩu hình từ cảnh cần xử lý.",parent=window);return
         ram=available_ram_mib()
         warning=(f" RAM khả dụng chỉ {ram/1024:.1f} GB. Nên đóng bớt ứng dụng trước khi tiếp tục." if ram is not None and ram<3072 else "")
         if not messagebox.askyesno("Chạy thử CPU",
             "Chạy FaceFusion cài riêng trên máy (không tự cài đặt). Có thể cần tải mô hình, xử lý lâu hoặc không thành công. "
             "Chỉ dùng video/giọng được phép sử dụng; bản thử chưa xác nhận quyền thương mại."+warning+" Tiếp tục?",parent=window):return
+        if tuple(fields.values())!=tuple(v.get().strip() for v in values):
+            messagebox.showwarning("Thiết lập đã đổi","Kiểm tra lại trường nhập và xác nhận.",parent=window);return
+        if input_guard is not None:
+            try:input_guard()
+            except Exception as error:messagebox.showwarning("Nguồn cảnh đã đổi",str(error),parent=window);return
         result=None
         cancel.clear();busy(True)
         notice.set("Đang kiểm tra dữ liệu…")
         def task():
             try:
                 events.put(("done",run_selected_lip_sync(**fields,
-                    progress=lambda s:events.put(("status",s)),cancelled=cancel)))
+                    progress=lambda s:events.put(("status",s)),cancelled=cancel,input_guard=input_guard)))
             except Exception as error:events.put(("error",str(error)))
         worker=threading.Thread(target=task,daemon=True);worker.start()
     buttons=ttk.Frame(body);buttons.pack(fill="x",pady=4)
@@ -140,10 +153,19 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False):
                     messagebox.showerror("Khẩu hình AI",value,parent=window)
         except queue.Empty:pass
         poll_id=window.after(100,poll)
+    def cleanup(event=None):
+        nonlocal poll_id
+        if event is not None and event.widget is not window:return
+        cancel.set()
+        if poll_id is not None:
+            try:window.after_cancel(poll_id)
+            except tk.TclError:pass
+            poll_id=None
+    window.bind("<Destroy>",cleanup,add="+")
     def close():
         if active:
             cancel.set();notice.set("Đang dừng. Đợi xử lý kết thúc trước khi đóng.");return
-        if poll_id is not None:window.after_cancel(poll_id)
+        cleanup()
         if not smoke:
             settings.update(zip(("repo","python","output_parent"),
                                 (v.get().strip() for v in values[2:])))
@@ -154,6 +176,11 @@ def open_lip_sync(parent, *, video="", voice="", settings=None, smoke=False):
         window.update()
         if not play.instate(["disabled"]) or not folder_button.instate(["disabled"]) or not setup_button.winfo_ismapped():
             raise RuntimeError("Lip-sync result actions must wait for output")
+        if input_guard is not None:
+            busy(True);busy(False)
+            if len(locked_controls)!=4 or not all(item.instate(["disabled"]) for item in locked_controls):
+                raise RuntimeError("Scene lip-sync inputs must remain locked")
         close();return
     window.protocol("WM_DELETE_WINDOW",close)
     poll_id=window.after(100,poll)
+    return window

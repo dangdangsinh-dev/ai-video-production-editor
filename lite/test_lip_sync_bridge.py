@@ -181,6 +181,18 @@ class CPUSetupHelperTests(unittest.TestCase):
 
 
 class LipSyncDialogDispatchTests(unittest.TestCase):
+    def test_guarded_lip_sync_rechecks_after_setup_and_never_runs_stale_inputs(self):
+        from lip_sync_gui import run_selected_lip_sync
+        from unittest.mock import Mock,call
+        cancel=threading.Event();progress=Mock()
+        fields=dict(video="clip.mp4",voice="voice.wav",repo="repo",python="python",output_parent="out")
+        with patch("lip_sync_gui.check_lip_sync_setup") as check,patch("lip_sync_gui.run_lip_sync") as run:
+            ordered=Mock();guard=Mock(side_effect=[None,ValueError("Nguồn đã đổi")])
+            ordered.attach_mock(guard,"guard");ordered.attach_mock(check,"check");ordered.attach_mock(run,"run")
+            with self.assertRaisesRegex(ValueError,"đã đổi"):run_selected_lip_sync(**fields,progress=progress,cancelled=cancel,input_guard=guard)
+            self.assertEqual(ordered.mock_calls,[call.guard(),call.check(python="python",repo="repo",cancelled=cancel),call.guard()])
+            run.assert_not_called()
+
     def test_dialog_fields_reach_correct_engine_parameters(self):
         from lip_sync_gui import run_selected_lip_sync
         from unittest.mock import Mock, call

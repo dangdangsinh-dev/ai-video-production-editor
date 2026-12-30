@@ -2547,7 +2547,8 @@ def gui(smoke=False):
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
                          on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard),
-                         on_checked_export=linked_export,initial_command=initial_command,initial_recovery=initial_recovery)
+                         on_checked_export=linked_export,initial_command=initial_command,initial_recovery=initial_recovery,
+                         lip_sync_settings=lip_sync_settings)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -4239,6 +4240,7 @@ def gui(smoke=False):
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync
         open_lip_sync(root,smoke=True)
+        open_lip_sync(root,smoke=True,video="shot-001.mp4",voice="voice.wav",input_guard=lambda:None)
         modal=tk.Toplevel(root);modal.transient(root);modal.update_idletasks();modal.grab_set()
         open_voice_bridge(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS,character="Ninh")
         if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")

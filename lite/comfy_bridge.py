@@ -1292,6 +1292,142 @@ def revise_movie_scene_dialogue(dialogue,piper_text,count,scene,*,take=None,capt
     return updated,"".join(kept)
 
 
+@dataclass(frozen=True)
+class MovieSceneVoiceTiming:
+    scene: int
+    count: int
+    transition_ms: int
+    clip: Path | None
+    take: Path
+    clip_seconds: float | None
+    take_seconds: float | None
+    available_seconds: float | None
+    exact: bool
+    status: str
+    clip_signature: tuple | None
+    take_signature: tuple
+
+    @property
+    def blocked(self):
+        return self.status in ("too_long","transition_short")
+
+
+def numbered_scene_clip(folder,count,scene):
+    from production_planner import scan_scene_clips,scene_file_status
+    from creative_studio_lite import project_path
+    if type(count) is not int or not 1<=count<=30 or type(scene) is not int or not 1<=scene<=count:
+        raise ValueError("Số cảnh không hợp lệ.")
+    if folder is None:return None
+    root=project_path(Path(folder).expanduser().absolute())
+    inventory=scan_scene_clips(root,count)
+    row=inventory["rows"][scene]
+    if scene_file_status(row)!="present":
+        raise ValueError(f"Cảnh {scene} thiếu, trùng hoặc có tệp không hợp lệ; không tự chọn clip khác.")
+    return project_path(row["files"][0])
+
+
+def _scene_timing_signature(path):
+    from creative_studio_lite import input_stat_signature,sample_input_digest
+    st=path.stat();signature=input_stat_signature(st)
+    if not path.is_file() or st.st_size<=0:raise ValueError(f"Nguồn không hợp lệ: {path.name}")
+    digest=sample_input_digest(path,st.st_size)
+    if input_stat_signature(path.stat())!=signature:
+        raise ValueError(f"Nguồn thay đổi trong lúc kiểm tra: {path.name}")
+    return (*signature,digest)
+
+
+def inspect_movie_scene_voice(folder,count,scene,take,transition_ms,*,inspect=None,cancelled=None):
+    """Read-only FFprobe snapshot of exactly one numbered scene and an existing take."""
+    from creative_studio_lite import AUDIO_EXTENSIONS,TRANSITIONS,project_path
+    from quality_check import duration,local_probe
+    if (type(count) is not int or not 1<=count<=30 or type(transition_ms) is not int
+            or transition_ms not in TRANSITIONS.values() or (transition_ms and count<2)):
+        raise ValueError("Mờ chồng hoặc số cảnh không hợp lệ.")
+    cancel=cancelled or threading.Event()
+    def stop():
+        if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra thời lượng.")
+    stop()
+    clip=numbered_scene_clip(folder,count,scene)
+    if not isinstance(take,(str,Path)) or not take:raise ValueError("Chọn bản thu cục bộ.")
+    voice=project_path(Path(take).expanduser().absolute())
+    if voice.suffix.lower() not in AUDIO_EXTENSIONS:raise ValueError("Chọn bản thu cục bộ.")
+    take_signature=_scene_timing_signature(voice)
+    clip_signature=_scene_timing_signature(clip) if clip else None
+    if inspect is None:
+        binary=executable("ffprobe")
+        inspect=lambda path:local_probe(path,binary)
+    def measured(path,kind):
+        stop();data=inspect(path);stop()
+        stream=next((x for x in data["streams"] if x.get("codec_type")==kind
+            and (kind!="video" or not x.get("disposition",{}).get("attached_pic"))),None)
+        if stream is None:raise ValueError(f"Tệp {path.name} không có luồng {kind}.")
+        seconds=duration(stream,{})
+        return (seconds if seconds is not None else duration(stream,data)),seconds is not None
+    take_seconds,take_exact=measured(voice,"audio")
+    clip_seconds,clip_exact=measured(clip,"video") if clip else (None,False)
+    stop()
+    fade=transition_ms/1000
+    available=None if clip_seconds is None else clip_seconds-fade*((scene>1)+(scene<count))
+    exact=take_exact and clip_exact
+    if clip is None:status="no_clip"
+    elif clip_exact and fade and clip_seconds<=2*fade+1/30:status="transition_short"
+    elif available is None or take_seconds is None:status="unknown"
+    elif not exact:status="estimate"
+    elif take_seconds>available+2/30:status="too_long"
+    elif available-take_seconds<=2/30:status="near_limit"
+    else:status="fits"
+    result=MovieSceneVoiceTiming(scene,count,transition_ms,clip,voice,clip_seconds,take_seconds,available,exact,status,clip_signature,take_signature)
+    verify_movie_scene_voice(result,folder,count,scene,take,transition_ms)
+    return result
+
+
+def verify_movie_scene_voice(result,folder,count,scene,take,transition_ms):
+    """Recheck numbered mapping, local paths and bounded input fingerprints, without probing."""
+    from creative_studio_lite import project_path
+    if not isinstance(result,MovieSceneVoiceTiming) or (result.count,result.scene,result.transition_ms)!=(count,scene,transition_ms):
+        raise ValueError("Cảnh hoặc chuyển cảnh đã đổi. Kiểm tra lại thời lượng.")
+    clip=numbered_scene_clip(folder,count,scene)
+    voice=project_path(Path(take).expanduser().absolute())
+    if (clip!=result.clip or voice!=result.take or _scene_timing_signature(voice)!=result.take_signature
+            or (clip is not None and _scene_timing_signature(clip)!=result.clip_signature)):
+        raise ValueError("Clip hoặc bản thu đã đổi sau kiểm tra. Kiểm tra lại thời lượng.")
+
+
+def scene_voice_timing_text(result):
+    from quality_check import voice_timing_note
+    def sec(value):
+        return "chưa xác định" if value is None else f"{value:.2f}s"
+    prefix=f"Cảnh {result.scene} · bản thu {sec(result.take_seconds)}"
+    if result.clip is None:return prefix+"\nChưa có clip; chưa thể đối chiếu thời lượng. Kiểm tra sau khi tạo clip."
+    prefix+=f" · clip {sec(result.clip_seconds)} · khoảng không chồng {sec(result.available_seconds)}"
+    if result.status=="transition_short":
+        return prefix+"\nClip quá ngắn cho mức mờ chồng. Giảm chuyển cảnh rồi kiểm tra lại."
+    if result.status=="too_long":
+        note="Rút ngắn câu thoại/bản thu hoặc dùng clip dài hơn."
+        if result.transition_ms and result.take_seconds<=result.clip_seconds+2/30:
+            note="Có thể giảm mờ chồng rồi kiểm tra toàn phim, hoặc rút ngắn bản thu."
+        return prefix+f"\nVượt khoảng {result.take_seconds-result.available_seconds:.2f}s. "+note
+    if result.status=="unknown":
+        return prefix+"\nChưa đủ metadata thời lượng. Kiểm tra kỹ thuật lại trước khi dựng."
+    if result.status=="estimate":
+        return prefix+"\nMetadata container chỉ là ước tính. "+voice_timing_note(result.take_seconds,result.available_seconds)+" Cần kiểm tra khi dựng."
+    if result.status=="near_limit":
+        return prefix+"\nSát giới hạn khung lời thoại; cần nghe lại sau khi chuẩn hóa FPS."
+    return prefix+"\n"+voice_timing_note(result.take_seconds,result.available_seconds)+" Chưa kiểm tra khẩu hình."
+
+
+def scene_voice_lip_sync_reason(result):
+    """Return a limitation or empty string; engine still verifies actual media on launch."""
+    from lip_sync_bridge import MAX_CLIP_SECONDS
+    if result.clip is None or result.clip_seconds is None or result.take_seconds is None:
+        return "Cần clip và bản thu có thời lượng đo được."
+    if result.clip_seconds>MAX_CLIP_SECONDS:
+        return "Bản thử CPU chỉ nhận clip tối đa 8 giây."
+    if result.take_seconds>result.clip_seconds+.02:
+        return "Bản thu dài hơn clip. Rút ngắn lời thoại trước khi thử khẩu hình."
+    return ""
+
+
 def generate_movie(plan,workflow,output,confirmed,cancelled=None,progress=print,*,audio=None,subtitles=None,transition_ms=0,dialogue=None,asr_model=None,music=None,music_volume=25,voice_volume=100,keep_original=False,ambient_volume=0,on_export=None,on_batch=None):
     """Create clips with ComfyUI, then assemble a recoverable local movie."""
     return _movie_pipeline(plan,workflow,output,confirmed,cancelled,progress,audio=audio,subtitles=subtitles,

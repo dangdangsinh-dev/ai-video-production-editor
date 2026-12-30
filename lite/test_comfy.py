@@ -727,6 +727,88 @@ class ComfyTests(unittest.TestCase):
         for bad in ("1 | Đinh | x\n1 | Ninh | y","3 | Ninh | x","1 | unknown | x","1 | Đinh |","1 | Đinh | "+"a"*161,"x"):
             with self.subTest(bad=bad),self.assertRaises(ValueError):cb.parse_movie_dialogue(bad,2,voices)
 
+    def test_scene_voice_timing_uses_numbered_clip_and_non_overlap_window(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);take=base/"voice.wav";take.write_bytes(b"fixture")
+            clips=[base/f"shot-{n:03}.mp4" for n in (1,2,3)]
+            for clip in clips:clip.write_bytes(b"clip"+clip.name.encode())
+            calls=[];voice_length=[5.0];clip_length=[6.0]
+            def inspect(path):
+                calls.append(path)
+                kind,seconds=("audio",voice_length[0]) if path==take.resolve() else ("video",clip_length[0])
+                return {"streams":[{"codec_type":kind,"duration":str(seconds)}],"format":{"duration":"99"}}
+            fit=cb.inspect_movie_scene_voice(base,3,1,take,500,inspect=inspect)
+            self.assertEqual((fit.clip,fit.take_seconds,fit.clip_seconds,fit.available_seconds,fit.status),
+                             (clips[0].resolve(),5.0,6.0,5.5,"fits"))
+            self.assertEqual(calls,[take.resolve(),clips[0].resolve()])
+            voice_length[0]=5.4
+            long=cb.inspect_movie_scene_voice(base,3,2,take,500,inspect=inspect)
+            self.assertEqual((long.available_seconds,long.status,long.blocked),(5.0,"too_long",True))
+            self.assertIn("giảm mờ chồng",cb.scene_voice_timing_text(long))
+            self.assertEqual(cb.scene_voice_lip_sync_reason(long),"")  # Full clip fits; overlap still needs repair.
+            voice_length[0]=5.02
+            edge=cb.inspect_movie_scene_voice(base,3,2,take,500,inspect=inspect)
+            self.assertEqual(edge.status,"near_limit")
+            clip_length[0]=1.01
+            short=cb.inspect_movie_scene_voice(base,3,2,take,500,inspect=inspect)
+            self.assertEqual(short.status,"transition_short")
+            unknown=cb.inspect_movie_scene_voice(None,3,2,take,500,inspect=inspect)
+            self.assertEqual(unknown.status,"no_clip")
+            self.assertIsNone(unknown.clip)
+            self.assertTrue(cb.scene_voice_lip_sync_reason(unknown))
+            # Media with a container estimate is not falsely classified as exact.
+            def approximate(path):
+                return {"streams":[{"codec_type":"audio" if path==take.resolve() else "video","duration":"N/A"}],"format":{"duration":"6"}}
+            estimate=cb.inspect_movie_scene_voice(base,3,2,take,500,inspect=approximate)
+            self.assertEqual((estimate.status,estimate.exact),("estimate",False))
+            self.assertFalse(estimate.blocked)
+            duplicate=base/"shot-2.mov";duplicate.write_bytes(b"duplicate")
+            with self.assertRaisesRegex(ValueError,"trùng"):cb.inspect_movie_scene_voice(base,3,2,take,500,inspect=inspect)
+            duplicate.unlink()
+            with self.assertRaises(ValueError):cb.inspect_movie_scene_voice(base,3,4,take,0,inspect=inspect)
+            with self.assertRaises(ValueError):cb.inspect_movie_scene_voice(base,3,2,take,123,inspect=inspect)
+
+    def test_scene_voice_timing_rejects_source_changes_invalid_stream_and_cancel(self):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);take=base/"voice.wav";take.write_bytes(b"fixture")
+            clip=base/"shot-001.mp4";clip.write_bytes(b"video")
+            def inspect(path):
+                return {"streams":[{"codec_type":"audio" if path==take.resolve() else "video","duration":"1"}]}
+            result=cb.inspect_movie_scene_voice(base,1,1,take,0,inspect=inspect)
+            cb.verify_movie_scene_voice(result,base,1,1,take,0)
+            take.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError,"đã đổi"):cb.verify_movie_scene_voice(result,base,1,1,take,0)
+            result=cb.inspect_movie_scene_voice(base,1,1,take,0,inspect=inspect)
+            clip.write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError,"đã đổi"):cb.verify_movie_scene_voice(result,base,1,1,take,0)
+            with self.assertRaisesRegex(ValueError,"không có luồng audio"):
+                cb.inspect_movie_scene_voice(base,1,1,take,0,inspect=lambda _:{"streams":[]})
+            stop=threading.Event();stop.set()
+            with patch.object(cb,"executable",side_effect=AssertionError("Must not probe after cancellation")):
+                with self.assertRaisesRegex(RuntimeError,"dừng"):cb.inspect_movie_scene_voice(base,1,1,take,0,cancelled=stop)
+            def mutate(path):
+                result=inspect(path)
+                if path==clip.resolve():clip.write_bytes(b"new")
+                return result
+            with self.assertRaisesRegex(ValueError,"đã đổi"):cb.inspect_movie_scene_voice(base,1,1,take,0,inspect=mutate)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_scene_voice_timing_real_local_ffprobe_without_writing_sources(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);clip=base/"shot-001.mp4";take=base/"voice.wav"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=1.5",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","sine=frequency=340:duration=1",str(take)],check=True)
+            hashes={p:hashlib.sha256(p.read_bytes()).hexdigest() for p in (clip,take)}
+            result=cb.inspect_movie_scene_voice(base,1,1,take,0)
+            self.assertTrue(result.exact);self.assertEqual(result.status,"fits")
+            self.assertAlmostEqual(result.clip_seconds,1.5,delta=.03);self.assertAlmostEqual(result.take_seconds,1,delta=.03)
+            self.assertEqual(cb.scene_voice_lip_sync_reason(result),"")
+            cb.verify_movie_scene_voice(result,base,1,1,take,0)
+            self.assertEqual(set(base.iterdir()),{clip,take})
+            self.assertTrue(all(hashlib.sha256(p.read_bytes()).hexdigest()==sha for p,sha in hashes.items()))
+
     def test_scene_voice_revision_preserves_other_piper_rows_and_recorded_scenes(self):
         import wave
         from creative_studio_lite import LocalVoice
