@@ -938,6 +938,74 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotEqual(sample_input_digest(clip,size),before)
             self.assertEqual(clip.stat().st_size,size)
 
+    def test_render_guard_hashes_unsampled_bytes_and_can_cancel(self):
+        from unittest.mock import patch
+        import threading
+        from creative_studio_lite import EditProject,command_input_manifest,verify_command_inputs,ProjectVerificationError,INPUT_SAMPLE_BYTES
+        from quality_check import Report
+        from creative_studio_lite import audit_guarded_command
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";size=INPUT_SAMPLE_BYTES*8
+            clip.write_bytes(b"a"*size);project=EditProject((clip,))
+            # Simulate coarse metadata: a same-sized edit outside every legacy sample.
+            with patch("creative_studio_lite.input_stat_signature",return_value=(size,1,1,1,1)):
+                legacy=command_input_manifest(project)
+                with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")):
+                    report,full=audit_guarded_command(project)
+                self.assertEqual(report.counts()["error"],0)
+                self.assertTrue(full[clip][-1].startswith("sha256:"))
+                with clip.open("r+b") as f:f.seek(2*INPUT_SAMPLE_BYTES);f.write(b"b")
+                verify_command_inputs(project,legacy)  # Keep compatibility with existing recovery receipts.
+                with self.assertRaisesRegex(ProjectVerificationError,"Nguồn đã thay đổi"):
+                    verify_command_inputs(project,full)
+                cancel=threading.Event();cancel.set()
+                with self.assertRaisesRegex(RuntimeError,"Đã dừng"):
+                    command_input_manifest(project,full=True,cancelled=cancel)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_verified_render_rechecks_after_preflight_before_publish_and_before_receipt(self):
+        from unittest.mock import Mock
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=0.5",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            original=clip.read_bytes();project=root/"film.cstudio.json"
+            save_edit_project(project,EditProject((clip,),mute=True))
+            before=project.read_bytes()
+            for stage in ("trước khi mã hóa","trước khi công bố video","after"):
+                with self.subTest(stage=stage):
+                    clip.write_bytes(original);output=root/"finished.mp4";written=Mock();receipt=Mock()
+                    def progress(message):
+                        if "Đối chiếu SHA-256 nguồn "+stage in message:clip.write_bytes(original+b"changed")
+                    def on_report(phase,report):
+                        if phase==stage=="after":clip.write_bytes(original+b"changed")
+                    with self.assertRaisesRegex(ProjectVerificationError,"MP4 đã lưu" if stage=="after" else "Nguồn đã thay đổi"):
+                        render_edit_project(project,output,progress=progress,verify=True,on_report=on_report,on_written=written,on_export=receipt)
+                    self.assertEqual(output.exists(),stage=="after")
+                    if stage=="after":written.assert_called_once_with(output);output.unlink()
+                    else:written.assert_not_called()
+                    receipt.assert_not_called()
+                    self.assertEqual(project.read_bytes(),before)
+                    self.assertEqual(list(root.glob(".creative-studio-*")),[])
+            clip.write_bytes(original)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_command_cli_without_explicit_preflight_still_checks_sources(self):
+        import os,sys
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";movie=root/"film.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=0.5",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            source=clip.read_bytes()
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(clip),"--out",str(movie),"--command","Dựng 1 clip; tắt tiếng gốc; xuất MP4"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env={**os.environ,"PYTHONIOENCODING":"utf-8"})
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn("Đối chiếu SHA-256 nguồn trước khi mã hóa",result.stdout)
+            self.assertIn("Đối chiếu SHA-256 nguồn trước khi công bố video",result.stdout)
+            self.assertTrue(movie.is_file());self.assertEqual(clip.read_bytes(),source)
+            self.assertFalse((root/"film.cstudio.json").exists())
+
     def test_command_guard_rejects_changes_during_preflight(self):
         from unittest.mock import patch
         from creative_studio_lite import EditProject,audit_guarded_command,verify_command_inputs

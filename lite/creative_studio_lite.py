@@ -793,7 +793,7 @@ def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info
 
 
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None, preserve_order=False) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None, preserve_order=False, source_check=None) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse,preserve_order=preserve_order)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
@@ -846,6 +846,10 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             raise ValueError("Phụ đề tự động cần âm thanh chính; không dùng cùng SRT hoặc lồng tiếng theo cảnh.")
         asr_worker_command()
     input_info,input_warnings=preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info,cancelled,progress)
+    if source_check is not None:
+        progress("Đối chiếu SHA-256 nguồn trước khi mã hóa…")
+        source_check()
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
     if review_info is not None:review_info["inputWarnings"]=input_warnings
     mix_ambience = bool(ambient_volume and (sound or dialogue))
     keep_original = (not mute and not sound) or mix_ambience
@@ -952,6 +956,10 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         info = probe(final, ffprobe)
         if not any(s.get("codec_name") == "h264" and s.get("width") == width and s.get("height") == height for s in info["streams"]):
             raise RuntimeError("Video xuất không đúng định dạng hoặc kích thước.")
+        if source_check is not None:
+            progress("Đối chiếu SHA-256 nguồn trước khi công bố video…")
+            source_check()
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
         publish_exclusive(final, dest)
         if review_info is not None:review_info["joinedDuration"]=joined_duration
     progress("Hoàn thành: " + str(dest))
@@ -1403,12 +1411,17 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
         report_result("before",report)
         if report.counts()["error"]:
             raise ProjectVerificationError("Kiểm tra trước khi dựng có lỗi; chưa xuất MP4.")
+        if guard is None:raise ProjectVerificationError("Chưa có dấu kiểm tra nguồn; chưa xuất MP4.")
         if verify_reviewed_source is not None:verify_reviewed_source(project)
-        verify_command_inputs(project,guard)
+        verify_command_inputs(project,guard,cancelled)
         if on_prepared is not None:on_prepared()
+    def check_source():
+        verify_command_inputs(project,guard,cancelled)
+        if verify_reviewed_source is not None:verify_reviewed_source(project)
     movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
-        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order,review_info=review_info)
+        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order,review_info=review_info,
+        source_check=check_source if verify else None)
     if on_written is not None:on_written(movie)
     if verify:
         progress("Kiểm tra kỹ thuật sau khi xuất")
@@ -1418,8 +1431,7 @@ def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False
         try:
             report=command_output_review(movie,settings,review_info,cancelled)
             report_result("after",report)
-            if not report.counts()["error"] and verify_reviewed_source is not None:
-                verify_reviewed_source(project)
+            if not report.counts()["error"]:check_source()
         except Exception as error:
             raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất chưa hoàn tất: {error}") from error
         if report.counts()["error"]:
@@ -1970,12 +1982,29 @@ def sample_input_digest(path,size):
     return digest.hexdigest()
 
 
-def command_input_manifest(project):
-    """In-memory metadata and bounded content samples of effective inputs.
+def full_input_digest(path,identity,cancelled=None):
+    """Hash the full local file in bounded memory, checking handle/path stability."""
+    import hashlib
+    digest=hashlib.sha256();read=0
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+    def same_file(sig):return sig[:2]+sig[3:]  # Windows fstat ctime may differ from path stat.
+    with path.open("rb") as stream:
+        handle=input_stat_signature(os.fstat(stream.fileno()))
+        if same_file(handle)!=same_file(identity):raise ValueError(f"Nguồn đã đổi: {path.name}")
+        while True:
+            if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+            data=stream.read(1024*1024)
+            if not data:break
+            read+=len(data);digest.update(data)
+        if read!=identity[0] or input_stat_signature(os.fstat(stream.fileno()))!=handle:
+            raise ValueError(f"Nguồn thay đổi trong lúc kiểm tra: {path.name}")
+    if input_stat_signature(path.stat())!=identity:raise ValueError(f"Nguồn đã đổi: {path.name}")
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+    return "sha256:"+digest.hexdigest()
 
-    Detect common same-size replacements on coarse-timestamp filesystems.
-    No upload, new file, persistent path record or full hash of large media.
-    """
+
+def command_input_manifest(project,*,full=False,cancelled=None):
+    """In-memory source fingerprints; full SHA-256 for render guards, legacy samples for old recovery receipts."""
     sources=list(project.clips)
     sources.extend(p for p in (project.audio,project.subtitles,project.music) if p)
     for voice,_ in (project.dialogue or {}).values():
@@ -1989,21 +2018,25 @@ def command_input_manifest(project):
             if (model/name).exists():sources.append(raw_model/name)
     result={}
     for source in sources:
+        if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
         raw=Path(source).expanduser().absolute()
         resolved=project_path(raw)
         if not resolved.is_file():raise ValueError(f"Nguồn không phải tệp cục bộ: {raw.name}")
         st=resolved.stat()
         identity=input_stat_signature(st)
-        digest=sample_input_digest(resolved,st.st_size)
-        if input_stat_signature(resolved.stat())!=identity:
+        digest=full_input_digest(resolved,identity,cancelled) if full else sample_input_digest(resolved,st.st_size)
+        if input_stat_signature(resolved.stat())!=identity or project_path(raw)!=resolved:
             raise ValueError(f"Nguồn thay đổi trong lúc kiểm tra: {raw.name}")
         result[raw]=(resolved,*identity,digest)
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
     return result
 
 
-def verify_command_inputs(project,expected):
-    """Reject stale check results before encoding, including same-name replacements."""
-    try:actual=command_input_manifest(project)
+def verify_command_inputs(project,expected,cancelled=None):
+    """Reject stale source results; use exactly the captured digest mode."""
+    modes={value[-1].startswith("sha256:") for value in expected.values()}
+    if len(modes)>1:raise ProjectVerificationError("Dấu kiểm tra nguồn không đồng nhất; hãy kiểm tra lại.")
+    try:actual=command_input_manifest(project,full=True in modes,cancelled=cancelled)
     except (OSError,ValueError) as error:
         raise ProjectVerificationError("Nguồn đã thay đổi hoặc không còn đọc được; hãy kiểm tra lại. "+str(error)) from error
     changed=[p.name for p in sorted(expected.keys()|actual.keys(),key=str) if expected.get(p)!=actual.get(p)]
@@ -2014,7 +2047,7 @@ def verify_command_inputs(project,expected):
 def audit_command_with_repair_guard(project,cancelled=None):
     """Separate permission to render from permission to revise a timing setting."""
     before=None;capture_error=None
-    try:before=command_input_manifest(project)
+    try:before=command_input_manifest(project,full=True,cancelled=cancelled)
     except (OSError,ValueError) as error:capture_error=str(error)
     report=audit_command_plan(project,cancelled)
     failed=bool(report.counts()["error"])
@@ -2028,11 +2061,11 @@ def audit_command_with_repair_guard(project,cancelled=None):
         report.suggested_transition_ms=None
         report.add("error","command_inputs","Không xác minh được nguồn trước kiểm tra: "+capture_error)
         return report,None,None
-    try:verify_command_inputs(project,before)
+    try:verify_command_inputs(project,before,cancelled)
     except ProjectVerificationError as error:
         report.suggested_transition_ms=None
         report.add("error","command_inputs",str(error));return report,None,None
-    report.add("info","command_inputs","Đã ghi nhận trạng thái tệp nguồn tại lúc kiểm tra; sẽ đối chiếu lại trước khi dựng.")
+    report.add("info","command_inputs","Đã xác minh SHA-256 toàn bộ tệp nguồn; sẽ đối chiếu lại trước mã hóa và trước khi công bố video.")
     return report,None if failed else before,before if recommended is not None else None
 
 
@@ -3395,20 +3428,26 @@ def gui(smoke=False):
             journal=encoded_receipt=None
             try:
                 project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue) if plan else None
+                guard=input_guard
+                if project is not None and guard is None:
+                    events.put(("status","Đang ghi nhận SHA-256 toàn bộ nguồn cho lệnh dựng…"))
+                    guard=command_input_manifest(project,full=True,cancelled=cancel)
+                def check_source():
+                    if guard is not None:verify_command_inputs(project,guard,cancel)
+                    if planning_check is not None:planning_check(project,cancel)
                 if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
-                if planning_check is not None:planning_check(project,cancel)
-                if input_guard is not None:verify_command_inputs(project,input_guard)
+                if input_guard is not None or planning_check is not None:check_source()
                 if plan and plan.save_plan:
                     if cancel.is_set():raise RuntimeError("Đã dừng.")
                     saved_plan,history_warning=save_command_recovery(values[1],project)
                     events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
                 if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
-                if planning_check is not None:planning_check(project,cancel)
-                if input_guard is not None:verify_command_inputs(project,input_guard)
+                if saved_plan is not None:check_source()
                 if saved_plan is not None and input_guard is not None:
                     try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project)
                     except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được nhật ký chuẩn bị: "+str(error)
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order,
+                    source_check=check_source if guard is not None or planning_check is not None else None)
                 if journal is not None:
                     try:encoded_receipt=record_render_encoded(journal,assembled,used_settings["settings"],review_info)
                     except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được mốc xuất: "+str(error)
@@ -3424,6 +3463,7 @@ def gui(smoke=False):
                     try:
                         report=command_output_review(assembled,used_settings["settings"],review_info,cancel)
                         review_text=report.text();review_warning=bool(report.counts()["error"] or report.counts()["warning"])
+                        if not report.counts()["error"]:check_source()
                         if encoded_receipt is not None and not cancel.is_set():
                             try:record_render_review(encoded_receipt,report)
                             except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được mốc kiểm tra: "+str(error)
@@ -3530,7 +3570,6 @@ def gui(smoke=False):
                 if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before,revise_transition=revise):
                     if plan.check_before and checked_inputs is None:
                         raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
-                    if checked_inputs is not None:verify_command_inputs(snapshot,checked_inputs)
                     # Remember only the most recently confirmed command in each source mode.
                     for old_key in list(last_commands):
                         if old_key[0]==from_folder:del last_commands[old_key]
@@ -3574,7 +3613,6 @@ def gui(smoke=False):
                     title="Kiểm tra và xuất dự án đang mở"):return
             if checked_inputs is None:raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
             if snapshot_project()!=source:raise ProjectVerificationError("Dự án đã thay đổi sau khi kiểm tra; mở lại lệnh.")
-            verify_command_inputs(project,checked_inputs)
             start(plan,dialogue_override=project.dialogue,media_override=media,command_source=project,input_guard=checked_inputs,
                   expected_editor=source,planning_check=planning_check)
         except (RuntimeError,OSError,ValueError,TypeError) as error:
@@ -3738,7 +3776,6 @@ def gui(smoke=False):
             description=f"Không thấy MP4 cùng tên: {receipt.movie_path}\n{journal_status}\nDựng từ kế hoạch đã lưu {receipt.plan_path.name}. Kiểm tra lại nguồn, chọn tên MP4 mới và lưu kế hoạch mới. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở.\n\n"+details
             if not confirm_assembly_plan(root,mode,description,check_task=check,require_check=True,title="Tiếp tục bản dựng đã lưu"):return
             if guard is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
-            verify_saved_render_resume(receipt);verify_command_inputs(snapshot,guard)
             start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
                   initial_output_name="Creative-Studio-tiep-tuc.mp4",resume_receipt=receipt)
         except Exception as error:messagebox.showerror("Không tiếp tục được",str(error)+"\nNếu thiếu nguồn, dùng Mở dự án để nối lại tệp.",parent=root)
@@ -4330,27 +4367,37 @@ if __name__ == "__main__":
             media=resolve_command_media(plan,args.clips,audio=args.audio,subtitles=args.subtitles,music=args.music)
             if plan.check_only and args.out:parser.error("Chỉ kiểm tra dự án không dùng --out.")
             checked_inputs=None
+            project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
             if plan.check_only or plan.check_before:
-                project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
                 report,checked_inputs=audit_guarded_command(project)
                 print(report.text())
                 if report.counts()["error"]:raise SystemExit(2)
                 if plan.check_only:raise SystemExit(0)
-            if checked_inputs is not None:verify_command_inputs(project,checked_inputs)
+                if checked_inputs is None:parser.exit(2,"Chưa có dấu kiểm tra nguồn; chưa xuất MP4.\n")
+            try:
+                guard=checked_inputs if checked_inputs is not None else command_input_manifest(project,full=True)
+                if checked_inputs is not None:verify_command_inputs(project,guard)
+            except (OSError,ValueError,ProjectVerificationError) as error:
+                parser.exit(2,"Chưa xuất MP4: "+str(error)+"\n")
             output=resolve_command_output(plan,args.clips,args.out)
             if output is None:parser.error("Cần --out hoặc lệnh lưu phim tự động.")
             if not args.out:output=prepare_command_output(args.clips,output,save_plan=plan.save_plan)
             saved_plan=journal=encoded_receipt=None
             if plan.save_plan:
-                project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
                 saved_plan,history_warning=save_command_recovery(output,project)
                 print(f"Kế hoạch đã lưu: {saved_plan}"+history_warning,flush=True)
-            if checked_inputs is not None:verify_command_inputs(project,checked_inputs)
+            if saved_plan is not None:
+                try:verify_command_inputs(project,guard)
+                except ProjectVerificationError as error:parser.exit(2,"Chưa xuất MP4: "+str(error)+"\n")
             if saved_plan is not None and checked_inputs is not None:
                 try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project)
                 except (OSError,ValueError,RuntimeError) as error:print("Không lưu được nhật ký chuẩn bị: "+str(error))
             review_info={}
-            movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
+            try:
+                movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info,
+                    source_check=lambda:verify_command_inputs(project,guard))
+            except ProjectVerificationError as error:
+                parser.exit(2,"Chưa xuất MP4: "+str(error)+"\n")
             print(f"Phim đã lưu: {movie}")
             if plan.audit_after or journal is not None:
                 from production_memory import snapshot
@@ -4359,7 +4406,9 @@ if __name__ == "__main__":
                 try:encoded_receipt=record_render_encoded(journal,movie,settings,review_info)
                 except (OSError,ValueError,RuntimeError) as error:print("Không lưu được mốc xuất: "+str(error))
             if plan.audit_after:
-                try:report=command_output_review(movie,settings,review_info)
+                try:
+                    report=command_output_review(movie,settings,review_info)
+                    if not report.counts()["error"]:verify_command_inputs(project,guard)
                 except Exception as error:parser.exit(2,f"MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: {error}\n")
                 print(report.text())
                 if encoded_receipt is not None:
