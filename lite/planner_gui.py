@@ -90,7 +90,7 @@ def choose_autosave_record(parent,palette,listing,*,smoke=False):
     return result[0] if result else None
 
 
-def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None,initial_command=None,initial_recovery=False):
+def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*,audio_hint=None,on_editor_settings=None,on_play=None,on_open_project=None,on_checked_export=None,initial_command=None,initial_recovery=False):
     skills=load_skills()
     window=tk.Toplevel(parent)
     window.title("Creative Studio Lite — Lập cảnh AI")
@@ -228,16 +228,29 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         elif action=="movie-run-recovery":open_movie_recovery_file()
         elif action=="draft-resume":
             if offer_post_draft(expected_hint=action_hint):close()
+        elif action=="draft-export-progress":
+            if on_checked_export is None:
+                messagebox.showwarning("Xuất nháp hậu kỳ","Cần mở Creative Studio để dùng lệnh này.",parent=window);return
+            production_overview(export_linked_draft=True)
+        elif action=="draft-export":
+            if action_hint is None or on_checked_export is None:
+                messagebox.showwarning("Xuất nháp hậu kỳ","Chọn nháp từ Tiến độ sản xuất trước khi xuất.",parent=window);return
+            def handoff(path,owner,guard):
+                snapshot=capture_workspace()
+                hint=current_draft_hint(snapshot)
+                if hint!=action_hint:return False
+                return on_checked_export(path,owner,guard,close,snapshot,progress_folder,hint)
+            offer_post_draft(handoff,expected_hint=action_hint,export_after=True)
     def selected_local_model():
         return bool(model.get()) and model.get() in model.cget("values")
-    def production_overview(*,smoke=False):
+    def production_overview(*,smoke=False,export_linked_draft=False):
         if busy:return
         try:snapshot=capture_workspace();draft_hint=current_draft_hint(snapshot)
         except (ValueError,TypeError) as error:
             messagebox.showwarning("Tiến độ sản xuất",str(error),parent=window);return
         open_production_progress(window,palette,snapshot,folder=progress_folder,receipt=last_movie_receipt,
                                  model_selected=selected_local_model(),local_confirmed=consent.get(),
-                                 on_action=perform_production_step,smoke=smoke,draft_hint=draft_hint)
+                                 on_action=perform_production_step,smoke=smoke,draft_hint=draft_hint,export_linked_draft=export_linked_draft)
     review_button=ttk.Menubutton(status_row,text="Kiểm tra phim")
     review_menu=tk.Menu(review_button,tearoff=False)
     review_menu.add_command(label="Tiến độ sản xuất…",command=production_overview)
@@ -367,7 +380,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         return production_action_route(action,has_idea=bool(value["idea"].strip() if value is not None else idea.get("1.0","end-1c").strip()),
             model_selected=selected_local_model(),local_confirmed=consent.get(),plan_open=plan is not None,
             source=value["source"] if value is not None else source_mode.get(),has_failure=last_movie_failure is not None,
-            has_draft=bool(current_draft_hint()) if action=="draft-resume" else False)
+            has_draft=bool(current_draft_hint()) and (action!="draft-export" or on_checked_export is not None) if action in ("draft-resume","draft-export") else False)
     def command_route_stamp():
         # Session-only guard. Do not retain or record the API key itself.
         import hashlib
@@ -901,7 +914,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         from quality_gui import open_recent_movie_recovery
         initialdir=str(last_movie_failure.recovery_path.parent) if last_movie_failure is not None and last_movie_failure.recovery_path is not None else None
         if open_recent_movie_recovery(window,palette,recent_projects_path(),on_open_project,initialdir=initialdir):close()
-    def offer_post_draft(opener=on_open_project,*,expected_hint=None):
+    def offer_post_draft(opener=on_open_project,*,expected_hint=None,export_after=False):
         if busy:return False
         try:hint=current_draft_hint()
         except (ValueError,TypeError) as error:messagebox.showwarning("Nháp hậu kỳ",str(error),parent=window);return False
@@ -910,8 +923,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         if expected_hint is not None and expected_hint!=hint:
             messagebox.showwarning("Nháp hậu kỳ","Liên kết đã thay đổi từ lần quét tiến độ. Mở Tiến độ sản xuất và quét lại.",parent=window);return False
         guard=make_draft_project_guard(hint)
-        if not messagebox.askyesno("Tiếp tục hậu kỳ đã lưu",str(guard.project)+
-                "\nĐối chiếu SHA-256 rồi mở đúng dự án trong trình dựng chính; không tự xuất, duyệt clip hoặc gọi AI. Tiếp tục?",parent=window):return False
+        purpose=("\nSau khi mở thành công và đóng lập cảnh, kiểm tra xuất từ đúng nháp này; không tự xuất." if export_after else "\nKhông tự xuất, duyệt clip hoặc gọi AI.")
+        if not messagebox.askyesno("Xuất nháp hậu kỳ đã lưu" if export_after else "Tiếp tục hậu kỳ đã lưu",str(guard.project)+
+                "\nĐối chiếu SHA-256 rồi mở đúng dự án trong trình dựng chính."+purpose+" Tiếp tục?",parent=window):return False
         if current_draft_hint()!=hint:
             messagebox.showwarning("Nháp hậu kỳ","Hồ sơ đã thay đổi trong lúc xác nhận.",parent=window);return False
         # The editor verifies the guard before reading and immediately before applying.
@@ -1400,7 +1414,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         active=False
         if auto_id is not None:window.after_cancel(auto_id)
         if poll_id is not None:window.after_cancel(poll_id)
-        window.destroy()
+        window.destroy();return True
     window.protocol("WM_DELETE_WINDOW",close)
     if smoke:
         window.update_idletasks()
@@ -1676,6 +1690,30 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             callback=Mock()
             open_production_progress(window,palette,ready_state,folder=ready_folder,on_action=callback,smoke=True,smoke_dispatch=True,draft_hint=ready_hint)
             callback.assert_called_once_with("draft-resume",ready_folder,ready_hint)
+            callback.reset_mock()
+            open_production_progress(window,palette,ready_state,folder=ready_folder,on_action=callback,smoke=True,smoke_dispatch=True,draft_hint=ready_hint,export_linked_draft=True)
+            callback.assert_called_once_with("draft-export",ready_folder,ready_hint)
+            if on_checked_export is not None:
+                ready_checkpoint=make_resume(ready_state,ready_folder,skills,draft_hint=ready_hint)
+                with patch.object(messagebox,"askyesnocancel",return_value=True):
+                    if not apply_checkpoint(ready_checkpoint,window) or current_draft_hint()!=ready_hint:
+                        raise RuntimeError("Export checkpoint not restored")
+                handler=Mock()
+                with patch.object(messagebox,"askyesno",return_value=True):
+                    action=apply_planning_command("Xuất nháp hậu kỳ đã lưu",window)
+                    if not action or action[:2]!=("draft-export","draft-export-progress") or not dispatch_planning_command(action,handler):
+                        raise RuntimeError("Linked export command bypassed progress or failed dispatch")
+                handler.assert_called_once_with("draft-export-progress",None)
+                with patch.object(messagebox,"askyesno",return_value=False):
+                    perform_production_step("draft-export",ready_folder,ready_hint)
+                with patch.object(messagebox,"askyesno",return_value=True):
+                    perform_production_step("draft-export",ready_folder,ready_hint)
+                if capture_workspace()!=ready_state or current_draft_hint()!=ready_hint:
+                    raise RuntimeError("Cancelled fixture handoff changed restored workspace")
+                with patch.object(messagebox,"askyesnocancel",return_value=True):
+                    if not apply_checkpoint(linked,window) or current_draft_hint()!=linked_hint:
+                        raise RuntimeError("Original linked checkpoint not restored")
+
             idea.insert("end"," Changed")
             if current_draft_hint() is not None:raise RuntimeError("Changed plan retained draft link")
             with patch.object(messagebox,"askyesnocancel",return_value=True):

@@ -403,7 +403,7 @@ class ProductionAssistantTests(unittest.TestCase):
                             ("Kiểm tra phim","review"),("Dựng clip đã có","reuse"),("Tạo cảnh thiếu/làm lại","pending"),
                             ("Duyệt cảnh còn lại","approval-review"),("Xem cảnh chưa duyệt","approval-review"),
                             ("Phục hồi lần dựng","recover"),("Mở nhật ký hậu kỳ","run-recovery"),
-                            ("Mở nhật ký hậu kỳ gần đây","run-recovery"),("Tiếp tục hậu kỳ đã lưu","draft-resume"),("Mở nháp hậu kỳ","draft-resume"),
+                            ("Mở nhật ký hậu kỳ gần đây","run-recovery"),("Tiếp tục hậu kỳ đã lưu","draft-resume"),("Mở nháp hậu kỳ","draft-resume"),("Xuất nháp hậu kỳ đã lưu","draft-export"),
                             ("Mở nhật ký phục hồi dựng phim","run-recovery"),("Mở Trợ lý sản xuất","assistant")):
             with self.subTest(text=text):
                 self.assertEqual(resolve_production_command(text,skills),{"action":action,"settings":None})
@@ -420,7 +420,7 @@ class ProductionAssistantTests(unittest.TestCase):
         for bad in ("Lập cảnh; gọi API", "Tiếp tục &&", "Tạo tất cả clip trả phí", "Phục hồi lần dựng\x00",
                     text.replace("Bước: Lập cảnh","Bước: chạy shell"),text.replace("Bước: Lập cảnh","Bước: Lập cảnh; Bước: Dựng clip đã có"),
                     text.replace("Bước: Lập cảnh","Bước: Phục hồi lần dựng"),
-                    text.replace("Bước: Lập cảnh","Bước: Mở nhật ký hậu kỳ"),text.replace("Bước: Lập cảnh","Bước: Tiếp tục hậu kỳ đã lưu")):
+                    text.replace("Bước: Lập cảnh","Bước: Mở nhật ký hậu kỳ"),text.replace("Bước: Lập cảnh","Bước: Tiếp tục hậu kỳ đã lưu"),text.replace("Bước: Lập cảnh","Bước: Xuất nháp hậu kỳ đã lưu")):
             with self.subTest(bad=bad),self.assertRaises(ValueError):resolve_production_command(bad,skills)
 
     def test_natural_planning_uses_explicit_settings_and_inherits_missing_fields(self):
@@ -470,7 +470,7 @@ class ProductionAssistantTests(unittest.TestCase):
         from planning_workspace import SOURCES
         state={"has_idea":True,"model_selected":True,"local_confirmed":True,"plan_open":True,"source":SOURCES[1],"has_failure":True,"has_draft":True}
         expected={"load":"load","continue":"progress","plan":"local-plan","assistant":"assistant","review":"review",
-                  "pending":"comfy-pending","approval-review":"approval-review","reuse":"movie-existing","recover":"recover","run-recovery":"movie-run-recovery","draft-resume":"draft-resume"}
+                  "pending":"comfy-pending","approval-review":"approval-review","reuse":"movie-existing","recover":"recover","run-recovery":"movie-run-recovery","draft-resume":"draft-resume","draft-export":"draft-export-progress"}
         with patch("production_planner.local_request",side_effect=AssertionError("Must not call AI")),patch("comfy_bridge.generate_batch",side_effect=AssertionError("Must not generate")):
             for action in COMMAND_ACTIONS:
                 self.assertEqual(production_action_route(action,**state)[0],expected[action])
@@ -483,6 +483,7 @@ class ProductionAssistantTests(unittest.TestCase):
             self.assertEqual(production_action_route("pending",**{**state,"source":SOURCES[0]})[0],"blocked")
             self.assertEqual(production_action_route("recover",**{**state,"has_failure":False})[0],"blocked")
             self.assertEqual(production_action_route("draft-resume",**{**state,"has_draft":False})[0],"blocked")
+            self.assertEqual(production_action_route("draft-export",**{**state,"has_draft":False})[0],"blocked")
             self.assertEqual(production_action_route("run-recovery",**{**state,"has_failure":False,"plan_open":False,"has_idea":False})[0],"movie-run-recovery")
             self.assertEqual(production_action_route("reuse",**{**state,"plan_open":False,"source":SOURCES[0]})[0],"movie-existing")
         with self.assertRaises(ValueError):production_action_route("shell",**state)
@@ -1594,6 +1595,50 @@ class PlanningReadinessTests(unittest.TestCase):
                 self.assertEqual(production_progress(no_plan,folder=folder,draft_hint=exact)["next_action"],"draft-resume")
             self.assertFalse(project.exists())
             self.assertEqual(state,before)
+
+    def test_linked_export_rechecks_exact_draft_scene_approvals_and_opened_order(self):
+        from dataclasses import replace
+        from quality_check import production_progress,progress_next_action,verify_linked_draft_export,production_progress_text
+        from planning_workspace import SOURCES,make_draft_hint
+        from scene_progress import progress_value
+        from creative_studio_lite import EditProject
+        import hashlib,os,threading
+        digest=hashlib.sha256(b"fixture").hexdigest()
+        plan=validate_plan({"shots":[SHOT,SHOT]},2,"9:16","romance")
+        state=self.draft(plan=plan,skillId="romance",schemaVersion=3,
+                         sceneProgress=progress_value(plan,[],{1:digest,2:digest}))
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();folder=base/"clips";folder.mkdir();other=base/"other";other.mkdir()
+            clips=tuple(folder/f"shot-{i:03}.mp4" for i in (1,2))
+            others=tuple(other/f"shot-{i:03}.mp4" for i in (1,2))
+            for clip in clips+others:clip.write_bytes(b"fixture")
+            draft=base/"film.cstudio.json";draft.write_bytes(b"exact draft")
+            hint=make_draft_hint(state,folder,draft,hashlib.sha256(draft.read_bytes()).hexdigest())
+            project=EditProject(clips)
+            with patch("production_planner.local_request",side_effect=AssertionError("No AI")),patch("subprocess.Popen",side_effect=AssertionError("No render")):
+                report=production_progress(state,folder=folder,draft_hint=hint)
+                self.assertEqual(progress_next_action(report),"draft-resume")
+                self.assertEqual(progress_next_action(report,export_linked_draft=True),"draft-export")
+                self.assertIn("Xuất nháp hậu kỳ đã lưu",production_progress_text(report,export_linked_draft=True))
+                wrong=production_progress(state,folder=other,draft_hint=hint)
+                self.assertEqual(progress_next_action(wrong,export_linked_draft=True),"draft-export-unavailable")
+                self.assertTrue(verify_linked_draft_export(state,folder,hint,project))
+                for wrong_project in (replace(project,clips=others),replace(project,ratio="16:9"),
+                                      replace(project,clips=clips[::-1],manual_order=True)):
+                    with self.assertRaises(ValueError):verify_linked_draft_export(state,folder,hint,wrong_project)
+                with self.assertRaises(ValueError):verify_linked_draft_export(state,other,hint,project)
+                before=clips[1].stat();clips[1].write_bytes(b"changed")
+                os.utime(clips[1],ns=(before.st_atime_ns,before.st_mtime_ns))
+                self.assertEqual(progress_next_action(production_progress(state,folder=folder,draft_hint=hint),export_linked_draft=True),"approval-review")
+                with self.assertRaises(ValueError):verify_linked_draft_export(state,folder,hint,project)
+                clips[1].write_bytes(b"fixture")
+                draft.write_bytes(b"stale draft")
+                with self.assertRaises(ValueError):verify_linked_draft_export(state,folder,hint,project)
+                draft.write_bytes(b"exact draft")
+                self.assertTrue(verify_linked_draft_export(state,folder,hint,project))
+                cancel=threading.Event();cancel.set()
+                with self.assertRaises(RuntimeError):verify_linked_draft_export(state,folder,hint,project,cancel)
+            self.assertEqual(set(base.iterdir()),{folder,other,draft})
 
     def test_production_progress_preserves_redo_and_saved_approval_distinction(self):
         from quality_check import production_progress,production_progress_text

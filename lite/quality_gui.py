@@ -484,10 +484,10 @@ def open_recent_movie_recovery(parent,palette,history,on_open_project=None,*,ini
     if kind=="run":return open_movie_run_recovery(parent,palette,value,on_open_project)
     return open_movie_recovery(parent,palette,value,on_open_project)
 
-def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False,smoke_dispatch=False,draft_hint=None):
+def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None,model_selected=False,local_confirmed=False,on_action=None,smoke=False,smoke_dispatch=False,draft_hint=None,export_linked_draft=False):
     """Show an ephemeral snapshot; only an explicit click opens the next existing workflow."""
     from tkinter import filedialog
-    from quality_check import production_progress,production_progress_text,PROGRESS_ACTIONS
+    from quality_check import production_progress,production_progress_text,PROGRESS_ACTIONS,progress_next_action
     window=tk.Toplevel(parent);window.title("Tiến độ sản xuất phim")
     window.geometry("660x480");window.minsize(480,350);window.configure(bg=palette["bg"])
     window.transient(parent);previous=parent.grab_current()
@@ -519,13 +519,14 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
         if selected:folder=selected;refresh()
     def next_step():
         if report is None or running:return
-        action=report["next_action"]
+        action=progress_next_action(report,export_linked_draft=export_linked_draft)
         if action=="scan":choose_folder();return
+        if action=="draft-export-unavailable":return
         if on_action is not None:
             current_folder=folder
             hint_key={"batch-recover":"batch_hint","job-recover":"job_hint"}.get(action)
             action_hint=(report.get("recovery") or {}).get(hint_key) if hint_key else None
-            if action=="draft-resume":
+            if action in ("draft-resume","draft-export"):
                 # Bind the click to the exact hint shown by this scan, not whatever
                 # draft might be associated with the planner when it is dispatched.
                 action_hint=report.get("draft_hint")
@@ -550,9 +551,9 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
         report=value;running=False
         scan_button.configure(state="normal");reload_button.configure(state="normal")
         if value is not None:
-            display(production_progress_text(value))
-            next_button.configure(text=PROGRESS_ACTIONS[value["next_action"]],
-                state="normal" if value["next_action"]=="scan" or on_action is not None else "disabled")
+            display(production_progress_text(value,export_linked_draft=export_linked_draft))
+            next_button.configure(text=PROGRESS_ACTIONS[progress_next_action(value,export_linked_draft=export_linked_draft)],
+                state="normal" if progress_next_action(value,export_linked_draft=export_linked_draft)!="draft-export-unavailable" and (value["next_action"]=="scan" or on_action is not None) else "disabled")
         else:
             display("Không hoàn tất kiểm tra: "+str(error));next_button.configure(state="disabled")
     def poll():
@@ -582,9 +583,9 @@ def open_production_progress(parent,palette,workspace,*,folder=None,receipt=None
             raise RuntimeError("Production progress actions or report missing")
         if next_button.winfo_rooty()+next_button.winfo_height()>window.winfo_rooty()+window.winfo_height():
             raise RuntimeError("Next production action clipped")
-        if str(next_button.cget("text"))!=PROGRESS_ACTIONS[report["next_action"]]:
+        if str(next_button.cget("text"))!=PROGRESS_ACTIONS[progress_next_action(report,export_linked_draft=export_linked_draft)]:
             raise RuntimeError("Next action label does not match the reported route")
-        if smoke_dispatch and report["next_action"] in ("batch-recover","job-recover","draft-resume"):
+        if smoke_dispatch and progress_next_action(report,export_linked_draft=export_linked_draft) in ("batch-recover","job-recover","draft-resume","draft-export"):
             next_button.invoke();return
         close();return
     refresh()

@@ -1637,6 +1637,17 @@ def prepare_checked_project_export(source):
     return plan,project
 
 
+def handoff_checked_draft_export(open_project,read_editor,close_planner,review_export):
+    """Continue only after the exact draft was opened and the planner actually closed."""
+    if open_project() is not True:return False
+    source=read_editor()
+    if close_planner() is not True:return False
+    if read_editor()!=source:
+        raise ProjectVerificationError("Dự án đang mở đã thay đổi khi đóng lập cảnh; không chuyển sang xuất.")
+    review_export(source)
+    return True
+
+
 def is_timeline_render_command(command):
     from assembly_workflow import fold
     prefix,separator,_=command.partition(":")
@@ -1660,6 +1671,8 @@ def route_quick_local_command(command):
         "tiep tuc ban dung da luu":"resume",
         "xuat du an dang mo":"checked_export","kiem tra va xuat du an dang mo":"checked_export",
     }
+    if fold(draft).rstrip(".!?")=="xuat nhap hau ky da luu":
+        return "planning_resume","Xuất nháp hậu kỳ đã lưu"
     action=actions.get(fold(draft).rstrip(".!?"))
     if action:return action,None
     prefix,separator,body=draft.partition(":")
@@ -2380,7 +2393,7 @@ def choose_quick_local_command(parent,initial,*,smoke=False):
     heading.pack(anchor="w",pady=(0,5))
     actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
     hint=ttk.Label(frame,text="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow\n"
-        "Tiếp tục hồ sơ phim: Tiếp tục phim\n"
+        "Tiếp tục hồ sơ phim: Tiếp tục phim · Xuất nháp hậu kỳ đã lưu\n"
         "Mở lập cảnh · Tiếp tục hồ sơ phim · Mở dự án · Kiểm tra MP4\n"
         "Xuất dự án đang mở · Mở nhật ký hậu kỳ · Chỉ chỉnh Timeline: …",
         wraplength=540,style="Muted.TLabel",justify="left")
@@ -2523,11 +2536,23 @@ def gui(smoke=False):
                 ratio.set(new_ratio);reverse.set(False);manual_order.set(False);refresh()
                 set_status(f"Đã nhập {len(files)} clip theo thứ tự cảnh. Kiểm tra âm thanh/phụ đề rồi xuất MP4.","success")
                 return True
+            def linked_export(path,owner,guard,close_planner,workspace,folder,hint):
+                from planning_workspace import make_draft_project_guard
+                from quality_check import verify_linked_draft_export
+                try:
+                    if make_draft_project_guard(hint)!=guard:raise ProjectVerificationError("Liên kết nháp không khớp tệp đã chọn.")
+                    def recheck(project,cancelled):
+                        return verify_linked_draft_export(workspace,folder,hint,project,cancelled)
+                    return handoff_checked_draft_export(
+                        lambda:open_project_ui(path,owner=owner,journal_guard=guard),snapshot_project,close_planner,
+                        lambda source:checked_export_ui(expected_source=source,planning_check=recheck))
+                except (RuntimeError,OSError,ValueError,TypeError) as error:
+                    messagebox.showerror("Không tiếp tục xuất nháp",str(error),parent=root);return False
             from production_memory import audio_context
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
                          on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard),
-                         initial_command=initial_command,initial_recovery=initial_recovery)
+                         on_checked_export=linked_export,initial_command=initial_command,initial_recovery=initial_recovery)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -3298,7 +3323,7 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,expected_editor=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,expected_editor=None,planning_check=None):
         nonlocal worker
         if worker and worker.is_alive():return
         if expected_editor is not None and snapshot_project()!=expected_editor:
@@ -3369,12 +3394,14 @@ def gui(smoke=False):
             try:
                 project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue) if plan else None
                 if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
+                if planning_check is not None:planning_check(project,cancel)
                 if input_guard is not None:verify_command_inputs(project,input_guard)
                 if plan and plan.save_plan:
                     if cancel.is_set():raise RuntimeError("Đã dừng.")
                     saved_plan,history_warning=save_command_recovery(values[1],project)
                     events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
                 if resume_receipt is not None:verify_saved_render_resume(resume_receipt)
+                if planning_check is not None:planning_check(project,cancel)
                 if input_guard is not None:verify_command_inputs(project,input_guard)
                 if saved_plan is not None and input_guard is not None:
                     try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project)
@@ -3509,10 +3536,12 @@ def gui(smoke=False):
                     start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
-    def checked_export_ui():
+    def checked_export_ui(*,expected_source=None,planning_check=None):
         """Explicit one-step export review; never fall back to another source."""
         if worker and worker.is_alive():return
         source=snapshot_project()
+        if expected_source is not None and source!=expected_source:
+            messagebox.showwarning("Dự án đã thay đổi","Không xuất nháp khác với dự án vừa mở.",parent=root);return
         if not source.clips:
             messagebox.showwarning("Chưa có clip","Mở dự án hoặc chọn clip trước khi xuất.",parent=root);return
         try:
@@ -3521,20 +3550,31 @@ def gui(smoke=False):
             mode,description=describe_assembly_plan(plan,ordered_inputs(project.clips,plan.reverse,preserve_order=plan.preserve_order),
                 **media,asr_model=project.asr_model,dialogue=project.dialogue)
             description="XUẤT DỰ ÁN ĐANG MỞ — giữ nguyên các thiết lập hiện tại.\nChọn tên MP4 mới sau khi kiểm tra và xác nhận. Không đổi dự án hoặc clip nguồn.\n\n"+description
+            if planning_check is not None:
+                description="NHÁP GẮN HỒ SƠ PHIM — đối chiếu lại dấu duyệt, bộ cảnh và tệp nháp trước khi xuất.\n"+description
             checked_inputs=None
             def review(cancel_event):
                 nonlocal checked_inputs
                 checked_inputs=None
-                report,guard=audit_guarded_command(project,cancel_event)
-                if not cancel_event.is_set() and not report.counts()["error"]:checked_inputs=guard
-                return report
+                try:
+                    if planning_check is not None:planning_check(project,cancel_event)
+                    report,guard=audit_guarded_command(project,cancel_event)
+                    if guard is not None and not cancel_event.is_set() and not report.counts()["error"]:
+                        if planning_check is not None:planning_check(project,cancel_event)
+                        checked_inputs=guard
+                    return report
+                except (RuntimeError,OSError,ValueError,TypeError) as error:
+                    from quality_check import Report
+                    report=Report("Kiểm tra nháp hậu kỳ")
+                    report.add("error","linked_draft",str(error))
+                    return report
             if not confirm_assembly_plan(root,mode,description,check_task=review,require_check=True,
                     title="Kiểm tra và xuất dự án đang mở"):return
             if checked_inputs is None:raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
             if snapshot_project()!=source:raise ProjectVerificationError("Dự án đã thay đổi sau khi kiểm tra; mở lại lệnh.")
             verify_command_inputs(project,checked_inputs)
             start(plan,dialogue_override=project.dialogue,media_override=media,command_source=project,input_guard=checked_inputs,
-                  expected_editor=source)
+                  expected_editor=source,planning_check=planning_check)
         except (RuntimeError,OSError,ValueError,TypeError) as error:
             messagebox.showerror("Không xuất được dự án",str(error),parent=root)
     # Both command entry points route into existing editors or confirmations;
@@ -3916,6 +3956,13 @@ def gui(smoke=False):
                 if launch.call_args.kwargs["initial_recovery"] is not True or launch.call_args.kwargs["initial_command"]!="Tiếp tục phim":
                     raise RuntimeError("Resume production draft not forwarded to planner")
             if snapshot_project()!=editor_before:raise RuntimeError("Resume command changed editor state")
+            quick_text.set("Xuất nháp hậu kỳ đã lưu")
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if (launch.call_args.kwargs["initial_recovery"] is not True or
+                    launch.call_args.kwargs["initial_command"]!="Xuất nháp hậu kỳ đã lưu" or
+                    not callable(launch.call_args.kwargs["on_checked_export"])):
+                    raise RuntimeError("Linked draft export did not route through recovery and progress")
             for text in ("Mở dự án","Tiếp tục bản dựng đã lưu"):
                 quick_text.set(text)
                 with patch.object(engine,"choose_recent_project",return_value=None) as recent,patch.object(engine,"assemble") as render:
@@ -4197,8 +4244,14 @@ def gui(smoke=False):
         postflight_dialog(smoke=True)
         experience_dialog(smoke=True)
         from planner_gui import open_planner
-        opened=[]
-        open_planner(root,UI_COLORS,ratio.get(),smoke=True,on_play=opened.append)
+        opened=[];linked_calls=[]
+        def cancel_fixture_export(path,owner,guard,close_planner,workspace,folder,hint):
+            linked_calls.append((path,guard,folder,hint))
+            # The actual renderer is not needed to exercise the planner callback.
+            return False
+        open_planner(root,UI_COLORS,ratio.get(),smoke=True,on_play=opened.append,on_checked_export=cancel_fixture_export)
+        if len(linked_calls)!=1 or linked_calls[0][0]!=linked_calls[0][1].project or linked_calls[0][2].name!="draft-progress-fixture" or linked_calls[0][3]["sha256"]!=linked_calls[0][1].digest:
+            raise RuntimeError("Planner linked export confirmation did not preserve the exact handoff")
         if (len(opened)!=2 or opened[0].name!="shot-001.mp4" or opened[1].name!="shot-001.mp4"
                 or not opened[1].parent.name.startswith("creative-studio-backup-001-")):
             raise RuntimeError("Scene review or archive preview did not open selected clip")

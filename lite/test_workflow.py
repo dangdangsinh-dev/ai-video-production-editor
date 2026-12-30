@@ -31,6 +31,10 @@ class WorkflowTests(unittest.TestCase):
             ("Mở nhật ký hậu kỳ",("journal",None)),
             ("Tiếp tục bản dựng đã lưu",("resume",None)),
             ("Xuất dự án đang mở",("checked_export",None)),
+            ("Xuất nháp hậu kỳ đã lưu",("planning_resume","Xuất nháp hậu kỳ đã lưu")),
+            ("XUAT NHAP HAU KY DA LUU!",("planning_resume","Xuất nháp hậu kỳ đã lưu")),
+            ("Tiếp tục hồ sơ phim: Xuất nháp hậu kỳ đã lưu",("planning_resume","Xuất nháp hậu kỳ đã lưu")),
+            ("Xuất nháp hậu kỳ đã lưu; bỏ kiểm tra",("render","Xuất nháp hậu kỳ đã lưu; bỏ kiểm tra")),
             ("KIEM TRA VA XUAT DU AN DANG MO!",("checked_export",None)),
             ("Xuất dự án đang mở; bỏ kiểm tra",("render","Xuất dự án đang mở; bỏ kiểm tra")),
             ("Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow",("planning","Tạo phim tình cảm 8 cảnh 9:16 bằng Flow")),
@@ -42,6 +46,25 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(draft=draft):self.assertEqual(route_quick_local_command(draft),expected)
         for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  ","Lệnh sản xuất","Lệnh sản xuất:  ","Tiếp tục hồ sơ phim:","Khôi phục bản tự lưu:  "):
             with self.subTest(draft=draft),self.assertRaises(ValueError):route_quick_local_command(draft)
+
+    def test_linked_export_handoff_requires_successful_open_and_close(self):
+        from unittest.mock import Mock,call
+        from creative_studio_lite import handoff_checked_draft_export,EditProject,ProjectVerificationError
+        source=EditProject((Path("clip.mp4"),),dialogue={})
+        for result in (False,None,1,"success"):
+            with self.subTest(result=result):
+                flow=Mock();flow.open.return_value=result
+                self.assertFalse(handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review))
+                self.assertEqual(flow.mock_calls,[call.open()])
+                flow.reset_mock();flow.open.return_value=True;flow.snapshot.return_value=source;flow.close.return_value=result
+                self.assertFalse(handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review))
+                self.assertEqual(flow.mock_calls,[call.open(),call.snapshot(),call.close()])
+        flow=Mock();flow.open.return_value=flow.close.return_value=True;flow.snapshot.return_value=source
+        self.assertTrue(handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review))
+        self.assertEqual(flow.mock_calls,[call.open(),call.snapshot(),call.close(),call.snapshot(),call.review(source)])
+        flow.reset_mock();flow.snapshot.side_effect=[source,EditProject((Path("other.mp4"),))]
+        with self.assertRaises(ProjectVerificationError):handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review)
+        flow.review.assert_not_called()
 
     def test_checked_export_preserves_editor_settings_without_discovery(self):
         from dataclasses import replace

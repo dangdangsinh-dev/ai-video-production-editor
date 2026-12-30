@@ -384,3 +384,8 @@ Sau khi mở nháp hậu kỳ, nhập Xuất dự án đang mở hoặc chọn D
 lệnh → Kiểm tra và xuất dự án đang mở. Giữ nguyên toàn bộ thiết lập;
 kiểm tra kỹ thuật, xác nhận, chọn tên MP4 mới. Lưu kế hoạch phục hồi
 trước dựng và kiểm tra sau xuất. Không tự chọn nguồn, sửa hoặc ghi đè.
+
+Xuất nháp hậu kỳ đã lưu: chọn bản tự lưu, xác nhận thư mục và lệnh,
+quét tiến độ. Nếu đủ điều kiện, xác nhận mở đúng nháp và đóng lập cảnh
+để chuyển sang kiểm tra xuất. Dấu duyệt, bộ clip và nháp được xác minh
+lại trước dựng. Không tự dựng, không tự duyệt hoặc chọn nháp khác.

@@ -617,7 +617,7 @@ PROGRESS_ACTIONS={
     "source":"Xem lựa chọn nguồn video", "movie":"Chuẩn bị dựng phim",
     "comfy-pending":"Tạo cảnh thiếu/làm lại", "movie-existing":"Dựng clip đã có",
     "batch-recover":"Nhập cảnh đã tải", "job-recover":"Khôi phục tác vụ ComfyUI",
-    "approval-review":"Duyệt cảnh còn lại", "draft-resume":"Tiếp tục hậu kỳ đã lưu",
+    "approval-review":"Duyệt cảnh còn lại", "draft-resume":"Tiếp tục hậu kỳ đã lưu", "draft-export":"Xuất nháp hậu kỳ đã lưu", "draft-export-unavailable":"Chưa có nháp khớp",
 }
 PROGRESS_STATUS={
     "available":"Đã có dữ liệu", "optional":"Tùy chọn", "attention":"Cần xử lý",
@@ -809,11 +809,53 @@ def production_progress(workspace,*,folder=None,receipt=None,model_selected=Fals
 
 
 
-def production_progress_text(report):
+def progress_next_action(report,*,export_linked_draft=False):
+    """Only an already eligible linked-draft route may become a checked-export intent."""
+    action=report["next_action"]
+    if export_linked_draft:
+        if action=="draft-resume" and report.get("draft_hint") is not None:return "draft-export"
+        if action in ("draft-resume","movie","movie-existing"):return "draft-export-unavailable"
+    return action
+
+
+def verify_linked_draft_export(workspace,folder,hint,project,cancelled=None):
+    """Recheck the exact link, planning blockers, scene approvals and opened clip order.
+
+    Called only after explicit opening; no generation, rendering or automatic approval.
+    """
+    from planning_workspace import validate_workspace,matching_draft_hint,make_draft_project_guard
+    from production_planner import find_scene_clips
+    from creative_studio_lite import EditProject,ordered_inputs
+    cancel=cancelled or threading.Event()
+    if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra nháp.")
+    state=validate_workspace(workspace)
+    folder=Path(folder).resolve(strict=True)
+    if matching_draft_hint(hint,state,folder)!=hint or hint is None:
+        raise ValueError("Liên kết nháp không khớp hồ sơ và thư mục clip.")
+    guard=make_draft_project_guard(hint);guard.verify()
+    report=production_progress(state,folder=folder,draft_hint=hint,cancelled=cancel)
+    if report["next_action"]!="draft-resume" or report["draft_hint"]!=hint:
+        raise ValueError("Tiến độ không còn đủ điều kiện xuất nháp: "+PROGRESS_ACTIONS[report["next_action"]]+". Quay lại hồ sơ phim để kiểm tra.")
+    count=len(state["plan"]["shots"]) if state["plan"] is not None else state["count"]
+    ratio=state["plan"]["ratio"] if state["plan"] is not None else state["ratio"]
+    expected=tuple(find_scene_clips(folder,count))
+    if (not isinstance(project,EditProject) or project.ratio!=ratio or
+            tuple(ordered_inputs(project.clips,project.reverse,preserve_order=project.manual_order))!=expected):
+        raise ValueError("Bộ clip, thứ tự hoặc tỷ lệ dự án đang mở không còn khớp hồ sơ phim đã chọn.")
+    guard.verify()
+    if cancel.is_set():raise RuntimeError("Đã dừng kiểm tra nháp.")
+    return True
+
+
+def production_progress_text(report,*,export_linked_draft=False):
     lines=[report["title"],report["source"],""]
     for row in report["steps"]:
         lines.extend((row["stage"]+" — "+PROGRESS_STATUS[row["status"]],row["detail"],""))
-    return "\n".join(lines)+"Bước tiếp theo đề xuất: "+PROGRESS_ACTIONS[report["next_action"]]+"."+("\n"+report["next_detail"] if report.get("next_detail") else "")
+    action=progress_next_action(report,export_linked_draft=export_linked_draft)
+    detail=report.get("next_detail","")
+    if action=="draft-export":detail+=" Sau khi xác nhận mở nháp, chuyển sang kiểm tra xuất bắt buộc; không tự xuất."
+    if action=="draft-export-unavailable":detail="Chưa có nháp liên kết với đúng hồ sơ và thư mục đã quét. Chọn lại thư mục hoặc lưu nháp mới; không chuyển sang dựng nguồn khác."
+    return "\n".join(lines)+"Bước tiếp theo đề xuất: "+PROGRESS_ACTIONS[action]+"."+("\n"+detail if detail else "")
 
 
 def local_probe(path, ffprobe):
