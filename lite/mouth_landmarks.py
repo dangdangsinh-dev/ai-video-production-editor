@@ -92,15 +92,8 @@ def _roi_pixels(roi,w,h):
     return (round(roi[0]*w),round(roi[1]*h),round(roi[2]*w),round(roi[3]*h))
 
 
-def probe_local(video,model,roi=(0,0,1,1)):
-    """Experimental CPU adapter: local Haar frontal face + existing 2DFAN4.
-    Refuse ambiguous/no faces and incompatible model outputs; never identify people.
-    """
-    video=Path(video).expanduser().resolve(strict=True)
-    if not video.is_file() or video.suffix.lower() not in {".mp4",".mov",".avi",".mkv",".webm"}:
-        raise ValueError("Select local video")
-    model=_local_model_path(model)
-    _roi_pixels(roi,100,100)
+def _load_runtime(model):
+    """Load an existing CPU model and validate local detector, without downloading."""
     try:
         import cv2
         import numpy as np
@@ -119,6 +112,25 @@ def probe_local(video,model,roi=(0,0,1,1)):
     if not cascade_path.is_file():raise RuntimeError("Local OpenCV frontal-face detector missing")
     detector=cv2.CascadeClassifier(str(cascade_path))
     if detector.empty():raise RuntimeError("Local frontal-face detector unavailable")
+    return cv2,np,session,detector
+
+
+def check_local_model(model):
+    model=_local_model_path(model)
+    _load_runtime(model)
+    return {"check":"ready","provider":"CPUExecutionProvider","note":"Model input and detector loaded; no landmark inference yet."}
+
+
+def probe_local(video,model,roi=(0,0,1,1)):
+    """Experimental CPU adapter: local Haar frontal face + existing 2DFAN4.
+    Refuse ambiguous/no faces and incompatible model outputs; never identify people.
+    """
+    video=Path(video).expanduser().resolve(strict=True)
+    if not video.is_file() or video.suffix.lower() not in {".mp4",".mov",".avi",".mkv",".webm"}:
+        raise ValueError("Select local video")
+    model=_local_model_path(model)
+    _roi_pixels(roi,100,100)
+    cv2,np,session,detector=_load_runtime(model)
     cap=cv2.VideoCapture(str(video))
     rows=[];statuses=[];previous_small=None
     try:
@@ -171,10 +183,16 @@ def probe_local(video,model,roi=(0,0,1,1)):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("video",type=Path);parser.add_argument("model",type=Path)
+    parser.add_argument("video",type=Path,nargs="?");parser.add_argument("model",type=Path,nargs="?")
+    parser.add_argument("--check-model",type=Path)
     parser.add_argument("--roi",type=float,nargs=4,default=(0,0,1,1))
     args=parser.parse_args()
-    print(json.dumps(probe_local(args.video,args.model,args.roi),ensure_ascii=False))
+    if args.check_model is not None:
+        if args.video or args.model:parser.error("--check-model is exclusive")
+        print(json.dumps(check_local_model(args.check_model),ensure_ascii=False))
+    else:
+        if not args.video or not args.model:parser.error("video and model required")
+        print(json.dumps(probe_local(args.video,args.model,args.roi),ensure_ascii=False))
 
 
 if __name__=="__main__":main()

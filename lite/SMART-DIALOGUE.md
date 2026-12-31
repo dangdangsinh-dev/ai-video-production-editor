@@ -40,3 +40,7 @@ Ví dụ (PowerShell; thay đường dẫn thực tế, ROI chuẩn hóa 0..1, c
 ```
 
 Không chỉnh hoặc ghi video; JSON chỉ phục vụ kiểm tra. Không dùng kết quả vào chỉnh khẩu hình tự động. Máy kiểm thử hiện tại không có ONNX Runtime/OpenCV hoặc trọng số; kiểm thử mới chỉ xác minh hình học giả lập, dữ liệu thiếu/không hợp lệ, cửa sổ chuyển động và đường dẫn/ROI. Cần kiểm chứng tương thích với phiên bản FaceFusion của người dùng, đo chất lượng trên clip Ninh và kiểm tra góc nghiêng trước khi tích hợp. Không thêm vào gói Windows cho tới khi kiểm chứng.
+
+### Gói kiểm tra độc lập
+
+Thư mục lite có `START-LANDMARK-CHECK.cmd`, `landmark_check_gui.py`, `landmark_local_check.py` và hướng dẫn `LANDMARK-CHECK-README.txt`. Chọn Python, mô hình và clip trên máy; chạy subprocess CPU có giới hạn thời gian/dừng, không gọi shell hay tải mô hình. SHA-256 trước/sau cho nguồn và model, kiểm tra lại báo cáo hình học và xuất JSON độc quyền, không ghi đè. Thử nghiệm child giả lập đã kiểm tra nguồn không đổi, báo cáo và hủy; chưa chạy FaceFusion thật hoặc kiểm thử GUI Windows. Gói độc lập, không phải bản phát hành Studio.
