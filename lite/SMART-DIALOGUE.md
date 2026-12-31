@@ -26,3 +26,17 @@ python -m unittest -v test_mouth_motion_probe
 ```
 
 Kết quả thực nghiệm 31/12/2026: cảnh Ninh 200 khung, với hai mốc đầu cảnh chỉ giữ được 50 khung do giới hạn thời gian mốc. Với chín mốc, thuật toán trả tâm ở 200 khung nhưng độ lệch trung bình khoảng 5,3 pixel trên ảnh giảm 203×360 tại chín mốc thủ công không đưa vào bộ theo dõi (mốc thủ công chỉ gần đúng, không phải ground truth); lớn nhất khoảng 10,8 pixel. Ngưỡng chuyển động mặc định không tìm được khoảng liên tục đủ dài. **Chưa phù hợp để suy ra nhép môi, không tự dùng vào chỉnh hình hoặc căn giọng.** Bước sau cần landmark môi thực sự và kiểm thử có nhãn; giữ cách duyệt thủ công hiện tại làm mặc định.
+
+## Thử nghiệm landmark 68 điểm (chưa nghiệm thu mô hình)
+
+`mouth_landmarks.py` dùng hình học 68 điểm (iBUG): độ mở môi trong và chiều rộng miệng được chuẩn hóa theo khoảng cách giữa mắt; giảm nhiễu bằng trung vị lân cận, không nối qua khung thiếu dữ liệu. Kiểm tra điểm hữu hạn, hình học hợp lệ, độ tin cậy; không suy ra lời nói hoặc cảm xúc. Nụ cười, góc mặt, occlusion và nhiễu vẫn có thể làm thay đổi hình học.
+
+Cầu nối CLI thử nghiệm sử dụng Python FaceFusion **đã cài** (OpenCV, NumPy và ONNX Runtime CPU), file 2dfan4.onnx đã có trên máy, không gọi hàm pre-check tải model, không tự tải/cài. Mô hình phải phù hợp định dạng input/output kiểm tra tại runtime. Dò mặt chính diện trong vùng lựa chọn bằng cascade có sẵn của OpenCV; bỏ khung không thấy đúng một mặt, nghi cắt cảnh hoặc điểm không hợp lệ. Không xác nhận danh tính người nói. Chỉ nhận clip 25fps tối đa 205 khung. Tài liệu FaceFusion về lựa chọn mô hình: https://docs.facefusion.io/usage/cli-arguments/face-landmarker ; tham chiếu định dạng model: https://github.com/facefusion/facefusion/blob/master/facefusion/face_landmarker.py (API upstream có thể đổi).
+
+Ví dụ (PowerShell; thay đường dẫn thực tế, ROI chuẩn hóa 0..1, chỉ chọn vùng có nhân vật cần phân tích):
+
+```powershell
+& "C:\path\to\FaceFusionPython\python.exe" .\mouth_landmarks.py "C:\clips\original.mp4" "C:\facefusion\.assets\models\2dfan4.onnx" --roi 0.4 0 1 0.8
+```
+
+Không chỉnh hoặc ghi video; JSON chỉ phục vụ kiểm tra. Không dùng kết quả vào chỉnh khẩu hình tự động. Máy kiểm thử hiện tại không có ONNX Runtime/OpenCV hoặc trọng số; kiểm thử mới chỉ xác minh hình học giả lập, dữ liệu thiếu/không hợp lệ, cửa sổ chuyển động và đường dẫn/ROI. Cần kiểm chứng tương thích với phiên bản FaceFusion của người dùng, đo chất lượng trên clip Ninh và kiểm tra góc nghiêng trước khi tích hợp. Không thêm vào gói Windows cho tới khi kiểm chứng.
