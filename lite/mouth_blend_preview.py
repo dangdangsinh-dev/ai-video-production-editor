@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import subprocess
+import struct
 import tempfile
 
 FPS = 25
@@ -49,14 +50,68 @@ def region_at(track, frame):
     raise ValueError("Untracked frame")
 
 
-def blend_frame(pair, width, height, region):
+def checked_strength(strength):
+    if type(strength) not in (int, float) or not math.isfinite(strength) or not 0 <= strength <= 1:
+        raise ValueError("Strength must be between 0 and 1")
+    return strength
+
+
+def intervention_schedule(count, strength=1.0, protected=(), fade_frames=3):
+    """Protected ranges are inclusive frame pairs; ramp outside those ranges."""
+    strength = checked_strength(strength)
+    if type(count) is not int or not 1 <= count <= MAX_FRAMES:
+        raise ValueError("Invalid frame count")
+    if type(fade_frames) is not int or not 0 <= fade_frames <= FPS:
+        raise ValueError("Invalid fade length")
+    ranges = []
+    for span in protected:
+        if (not isinstance(span, (list, tuple)) or len(span) != 2 or
+                any(type(n) is not int for n in span) or not 0 <= span[0] <= span[1] < count):
+            raise ValueError("Invalid protected frame range")
+        ranges.append(span)
+    result = []
+    for frame in range(count):
+        distance = min((max(start-frame, frame-end, 0) for start,end in ranges), default=fade_frames+1)
+        t = min(1.0, distance/(fade_frames+1))
+        result.append(strength*t*t*(3-2*t))
+    return result
+
+
+def quiet_ranges(pcm, count, *, dbfs=-40, min_frames=4):
+    """Find sustained low RMS, not speech, emotion, or lip-motion recognition."""
+    if type(count) is not int or not 1 <= count <= MAX_FRAMES:
+        raise ValueError("Invalid frame count")
+    samples_per_frame = 16000 // FPS
+    if len(pcm) != count*samples_per_frame*2:
+        raise ValueError("PCM does not match preview duration")
+    threshold = 32768**2 * 10**(dbfs/10)
+    ranges = []
+    start = None
+    for frame in range(count+1):
+        quiet = False
+        if frame < count:
+            samples = struct.unpack_from(f"<{samples_per_frame}h", pcm, frame*samples_per_frame*2)
+            quiet = sum(s*s for s in samples) <= threshold*samples_per_frame
+        if quiet and start is None:
+            start = frame
+        elif not quiet and start is not None:
+            if frame-start >= min_frames:
+                ranges.append((start, frame-1))
+            start = None
+    return ranges
+
+
+def blend_frame(pair, width, height, region, strength=1.0):
     """Copy original RGB bytes outside a feathered ellipse; only mix inside."""
+    strength = checked_strength(strength)
     stride = width * 3
     if len(pair) != stride * 2 * height:
         raise ValueError("Incomplete comparison frame")
     out = bytearray(stride * height)
     for row in range(height):
         out[row*stride:(row+1)*stride] = pair[row*stride*2:row*stride*2+stride]
+    if strength == 0:
+        return bytes(out)
     x, y, rx, ry = region
     for iy in range(max(0, math.floor(y-ry)), min(height, math.ceil(y+ry)+1)):
         for ix in range(max(0, math.floor(x-rx)), min(width, math.ceil(x+rx)+1)):
@@ -64,7 +119,7 @@ def blend_frame(pair, width, height, region):
             if distance >= 1:
                 continue
             t = min(1.0, (1-distance)/0.42)
-            weight = t*t*(3-2*t)
+            weight = strength*t*t*(3-2*t)
             dst = iy*stride+ix*3
             src = iy*stride*2+stride+ix*3
             for c in range(3):
@@ -72,7 +127,8 @@ def blend_frame(pair, width, height, region):
     return bytes(out)
 
 
-def preview(source, output, track, *, ffmpeg="ffmpeg", ffprobe="ffprobe"):
+def preview(source, output, track, *, ffmpeg="ffmpeg", ffprobe="ffprobe",
+            strength=1.0, protected=(), preserve_quiet=False):
     source = Path(source).resolve(strict=True)
     output = Path(output).absolute()
     if output.suffix.lower() != ".mp4" or output.exists() or output.is_symlink():
@@ -87,6 +143,15 @@ def preview(source, output, track, *, ffmpeg="ffmpeg", ffprobe="ffprobe"):
     if not any(s["codec_type"]=="audio" for s in info["streams"]):
         raise ValueError("Comparison has no review audio")
     validate_track(track,w,h,n)
+    # Validate manually protected ranges before decoding audio.
+    protected = tuple(protected)
+    intervention_schedule(n,strength,protected)
+    if preserve_quiet:
+        pcm = subprocess.check_output([ffmpeg,"-nostdin","-v","error","-i",str(source),
+            "-map","0:a:0","-vn","-ac","1","-ar","16000","-af","apad",
+            "-t",f"{n/FPS:.6f}","-f","s16le","-"],timeout=30)
+        protected += tuple(quiet_ranges(pcm,n))
+    schedule = intervention_schedule(n,strength,protected)
     # Stream frames: bounded RAM, no multi-hundred-MB raw video temp file.
     with tempfile.TemporaryDirectory(prefix=".mouth-preview-",dir=output.parent) as tmp:
         staged = Path(tmp)/"preview.mp4"
@@ -101,7 +166,7 @@ def preview(source, output, track, *, ffmpeg="ffmpeg", ffprobe="ffprobe"):
                     "-c:a","copy","-t",f"{n/FPS:.6f}","-movflags","+faststart",str(staged)],stdin=subprocess.PIPE,stderr=logs)
                 for frame in range(n):
                     data = dec.stdout.read(w*h*6)
-                    enc.stdin.write(blend_frame(data,w,h,region_at(track,frame)))
+                    enc.stdin.write(blend_frame(data,w,h,region_at(track,frame),schedule[frame]))
                 if dec.stdout.read(1) or dec.wait(timeout=15):
                     raise RuntimeError("Unexpected decoded frame count")
                 enc.stdin.close()
@@ -128,8 +193,13 @@ def main():
     parser.add_argument("comparison",type=Path)
     parser.add_argument("track",type=Path,help="JSON keyframe list; manually mark mouth on both halves")
     parser.add_argument("output",type=Path)
+    parser.add_argument("--strength",type=float,default=1.0,help="AI blend strength from 0 to 1")
+    parser.add_argument("--protect",type=Path,help="JSON list of inclusive protected frame ranges")
+    parser.add_argument("--preserve-quiet",action="store_true",help="Preserve sustained low-energy audio sections")
     args=parser.parse_args()
-    print(preview(args.comparison,args.output,json.loads(args.track.read_text(encoding="utf-8"))))
+    protected=json.loads(args.protect.read_text(encoding="utf-8")) if args.protect else ()
+    print(preview(args.comparison,args.output,json.loads(args.track.read_text(encoding="utf-8")),
+                  strength=args.strength,protected=protected,preserve_quiet=args.preserve_quiet))
 
 
 if __name__=="__main__":

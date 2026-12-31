@@ -3,10 +3,11 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import tempfile
 import unittest
 
-from mouth_blend_preview import blend_frame, preview, region_at, validate_track
+from mouth_blend_preview import blend_frame, preview, region_at, validate_track, intervention_schedule, quiet_ranges
 
 
 class MouthBlendTests(unittest.TestCase):
@@ -21,6 +22,29 @@ class MouthBlendTests(unittest.TestCase):
                     self.assertEqual(pixel,bytes([10,20,30]))
         self.assertEqual(result[(10*w+10)*3:(10*w+10)*3+3],bytes([210,220,230]))
         self.assertTrue(10<result[(10*w+14)*3]<210)
+
+    def test_strength_and_protected_original(self):
+        w=h=20
+        left=bytes([10,20,30])*w
+        pair=(left+bytes([210,220,230])*w)*h
+        self.assertEqual(blend_frame(pair,w,h,(10,10,5,4),0),left*h)
+        center=(10*w+10)*3
+        self.assertEqual(blend_frame(pair,w,h,(10,10,5,4),.5)[center:center+3],bytes([110,120,130]))
+        for bad in (-1,1.1,float("nan"),True):
+            with self.assertRaises(ValueError):blend_frame(pair,w,h,(10,10,5,4),bad)
+        weights=intervention_schedule(12,.8,[(4,6)],fade_frames=2)
+        self.assertEqual(weights[4:7],[0,0,0])
+        self.assertAlmostEqual(weights[0],.8)
+        self.assertTrue(0<weights[3]<weights[2]<weights[1])
+        self.assertAlmostEqual(weights[7],weights[3])
+        with self.assertRaises(ValueError):intervention_schedule(12,1,[(4,12)])
+
+    def test_quiet_detection_ignores_short_dips(self):
+        quiet=bytes(1280)
+        loud=struct.pack("<640h",*([4000]*640))
+        pcm=loud+quiet*2+loud+quiet*4+loud+quiet*4
+        self.assertEqual(quiet_ranges(pcm,13),[(4,7),(9,12)])
+        with self.assertRaises(ValueError):quiet_ranges(pcm,12)
 
     def test_track_validation_and_interpolation(self):
         track=[[0,10,10,3,2],[4,14,12,3,2]]
@@ -38,7 +62,7 @@ class MouthBlendTests(unittest.TestCase):
                 "-filter_complex","[0:v][1:v]hstack[v]","-map","[v]","-map","2:a","-c:v","libx264","-c:a","aac",str(source)],check=True)
             original=source.read_bytes()
             track=[[0,32,32,10,8],[9,32,32,10,8]]
-            self.assertEqual(preview(source,output,track),output)
+            self.assertEqual(preview(source,output,track,strength=.8,protected=[(4,5)],preserve_quiet=True),output)
             self.assertEqual(source.read_bytes(),original)
             info=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(output)]))
             self.assertEqual((info["streams"][0]["width"],info["streams"][0]["height"],int(info["streams"][0]["nb_frames"])),(64,64,10))
