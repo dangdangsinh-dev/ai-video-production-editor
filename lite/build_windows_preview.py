@@ -6,7 +6,7 @@ import re
 import shutil
 import sys
 
-FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py","planning_workspace.py","scene_progress.py","scene_progress_gui.py","ai_providers.py","character_memory.py","memory_gui.py","production_assistant.py","assistant_gui.py","reference_video.py","reference_gui.py","style_profiles.py","style_gui.py","style_library.py","style_library_gui.py","quality_check.py","quality_gui.py","quality_lessons.py","quality_lessons_gui.py","postflight.py","production_memory.py","production_memory_gui.py",
+FILES=("creative_studio_lite.py","assembly_workflow.py","production_planner.py","planning_workspace.py","scene_progress.py","scene_progress_gui.py","ai_providers.py","character_memory.py","memory_gui.py","production_assistant.py","assistant_gui.py","dialogue_assistant.py","dialogue_gui.py","mouth_blend_preview.py","SMART-DIALOGUE.md","MOUTH-BLEND-PREVIEW.md","reference_video.py","reference_gui.py","style_profiles.py","style_gui.py","style_library.py","style_library_gui.py","quality_check.py","quality_gui.py","quality_lessons.py","quality_lessons_gui.py","postflight.py","production_memory.py","production_memory_gui.py",
        "planner_gui.py","comfy_bridge.py","vietnamese_voice_bridge.py","voice_bridge_gui.py","lip_sync_bridge.py","lip_sync_gui.py","video_skills.json","README.md",
        "launch_windows.py","START-WINDOWS.cmd","BAT-DAU.txt",
        "setup_facefusion_cpu.py","SETUP-FACEFUSION-CPU.cmd")
@@ -47,4 +47,5 @@ def main():
 
 
 if __name__=="__main__":main()
+
 

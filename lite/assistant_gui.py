@@ -45,6 +45,11 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
     lesson_status=tk.StringVar()
     ttk.Label(lesson_row,textvariable=lesson_status,wraplength=390,style="Muted.TLabel").pack(side="left",fill="x",expand=True)
     manage_button=ttk.Button(lesson_row,text="Quản lý nhắc việc",command=manage_lessons);manage_button.pack(side="right")
+    def open_dialogue():
+        from dialogue_gui import open_dialogue_assistant
+        open_dialogue_assistant(window,idea)
+    dialogue_button=ttk.Button(guide,text="Trợ lý lời thoại · Ưu tiên diễn xuất",command=open_dialogue)
+    dialogue_button.pack(anchor="w",pady=(0,5))
     guidance=editor(guide)
     guidance.insert("1.0","\n\n".join(f"{i}. {step}" for i,step in enumerate(brief.steps,1)))
     guidance.configure(state="disabled")
@@ -325,3 +330,4 @@ def open_production_assistant(parent,palette,idea,count,ratio,skill,source,memor
         tabs.select(import_tab);window.update_idletasks();window.update()
         if not apply_button.winfo_ismapped():raise RuntimeError("Manual result import missing")
         close()
+
