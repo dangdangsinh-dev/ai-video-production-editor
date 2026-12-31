@@ -1,6 +1,11 @@
 import json
+import shutil
+import struct
+import tempfile
+import wave
+from pathlib import Path
 import unittest
-from dialogue_assistant import DialogueBrief,dialogue_prompt,estimate_seconds,review_candidates
+from dialogue_assistant import DialogueBrief,dialogue_prompt,estimate_seconds,review_candidates,assess_voice_pcm,inspect_voice_file
 
 
 class DialogueTests(unittest.TestCase):
@@ -28,6 +33,33 @@ class DialogueTests(unittest.TestCase):
             with self.assertRaises(ValueError):DialogueBrief("a","b","c",*values)
         for reply in ("{}",json.dumps({"candidates":[self.rows[0]]*3}), '{"candidates":[],"candidates":[]}'):
             with self.assertRaises(ValueError):review_candidates(reply,self.brief)
+
+    def test_voice_timing_fit_alignment_and_silence(self):
+        def silence(sec):return bytes(int(sec*16000)*2)
+        def tone(sec):return struct.pack("<h",2000)*int(sec*16000)
+        timing=assess_voice_pcm(silence(.5)+tone(3)+silence(4.5),self.brief)
+        self.assertTrue(timing.aligned)
+        self.assertEqual((timing.first_signal,timing.last_signal,timing.signal_span),(.5,3.5,3.0))
+        late=assess_voice_pcm(silence(4)+tone(3)+silence(1),self.brief)
+        self.assertFalse(late.aligned);self.assertTrue(late.fits_after_alignment)
+        long=assess_voice_pcm(tone(7),self.brief)
+        self.assertFalse(long.fits_after_alignment)
+        empty=assess_voice_pcm(silence(8),self.brief)
+        self.assertIsNone(empty.first_signal);self.assertFalse(empty.aligned)
+        with self.assertRaises(ValueError):assess_voice_pcm(b"x",self.brief)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"),"FFmpeg required")
+    def test_voice_file_real_decode_and_original_unchanged(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"Giọng đọc.wav"
+            with wave.open(str(path),"wb") as w:
+                w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
+                w.writeframes(bytes(16000)+struct.pack("<h",2000)*48000+bytes(144000))
+            source=path.read_bytes()
+            result=inspect_voice_file(path,self.brief)
+            self.assertTrue(result.aligned)
+            self.assertEqual((result.duration,result.first_signal,result.last_signal),(8,.5,3.5))
+            self.assertEqual(path.read_bytes(),source)
 
     def test_no_nonfinite_pace(self):
         for pace in (True,float("inf"),1):

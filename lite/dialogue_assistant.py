@@ -95,3 +95,66 @@ def review_candidates(reply,brief):
         estimate=estimate_seconds(line,brief.pace)
         result.append(DialogueCandidate(line,row["delivery"].strip(),row["reason"].strip(),estimate,estimate<=brief.available))
     return tuple(result)
+
+
+@dataclass(frozen=True)
+class VoiceTiming:
+    duration: float
+    first_signal: float | None
+    last_signal: float | None
+    signal_span: float
+    available: float
+    aligned: bool
+    fits_after_alignment: bool
+    notice: str
+
+
+def assess_voice_pcm(pcm,brief):
+    """Analyze bounded mono PCM16/16kHz with RMS gate, not ASR/VAD.
+    Times use audio sample zero as scene zero; trailing silence is not speech.
+    """
+    import struct
+    rate=16000
+    if not isinstance(pcm,bytes) or not pcm or len(pcm)%2 or len(pcm)>rate*60*2:
+        raise ValueError("Chỉ nhận âm thanh giải mã hợp lệ, tối đa 60 giây.")
+    total=len(pcm)//2
+    duration=total/rate
+    block=320  # 20ms
+    threshold=32768**2*10**(-45/10)
+    active=[]
+    for start in range(0,total,block):
+        count=min(block,total-start)
+        samples=struct.unpack_from(f"<{count}h",pcm,start*2)
+        if sum(s*s for s in samples)>=threshold*count:
+            active.append((start,min(start+block,total)))
+    if not active:
+        return VoiceTiming(duration,None,None,0,brief.available,False,False,
+                           "Không phát hiện đủ tín hiệu âm thanh; kiểm tra mức thu và nghe lại.")
+    first,last=active[0][0]/rate,active[-1][1]/rate
+    span=last-first
+    # Gate resolution is 20ms; do not claim exact phoneme boundaries.
+    fits=span<=brief.available+1e-8
+    aligned=first>=brief.head-1e-8 and last<=brief.seconds-brief.tail+1e-8
+    if not fits:
+        notice="Khoảng có tín hiệu vượt thời gian dành cho lời thoại. Thử câu ngắn hơn hoặc đọc tự nhiên nhanh hơn."
+    elif not aligned:
+        notice="Khoảng có tín hiệu có thể vừa nếu căn chỉnh; hiện chưa nằm trong khoảng dành cho lời thoại."
+    else:
+        notice="Khoảng có tín hiệu nằm trong thời gian dành cho lời thoại. Vẫn cần nghe/xem và duyệt diễn xuất."
+    return VoiceTiming(duration,first,last,span,brief.available,aligned,fits,notice)
+
+
+def inspect_voice_file(path,brief,*,ffmpeg="ffmpeg"):
+    """Read selected local audio only; decode at most 60s plus one sample block."""
+    from pathlib import Path
+    import subprocess
+    path=Path(path).expanduser().resolve(strict=True)
+    if not path.is_file() or path.suffix.lower() not in {".wav",".mp3",".m4a",".aac",".flac",".ogg",".opus"}:
+        raise ValueError("Chọn tệp âm thanh cục bộ hợp lệ.")
+    try:
+        result=subprocess.run([str(ffmpeg),"-nostdin","-v","error","-protocol_whitelist","file,pipe",
+            "-i",str(path),"-map","0:a:0","-vn","-sn","-dn","-ac","1","-ar","16000",
+            "-t","60.02","-c:a","pcm_s16le","-f","s16le","-"],capture_output=True,timeout=30,check=True)
+    except (OSError,subprocess.SubprocessError) as error:
+        raise ValueError("Không đọc được âm thanh bằng FFmpeg trong thời gian cho phép.") from error
+    return assess_voice_pcm(result.stdout,brief)
