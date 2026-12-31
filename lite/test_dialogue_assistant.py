@@ -5,7 +5,7 @@ import tempfile
 import wave
 from pathlib import Path
 import unittest
-from dialogue_assistant import DialogueBrief,dialogue_prompt,estimate_seconds,review_candidates,assess_voice_pcm,inspect_voice_file
+from dialogue_assistant import DialogueBrief,dialogue_prompt,estimate_seconds,review_candidates,assess_voice_pcm,inspect_voice_file,parse_mouth_windows,align_observed_windows
 
 
 class DialogueTests(unittest.TestCase):
@@ -60,6 +60,23 @@ class DialogueTests(unittest.TestCase):
             self.assertTrue(result.aligned)
             self.assertEqual((result.duration,result.first_signal,result.last_signal),(8,.5,3.5))
             self.assertEqual(path.read_bytes(),source)
+
+    def test_manual_windows_shift_and_no_clipping(self):
+        def silence(sec):return bytes(int(sec*16000)*2)
+        def signal(sec):return struct.pack("<h",2000)*int(sec*16000)
+        pcm=silence(1)+signal(1)+silence(6)
+        windows=parse_mouth_windows("2-3",self.brief)
+        r=align_observed_windows(pcm,self.brief,windows)
+        self.assertEqual((r.current_inside,r.proposed_inside,r.active_blocks,r.shift_seconds),(0,50,50,1))
+        r=align_observed_windows(pcm,self.brief,[(1,2)])
+        self.assertEqual(r.shift_seconds,0)
+        long=align_observed_windows(signal(7),self.brief,windows)
+        self.assertIsNone(long.shift_seconds)
+        self.assertIsNone(align_observed_windows(silence(8),self.brief,windows).shift_seconds)
+
+    def test_manual_windows_validation(self):
+        for bad in ("2-1","1-3;2-4","1-7","NaN-2","1-1.001"):
+            with self.assertRaises(ValueError):parse_mouth_windows(bad,self.brief)
 
     def test_no_nonfinite_pace(self):
         for pace in (True,float("inf"),1):

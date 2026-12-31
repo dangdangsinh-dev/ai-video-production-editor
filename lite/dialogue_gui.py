@@ -1,5 +1,5 @@
 """Manual prompt/JSON dialogue review in the existing production assistant."""
-from dialogue_assistant import DialogueBrief,dialogue_prompt,review_candidates,inspect_voice_file
+from dialogue_assistant import DialogueBrief,dialogue_prompt,review_candidates,inspect_voice_file,parse_mouth_windows,inspect_voice_with_windows
 
 
 def open_dialogue_assistant(parent,context=""):
@@ -77,6 +77,9 @@ def open_dialogue_assistant(parent,context=""):
         path=filedialog.askopenfilename(parent=win,filetypes=[("Âm thanh","*.wav *.mp3 *.m4a *.aac *.flac *.ogg *.opus")])
         if path:voice_path.set(path)
     ttk.Button(voice_row,text="Chọn",command=pick_voice).pack(side="right")
+    ttk.Label(voice_tab,text="Khoảng nhép môi quan sát được (tùy chọn, giây; ví dụ 0.8-2.0; 2.4-3.8)").pack(anchor="w",pady=(8,0))
+    mouth_windows=tk.StringVar()
+    ttk.Entry(voice_tab,textvariable=mouth_windows).pack(fill="x")
     voice_summary=tk.StringVar(value="Chưa đo. Khai báo đúng thời lượng cảnh, khoảng chừa đầu/cuối ở tab thứ nhất.")
     ttk.Label(voice_tab,textvariable=voice_summary,wraplength=490,justify="left").pack(anchor="w",pady=10)
     ttk.Label(voice_tab,text="Đo RMS PCM ở ngưỡng -45 dBFS (20 ms). Tiếng ồn/nhạc cũng có thể được tính; lời thì thầm có thể bị bỏ qua. Không xác nhận khớp môi hay nội dung lời nói.",wraplength=490).pack(anchor="w")
@@ -87,32 +90,42 @@ def open_dialogue_assistant(parent,context=""):
             brief=get_brief()
             path=voice_path.get().strip()
             if not path:raise ValueError("Chọn bản giọng đọc trước.")
+            raw_windows=mouth_windows.get().strip()
+            windows=parse_mouth_windows(raw_windows,brief) if raw_windows else ()
         except ValueError as ex:messagebox.showwarning("Thiếu dữ liệu",str(ex),parent=win);return
         measure_button.configure(state="disabled");voice_summary.set("Đang đo âm thanh…")
         def task():
             try:
                 from creative_studio_lite import executable
-                timing=inspect_voice_file(path,brief,ffmpeg=executable("ffmpeg"))
-                voice_events.put((timing,None))
+                if windows:timing,alignment=inspect_voice_with_windows(path,brief,windows,ffmpeg=executable("ffmpeg"))
+                else:timing,alignment=inspect_voice_file(path,brief,ffmpeg=executable("ffmpeg")),None
+                voice_events.put(((timing,alignment),None))
             except Exception as ex:voice_events.put((None,str(ex)))
         threading.Thread(target=task,daemon=True).start()
         def poll():
             nonlocal voice_poll
-            try:timing,error=voice_events.get_nowait()
+            try:measured,error=voice_events.get_nowait()
             except queue.Empty:
                 voice_poll=win.after(100,poll);return
             voice_poll=None;measure_button.configure(state="normal")
             try:
-                if brief!=get_brief() or path!=voice_path.get().strip():raise ValueError("Thiết lập đã đổi; đo lại.")
+                if brief!=get_brief() or path!=voice_path.get().strip() or raw_windows!=mouth_windows.get().strip():raise ValueError("Thiết lập đã đổi; đo lại.")
             except ValueError as ex:voice_summary.set(str(ex));return
             if error:voice_summary.set(error);return
+            timing,alignment=measured
             interval=("Không rõ" if timing.first_signal is None else f"{timing.first_signal:.2f}–{timing.last_signal:.2f} giây")
-            voice_summary.set(f"Thời lượng tệp: {timing.duration:.2f} giây\nKhoảng có tín hiệu: {interval}\nĐộ dài khoảng tín hiệu: {timing.signal_span:.2f} / {timing.available:.2f} giây dành cho thoại\n{timing.notice}")
+            summary=f"Thời lượng tệp: {timing.duration:.2f} giây\nKhoảng có tín hiệu: {interval}\nĐộ dài khoảng tín hiệu: {timing.signal_span:.2f} / {timing.available:.2f} giây dành cho thoại\n{timing.notice}"
+            if alignment is not None:
+                shift="Không có" if alignment.shift_seconds is None else f"{alignment.shift_seconds:+.2f} giây"
+                summary+=(f"\nTrùng khoảng quan sát: {alignment.current_inside}/{alignment.active_blocks} khung RMS; thử: "
+                          f"{alignment.proposed_inside}/{alignment.active_blocks}. Dịch: {shift}.\n{alignment.notice}")
+            voice_summary.set(summary)
         voice_poll=win.after(100,poll)
     measure_button=ttk.Button(voice_tab,text="Đo thời lượng giọng đọc",command=measure);measure_button.pack(anchor="w",pady=8)
     def clear_voice_summary(*_):
         if voice_poll is None:voice_summary.set("Thiết lập đã đổi; đo lại bản giọng.")
     voice_path.trace_add("write",clear_voice_summary)
+    mouth_windows.trace_add("write",clear_voice_summary)
     for var in numbers:var.trace_add("write",clear_voice_summary)
     def close():
         if voice_poll is not None:win.after_cancel(voice_poll)

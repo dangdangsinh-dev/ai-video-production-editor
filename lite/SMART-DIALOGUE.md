@@ -9,3 +9,9 @@ Kiểm thử cấu trúc, thời lượng và hồi quy khẩu hình: từ thư 
 ## Đo bản giọng đọc thực tế
 
 Tab **Đo giọng đọc**: chọn WAV/MP3/M4A/AAC/FLAC/OGG/Opus của cảnh (tối đa 60 giây), bấm đo. FFmpeg giải mã PCM mono 16 kHz, không ghi vào nguồn. Đo thời lượng tệp và khoảng từ khung RMS 20 ms đầu đến khung cuối đạt -45 dBFS; giữ nguyên khoảng ngừng giữa hai mốc. So với khoảng thoại khai báo (thời lượng cảnh trừ chừa đầu/cuối), phân biệt đã nằm đúng khoảng, có thể vừa nếu căn chỉnh, quá dài hoặc không đủ tín hiệu. Tệp có thể dài hơn do khoảng im lặng; chưa có tự cắt, dời hoặc đổi tốc độ. Mốc RMS không phải nhận diện lời nói, âm vị hay nhép môi, có thể bị ảnh hưởng bởi âm lượng, tiếng ồn và nhạc. Dùng bản giọng riêng và nghe xem trước khi dùng.
+
+## Căn thử giọng theo khoảng nhép môi quan sát
+
+Trong tab Đo giọng đọc, nhập tùy chọn các khoảng nhép môi **quan sát thủ công**, ví dụ `0.8-2.0; 2.4-3.8` (giây từ đầu cảnh, khoảng không chồng lấn và phải nằm trong phần dành cho thoại). Đánh dấu chỉ những đoạn thực sự có ý nói, không đánh đồng nụ cười hoặc chuyển động mặt với nói.
+
+Công cụ đếm số khung RMS 20 ms có tâm nằm trong khoảng được đánh dấu; thử dịch toàn bộ tín hiệu trên lưới 20 ms, tối đa ±1 giây. Giữ trọn phần có tín hiệu trong khoảng dành cho thoại; nếu đã nằm đúng khoảng và lợi ích dưới 5% tổng khung có tín hiệu thì không đề xuất dịch. Chọn độ dịch nhỏ nhất khi bằng điểm. Không tự sửa, cắt, tăng tốc hoặc áp dụng. Số khung trùng khoảng **không phải điểm khớp khẩu hình**; không đọc âm tiết hoặc tự nhận diện miệng. Cần xem nghe, cân nhắc sửa câu hoặc khoảng ngừng thay vì sửa biểu cảm.
