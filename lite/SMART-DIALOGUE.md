@@ -15,3 +15,14 @@ Tab **Đo giọng đọc**: chọn WAV/MP3/M4A/AAC/FLAC/OGG/Opus của cảnh (t
 Trong tab Đo giọng đọc, nhập tùy chọn các khoảng nhép môi **quan sát thủ công**, ví dụ `0.8-2.0; 2.4-3.8` (giây từ đầu cảnh, khoảng không chồng lấn và phải nằm trong phần dành cho thoại). Đánh dấu chỉ những đoạn thực sự có ý nói, không đánh đồng nụ cười hoặc chuyển động mặt với nói.
 
 Công cụ đếm số khung RMS 20 ms có tâm nằm trong khoảng được đánh dấu; thử dịch toàn bộ tín hiệu trên lưới 20 ms, tối đa ±1 giây. Giữ trọn phần có tín hiệu trong khoảng dành cho thoại; nếu đã nằm đúng khoảng và lợi ích dưới 5% tổng khung có tín hiệu thì không đề xuất dịch. Chọn độ dịch nhỏ nhất khi bằng điểm. Không tự sửa, cắt, tăng tốc hoặc áp dụng. Số khung trùng khoảng **không phải điểm khớp khẩu hình**; không đọc âm tiết hoặc tự nhận diện miệng. Cần xem nghe, cân nhắc sửa câu hoặc khoảng ngừng thay vì sửa biểu cảm.
+
+## Thử nghiệm kỹ thuật: theo dõi vùng miệng có mốc
+
+`mouth_motion_probe.py` là công cụ chẩn đoán độc lập, chưa tích hợp GUI hoặc gói Windows. Không cần landmark model, dùng FFmpeg và Python chuẩn. Chỉ thử với clip cục bộ tối đa 8,2 giây; cần mốc thủ công [frame 25fps,x,y,rx,ry] theo pixel video gốc tại khung 0, ít nhất mỗi 25 khung và sau cắt cảnh hoặc mất theo dõi. Đo khác biệt độ sáng trong vùng miệng sau khi bù dịch chuyển ước lượng từ vùng phía trên. Nếu ảnh ít chi tiết, mẫu mơ hồ, nghi cắt cảnh hoặc hết hạn mốc thì đánh dấu không theo dõi. Không tự chuyển khung mất dấu thành im lặng. JSON báo mốc, chuyển động và trạng thái từng khung; các khoảng `windows` chỉ là ứng viên chuyển động, không phải mốc lời nói.
+
+```
+python mouth_motion_probe.py original.mp4 seeds.json
+python -m unittest -v test_mouth_motion_probe
+```
+
+Kết quả thực nghiệm 31/12/2026: cảnh Ninh 200 khung, với hai mốc đầu cảnh chỉ giữ được 50 khung do giới hạn thời gian mốc. Với chín mốc, thuật toán trả tâm ở 200 khung nhưng độ lệch trung bình khoảng 5,3 pixel trên ảnh giảm 203×360 tại chín mốc thủ công không đưa vào bộ theo dõi (mốc thủ công chỉ gần đúng, không phải ground truth); lớn nhất khoảng 10,8 pixel. Ngưỡng chuyển động mặc định không tìm được khoảng liên tục đủ dài. **Chưa phù hợp để suy ra nhép môi, không tự dùng vào chỉnh hình hoặc căn giọng.** Bước sau cần landmark môi thực sự và kiểm thử có nhãn; giữ cách duyệt thủ công hiện tại làm mặc định.
