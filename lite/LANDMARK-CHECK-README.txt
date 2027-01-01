@@ -19,3 +19,10 @@ Chưa kiểm chứng giao diện Windows hoặc suy luận FaceFusion thật; ki
    Chỉ chia sẻ khi bạn muốn. Không khẳng định nhận dạng nhân vật hoặc khớp lời thoại.
 
 Không tự thay đổi nguồn, video, giọng đọc và không tự chỉnh khẩu hình.
+
+5. Đối chiếu nhãn: chọn lại clip gốc, bấm Đối chiếu nhãn và chọn JSON kết quả.
+   Nhập các khoảng chuyển tiếp đã quan sát, ví dụ 1-5:move; 6-10:still; 11:unknown.
+   Khung i so với i-1 (25 fps); 25 tương ứng 1 giây. Không đánh dấu khung 0.
+   move = miệng chuyển động; still = ít/không chuyển động; unknown = không rõ.
+   Không phải đánh giá lời thoại, không dùng tự động chỉnh khẩu hình.
+   Chỉ dùng để so sánh các chuyển tiếp có nhãn; giữ riêng trường hợp không rõ.

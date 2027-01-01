@@ -44,3 +44,9 @@ Không chỉnh hoặc ghi video; JSON chỉ phục vụ kiểm tra. Không dùng
 ### Gói kiểm tra độc lập
 
 Thư mục lite có `START-LANDMARK-CHECK.cmd`, `landmark_check_gui.py`, `landmark_local_check.py` và hướng dẫn `LANDMARK-CHECK-README.txt`. Chọn Python, mô hình và clip trên máy; chạy subprocess CPU có giới hạn thời gian/dừng, không gọi shell hay tải mô hình. SHA-256 trước/sau cho nguồn và model, kiểm tra lại báo cáo hình học và xuất JSON độc quyền, không ghi đè. Thử nghiệm child giả lập đã kiểm tra nguồn không đổi, báo cáo và hủy; chưa chạy FaceFusion thật hoặc kiểm thử GUI Windows. Gói độc lập, không phải bản phát hành Studio.
+
+### Đối chiếu với nhãn quan sát (thử nghiệm)
+
+Trong gói kiểm tra độc lập, chọn đúng clip gốc, bấm **Đối chiếu nhãn**, chọn JSON đã tạo và nhập các khoảng chuyển tiếp đã xem thủ công. Ví dụ `1-5:move; 6-10:still; 11:unknown`. Khung đánh số từ 0, chuyển tiếp i so sánh khung i-1 với i; ở 25 fps, i=25 tương ứng mốc 1 giây. Không đánh dấu khung 0. `move` là chuyển động miệng quan sát được, `still` là ít hoặc không chuyển động, `unknown` là không rõ; không dùng các nhãn này để đánh giá âm vị hoặc nói. Các khoảng không chồng lấn, có thể bỏ qua những đoạn chưa xem.
+
+CLI (dùng Python thông thường, không cần model): `python landmark_review.py report.json clip.mp4 "1-5:move; 6-10:still; 11:unknown"`. Xác minh SHA-256 clip và tính nhất quán hình học của báo cáo; so sánh các chuyển tiếp đã gắn nhãn với cửa sổ chuyển động ứng viên. Báo phân biệt TP/TN/FP/FN, nhãn không rõ, AI không rõ, chưa gắn nhãn, độ phủ và mức đồng thuận; precision/recall chỉ tính trên các chuyển tiếp có dữ liệu so sánh, mẫu số bằng 0 trả null. Báo những điểm bất đồng hoặc AI không rõ để xem lại. Không có ngưỡng tự động nghiệm thu, không nhập vào dự án, không chỉnh hình. SHA-256 xác nhận clip khớp báo cáo, không xác minh báo cáo đã ký hay mô hình đã được chạy thật. Kết quả hiện chỉ kiểm thử bằng dữ liệu tổng hợp, chưa đo chất lượng trên FaceFusion/Windows thực tế.

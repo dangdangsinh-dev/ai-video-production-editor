@@ -3,8 +3,9 @@ from pathlib import Path
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk,filedialog,messagebox
+from tkinter import ttk,filedialog,messagebox,simpledialog
 from landmark_local_check import check_setup,run_diagnostic
+from landmark_review import review_file
 
 
 def main():
@@ -36,6 +37,7 @@ def main():
         for c in controls:c.configure(state="disabled" if value else "normal")
         check.configure(state="disabled" if value else "normal")
         run.configure(state="disabled" if value else "normal")
+        review.configure(state="disabled" if value else "normal")
         stop.configure(state="normal" if value else "disabled")
     def start(full):
         if active:return
@@ -60,9 +62,30 @@ def main():
                 events.put((True,msg))
             except Exception as ex:events.put((False,str(ex)))
         threading.Thread(target=task,daemon=True).start()
+    def start_review():
+        if active:return
+        video=values[2].get().strip()
+        if not video:
+            messagebox.showwarning("Thiếu clip", "Chọn đúng clip gốc đã phân tích.", parent=root);return
+        report=filedialog.askopenfilename(parent=root,filetypes=[("JSON","*.json")])
+        if not report:return
+        labels=simpledialog.askstring("Nhãn quan sát thủ công", "Nhập khoảng chuyển tiếp giữa khung i-1 và i (25 fps).\nVí dụ 1-5:move; 6-10:still; 11:unknown\nmove = miệng chuyển động; still = ít/không chuyển động; unknown = không rõ.\nChỉ đánh dấu sau khi xem clip, không đo lời nói.",parent=root)
+        if not labels:return
+        cancel.clear();busy(True);notice.set("Đang đối chiếu SHA-256 và nhãn…")
+        def task():
+            try:
+                result=review_file(report,video,labels,cancel=cancel)
+                def pct(value):return "chưa đủ dữ liệu" if value is None else f"{value:.1%}"
+                msg=(f"Đối chiếu được {result['compared']}/{result['labeled']} nhãn; AI không rõ: {result['model_unknown']}; nhãn không rõ: {result['manual_unknown']}.\n"
+                     f"Mức đồng thuận: {pct(result['agreement'])}; độ phủ: {pct(result['coverage'])}.\n"
+                     f"Khung chưa gắn nhãn: {result['unlabeled']}; điểm cần xem lại: " + ", ".join(str(x['frame']) for x in result['disagreements'][:8]) + "\nKhông phải điểm khớp khẩu hình hay độ chính xác lời nói.")
+                events.put((True,msg))
+            except Exception as ex:events.put((False,str(ex)))
+        threading.Thread(target=task,daemon=True).start()
     row=ttk.Frame(body);row.pack(fill="x")
     check=ttk.Button(row,text="Kiểm tra cài đặt",command=lambda:start(False));check.pack(side="left")
     run=ttk.Button(row,text="Phân tích clip",command=lambda:start(True));run.pack(side="left",padx=6)
+    review=ttk.Button(row,text="Đối chiếu nhãn",command=start_review);review.pack(side="left",padx=6)
     stop=ttk.Button(row,text="Dừng",command=cancel.set,state="disabled");stop.pack(side="left")
     def poll():
         try:
