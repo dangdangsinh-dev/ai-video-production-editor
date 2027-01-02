@@ -612,6 +612,22 @@ class LocalDialogueIntegrationTests(unittest.TestCase):
         for bad in ("Không có tên","Đinh: "+"a"*241,"\n".join(["Đinh: A"]*41),"Đinh: A\nđinh: B"):
             with self.assertRaises(ValueError):d.parse_script(bad)
 
+    def test_sliders_bounds_steps_and_imported_precision(self):
+        from local_dialogue_gui import SLIDER_SPECS,slider_value,slider_label
+        for name,(_,lo,hi,step,_,_) in SLIDER_SPECS.items():
+            with self.subTest(name=name):
+                self.assertEqual(slider_value(name,lo-100),lo)
+                self.assertEqual(slider_value(name,hi+100),hi)
+                self.assertAlmostEqual(slider_value(name,lo+step*1.1),lo+step)
+                for bad in (float("nan"),float("inf"),"85SSAAS"):
+                    with self.assertRaises(ValueError):slider_value(name,bad)
+        self.assertEqual(slider_value("speed",.854),.85)
+        self.assertEqual(slider_value("pause",.68),.7)
+        self.assertEqual(slider_label("speed",.854),"0.854×")
+        self.assertEqual(slider_label("pitch",3.5),"+3.5 bán âm")
+        self.assertEqual(slider_label("strength",65),"65%")
+        self.assertEqual(slider_label("volume",-2.5),"-2.5 dB")
+
     def test_project_roundtrip_and_exclusive_save(self):
         file=self.root/"project.json"
         self.d.save_project(self.project,file)

@@ -18,6 +18,206 @@ def display_time(ms):
     return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
 
 
+# (label, lower, upper, step, unit, decimals)
+SLIDER_SPECS={
+    "speed":("Tốc độ",.75,1.25,.01,"×",2),
+    "pause":("Nghỉ sau lượt",0,10,.1," s",1),
+    "pitch":("Cao độ",-12,12,.5," bán âm",1),
+    "volume":("Âm lượng",-18,6,.5," dB",1),
+    "strength":("Cường độ hiệu ứng",0,100,1,"%",0),
+}
+
+
+def slider_value(name,value):
+    """Snap a moved slider; merely opening a legacy draft preserves its exact number."""
+    import math
+    _,lo,hi,step,_,_=SLIDER_SPECS[name]
+    value=float(value)
+    if not math.isfinite(value):raise ValueError("Thông số phải là số hữu hạn.")
+    return round(max(lo,min(hi,lo+round((max(lo,min(hi,value))-lo)/step)*step)),8)
+
+
+def slider_label(name,value):
+    _,_,_,_,unit,decimals=SLIDER_SPECS[name]
+    # Preserve visible imported precision without quantizing until interaction.
+    rounded=f"{value:.{decimals}f}"
+    if float(rounded)!=value:rounded=f"{value:.6g}"
+    if name in ("pitch","volume") and value>0:rounded="+"+rounded
+    return rounded+unit
+
+
+class ParameterSlider:
+    def __init__(self,parent,name,value):
+        import tkinter as tk
+        from tkinter import ttk
+        title,lo,hi,step,_,_=SLIDER_SPECS[name]
+        self.name=name
+        self.frame=ttk.Frame(parent,padding=(0,2,0,3))
+        self.value=tk.DoubleVar(master=self.frame,value=value)
+        self.display=tk.StringVar(master=self.frame,value=slider_label(name,value))
+        heading=ttk.Frame(self.frame);heading.pack(fill="x")
+        ttk.Label(heading,text=title).pack(side="left")
+        ttk.Label(heading,textvariable=self.display,style="Section.TLabel").pack(side="right")
+        self.scale=ttk.Scale(self.frame,from_=lo,to=hi,variable=self.value,orient="horizontal",
+                             command=self.move,takefocus=True,length=180)
+        self.scale.pack(fill="x",pady=(4,0))
+        for key,delta in (("Left",-step),("Down",-step),("Right",step),("Up",step)):
+            self.scale.bind("<"+key+">",lambda _e,delta=delta:self.key_move(self.value.get()+delta))
+        self.scale.bind("<Home>",lambda _e:self.key_move(lo))
+        self.scale.bind("<End>",lambda _e:self.key_move(hi))
+
+    def move(self,value):
+        value=slider_value(self.name,value)
+        self.value.set(value);self.display.set(slider_label(self.name,value))
+
+    def key_move(self,value):
+        self.move(value)
+        return "break"
+
+
+class LineEditor:
+    """Compact, scrollable editor with fixed actions and a visible preset picker."""
+    def __init__(self,parent,old,characters,mapping,on_save,*,palette=None,adding=False,default_pause=.3):
+        import tkinter as tk
+        from tkinter import ttk,messagebox
+        self.parent=parent;self.mapping=mapping;self.on_save=on_save;self.default_pause=default_pause
+        self.win=child=tk.Toplevel(parent);child.title("Thêm lượt thoại" if adding else "Sửa lượt và gán giọng")
+        # Work on the user's 1366x768 display as well as smaller/high-DPI work areas.
+        width=min(760,max(560,child.winfo_screenwidth()-60))
+        height=min(600,max(420,child.winfo_screenheight()-100))
+        child.geometry(f"{width}x{height}");child.minsize(540,420);child.transient(parent)
+        child.protocol("WM_DELETE_WINDOW",self.close)
+        colors=palette or {"bg":"#15141B","field":"#111016","text":"#F4F1F8"}
+        root=ttk.Frame(child,padding=12);root.pack(fill="both",expand=True)
+        footer=ttk.Frame(root);footer.pack(side="bottom",fill="x",pady=(8,0))
+        self.save_button=ttk.Button(footer,text="Lưu lượt và gán giọng",style="Primary.TButton",command=self.save)
+        self.save_button.pack(side="left")
+        self.cancel_button=ttk.Button(footer,text="Hủy",command=self.close);self.cancel_button.pack(side="right")
+        body=ttk.Frame(root);body.pack(fill="both",expand=True)
+        self.canvas=tk.Canvas(body,highlightthickness=0,bd=0,background=colors["bg"])
+        self.canvas.pack(side="left",fill="both",expand=True)
+        scroll=ttk.Scrollbar(body,orient="vertical",command=self.canvas.yview)
+        scroll.pack(side="right",fill="y");self.canvas.configure(yscrollcommand=scroll.set)
+        area=ttk.Frame(self.canvas,padding=(0,0,8,2))
+        token=self.canvas.create_window((0,0),window=area,anchor="nw")
+        area.bind("<Configure>",lambda _e:self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>",lambda e:self.canvas.itemconfigure(token,width=e.width))
+        self.area=area
+
+        def wheel(event):
+            # Leave text scrolling and combobox keys to their own native widgets.
+            if isinstance(event.widget,(tk.Text,ttk.Combobox)):return None
+            delta=-1 if getattr(event,"num",0)==4 else 1 if getattr(event,"num",0)==5 else -int(event.delta/120)
+            if delta:self.canvas.yview_scroll(delta,"units")
+            return "break"
+        child.bind("<MouseWheel>",wheel);child.bind("<Button-4>",wheel);child.bind("<Button-5>",wheel)
+
+        self.name=tk.StringVar(master=child,value=old["speaker"])
+        self.voice=tk.StringVar(master=child)
+        self.preset=tk.StringVar(master=child,value=d.PRESETS[old["changer"]["preset"]])
+        self.cue=tk.StringVar(master=child,value=CUES[0])
+        role_row=ttk.Frame(area);role_row.pack(fill="x",pady=(0,7))
+        for col in (0,1):role_row.columnconfigure(col,weight=1,uniform="role")
+        ttk.Label(role_row,text="Nhân vật").grid(row=0,column=0,sticky="w")
+        ttk.Label(role_row,text="Giọng cho mọi lượt của vai").grid(row=0,column=1,sticky="w",padx=(8,0))
+        self.name_box=ttk.Combobox(role_row,textvariable=self.name,values=list(characters),width=10)
+        self.name_box.grid(row=1,column=0,sticky="ew",pady=(3,0))
+        self.voice_box=ttk.Combobox(role_row,textvariable=self.voice,values=tuple(mapping),state="readonly",width=10)
+        self.voice_box.grid(row=1,column=1,sticky="ew",padx=(8,0),pady=(3,0))
+        def select_role(*_):
+            key=characters.get(self.name.get().strip())
+            self.voice.set(next((label for label,value in mapping.items() if value==key),"Chưa gán"))
+        self.trace=self.name.trace_add("write",select_role);select_role()
+
+        title=ttk.Frame(area);title.pack(fill="x")
+        ttk.Label(title,text="Lời thoại",style="Section.TLabel").pack(side="left")
+        self.counter=tk.StringVar(master=child)
+        ttk.Label(title,textvariable=self.counter,style="Muted.TLabel").pack(side="right")
+        cue_row=ttk.Frame(area);cue_row.pack(fill="x",pady=(4,4))
+        ttk.Combobox(cue_row,textvariable=self.cue,values=CUES,state="readonly",width=20).pack(side="left",fill="x",expand=True)
+        ttk.Button(cue_row,text="Chèn biểu cảm",command=self.insert_cue).pack(side="right",padx=(5,0))
+        editor_wrap=ttk.Frame(area);editor_wrap.pack(fill="x",pady=(0,8))
+        self.editor=tk.Text(editor_wrap,height=4,width=20,wrap="word",padx=8,pady=5,bg=colors["field"],fg=colors["text"],insertbackground=colors["text"])
+        self.editor.pack(side="left",fill="x",expand=True)
+        editor_scroll=ttk.Scrollbar(editor_wrap,orient="vertical",command=self.editor.yview)
+        editor_scroll.pack(side="right",fill="y");self.editor.configure(yscrollcommand=editor_scroll.set)
+        self.editor.insert("1.0",old["text"])
+        def count(_e=None):
+            self.counter.set(f"{len(self.editor.get('1.0','end-1c'))}/{d.MAX_LINE} ký tự")
+            self.editor.edit_modified(False)
+        self.editor.bind("<<Modified>>",count);count()
+
+        # Preset comes BEFORE the parameter controls; it cannot be pushed off
+        # the bottom by text height or Windows font scaling.
+        ttk.Label(area,text="Kiểu biến đổi giọng",style="Section.TLabel").pack(anchor="w")
+        self.preset_box=ttk.Combobox(area,textvariable=self.preset,values=list(d.PRESETS.values()),state="readonly",width=18)
+        self.preset_box.pack(fill="x",pady=(3,8))
+        grid=ttk.Frame(area);grid.pack(fill="x")
+        for col in (0,1):grid.columnconfigure(col,weight=1,uniform="parameters")
+        initial={"speed":old["speed"],"pause":old["pause"],**old["changer"]}
+        self.params={}
+        for i,key in enumerate(SLIDER_SPECS):
+            slider=ParameterSlider(grid,key,initial[key]);self.params[key]=slider
+            slider.frame.grid(row=i//2,column=i%2,sticky="ew",padx=(0,8) if i%2==0 else (8,0),pady=(0,4))
+        reset_row=ttk.Frame(grid);reset_row.grid(row=2,column=1,sticky="sew",padx=(8,0),pady=(0,4))
+        self.reset_button=ttk.Button(reset_row,text="Đặt lại thông số",command=self.reset)
+        self.reset_button.pack(side="right",pady=(5,0))
+        # Never leave a focused control outside the scroll viewport when using Tab.
+        for widget in (self.name_box,self.voice_box,self.editor,self.preset_box,self.reset_button,*(p.scale for p in self.params.values())):
+            widget.bind("<FocusIn>",self.reveal,add="+")
+        child.bind("<Destroy>",self.cleanup,add="+")
+        child.grab_set()
+
+    def reveal(self,event):
+        self.win.update_idletasks()
+        bounds=self.canvas.bbox("all")
+        if not bounds or bounds[3]<=self.canvas.winfo_height():return
+        top=event.widget.winfo_rooty()-self.canvas.winfo_rooty()
+        bottom=top+event.widget.winfo_height()
+        view_top=self.canvas.canvasy(0)
+        if top<0:self.canvas.yview_moveto(max(0,(view_top+top-6)/bounds[3]))
+        elif bottom>self.canvas.winfo_height():
+            self.canvas.yview_moveto(max(0,(view_top+bottom-self.canvas.winfo_height()+6)/bounds[3]))
+
+    def reset(self):
+        defaults={"speed":1,"pause":self.default_pause,**d.DEFAULT_CHANGER}
+        for name,param in self.params.items():param.move(defaults[name])
+        self.preset.set(d.PRESETS["natural"])
+
+    def values(self):
+        return {key:param.value.get() for key,param in self.params.items()}
+
+    def insert_cue(self):
+        from tkinter import messagebox
+        a=self.editor.get("1.0","insert");b=self.editor.get("insert","end-1c");cue=self.cue.get()
+        fragment=(" " if a and not a[-1].isspace() else "")+cue+(" " if b and not b[0].isspace() else "")
+        if len(a+fragment+b)>d.MAX_LINE:messagebox.showwarning("Lượt thoại","Tối đa 240 ký tự.",parent=self.win);return
+        self.editor.insert("insert",fragment);self.editor.focus_set()
+
+    def save(self):
+        from tkinter import messagebox
+        try:
+            values=self.values()
+            change={"preset":next(k for k,v in d.PRESETS.items() if v==self.preset.get()),
+                    **{k:values[k] for k in ("pitch","strength","volume")}}
+            line=d.make_line(self.name.get(),self.editor.get("1.0","end-1c"),values["speed"],values["pause"],change)
+            self.on_save(line,self.mapping[self.voice.get()])
+        except (ValueError,KeyError,TypeError,StopIteration) as ex:messagebox.showwarning("Lượt thoại",str(ex),parent=self.win);return
+        self.close()
+
+    def cleanup(self,event=None):
+        import tkinter as tk
+        if event is not None and event.widget is not self.win:return
+        if self.trace is not None:
+            try:self.name.trace_remove("write",self.trace)
+            except tk.TclError:pass
+            self.trace=None
+
+    def close(self):
+        self.cleanup();self.win.destroy()
+        if self.parent.winfo_exists():self.parent.grab_set()
+
+
 def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=False):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
@@ -192,58 +392,16 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
             except Exception as ex:warn(ex)
 
     def edit_turn(index):
-        if busy:return
+        if busy:return None
         old=project["lines"][index] if index is not None else d.make_line(next(iter(project["characters"])),"Nhập lời thoại mới.",pause=0)
-        child=tk.Toplevel(win);child.title("Sửa lượt và gán giọng" if index is not None else "Thêm lượt thoại")
-        child.geometry("640x560");child.minsize(560,500);child.transient(win);child.grab_set()
-        area=ttk.Frame(child,padding=12);area.pack(fill="both",expand=True)
-        foot=ttk.Frame(area);foot.pack(side="bottom",fill="x",pady=(6,0))
-        name=tk.StringVar(master=child,value=old["speaker"]);voice=tk.StringVar(master=child)
-        speed=tk.StringVar(master=child,value=str(old["speed"]));pause=tk.StringVar(master=child,value=str(old["pause"]))
-        fx=old["changer"];preset=tk.StringVar(master=child,value=d.PRESETS[fx["preset"]])
-        pitch=tk.StringVar(master=child,value=str(fx["pitch"]));strength=tk.StringVar(master=child,value=str(fx["strength"]));volume=tk.StringVar(master=child,value=str(fx["volume"]))
-        cue=tk.StringVar(master=child,value=CUES[0])
         mapping={"Chưa gán":None,**voices}
         for key in project["characters"].values():
             if key and key not in mapping.values():mapping[f"Giọng cũ (chưa nạp): {key}"]=key
-        ttk.Label(area,text="Nhân vật").pack(anchor="w");name_box=ttk.Combobox(area,textvariable=name,values=list(project["characters"]));name_box.pack(fill="x",pady=3)
-        ttk.Label(area,text="Giọng cho mọi lượt của nhân vật này").pack(anchor="w")
-        ttk.Combobox(area,textvariable=voice,values=tuple(mapping),state="readonly").pack(fill="x",pady=3)
-        def select_role(*_):
-            key=project["characters"].get(name.get().strip())
-            voice.set(next((label for label,value in mapping.items() if value==key),"Chưa gán"))
-        trace=name.trace_add("write",select_role);select_role()
-        ttk.Label(area,text="Lời thoại (tối đa 240 ký tự)").pack(anchor="w")
-        cue_row=ttk.Frame(area);cue_row.pack(fill="x",pady=3)
-        ttk.Combobox(cue_row,textvariable=cue,values=CUES,state="readonly",width=22).pack(side="left")
-        editor=tk.Text(area,height=4,wrap="word",padx=8,pady=5)
-        if palette:editor.configure(bg=palette["field"],fg=palette["text"],insertbackground=palette["text"])
-        def insert_cue():
-            a=editor.get("1.0","insert");b=editor.get("insert","end-1c")
-            fragment=(" " if a and not a[-1].isspace() else "")+cue.get()+(" " if b and not b[0].isspace() else "")
-            if len(a+fragment+b)>d.MAX_LINE:messagebox.showwarning("Lượt thoại","Tối đa 240 ký tự.",parent=child);return
-            editor.insert("insert",fragment);editor.focus_set()
-        ttk.Button(cue_row,text="Chèn biểu cảm",command=insert_cue).pack(side="left",padx=5)
-        editor.pack(fill="both",expand=True,pady=(0,4));editor.insert("1.0",old["text"])
-        grid=ttk.Frame(area);grid.pack(fill="x")
-        for i,(label,var) in enumerate((("Tốc độ (0.75–1.25)",speed),("Nghỉ sau lượt (s)",pause),("Cao độ (-12…12)",pitch),("Âm lượng (dB)",volume),("Cường độ (%)",strength))):
-            cell=ttk.Frame(grid);cell.grid(row=i//2,column=i%2,sticky="ew",padx=(0,5),pady=2);grid.columnconfigure(i%2,weight=1)
-            ttk.Label(cell,text=label).pack(anchor="w");ttk.Entry(cell,textvariable=var,width=12).pack(fill="x")
-        ttk.Label(area,text="Kiểu biến đổi giọng").pack(anchor="w",pady=(4,0))
-        ttk.Combobox(area,textvariable=preset,values=list(d.PRESETS.values()),state="readonly").pack(fill="x")
-        def close_child():
-            name.trace_remove("write",trace);child.destroy();win.grab_set()
-        def apply():
-            try:
-                num=lambda x:float(x.get().strip().replace(",","."))
-                change={"preset":next(k for k,v in d.PRESETS.items() if v==preset.get()),"pitch":num(pitch),"strength":num(strength),"volume":num(volume)}
-                line=d.make_line(name.get(),editor.get("1.0","end-1c"),num(speed),num(pause),change)
-                new=d.edit_turn(project,index,line,mapping[voice.get()])
-            except (ValueError,KeyError,TypeError) as ex:messagebox.showwarning("Lượt thoại",str(ex),parent=child);return
-            replace(new,index if index is not None else len(new["lines"])-1);close_child()
-        ttk.Button(foot,text="Lưu lượt và gán giọng",style="Primary.TButton",command=apply).pack(side="left")
-        ttk.Button(foot,text="Hủy",command=close_child).pack(side="right")
-        child.protocol("WM_DELETE_WINDOW",close_child)
+        def apply(line,key):
+            new=d.edit_turn(project,index,line,key)
+            replace(new,index if index is not None else len(new["lines"])-1)
+        return LineEditor(win,old,project["characters"],mapping,apply,palette=palette,
+                          adding=index is None,default_pause=0 if index is None or index==len(project["lines"])-1 else .3)
 
     def remove_selected():
         i=selected()
@@ -326,6 +484,44 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         if str(generate.cget("state"))!="disabled" or len(tree.get_children())!=4:
             raise RuntimeError("Hội thoại chưa kết nối không được tạo âm thanh.")
         if use and str(use.cget("state"))!="disabled":raise RuntimeError("Hội thoại chưa có bản thu không được áp dụng.")
+        # Exercise the actual editor through the same save and cancel actions.
+        # Test both full-size and compact windows, not just the parent workspace.
+        original=d.validate_project(project)
+        editor=edit_turn(1)
+        editor.win.update_idletasks();editor.win.update()
+        def require(condition,message):
+            if not condition:raise RuntimeError(message)
+        def visible(widget,viewport):
+            top=widget.winfo_rooty()-viewport.winfo_rooty()
+            return widget.winfo_height()>10 and top>=-1 and top+widget.winfo_height()<=viewport.winfo_height()+1
+        editor.canvas.yview_moveto(0);editor.win.update_idletasks()
+        require(str(editor.preset_box.cget("state"))=="readonly","Không thể chọn kiểu biến đổi giọng.")
+        require(visible(editor.preset_box,editor.canvas),"Hộp kiểu giọng bị che ở kích thước mặc định.")
+        editor.win.geometry("560x440");editor.win.update_idletasks();editor.win.update()
+        editor.canvas.yview_moveto(1);editor.win.update_idletasks()
+        require(visible(editor.params["strength"].scale,editor.canvas),"Không cuộn tới thanh cường độ được.")
+        require(visible(editor.save_button,editor.win),"Nút lưu bị che ở cửa sổ nhỏ.")
+        from types import SimpleNamespace
+        editor.reveal(SimpleNamespace(widget=editor.preset_box));editor.win.update_idletasks()
+        require(visible(editor.preset_box,editor.canvas),"Không cuộn tới kiểu biến đổi giọng được.")
+        editor.reset_button.invoke()
+        require(editor.values()=={"speed":1,"pause":.3,"pitch":0,"volume":0,"strength":100},"Đặt lại thông số không đúng.")
+        editor.preset_box.current(list(d.PRESETS).index("robot"))
+        expected={"speed":.85,"pause":.7,"pitch":3.5,"volume":-2.5,"strength":65}
+        for name,value in expected.items():editor.params[name].scale.set(value)
+        require(editor.values()==expected,"Giá trị thanh trượt sai.")
+        for name,value in expected.items():require(editor.params[name].display.get()==slider_label(name,value),"Nhãn giá trị không cập nhật.")
+        editor.save_button.invoke()
+        require(not editor.win.winfo_exists(),"Sửa lượt không đóng sau khi lưu.")
+        line=project["lines"][1]
+        require(line["speed"]==.85 and line["pause"]==.7 and line["changer"]=={"preset":"robot","pitch":3.5,"volume":-2.5,"strength":65},"Thông số/kiểu giọng không lưu.")
+        require(tree.set("1","fx")==d.PRESETS["robot"],"Bảng không cập nhật hiệu ứng.")
+        require(project["lines"][0]==original["lines"][0] and project["lines"][2:]==original["lines"][2:],"Sửa lượt làm đổi lượt khác.")
+        require(win.grab_current()==win,"Không trả điều khiển cho cửa sổ hội thoại.")
+        editor=edit_turn(1);editor.win.update_idletasks()
+        require(editor.values()==expected and editor.preset.get()==d.PRESETS["robot"],"Không nạp lại thông số đã lưu.")
+        editor.reset_button.invoke();editor.cancel_button.invoke()
+        require(project["lines"][1]==line,"Hủy vẫn thay đổi lượt.")
         close();return
     poll_id=win.after(120,poll)
     return win

@@ -640,8 +640,13 @@ thu. **Hội thoại nhiều vai cho toàn phim:** trong cửa sổ chính hoặ
 chọn **Hội thoại nhiều vai**, kết nối thư mục Voice AI đã cài, chọn mô hình
 và **Lấy giọng**. Dán kịch bản theo dạng `Đinh: ...`, `Ninh: ...` mỗi dòng,
 chọn **Sửa lượt / gán giọng**; mọi lượt cùng vai dùng cùng mã giọng. Có thể
-đổi tốc độ, khoảng nghỉ và hiệu ứng giọng từng lượt, thêm/xóa/sắp xếp lượt,
-mở/lưu dự án JSON tương thích Creative Studio Voice AI (không lưu quyền dùng
+đổi tốc độ, khoảng nghỉ và hiệu ứng giọng từng lượt, thêm/xóa/sắp xếp lượt.
+Trong **Sửa lượt / gán giọng**, chọn **Kiểu biến đổi giọng** ngay dưới lời
+thoại; năm thanh trượt hiển thị giá trị và đơn vị, dùng phím mũi tên để chỉnh
+từng bước. **Đặt lại thông số** đưa hiệu ứng về tự nhiên và thông số về mặc
+định; chỉ áp dụng khi bấm lưu. Cửa sổ có thanh cuộn dọc và nút lưu/hủy cố
+định, dùng được cả khi thu nhỏ. Giá trị số đã lưu được giữ nguyên nếu không
+chỉnh thanh tương ứng. Có thể mở/lưu dự án JSON tương thích Creative Studio Voice AI (không lưu quyền dùng
 giọng). **Nạp giọng vai đã lưu** chỉ điền giọng còn thiếu từ cùng cài đặt
 và mô hình. Tạo WAV/MP3 kèm SRT bắt buộc, nghe bản thu, xem thời điểm bắt
 đầu/kết thúc từng lượt rồi xác nhận **Dùng cho phim**. Timeline tính từ đầu
