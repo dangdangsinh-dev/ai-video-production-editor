@@ -1,0 +1,289 @@
+"""Quick dialogue workbench: source audio first, advanced editing on demand."""
+from __future__ import annotations
+from dataclasses import replace
+from pathlib import Path
+import queue
+import tempfile
+import threading
+import tkinter as tk
+from tkinter import ttk,filedialog,messagebox
+import quick_voice as q
+from voice_bridge_gui import open_saved_audio
+
+def open_quick_voice(parent,*,initial_video=None,smoke=False):
+    previous=parent.grab_current()
+    win=tk.Toplevel(parent);win.title("Creative Studio · Thay giọng thoại nhanh")
+    win.geometry("1050x650");win.minsize(720,520);win.transient(parent);win.grab_set()
+    temp=tempfile.TemporaryDirectory(prefix="creative-quick-")
+    work=Path(temp.name);info=None;turns=();speech=background=None;seed=None;last=None
+    busy=False;cancel=threading.Event();events=queue.Queue();timer=None;controls=[]
+    source=tk.StringVar(master=win,value="Chọn video có lời thoại từ Flow / Muse.")
+    status=tk.StringVar(master=win,value="Trích xuất âm thanh hoặc nạp phụ đề; giữ nguyên video nguồn.")
+    stems=tk.StringVar(master=win,value="Chưa tách nền — chỉ sửa giọng khi đã xác nhận audio thuần lời thoại.")
+    clean=tk.BooleanVar(master=win,value=False);subtitles=tk.BooleanVar(master=win,value=True)
+    root=ttk.Frame(win,padding=12);root.pack(fill="both",expand=True)
+    footer=ttk.Frame(root);footer.pack(side="bottom",fill="x")
+    ttk.Label(footer,textvariable=status,wraplength=680,style="Muted.TLabel").pack(anchor="w",pady=4)
+    action=ttk.Frame(footer);action.pack(fill="x")
+    def button(row,text,fn,primary=False):
+        w=ttk.Button(row,text=text,command=fn,**({"style":"Primary.TButton"} if primary else {}))
+        w.pack(side="left",padx=(0,5));controls.append(w);return w
+    export_btn=button(action,"Xuất video mới",lambda:export(),True)
+    play_btn=button(action,"Mở video đã xuất",lambda:play())
+    stop=ttk.Button(action,text="Dừng",command=cancel.set,state="disabled");stop.pack(side="left")
+    close_btn=ttk.Button(action,text="Đóng",command=lambda:close());close_btn.pack(side="right")
+    ttk.Label(root,text="Thay giọng thoại nhanh",style="Section.TLabel").pack(anchor="w")
+    bar=ttk.Frame(root);bar.pack(fill="x",pady=5)
+    button(bar,"Chọn video…",lambda:choose())
+    button(bar,"Trích WAV gốc…",lambda:extract())
+    listen_btn=button(bar,"Nghe âm thanh gốc",lambda:listen())
+    ttk.Label(root,textvariable=source,style="Muted.TLabel").pack(anchor="w")
+    bar=ttk.Frame(root);bar.pack(fill="x",pady=5)
+    button(bar,"Nạp SRT…",lambda:load_srt())
+    button(bar,"Nhận dạng Whisper…",lambda:recognize())
+    button(bar,"Thêm đoạn…",lambda:edit(None))
+    button(bar,"Sửa đoạn / giọng…",lambda:edit(selected()))
+    button(bar,"Xóa đoạn",lambda:remove())
+    bar=ttk.Frame(root);bar.pack(fill="x",pady=4)
+    button(bar,"Chọn stem thoại + nền…",lambda:pick_stems())
+    button(bar,"Tách nền Demucs…",lambda:demucs())
+    button(bar,"Cấu hình Seed-VC…",lambda:pick_seed())
+    button(bar,"Bỏ stem",lambda:clear_stems())
+    checkrow=ttk.Frame(root);checkrow.pack(fill="x")
+    button(checkrow,"Nghe stem thoại",lambda:listen_stem(speech))
+    button(checkrow,"Nghe tiếng nền",lambda:listen_stem(background))
+    ttk.Label(root,textvariable=stems,style="Muted.TLabel",wraplength=700).pack(anchor="w")
+    cb=ttk.Checkbutton(root,text="Xác nhận audio gốc chỉ có lời thoại (không có nền cần giữ)",variable=clean)
+    cb.pack(anchor="w",pady=3);controls.append(cb)
+    ttk.Checkbutton(footer,text="Xuất SRT theo đoạn (tệp riêng)",variable=subtitles).pack(anchor="w",pady=3)
+    table=ttk.Frame(root);table.pack(fill="both",expand=True)
+    keys=("n","speaker","start","end","text","action","effect")
+    tree=ttk.Treeview(table,columns=keys,show="headings",selectmode="browse",height=6)
+    for k,label,width in zip(keys,("STT","Nhân vật","Bắt đầu","Kết thúc","Lời thoại / phụ đề","Xử lý","Hiệu ứng"),(42,95,85,85,250,155,100)):
+        tree.heading(k,text=label);tree.column(k,width=width,minwidth=38,stretch=k=="text",anchor="w")
+    sy=ttk.Scrollbar(table,orient="vertical",command=tree.yview);sx=ttk.Scrollbar(table,orient="horizontal",command=tree.xview)
+    tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
+    tree.grid(row=0,column=0,sticky="nsew");sy.grid(row=0,column=1,sticky="ns");sx.grid(row=1,column=0,sticky="ew")
+    table.columnconfigure(0,weight=1);table.rowconfigure(0,weight=1)
+    tree.bind("<Double-1>",lambda _e:edit(selected()))
+    def warn(e):messagebox.showwarning("Thay giọng thoại",str(e),parent=win)
+    def selected():
+        rows=tree.selection();return int(rows[0]) if rows else None
+    def refresh():
+        i=selected()
+        for row in tree.get_children():tree.delete(row)
+        for n,t in enumerate(turns):
+            tree.insert("","end",iid=str(n),values=(n+1,t.speaker or "Chưa gán",f"{t.start_ms/1000:.3f}s",f"{t.end_ms/1000:.3f}s",t.text,q.ACTIONS[t.action],q.EFFECTS[t.effect]))
+        if turns:tree.selection_set(str(min(i or 0,len(turns)-1)))
+        update()
+    def update():
+        for w in controls:w.configure(state="disabled" if busy else "normal")
+        export_btn.configure(state="normal" if not busy and info and turns else "disabled")
+        play_btn.configure(state="normal" if not busy and last else "disabled")
+        listen_btn.configure(state="normal" if not busy and info else "disabled")
+        stop.configure(state="normal" if busy else "disabled")
+    def launch(kind,fn):
+        nonlocal busy
+        if busy:return
+        busy=True;cancel.clear();status.set("Đang "+kind+"…");update()
+        def run():
+            try:events.put(("done",kind,fn()))
+            except Exception as e:events.put(("error",kind,str(e)))
+        threading.Thread(target=run,daemon=True).start()
+    def poll():
+        nonlocal timer,busy,info,turns,speech,background,last
+        try:
+            while True:
+                typ,kind,value=events.get_nowait()
+                if typ=="progress":status.set(value);continue
+                busy=False
+                if typ=="error":status.set("Không hoàn thành.");warn(value)
+                elif kind=="phân tích video":
+                    info=value;turns=(q.Turn(0,info.frames//48,"",""),);speech=background=last=None;clean.set(False)
+                    source.set(f"{info.path.name} · {info.seconds:.3f}s · {info.width}×{info.height}")
+                    stems.set("Chưa tách nền — chỉ sửa giọng nếu audio thuần lời thoại.");status.set("Đã mở clip. Nạp SRT hoặc sửa mốc đoạn.")
+                elif kind=="trích âm thanh":status.set("Đã lưu WAV gốc: "+value.name)
+                elif kind=="nghe audio":
+                    try:open_saved_audio(value);status.set("Đã mở WAV trích xuất.")
+                    except Exception as e:warn(e)
+                elif kind=="nhận dạng":
+                    turns=value;status.set("Whisper đã tạo mốc văn bản; chưa nhận diện người nói. Kiểm tra và gán tên.")
+                elif kind=="tách nền":
+                    speech,background=value;stems.set(f"Đã tách: {speech.name} + {background.name} · cần nghe kiểm tra độ sạch.")
+                    status.set("Đã tách âm thanh bằng Demucs. Hãy kiểm tra chất lượng.")
+                elif kind=="xuất video":
+                    last=value;status.set(f"Đã xuất {last.movie.name} · {last.changed} đoạn xử lý · giữ luồng hình ảnh.")
+                refresh()
+        except queue.Empty:pass
+        timer=win.after(120,poll)
+    def choose(path=None):
+        if busy:return
+        path=path or filedialog.askopenfilename(parent=win,filetypes=[("Video MP4/MOV","*.mp4 *.mov *.m4v")])
+        if path:launch("phân tích video",lambda:q.inspect_clip(path))
+    def ready():
+        if not info or busy:warn("Chọn video và đợi phân tích trước.");return False
+        return True
+    def extract():
+        if not ready():return
+        path=filedialog.asksaveasfilename(parent=win,defaultextension=".wav",initialfile=info.path.stem+"-goc.wav",filetypes=[("WAV","*.wav")])
+        if path:launch("trích âm thanh",lambda:q.extract_audio(info,path,cancel))
+    def listen():
+        if not ready():return
+        folder=Path(tempfile.mkdtemp(dir=work));launch("nghe audio",lambda:q.extract_audio(info,folder/"original.wav",cancel))
+    def load_srt():
+        nonlocal turns,last
+        if not ready():return
+        path=filedialog.askopenfilename(parent=win,filetypes=[("SRT","*.srt")])
+        if not path:return
+        try:rows=q.load_turns(path,info)
+        except Exception as e:warn(e);return
+        if messagebox.askyesno("Nạp phụ đề","Thay bảng đoạn hiện tại? Không thay đổi video hoặc SRT nguồn.",parent=win):
+            turns=rows;last=None;refresh()
+    def recognize():
+        if not ready():return
+        model=filedialog.askdirectory(parent=win,title="Chọn mô hình Whisper CTranslate2 đã cài")
+        if not model:return
+        if not messagebox.askyesno("Nhận dạng","Whisper nhận dạng tiếng Việt từ âm thanh gốc; chưa tự gán nhân vật. Thay bảng hiện tại?",parent=win):return
+        def go():
+            from creative_studio_lite import checked_asr_model,recognize_captions,executable
+            folder=Path(tempfile.mkdtemp(dir=work));data=recognize_captions(info.path,checked_asr_model(model),folder,executable("ffmpeg"),executable("ffprobe"),cancel)
+            srt=folder/"recognized.srt";srt.write_text(data[0],encoding="utf-8");return q.load_turns(srt,info)
+        launch("nhận dạng",go)
+    def pick_stems():
+        nonlocal speech,background,last
+        if not ready():return
+        files=[("Âm thanh","*.wav *.mp3 *.m4a *.flac")]
+        v=filedialog.askopenfilename(parent=win,title="Stem lời thoại đã tách, cùng mốc clip",filetypes=files)
+        if not v:return
+        b=filedialog.askopenfilename(parent=win,title="Stem tiếng nền đã loại lời thoại",filetypes=files)
+        if not b:return
+        if Path(v).resolve()==Path(b).resolve():warn("Hai stem phải khác nhau.");return
+        if not messagebox.askyesno("Xác nhận stem","Hai stem phải được tách từ chính video này và cùng mốc thời gian. Nếu còn giọng gốc trong nền, bản mới có thể bị chồng tiếng. Tiếp tục?",parent=win):return
+        speech,background=Path(v),Path(b);last=None;clean.set(False);stems.set(f"Thoại: {speech.name} · Nền: {background.name}");refresh()
+    def listen_stem(path):
+        if not path:return warn("Chưa có stem. Chọn hoặc tách thoại/nền trước.")
+        try:open_saved_audio(path)
+        except Exception as e:warn(e)
+    def clear_stems():
+        nonlocal speech,background,last
+        speech=background=last=None;stems.set("Chưa tách nền.");refresh()
+    def pick_seed():
+        nonlocal seed
+        script=filedialog.askopenfilename(parent=win,title="Chọn inference.py của Seed-VC đã cài",filetypes=[("Python","*.py")])
+        if not script:return
+        python=filedialog.askopenfilename(parent=win,title="Chọn python.exe trong môi trường Seed-VC",filetypes=[("Python","*.exe *python*"),("Tất cả","*")])
+        if not python:return
+        if Path(script).name!="inference.py":warn("Chọn inference.py (Seed-VC v1).");return
+        if not messagebox.askyesno("Seed-VC thử nghiệm","Chỉ dùng mã nguồn đã cài và tin cậy. Mô hình phải được chuẩn bị trước; không bảo đảm chạy trên CPU hoặc giữ nguyên khẩu hình. Kết nối?",parent=win):return
+        seed=q.SeedConfig(Path(script),Path(python));status.set("Đã chọn đường dẫn Seed-VC; chưa kiểm tra chạy mô hình.")
+    def demucs():
+        if not ready():return
+        python=filedialog.askopenfilename(parent=win,title="Chọn Python môi trường Demucs đã cài",filetypes=[("Python","*.exe *python*"),("Tất cả","*")])
+        if not python:return
+        repo=filedialog.askdirectory(parent=win,title="Chọn thư mục model Demucs cục bộ (.th và cấu hình)")
+        if not repo:return
+        if not messagebox.askyesno("Tách nền thử nghiệm","Chỉ chọn môi trường và trọng số tin cậy. Chạy Demucs đã cài trên CPU với trọng số cục bộ; có thể mất vài phút và tách không sạch. Tiếp tục?",parent=win):return
+        folder=Path(tempfile.mkdtemp(dir=work));launch("tách nền",lambda:q.separate_stems(info,python,repo,folder,cancel))
+    def edit(index):
+        nonlocal turns,last
+        if not ready():return
+        if index is None and len(turns)>=q.MAX_TURNS:return warn("Đã đủ 60 đoạn.")
+        old=turns[index] if index is not None else q.Turn(0, min(1000,info.frames//48),"")
+        child=tk.Toplevel(win);child.title("Sửa mốc và giọng thoại");child.geometry("650x565");child.transient(win);child.grab_set()
+        body=ttk.Frame(child,padding=12);body.pack(fill="both",expand=True)
+        endrow=ttk.Frame(body);endrow.pack(side="bottom",fill="x")
+        def close_child():child.destroy();win.grab_set()
+        name=tk.StringVar(value=old.speaker);a=tk.StringVar(value=str(old.start_ms/1000));b=tk.StringVar(value=str(old.end_ms/1000))
+        act=tk.StringVar(value=q.ACTIONS[old.action]);effect=tk.StringVar(value=q.EFFECTS[old.effect]);pitch=tk.DoubleVar(value=old.pitch);vol=tk.DoubleVar(value=old.volume)
+        replacement_path=old.replacement;reference_path=old.reference;permission=old.consent
+        files=tk.StringVar(value=f"Bản thu: {replacement_path.name if replacement_path else '—'} · Mẫu: {reference_path.name if reference_path else '—'}")
+        row=ttk.Frame(body);row.pack(fill="x")
+        for label,var in (("Nhân vật",name),("Bắt đầu (s)",a),("Kết thúc (s)",b)):
+            cell=ttk.Frame(row);cell.pack(side="left",fill="x",expand=True,padx=3);ttk.Label(cell,text=label).pack(anchor="w");ttk.Entry(cell,textvariable=var,width=15).pack(fill="x")
+        ttk.Label(body,text="Nội dung (chỉ sửa phụ đề nếu giữ audio; thay lời thật cần bản thu mới)").pack(anchor="w",pady=4)
+        editor=tk.Text(body,height=4,wrap="word");editor.pack(fill="x");editor.insert("1.0",old.text)
+        ttk.Label(body,text="Cách xử lý audio").pack(anchor="w",pady=3)
+        ttk.Combobox(body,textvariable=act,values=list(q.ACTIONS.values()),state="readonly").pack(fill="x")
+        ttk.Label(body,text="Hiệu ứng / biến đổi").pack(anchor="w",pady=3)
+        ttk.Combobox(body,textvariable=effect,values=list(q.EFFECTS.values()),state="readonly").pack(fill="x")
+        for label,var,lo,hi in (("Cao độ (bán âm)",pitch,-12,12),("Âm lượng (dB)",vol,-18,6)):
+            row=ttk.Frame(body);row.pack(fill="x",pady=3)
+            col=ttk.Frame(row);col.pack(side="left",fill="x",expand=True);ttk.Label(col,text=label).pack(anchor="w")
+            value=tk.StringVar(value=f"{var.get():+.1f}")
+            ttk.Label(row,textvariable=value,width=7).pack(side="right")
+            ttk.Scale(col,from_=lo,to=hi,variable=var,command=lambda x,v=value:v.set(f"{float(x):+.1f}")).pack(fill="x")
+        def labels():files.set(f"Bản thu: {replacement_path.name if replacement_path else '—'} · Mẫu: {reference_path.name if reference_path else '—'}")
+        def pick_take():
+            nonlocal replacement_path
+            p=filedialog.askopenfilename(parent=child,filetypes=[("Âm thanh","*.wav *.mp3 *.m4a *.flac")])
+            if p:replacement_path=Path(p);act.set(q.ACTIONS["replace"]);labels()
+        def create_take():
+            nonlocal replacement_path
+            from local_voice_gui import open_local_voice
+            try:budget=float(b.get().replace(",","."))-float(a.get().replace(",","."))
+            except ValueError:return warn("Kiểm tra mốc thời gian.")
+            if budget<=0:return warn("Mốc kết thúc phải sau bắt đầu.")
+            def accept(path,text):
+                nonlocal replacement_path
+                replacement_path=Path(path);editor.delete("1.0","end");editor.insert("1.0",text);act.set(q.ACTIONS["replace"]);labels();return True
+            try:open_local_voice(child,on_audio=accept,initial_text=editor.get("1.0","end-1c"),scene=True,scene_budget=budget)
+            except Exception as ex:warn(ex)
+        def pick_reference():
+            nonlocal reference_path,permission
+            p=filedialog.askopenfilename(parent=child,title="Chọn mẫu giọng được phép sử dụng",filetypes=[("Âm thanh","*.wav *.mp3 *.m4a *.flac")])
+            if p and messagebox.askyesno("Quyền sử dụng","Bạn có quyền dùng mẫu giọng này để chuyển đổi lời thoại?",parent=child):
+                reference_path=Path(p);permission=True;act.set(q.ACTIONS["seed"]);labels()
+        row=ttk.Frame(body);row.pack(fill="x",pady=4)
+        ttk.Button(row,text="Chọn bản thu",command=pick_take).pack(side="left",padx=3)
+        ttk.Button(row,text="Tạo lời mới bằng Voice AI",command=create_take).pack(side="left",padx=3)
+        ttk.Button(row,text="Chọn mẫu Seed-VC",command=pick_reference).pack(side="left",padx=3)
+        ttk.Label(body,textvariable=files,wraplength=580,style="Muted.TLabel").pack(anchor="w")
+        def save():
+            nonlocal turns,last
+            try:
+                start,finish=[round(float(v.get().replace(",","."))*1000) for v in (a,b)]
+                action=next(k for k,v in q.ACTIONS.items() if v==act.get());fx=next(k for k,v in q.EFFECTS.items() if v==effect.get())
+                if action=="keep" and (fx!="natural" or abs(pitch.get())>.01 or abs(vol.get())>.01):action="effect"
+                line=q.Turn(start,finish,editor.get("1.0","end-1c").strip(),name.get().strip(),action,fx,pitch.get(),vol.get(),replacement_path,reference_path,permission)
+                rows=list(turns)
+                if index is None:rows.append(line)
+                else:rows[index]=line
+                rows.sort(key=lambda t:t.start_ms);turns=q.checked_turns(rows,info)
+            except (ValueError,TypeError,OverflowError,StopIteration) as e:messagebox.showwarning("Đoạn thoại",str(e),parent=child);return
+            last=None;refresh();close_child()
+        ttk.Button(endrow,text="Lưu đoạn",style="Primary.TButton",command=save).pack(side="left")
+        ttk.Button(endrow,text="Hủy",command=close_child).pack(side="right");child.protocol("WM_DELETE_WINDOW",close_child)
+    def remove():
+        nonlocal turns,last
+        i=selected()
+        if busy or i is None:return
+        turns=tuple(t for j,t in enumerate(turns) if i!=j);last=None;refresh()
+    def export():
+        if not ready() or not turns:return
+        output=filedialog.asksaveasfilename(parent=win,defaultextension=".mp4",initialfile=info.path.stem+"-giong-moi.mp4",filetypes=[("MP4","*.mp4")])
+        if not output:return
+        p=clean.get();rows=turns;sub=subtitles.get()
+        if any(t.action!="keep" for t in rows) and not speech and not p:warn("Cần tách stem thoại/nền hoặc xác nhận clip thuần thoại.");return
+        if any(t.action=="seed" for t in rows) and seed is None:warn("Cần cấu hình Seed-VC trước.");return
+        launch("xuất video",lambda:q.render_quick(info,rows,output,clean_voice=p,speech=speech,background=background,seed=seed,export_srt=sub,cancelled=cancel,progress=lambda msg:events.put(("progress","",msg))))
+    def play():
+        if last:
+            from creative_studio_lite import open_local_video
+            try:open_local_video(last.movie)
+            except Exception as e:warn(e)
+    def close():
+        nonlocal timer
+        if busy:warn("Đợi xử lý hoặc bấm Dừng trước khi đóng.");return
+        if timer is not None:win.after_cancel(timer);timer=None
+        win.destroy()
+        try:temp.cleanup()
+        except OSError:pass # a media player may still have the WAV open
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    win.protocol("WM_DELETE_WINDOW",close);update()
+    if smoke:
+        win.update_idletasks();win.update()
+        if not export_btn.instate(["disabled"]) or not export_btn.winfo_ismapped():raise RuntimeError("Nút xuất nhanh không đúng trạng thái.")
+        close();return
+    timer=win.after(120,poll)
+    if initial_video:choose(initial_video)
+    return win

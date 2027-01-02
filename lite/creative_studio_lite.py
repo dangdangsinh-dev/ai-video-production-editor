@@ -2887,6 +2887,16 @@ def gui(smoke=False):
         elif len(files)==1:
             take=audio.get()
         open_lip_sync(root,video=str(clip or ""),voice=take,settings=lip_sync_settings)
+    def quick_voice():
+        from quick_voice_gui import open_quick_voice
+        try:
+            clip=selected_clip()
+            if clip is None and len(files)==1:clip=files[0]
+            open_quick_voice(root,initial_video=clip)
+        except Exception as error:messagebox.showerror("Thay giọng thoại nhanh",str(error),parent=root)
+    quick_button=ttk.Button(panel,text="Thay giọng thoại nhanh…",style="Primary.TButton",command=quick_voice)
+    quick_button.pack(fill="x",pady=(0,5))
+    ttk.Label(panel,text="Chuyên sâu · Tạo lời thoại",style="Muted.TLabel").pack(anchor="w",pady=(0,3))
     voice_sources=ttk.Frame(panel);voice_sources.pack(fill="x",pady=(0,5))
     local_bridge_button=ttk.Button(voice_sources,text="Voice AI nội bộ",command=local_voice_bridge)
     local_bridge_button.pack(side="left")
@@ -2918,7 +2928,7 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = [planner_button,library_button,bridge_button,local_bridge_button,dialogue_bridge_button,lip_button]
+    controls = [quick_button,planner_button,library_button,bridge_button,local_bridge_button,dialogue_bridge_button,lip_button]
     def quality_dialog(smoke=False):
         from quality_check import audit_project
         from quality_gui import open_quality
@@ -4525,6 +4535,8 @@ def gui(smoke=False):
             poll_preview()
 
         from voice_bridge_gui import open_voice_bridge
+        from quick_voice_gui import open_quick_voice
+        open_quick_voice(root,smoke=True)
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from local_voice_gui import open_local_voice
         open_local_voice(root,smoke=True,palette=UI_COLORS)

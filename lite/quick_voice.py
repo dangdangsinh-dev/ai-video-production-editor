@@ -1,0 +1,331 @@
+"""Non-destructive quick dialogue from the original clip, with a fixed timeline.
+
+Mixed source audio is never labelled as an isolated voice. A modified render
+requires an explicitly clean speech track or user-supplied aligned stems.
+Model inference stays external and optional; no SDK, models or credentials
+are included in the editor.
+"""
+from __future__ import annotations
+from dataclasses import dataclass, replace
+from pathlib import Path
+import math
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+import wave
+
+from assembly_workflow import read_subtitles
+from voice_video_bridge import digest
+
+RATE=48000
+MAX_SEC=120
+MAX_TURNS=60
+EFFECTS={"natural":"Tự nhiên","deep":"Trầm","bright":"Cao, sáng","child":"Trẻ em (giả lập)",
+         "robot":"Robot","phone":"Điện thoại","radio":"Bộ đàm"}
+ACTIONS={"keep":"Giữ nguyên","effect":"Hiệu ứng trực tiếp","replace":"Thay bản thu/TTS","seed":"Seed-VC (thử nghiệm)"}
+
+@dataclass(frozen=True)
+class ClipInfo:
+    path:Path
+    seconds:float
+    frames:int
+    video_codec:str
+    width:int
+    height:int
+    audio_offset:float
+    source_hash:str
+
+@dataclass(frozen=True)
+class Turn:
+    start_ms:int
+    end_ms:int
+    text:str
+    speaker:str=""
+    action:str="keep"
+    effect:str="natural"
+    pitch:float=0.
+    volume:float=0.
+    replacement:Path|None=None
+    reference:Path|None=None
+    consent:bool=False
+
+@dataclass(frozen=True)
+class SeedConfig:
+    script:Path
+    python:Path
+
+@dataclass(frozen=True)
+class ExportResult:
+    movie:Path
+    srt:Path|None
+    changed:int
+
+def _media(path,extensions):
+    p=Path(path).expanduser().resolve(strict=True)
+    if not p.is_file() or p.suffix.lower() not in extensions or not 0<p.stat().st_size<=750*1024*1024:
+        raise ValueError("Chọn tệp media hợp lệ trên máy (tối đa 750 MB).")
+    return p
+
+def _audio(path):return _media(path,{".wav",".mp3",".m4a",".aac",".flac",".ogg",".opus"})
+
+def inspect_clip(path):
+    from creative_studio_lite import probe,executable
+    p=_media(path,{".mp4",".mov",".m4v"})
+    info=probe(p,executable("ffprobe"))
+    v=next((x for x in info["streams"] if x.get("codec_type")=="video"),None)
+    a=next((x for x in info["streams"] if x.get("codec_type")=="audio"),None)
+    if v is None or a is None:raise ValueError("Video phải có hình ảnh và âm thanh gốc.")
+    try:
+        # Require the video stream duration, not a possibly longer audio stream.
+        seconds=float(v["duration"]);offset=float(a.get("start_time",0))-float(v.get("start_time",0))
+        w,h=int(v["width"]),int(v["height"])
+    except (KeyError,ValueError,TypeError) as ex:raise ValueError("Không xác định được thời lượng hoặc mốc luồng.") from ex
+    if not math.isfinite(seconds) or not .1<=seconds<=MAX_SEC or not math.isfinite(offset) or abs(offset)>2 or not (w>0 and h>0):
+        raise ValueError("Chế độ nhanh nhận clip 0,1–120 giây, mốc audio/video lệch tối đa 2 giây.")
+    return ClipInfo(p,seconds,round(seconds*RATE),v["codec_name"],w,h,offset,digest(p))
+
+def verify_clip(info):
+    if digest(info.path)!=info.source_hash:raise ValueError("Video nguồn đã thay đổi; chọn lại clip.")
+
+def _new_output(path,suffix):
+    p=Path(path).expanduser().absolute()
+    if p.suffix.lower()!=suffix or not p.parent.is_dir():raise ValueError("Chọn tên đầu ra "+suffix+" trong thư mục đã có.")
+    if p.exists() or p.is_symlink():raise FileExistsError("Chọn tên tệp mới; không ghi đè.")
+    return p
+
+def _pcm(path):
+    with wave.open(str(path),"rb") as f:
+        if (f.getframerate(),f.getnchannels(),f.getsampwidth(),f.getcomptype())!=(RATE,2,2,"NONE"):
+            raise ValueError("PCM phải là WAV 48 kHz stereo 16 bit.")
+        if f.getnframes()<=0 or f.getnframes()>RATE*(MAX_SEC+5):raise ValueError("Thời lượng PCM ngoài giới hạn.")
+        frames=f.getnframes();data=f.readframes(frames)
+        if len(data)!=frames*4:raise ValueError("WAV thiếu dữ liệu.")
+        return data
+
+def _write_pcm(path,data):
+    if not data or len(data)%4:raise ValueError("PCM không hợp lệ.")
+    with wave.open(str(path),"wb") as f:
+        f.setnchannels(2);f.setsampwidth(2);f.setframerate(RATE);f.writeframes(data)
+
+def _decode(path,output,cancelled,filters="",limit=MAX_SEC+3):
+    from creative_studio_lite import executable,run_ffmpeg
+    args=["-i",path,"-map","0:a:0","-vn","-t",str(limit),"-ac","2","-ar",str(RATE),"-c:a","pcm_s16le"]
+    if filters:args+=["-af",f"aresample={RATE},"+filters]
+    run_ffmpeg(executable("ffmpeg"),args+[output],cancelled)
+    return _pcm(output)
+
+def _source_pcm(info,work,cancelled):
+    filters=["asetpts=PTS-STARTPTS"]
+    if info.audio_offset>.0005:filters.append(f"adelay={round(info.audio_offset*1000)}:all=1")
+    elif info.audio_offset<-.0005:filters.extend([f"atrim=start={-info.audio_offset:.8f}","asetpts=PTS-STARTPTS"])
+    # The complete video slot is represented; silence padding is only for the
+    # track edges, never an attempt to shorten a spoken take.
+    filters.extend([f"apad=whole_dur={info.frames/RATE:.8f}",f"atrim=end_sample={info.frames}"])
+    raw=_decode(info.path,work/"original.wav",cancelled,",".join(filters),info.seconds+.10)
+    if abs(len(raw)//4-info.frames)>2:raise ValueError("Không chuẩn hóa được mốc âm thanh của video.")
+    raw=(raw+b"\0"*8)[:info.frames*4]
+    _write_pcm(work/"original.wav",raw)
+    return raw
+
+def extract_audio(info,output,cancelled=None):
+    from creative_studio_lite import publish_exclusive
+    cancelled=cancelled or threading.Event();output=_new_output(output,".wav");verify_clip(info)
+    with tempfile.TemporaryDirectory(prefix=".quick-extract-",dir=output.parent) as tmp:
+        work=Path(tmp);_source_pcm(info,work,cancelled);verify_clip(info)
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        publish_exclusive(work/"original.wav",output)
+    return output
+
+def load_turns(path,info):
+    normalized,_,intervals=read_subtitles(path,include_intervals=True)
+    blocks=normalized.strip().split("\n\n")
+    rows=[]
+    for block,(a,b) in zip(blocks,intervals):
+        text=" ".join(block.splitlines()[2:]);name,sep,rest=text.partition(":")
+        # A short prefix is merely a label from existing SRT, not diarization.
+        speaker=name.strip() if sep and 1<=len(name)<=28 and rest.strip() else ""
+        rows.append(Turn(round(a*1000),round(b*1000),rest.strip() if speaker else text,speaker))
+    return checked_turns(rows,info)
+
+def checked_turns(turns,info):
+    if not 1<=len(turns)<=MAX_TURNS:raise ValueError("Cần 1–60 đoạn thoại mỗi clip.")
+    result=[];previous=0
+    for t in turns:
+        if (not isinstance(t,Turn) or type(t.start_ms) is not int or type(t.end_ms) is not int
+            or not previous<=t.start_ms<t.end_ms<=math.floor(info.frames/RATE*1000+1e-8)
+            or t.end_ms-t.start_ms<100 or not isinstance(t.text,str) or len(t.text)>500
+            or not isinstance(t.speaker,str) or len(t.speaker)>40 or ":" in t.speaker
+            or any(ord(c)<32 and c not in "\t" for c in t.text+t.speaker)
+            or t.action not in ACTIONS or t.effect not in EFFECTS
+            or type(t.pitch) not in (int,float) or not math.isfinite(t.pitch) or not -12<=t.pitch<=12
+            or type(t.volume) not in (int,float) or not math.isfinite(t.volume) or not -18<=t.volume<=6):
+            raise ValueError("Mốc lời thoại phải theo thứ tự, không chồng lấn, từ 100 ms và nằm trong clip.")
+        if t.action=="replace":
+            if t.replacement is None or not t.text.strip():raise ValueError("Thay lời thoại cần bản thu mới và nội dung.")
+            _audio(t.replacement)
+        if t.action=="seed":
+            if t.reference is None or t.consent is not True:raise ValueError("Seed-VC cần mẫu giọng và xác nhận quyền sử dụng.")
+            _audio(t.reference)
+        previous=t.end_ms;result.append(t)
+    return tuple(result)
+
+def _aligned_stem(path,info,work,name,cancelled):
+    from creative_studio_lite import probe,executable
+    from quality_check import duration
+    p=_audio(path);report=probe(p,executable("ffprobe"));a=next((s for s in report["streams"] if s.get("codec_type")=="audio"),None)
+    n=duration(a,report) if a else None
+    if n is None or abs(n-info.frames/RATE)>.06:raise ValueError("Stem phải cùng thời gian và độ dài clip (sai lệch tối đa 60 ms).")
+    raw=_decode(p,work/name,cancelled)
+    if abs(len(raw)//4-info.frames)>round(.06*RATE):raise ValueError("PCM stem không khớp độ dài.")
+    # Small codec padding can be rounded, but never silently trim a turn.
+    return (raw[:info.frames*4]+b"\0"*max(0,info.frames*4-len(raw)))
+
+def _effect_filters(t):
+    pitch=t.pitch+{"deep":-4,"bright":4,"child":7}.get(t.effect,0)
+    pitch=max(-12,min(12,pitch));rate=round(RATE*2**(pitch/12))
+    factor=rate/RATE
+    filters=[]
+    if rate!=RATE:filters.extend([f"asetrate={rate}",f"aresample={RATE}",f"atempo={1/factor:.9f}"])
+    if t.effect=="robot":filters.append("tremolo=f=35:d=0.75")
+    if t.effect=="phone":filters.extend(["highpass=f=300","lowpass=f=3400"])
+    if t.effect=="radio":filters.extend(["highpass=f=450","lowpass=f=2500","acompressor=threshold=0.125:ratio=4"])
+    if t.volume:filters.append(f"volume={t.volume:.2f}dB")
+    return ",".join(filters)
+
+def _fit_piece(raw,slot,work,name,cancelled):
+    actual=len(raw)//4
+    if actual>slot:
+        ratio=actual/slot
+        if ratio>1.15:raise ValueError(f"Bản thu {actual/RATE:.2f}s dài hơn khung {slot/RATE:.2f}s; hãy rút ngắn câu hoặc căn lại.")
+        # Leave a tiny silence margin after tempo conversion; no speech trimming.
+        target=max(1,slot-min(240,slot//100))
+        adjust=actual/target
+        if adjust>1.16:raise ValueError("Bản thu quá dài để căn an toàn.")
+        source=work/(name+"-fit-in.wav");_write_pcm(source,raw)
+        raw=_decode(source,work/(name+"-fit-out.wav"),cancelled,f"atempo={adjust:.9f}")
+    if len(raw)>slot*4:raise ValueError("Bản thu sau căn vẫn dài hơn lượt; không cắt lời.")
+    return raw+b"\0"*(slot*4-len(raw))
+
+def _run_local(args,cwd,cancelled,env,deadline_seconds,label):
+    deadline=time.monotonic()+deadline_seconds
+    with tempfile.TemporaryFile() as logs:
+        with subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=logs,stderr=logs,env=env,cwd=cwd,shell=False) as p:
+            while p.poll() is None:
+                if cancelled.wait(.15) or time.monotonic()>deadline:
+                    p.terminate()
+                    try:p.wait(timeout=5)
+                    except subprocess.TimeoutExpired:p.kill();p.wait()
+                    raise RuntimeError("Đã dừng hoặc "+label+" quá thời gian.")
+            if p.returncode:
+                logs.seek(0,os.SEEK_END);logs.seek(max(0,logs.tell()-1600))
+                raise RuntimeError(label+" chưa chạy được. Kiểm tra môi trường và mô hình cục bộ: "+logs.read().decode("utf-8","replace"))
+
+def separate_stems(info,python,repo,folder,cancelled,model="htdemucs"):
+    """Demucs adapter: require an explicitly selected local weights repository."""
+    python=Path(python).resolve(strict=True);repo=Path(repo).resolve(strict=True)
+    folder=Path(folder).resolve(strict=True)
+    if not python.is_file() or not repo.is_dir() or not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}",model):
+        raise ValueError("Chọn Python Demucs, thư mục trọng số cục bộ và tên mô hình.")
+    if not any(p.is_file() for p in repo.glob("*.th")):raise ValueError("Thư mục mô hình chưa có tệp trọng số Demucs .th.")
+    verify_clip(info)
+    with tempfile.TemporaryDirectory(prefix=".demucs-",dir=folder) as temp:
+        work=Path(temp);_source_pcm(info,work,cancelled)
+        out=work/"stems"
+        args=[str(python),"-m","demucs","--repo",str(repo),"-n",model,"-d","cpu","--two-stems","vocals","-o",str(out),str(work/"original.wav")]
+        env=dict(os.environ,HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",PYTHONUTF8="1")
+        _run_local(args,work,cancelled,env,1800,"Demucs")
+        base=out/model/"original"
+        v=_aligned_stem(base/"vocals.wav",info,work,"vocals-pcm.wav",cancelled)
+        b=_aligned_stem(base/"no_vocals.wav",info,work,"background-pcm.wav",cancelled)
+        voice=folder/"vocals.wav";bed=folder/"background.wav"
+        if voice.exists() or bed.exists():raise FileExistsError("Chọn thư mục làm việc mới.")
+        _write_pcm(voice,v);_write_pcm(bed,b)
+        verify_clip(info)
+        return voice,bed
+
+def seed_convert(config,source,reference,work,cancelled):
+    """Call a separately installed Seed-VC v1 CLI, explicitly selected by user."""
+    script=Path(config.script).resolve(strict=True);python=Path(config.python).resolve(strict=True)
+    if script.name!="inference.py" or not script.is_file() or not python.is_file():raise ValueError("Chọn inference.py và Python của môi trường Seed-VC đã cài.")
+    reference=_audio(reference);work.mkdir()
+    args=[str(python),str(script),"--source",str(source),"--target",str(reference),"--output",str(work),
+          "--diffusion-steps","10","--length-adjust","1.0","--f0-condition","False","--fp16","False"]
+    env=dict(os.environ,HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1",PYTHONUTF8="1")
+    _run_local(args,script.parent,cancelled,env,1200,"Seed-VC")
+    wavs=list(work.glob("*.wav"))
+    if len(wavs)!=1 or wavs[0].is_symlink():raise ValueError("Seed-VC không trả về đúng một bản thu WAV.")
+    return wavs[0]
+
+def render_quick(info,turns,output,*,clean_voice=False,speech=None,background=None,seed=None,
+                 export_srt=True,cancelled=None,progress=lambda _:None,converter=seed_convert):
+    from creative_studio_lite import executable,run_ffmpeg,probe,publish_exclusive,timecode
+    from quality_check import duration
+    cancelled=cancelled or threading.Event();turns=checked_turns(turns,info);output=_new_output(output,".mp4")
+    srt=_new_output(output.with_suffix(".srt"),".srt") if export_srt and any(t.text.strip() for t in turns) else None
+    modified=sum(t.action!="keep" for t in turns)
+    if (speech is None)!=(background is None):raise ValueError("Chọn đủ hai stem thoại và nền của cùng clip.")
+    if modified and speech is None and clean_voice is not True:raise ValueError("Âm thanh hỗn hợp cần tách thoại/nền trước. Chỉ xác nhận nếu clip thực sự chỉ có lời thoại.")
+    if any(t.action=="seed" for t in turns) and not isinstance(seed,SeedConfig):raise ValueError("Chưa cấu hình Seed-VC.")
+    if speech and (_audio(speech)==_audio(background)):raise ValueError("Hai stem phải khác nhau.")
+    verify_clip(info)
+    refs={_audio(p):digest(_audio(p)) for p in (speech,background,*(t.replacement for t in turns if t.action=="replace"),*(t.reference for t in turns if t.action=="seed")) if p}
+    with tempfile.TemporaryDirectory(prefix=".quick-voice-",dir=output.parent) as tmp:
+        work=Path(tmp);original_mix=_source_pcm(info,work,cancelled); original=original_mix
+        if speech and modified:
+            original=_aligned_stem(speech,info,work,"speech.wav",cancelled)
+            bed=_aligned_stem(background,info,work,"bed.wav",cancelled);_write_pcm(work/"bed.wav",bed)
+        edited=bytearray(original)
+        for i,t in enumerate(turns):
+            if cancelled.is_set():raise RuntimeError("Đã dừng.")
+            if t.action=="keep":continue
+            progress(f"Đang xử lý lượt {i+1}/{len(turns)}: {ACTIONS[t.action]}")
+            a,b=t.start_ms*48,t.end_ms*48;slot=b-a;piece=work/f"turn-{i}.wav"
+            _write_pcm(piece,original[a*4:b*4]);source=piece
+            if t.action=="replace":source=_audio(t.replacement)
+            elif t.action=="seed":source=converter(seed,piece,_audio(t.reference),work/f"seed-{i}",cancelled)
+            raw=_decode(source,work/f"converted-{i}.wav",cancelled,_effect_filters(t))
+            edited[a*4:b*4]=_fit_piece(raw,slot,work,f"turn-{i}",cancelled)
+        _write_pcm(work/"edited.wav",edited)
+        mix=work/"edited.wav";ffmpeg=executable("ffmpeg")
+        if speech and modified:
+            mix=work/"mixed.wav"
+            run_ffmpeg(ffmpeg,["-i",work/"edited.wav","-i",work/"bed.wav","-filter_complex",
+                "[0:a][1:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1","-c:a","pcm_s16le",mix],cancelled)
+            mixed=_pcm(mix)
+            if abs(len(mixed)//4-info.frames)>2:raise ValueError("Audio ghép không đúng khung.")
+            # Keep original soundtrack outside modified slots, so separation
+            # artifacts cannot alter unaffected dialogue or ambience.
+            mixed=(mixed+b"\0"*8)[:info.frames*4]
+            restored=bytearray(original_mix)
+            for t in turns:
+                if t.action!="keep":
+                    a,b=t.start_ms*48*4,t.end_ms*48*4
+                    restored[a:b]=mixed[a:b]
+            mix=work/"restored.wav";_write_pcm(mix,restored)
+        movie=work/"movie.mp4"
+        progress("Đang ghép âm thanh mới, giữ nguyên luồng hình ảnh…")
+        run_ffmpeg(ffmpeg,["-i",info.path,"-i",mix,"-map","0:v:0","-map","1:a:0","-c:v","copy","-c:a","aac","-b:a","160k","-movflags","+faststart",movie],cancelled)
+        report=probe(movie,executable("ffprobe"));v=next((x for x in report["streams"] if x.get("codec_type")=="video"),None);a=next((x for x in report["streams"] if x.get("codec_type")=="audio"),None)
+        if (not v or not a or v.get("codec_name")!=info.video_codec or (v.get("width"),v.get("height"))!=(info.width,info.height)
+            or any(n is None or abs(n-info.seconds)>.05 for n in (duration(v,report),duration(a,report)))):
+            raise ValueError("Kết quả không khớp video nguồn; không xuất.")
+        verify_clip(info)
+        if any(digest(p)!=h for p,h in refs.items()):raise ValueError("Bản thu/mẫu giọng/stem đã thay đổi; xuất lại.")
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        if srt:
+            blocks=[]
+            for t in turns:
+                if t.text.strip():
+                    text=(t.speaker+": " if t.speaker else "")+t.text.strip()
+                    blocks.append(f"{len(blocks)+1}\n{timecode(t.start_ms)} --> {timecode(t.end_ms)}\n{text}\n")
+            sub=work/"captions.srt";sub.write_text("\n".join(blocks),encoding="utf-8");read_subtitles(sub)
+            publish_exclusive(sub,srt)
+            try:publish_exclusive(movie,output)
+            except BaseException:
+                if srt.is_file() and digest(srt)==digest(sub):srt.unlink()
+                raise
+        else:publish_exclusive(movie,output)
+    return ExportResult(output,srt,modified)

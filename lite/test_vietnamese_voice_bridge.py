@@ -1033,6 +1033,91 @@ class SceneDialogueTimelineTests(unittest.TestCase):
         with self.assertRaises(ValueError):assemble([clip],out,mute=True,dialogue={clip:(self.audio,invalid)},preview=True,progress=lambda _:None)
         self.assertFalse(out.exists())
 
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg needed")
+class QuickVoiceTests(unittest.TestCase):
+    def setUp(self):
+        import quick_voice as q
+        self.q=q;self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);self.video=self.root/"source.mp4"
+        self.voice=self.root/"voice.wav";self.bed=self.root/"bed.wav"
+        for path,hz in ((self.voice,440),(self.bed,880)):
+            self.ff("-f","lavfi","-i",f"sine=frequency={hz}:sample_rate=44100:duration=2","-c:a","pcm_s16le",path)
+        self.ff("-f","lavfi","-i","testsrc2=s=160x90:r=25:d=2","-i",self.voice,"-i",self.bed,
+                "-filter_complex","[1:a][2:a]amix=inputs=2:normalize=0[a]","-map","0:v","-map","[a]",
+                "-c:v","libx264","-pix_fmt","yuv420p","-c:a","aac",self.video)
+        self.info=q.inspect_clip(self.video)
+    def ff(self,*args):
+        return subprocess.check_output([shutil.which("ffmpeg"),"-v","error","-nostdin","-y",*map(str,args)],timeout=30)
+    def md5(self,path):
+        return self.ff("-i",path,"-map","0:v:0","-f","md5","-")
+    def strength(self,path,frequency,start,end):
+        import math,array
+        raw=self.ff("-i",path,"-map","0:a:0","-ac","1","-ar","48000","-f","s16le","-")
+        pcm=array.array("h");pcm.frombytes(raw)
+        import sys
+        if sys.byteorder!="little":pcm.byteswap()
+        p=pcm[round(start*48000):round(end*48000)]
+        a=sum(x*math.sin(2*math.pi*frequency*i/48000) for i,x in enumerate(p))
+        b=sum(x*math.cos(2*math.pi*frequency*i/48000) for i,x in enumerate(p))
+        return 2*math.hypot(a,b)/len(p)
+    def test_extract_and_keep_source(self):
+        q=self.q;before=self.video.read_bytes();out=self.root/"extract.wav"
+        q.extract_audio(self.info,out)
+        self.assertEqual(len(q._pcm(out)),2*48000*4)
+        with self.assertRaises(FileExistsError):q.extract_audio(self.info,out)
+        self.assertEqual(self.video.read_bytes(),before)
+        result=q.render_quick(self.info,[q.Turn(0,2000,"Xin chào","Đinh")],self.root/"keep.mp4")
+        self.assertEqual(self.md5(self.video),self.md5(result.movie))
+        self.assertIn("00:00:02,000",result.srt.read_text())
+    def test_mixed_background_survives_effect_and_original_video(self):
+        q=self.q;before=self.video.read_bytes()
+        turns=[q.Turn(0,1000,"Xin chào","Đinh"),q.Turn(1000,2000,"Chào anh","Ninh","effect","bright")]
+        out=self.root/"new.mp4"
+        with self.assertRaisesRegex(ValueError,"tách thoại/nền"):q.render_quick(self.info,turns,out)
+        result=q.render_quick(self.info,turns,out,speech=self.voice,background=self.bed)
+        self.assertEqual(result.changed,1);self.assertEqual(self.md5(self.video),self.md5(out))
+        self.assertEqual(self.video.read_bytes(),before)
+        reference=q.extract_audio(self.info,self.root/"normalized.wav")
+        for start,end in ((.1,.85),(1.15,1.8)):
+            self.assertGreater(self.strength(out,880,start,end),self.strength(reference,880,start,end)*.90)
+        self.assertGreater(self.strength(out,440,.1,.85),1000)
+        self.assertGreater(self.strength(out,440*2**(4/12),1.15,1.8),600)
+        self.assertLess(self.strength(out,440,1.15,1.8),400)
+        self.assertEqual(q.inspect_clip(out).frames,self.info.frames)
+    def test_replace_reject_overlong_and_validate_srt(self):
+        q=self.q;out=self.root/"new.mp4"
+        t=q.Turn(0,500,"Khác","Đinh","replace",replacement=self.voice)
+        with self.assertRaisesRegex(ValueError,"dài hơn"):q.render_quick(self.info,[t],out,clean_voice=True)
+        self.assertFalse(out.exists());self.assertFalse(out.with_suffix(".srt").exists())
+        srt=self.root/"dialogue.srt";srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nĐinh: Xin chào\n\n2\n00:00:01,000 --> 00:00:02,000\nNinh: Chào anh\n",encoding="utf-8")
+        rows=q.load_turns(srt,self.info);self.assertEqual(rows[1].speaker,"Ninh")
+        with self.assertRaises(ValueError):q.checked_turns([rows[0],q.Turn(999,2000,"Chồng")],self.info)
+        with self.assertRaises(ValueError):q.checked_turns([q.Turn(0,2001,"Vượt")],self.info)
+    def test_seed_adapter_contract_and_consent(self):
+        import sys
+        q=self.q;script=self.root/"inference.py";script.touch()
+        cfg=q.SeedConfig(script,Path(sys.executable));event=threading.Event()
+        t=q.Turn(0,2000,"Chào","Đinh","seed",reference=self.voice)
+        with self.assertRaisesRegex(ValueError,"quyền"):q.checked_turns([t],self.info)
+        def fake(args,cwd,cancelled,env,deadline,label):
+            self.assertIn("--f0-condition",args);self.assertEqual(env["HF_HUB_OFFLINE"],"1")
+            self.assertEqual(cwd,script.parent);self.assertEqual(label,"Seed-VC")
+            shutil.copyfile(self.voice,Path(args[args.index("--output")+1])/"voice.wav")
+        with patch.object(q,"_run_local",side_effect=fake):
+            returned=q.seed_convert(cfg,self.bed,self.voice,self.root/"seed",event)
+            self.assertTrue(returned.is_file())
+    def test_demucs_adapter_uses_explicit_local_weights(self):
+        import sys
+        q=self.q;repo=self.root/"weights";repo.mkdir();(repo/"fake.th").touch();folder=self.root/"stems";folder.mkdir()
+        def fake(args,cwd,cancelled,env,deadline,label):
+            self.assertIn("--two-stems",args);self.assertEqual(args[args.index("--repo")+1],str(repo))
+            base=Path(args[args.index("-o")+1])/"htdemucs"/"original";base.mkdir(parents=True)
+            shutil.copyfile(self.voice,base/"vocals.wav");shutil.copyfile(self.bed,base/"no_vocals.wav")
+        with patch.object(q,"_run_local",side_effect=fake):
+            voice,bed=q.separate_stems(self.info,sys.executable,repo,folder,threading.Event())
+        self.assertEqual(len(q._pcm(voice)),2*48000*4);self.assertEqual(len(q._pcm(bed)),2*48000*4)
+
 if __name__ == "__main__":
     unittest.main()
 
