@@ -19,6 +19,7 @@ import tempfile
 import threading
 from typing import Callable
 from assembly_workflow import parse_command, read_subtitles
+from scene_dialogue import SceneDialogue
 
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv"}
@@ -460,15 +461,23 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
             path=synthesize_piper(path,text,work/f"tts-{i+1:03}.wav",cancelled)
         voice = work / f"voice-{i+1:03}.wav"
         progress(f"Đang đồng bộ lời thoại cảnh {i+1}…")
+        if isinstance(text,SceneDialogue):text.verify_audio(path)
         run_ffmpeg(ffmpeg, ["-i", path, "-map", "0:a:0", "-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", voice], cancelled)
         info = probe(voice, ffprobe)
         duration_ms = round(float(info["format"]["duration"])*1000)
         if duration_ms <= 0 or start_ms + duration_ms > end_ms:
             raise ValueError(f"Lời thoại cảnh {i+1} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn câu thoại/bản thu hoặc giảm chuyển cảnh.")
-        index = len(captions) + 1
         recordings.append((start_frame*1600,end_frame*1600,voice))
-        intervals.append((start_ms/1000,(start_ms+duration_ms)/1000))
-        captions.append(f"{index}\n{timecode(start_ms)} --> {timecode(start_ms+duration_ms)}\n{text}\n")
+        if isinstance(text,SceneDialogue):
+            text.verify_audio(path)
+            text.check_duration(duration_ms,end_ms-start_ms)
+            for cue in text.cues:
+                a=start_ms+cue.start_ms;b=start_ms+cue.end_ms
+                intervals.append((a/1000,b/1000))
+                captions.append(f"{len(captions)+1}\n{timecode(a)} --> {timecode(b)}\n{cue.text}\n")
+        else:
+            intervals.append((start_ms/1000,(start_ms+duration_ms)/1000))
+            captions.append(f"{len(captions)+1}\n{timecode(start_ms)} --> {timecode(start_ms+duration_ms)}\n{text}\n")
     duration = total_frames / 30
     # Speech is deliberately non-overlapping. Assemble a finite PCM track
     # instead of using an unbounded multi-input amix/apad mux graph.
@@ -561,9 +570,14 @@ def validate_dialogue(clips, dialogue):
             voice = Path(voice).resolve(strict=True)
             if not voice.is_file() or voice.suffix.lower() not in AUDIO_EXTENSIONS:
                 raise ValueError("Lời thoại cần bản thu hoặc mô hình Việt Piper trên máy.")
-        if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
-            raise ValueError("Nhập lời thoại một dòng, tối đa 160 ký tự.")
-        result[clip] = (voice, text.strip())
+        if isinstance(text,SceneDialogue):
+            if isinstance(voice,LocalVoice):raise ValueError("Phụ đề hội thoại nhiều vai cần bản thu đã tạo.")
+            text.verify_audio(voice)
+        else:
+            if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
+                raise ValueError("Nhập lời thoại một dòng, tối đa 160 ký tự.")
+            text=text.strip()
+        result[clip] = (voice, text)
     return result
 
 
@@ -761,13 +775,15 @@ def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info
         if fade and d is not None and d+2/30<=2*fade:
             raise ValueError(f"Cảnh {i} ({clip.name}) quá ngắn cho chuyển cảnh đã chọn; giảm thời lượng mờ chồng.")
         if clip in dialogue:
-            source,_=dialogue[clip]
+            source,scene_text=dialogue[clip]
             if not isinstance(source,LocalVoice):
                 voice_info=probe(source,ffprobe);check_cancel()
                 voice_stream=next((x for x in voice_info["streams"] if x.get("codec_type")=="audio"),None)
                 if voice_stream is None:raise ValueError(f"Lời thoại cảnh {i} không có luồng âm thanh.")
                 length=media_duration(voice_stream,{})
                 available=None if d is None else d-fade*((i>1)+(i<len(clips)))
+                if isinstance(scene_text,SceneDialogue) and length is not None:
+                    scene_text.check_duration(round(length*1000))
                 if length is not None and available is not None and length>available+2/30:
                     raise ValueError(f"Lời thoại cảnh {i} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn câu thoại/bản thu hoặc giảm chuyển cảnh.")
     numbers=[re.match(r"^shot[-_](\d{1,4})(?=[_.-]|$)",p.stem,re.I) for p in clips]
@@ -1284,8 +1300,8 @@ def encode_project(project,folder):
     lines=[]
     for clip,(voice,line) in p.dialogue.items():
         source={"kind":"piper","path":ref(voice.model),"speaker":voice.speaker} if isinstance(voice,LocalVoice) else {"kind":"audio","path":ref(voice)}
-        lines.append({"clip":ref(clip),"voice":source,"text":line})
-    return {"schemaVersion":2 if p.manual_order else 1,"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
+        lines.append({"clip":ref(clip),"voice":source,"text":line.encode() if isinstance(line,SceneDialogue) else line})
+    return {"schemaVersion":3 if any(isinstance(line,SceneDialogue) for _,line in p.dialogue.values()) else (2 if p.manual_order else 1),"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
         "mute":p.mute,"reverse":p.reverse,"transitionMs":p.transition_ms,"audio":ref(p.audio),"subtitles":ref(p.subtitles),
         "music":ref(p.music),"musicVolume":p.music_volume,"asrModel":ref(p.asr_model),"dialogue":lines,
         **({"ambientVolume":p.ambient_volume} if p.ambient_volume else {}),
@@ -1330,12 +1346,13 @@ def load_edit_project(path,*,recovery_folder=None,recovery_folders=None,recovere
     data=strict_project_json(raw.decode("utf-8-sig"))
     fields={"schemaVersion","kind","clips","ratio","mute","reverse","transitionMs","audio","subtitles","music","musicVolume","asrModel","dialogue"}
     if (not isinstance(data,dict) or not fields <= set(data) <= fields|{"ambientVolume","voiceVolume","manualOrder"} or type(data["schemaVersion"]) is not int
-        or data["schemaVersion"] not in (1,2)
+        or data["schemaVersion"] not in (1,2,3)
         or (data["schemaVersion"]==1 and "manualOrder" in data)
-        or (data["schemaVersion"]==2 and data.get("manualOrder") is not True) or data["kind"]!="creative-studio-edit"
+        or (data["schemaVersion"]==2 and data.get("manualOrder") is not True)
+        or (data["schemaVersion"]==3 and "manualOrder" in data and data["manualOrder"] is not True) or data["kind"]!="creative-studio-edit"
         or not isinstance(data["clips"],list) or not 1<=len(data["clips"])<=30
         or not isinstance(data["dialogue"],list) or len(data["dialogue"])>30):
-        raise ValueError("Định dạng dự án Creative Studio Lite v1/v2 không hợp lệ.")
+        raise ValueError("Định dạng dự án Creative Studio Lite v1/v2/v3 không hợp lệ.")
     if recovery_folder is not None and recovery_folders is not None:
         raise ValueError("Chỉ dùng một cách chọn thư mục phục hồi.")
     if recovery_folders is None:recovery_folders=() if recovery_folder is None else (recovery_folder,)
@@ -1384,7 +1401,11 @@ def load_edit_project(path,*,recovery_folder=None,recovery_folders=None,recovere
         elif voice.get("kind")=="audio" and set(voice)=={"kind","path"}:
             source=ref(voice["path"])
         else:raise ValueError("Loại giọng không hợp lệ.")
-        dialogue[clip]=(source,row["text"])
+        line=row["text"]
+        if isinstance(line,dict):
+            if data["schemaVersion"]!=3:raise ValueError("Phụ đề nhiều vai cần dự án phiên bản 3.")
+            line=SceneDialogue.decode(line)
+        dialogue[clip]=(source,line)
     project=checked_project(EditProject(clips,data["ratio"],data["mute"],data["reverse"],data["transitionMs"],
         ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue,data.get("ambientVolume",0),data.get("voiceVolume",100),data.get("manualOrder",False)))
     if recovered is not None:recovered.update(found)
@@ -1775,7 +1796,7 @@ def inspect_saved_render(path):
     with plan_path.open("rb") as stream:raw=stream.read(1_000_001)
     if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
     data=strict_project_json(raw.decode("utf-8-sig"))
-    if not isinstance(data,dict) or data.get("kind")!="creative-studio-edit" or type(data.get("schemaVersion")) is not int or data["schemaVersion"] not in (1,2):
+    if not isinstance(data,dict) or data.get("kind")!="creative-studio-edit" or type(data.get("schemaVersion")) is not int or data["schemaVersion"] not in (1,2,3):
         raise ValueError("Không phải kế hoạch Creative Studio Lite.")
     identity=(*before,hashlib.sha256(raw).hexdigest())
     stem=plan_path.name[:-len(suffix)]
@@ -2858,7 +2879,9 @@ def gui(smoke=False):
         if clip is None and len(files)==1:clip=files[0]
         take=""
         if clip in dialogue:
-            source,_=dialogue[clip]
+            source,scene_text=dialogue[clip]
+            if isinstance(scene_text,SceneDialogue):
+                messagebox.showwarning("Khẩu hình nhiều vai","Chưa hỗ trợ gán khẩu hình riêng từng nhân vật trong cùng cảnh. Không đưa toàn bộ hội thoại vào một khuôn mặt.",parent=root);return
             if isinstance(source,Path):take=str(source)
         elif len(files)==1:
             take=audio.get()
@@ -3343,19 +3366,23 @@ def gui(smoke=False):
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip video trước.");return
         window=tk.Toplevel(root);window.title("Lồng tiếng và phụ đề theo cảnh")
-        window.geometry("640x550");window.transient(root);window.grab_set()
+        window.geometry("720x580");window.transient(root);window.grab_set()
         body=ttk.Frame(window,padding=16);body.pack(fill="both",expand=True)
         working=dict(dialogue)
         paths=ordered_inputs(files,reverse.get(),preserve_order=manual_order.get())
         labels=[f"{i+1}. {p.name}" for i,p in enumerate(paths)]
         selected=tk.StringVar(value=labels[0])
         voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar();speaker=tk.StringVar(value="0")
+        timed_caption=None
         ttk.Label(body,text="Chọn cảnh, giọng đọc và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
         ttk.Label(body,text="Chọn Voice AI nội bộ, Giọng AI v4.0, Piper hoặc bản thu. Lưu từng cảnh; tiếng nền gốc theo mức đã chọn ở màn hình chính.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
         combo=ttk.Combobox(body,textvariable=selected,values=labels,state="readonly");combo.pack(fill="x")
         def current():return paths[labels.index(selected.get())]
         def show_choice(v,t):
-            line.set(t)
+            nonlocal timed_caption
+            timed_caption=t if isinstance(t,SceneDialogue) else None
+            line.set(f"{len(t.cues)} mốc phụ đề · {t.end_ms/1000:.2f}s (bản thu nhiều vai)" if timed_caption else t)
+            entry.configure(state="readonly" if timed_caption else "normal")
             if isinstance(v,LocalVoice):
                 voice.set(str(v.model));speaker.set(str(v.speaker))
                 try:
@@ -3367,7 +3394,7 @@ def gui(smoke=False):
                 voice.set(str(v));speaker.set("0");speaker_box.configure(state="disabled",values=["0"])
         def draft():
             v=voice.get()
-            return (LocalVoice(Path(v),int(speaker.get())) if Path(v).suffix.lower()==".onnx" else v,line.get())
+            return (LocalVoice(Path(v),int(speaker.get())) if Path(v).suffix.lower()==".onnx" else v,timed_caption if timed_caption else line.get())
         def comparable(v,t):
             return (v if isinstance(v,LocalVoice) else str(v),t)
         def load_scene(*_):
@@ -3384,12 +3411,12 @@ def gui(smoke=False):
         combo.bind("<<ComboboxSelected>>",scene_changed)
         def pick_voice():
             path=filedialog.askopenfilename(parent=window,filetypes=[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")])
-            if path:show_choice(path,line.get())
+            if path:show_choice(path,"" if timed_caption else line.get())
         def pick_model():
             path=filedialog.askopenfilename(parent=window,filetypes=[("Mô hình Piper","*.onnx")])
             if not path:return
             try:
-                model,_,_=vietnamese_model(path);piper_command();show_choice(LocalVoice(model),line.get())
+                model,_,_=vietnamese_model(path);piper_command();show_choice(LocalVoice(model),"" if timed_caption else line.get())
             except Exception as error:messagebox.showerror("Giọng cục bộ chưa sẵn sàng",str(error),parent=window)
         def pick_external_voice():
             from voice_bridge_gui import open_voice_bridge
@@ -3400,7 +3427,7 @@ def gui(smoke=False):
                 validated=validate_dialogue(paths,{target:(path,text)})[target]
                 show_choice(*validated)
                 return True
-            open_voice_bridge(window,on_audio=use_take,initial_text=line.get(),scene=True,palette=UI_COLORS)
+            open_voice_bridge(window,on_audio=use_take,initial_text="" if timed_caption else line.get(),scene=True,palette=UI_COLORS)
         def pick_local_voice():
             from local_voice_gui import open_local_voice
             from local_voice_source import file_signature
@@ -3414,12 +3441,42 @@ def gui(smoke=False):
                     raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
                 show_choice(*validated)
                 return True
-            open_local_voice(window,on_audio=use_take,initial_text=line.get(),scene=True,palette=UI_COLORS)
+            open_local_voice(window,on_audio=use_take,initial_text="" if timed_caption else line.get(),scene=True,palette=UI_COLORS)
+        def pick_scene_dialogue():
+            from local_dialogue_gui import open_local_dialogue
+            from scene_dialogue import from_srt
+            from quality_check import duration as media_duration
+            from local_voice_source import file_signature
+            target=current();before=draft();settings=(reverse.get(),manual_order.get(),transition.get())
+            def use_take(path,_text,*,srt=None):
+                if srt is None:raise ValueError("Thiếu SRT hội thoại.")
+                if current()!=target or draft()!=before or (reverse.get(),manual_order.get(),transition.get())!=settings:
+                    raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại.")
+                timed=from_srt(path,srt)
+                checked=validate_dialogue(paths,{target:(path,timed)})[target]
+                stamps=(file_signature(path),file_signature(srt),file_signature(target))
+                ffprobe=executable("ffprobe")
+                vid=probe(target,ffprobe);rec=probe(path,ffprobe)
+                length=media_duration(next(x for x in rec["streams"] if x.get("codec_type")=="audio"),rec)
+                clip_len=media_duration(next(x for x in vid["streams"] if x.get("codec_type")=="video" and not x.get("disposition",{}).get("attached_pic")),vid)
+                if length is None or clip_len is None:raise ValueError("Chưa xác định được thời lượng cảnh/bản thu.")
+                index=paths.index(target);fade=TRANSITIONS[settings[2]]/1000
+                available=clip_len-fade*((index>0)+(index<len(paths)-1))
+                if length>available+.033:raise ValueError(f"Bản thu {length:.2f}s dài hơn phần cảnh {available:.2f}s. Rút ngắn hội thoại hoặc giảm chuyển cảnh.")
+                timed.check_duration(round(length*1000),round(available*1000))
+                if not messagebox.askyesno("Hội thoại theo cảnh",f"Gán {len(timed.cues)} lượt thoại vào cảnh {index+1}?\nBản thu {length:.2f}s / phần cảnh {available:.2f}s.\nLời thoại cũ của cảnh sẽ được thay khi áp dụng.",parent=window):return False
+                if current()!=target or draft()!=before or (reverse.get(),manual_order.get(),transition.get())!=settings or stamps!=(file_signature(path),file_signature(srt),file_signature(target)) or from_srt(path,srt)!=timed:
+                    raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
+                show_choice(*checked)
+                return True
+            open_local_dialogue(window,on_audio=use_take,palette=UI_COLORS,scene=True)
         voice_row=ttk.Frame(body);voice_row.pack(fill="x",pady=(8,0))
         ttk.Button(voice_row,text="Chọn bản thu",command=pick_voice).pack(side="left")
         ttk.Button(voice_row,text="Piper",command=pick_model).pack(side="left",padx=6)
         ttk.Button(voice_row,text="Giọng AI v4.0",command=pick_external_voice).pack(side="left",padx=(0,6))
         ttk.Button(voice_row,text="Voice AI nội bộ",command=pick_local_voice).pack(side="left",padx=(0,6))
+        multi_row=ttk.Frame(body);multi_row.pack(fill="x",pady=(6,0))
+        ttk.Button(multi_row,text="Hội thoại nhiều vai cho cảnh…",command=pick_scene_dialogue).pack(side="left")
         saved_row=ttk.Frame(body);saved_row.pack(fill="x",pady=(8,0))
         ttk.Label(saved_row,text="Mã Piper:").pack(side="right")
         speaker_box=ttk.Combobox(saved_row,textvariable=speaker,values=["0"],state="disabled",width=5)
@@ -3433,11 +3490,11 @@ def gui(smoke=False):
         saved_box.pack(side="left",padx=(0,6))
         def use_saved():
             if saved.get() not in profiles:return
-            try:show_choice(checked_voice(profiles[saved.get()]),line.get())
+            try:show_choice(checked_voice(profiles[saved.get()]),"" if timed_caption else line.get())
             except Exception as error:messagebox.showerror("Giọng đã lưu không hợp lệ",str(error),parent=window)
         ttk.Button(saved_row,text="Dùng giọng đã lưu",command=use_saved).pack(side="left")
         ttk.Label(body,textvariable=voice,wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Lời thoại cần đọc (tối đa 160 ký tự; bỏ tên nhân vật nếu không đọc)",wraplength=570).pack(anchor="w",pady=(8,0))
+        ttk.Label(body,text="Lời thoại một vai (tối đa 160 ký tự) hoặc mốc hội thoại nhiều vai đã gán",wraplength=570).pack(anchor="w",pady=(8,0))
         entry=tk.Entry(body,textvariable=line,bg=c["field"],fg=c["text"],insertbackground=c["text"],font=("Segoe UI",11));entry.pack(fill="x",ipady=6)
         def store_scene():
             try:

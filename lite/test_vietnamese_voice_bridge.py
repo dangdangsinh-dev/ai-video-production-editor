@@ -674,6 +674,89 @@ class LocalDialogueIntegrationTests(unittest.TestCase):
         self.assertAlmostEqual(float(info["format"]["duration"]),1.5,delta=.1)
         take.verify()
 
+class SceneDialogueTimelineTests(unittest.TestCase):
+    def setUp(self):
+        import json
+        from scene_dialogue import from_srt
+        tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name).resolve()
+        self.audio=self.root/"Đinh Ninh.wav"
+        with wave.open(str(self.audio),"wb") as w:
+            w.setnchannels(1);w.setsampwidth(2);w.setframerate(24000)
+            w.writeframes((b"\x00\x10\x00\xf0"*3600)+b"\x00\x00"*7200+(b"\x00\x10\x00\xf0"*3600))
+        self.srt=self.audio.with_suffix(".srt")
+        self.srt.write_text("1\n00:00:00,000 --> 00:00:00,300\nĐinh: Chào em!\n\n2\n00:00:00,600 --> 00:00:00,900\nNinh: Chào anh!\n",encoding="utf-8")
+        self.timed=from_srt(self.audio,self.srt)
+        self.clips=[self.root/f"shot-{n:03}.mp4" for n in (1,2)]
+        for p in self.clips:p.write_bytes(b"fixture video")
+
+    def test_project_v3_roundtrip_and_embedded_srt_survives_removal(self):
+        import json
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        p=EditProject(tuple(self.clips),dialogue={self.clips[0]:(self.audio,self.timed),self.clips[1]:(self.audio,"Chào!")},manual_order=True)
+        path=save_edit_project(self.root/"film.cstudio.json",p)
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["schemaVersion"],3)
+        self.srt.unlink()
+        self.assertEqual(load_edit_project(path),p)
+        self.audio.write_bytes(self.audio.read_bytes()+b"changed")
+        with self.assertRaises(ValueError):load_edit_project(path)
+
+    def test_reject_overlap_wrong_audio_and_invalid_cue_duration(self):
+        from scene_dialogue import SceneDialogue,SceneCue,from_srt
+        with self.assertRaises(ValueError):
+            SceneDialogue(self.timed.audio_sha256,(SceneCue(0,300,"A"),SceneCue(200,350,"B")))
+        other=self.root/"different.wav";other.write_bytes(self.audio.read_bytes())
+        with self.assertRaises(ValueError):from_srt(other,self.srt)
+        with self.assertRaises(ValueError):self.timed.check_duration(899,800)
+        with self.assertRaises(ValueError):self.timed.check_duration(890)
+        self.assertEqual(SceneDialogue.decode(self.timed.encode()),self.timed)
+
+    def test_numbered_scene_revision_preserves_others_and_legacy_type(self):
+        from comfy_bridge import revise_movie_scene_dialogue,checked_numbered_movie_dialogue
+        old={2:(self.audio,"Không đổi")}
+        rows,text=revise_movie_scene_dialogue(old,"",2,1,take=self.audio,caption=self.timed)
+        self.assertEqual(text,"");self.assertEqual(rows[1],(self.audio,self.timed))
+        self.assertEqual(rows[2],old[2])
+        self.assertEqual(checked_numbered_movie_dialogue(rows,2),rows)
+        updated,_=revise_movie_scene_dialogue(rows,"",2,1)
+        self.assertEqual(updated,old)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg needed")
+    def test_real_render_two_scenes_with_exact_shifted_cues_and_fade(self):
+        import creative_studio_lite as engine
+        for clip in self.clips:
+            subprocess.run([shutil.which("ffmpeg"),"-y","-v","error","-f","lavfi","-i","color=c=blue:s=160x90:r=30:d=1.5",
+                            "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+        project=engine.EditProject(tuple(self.clips),ratio="16:9",transition_ms=200,
+             dialogue={c:(self.audio,self.timed) for c in self.clips})
+        draft=engine.save_edit_project(self.root/"movie.cstudio.json",project)
+        rendered=[];original=engine.build_dialogue
+        def spy(*args,**kwargs):
+            result=original(*args,**kwargs);rendered.append(result[1:]);return result
+        with patch.object(engine,"build_dialogue",side_effect=spy),patch.object(bridge,"_request",side_effect=AssertionError("No online provider")):
+            out=engine.render_edit_project(draft,self.root/"movie.mp4",progress=lambda _:None,verify=True)
+        captions,intervals=rendered[0]
+        self.assertIn("00:00:00,000 --> 00:00:00,300",captions[0])
+        self.assertIn("00:00:00,600 --> 00:00:00,900",captions[0])
+        self.assertIn("00:00:01,500 --> 00:00:01,800",captions[0])
+        self.assertIn("00:00:02,100 --> 00:00:02,400",captions[0])
+        self.assertEqual(intervals,[(0,.3),(.6,.9),(1.5,1.8),(2.1,2.4)])
+        info=engine.probe(out,shutil.which("ffprobe"))
+        self.assertAlmostEqual(float(info["format"]["duration"]),2.8,delta=.1)
+        self.assertTrue(any(x["codec_type"]=="audio" for x in info["streams"]))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg needed")
+    def test_long_cue_is_rejected_before_publication(self):
+        from scene_dialogue import SceneDialogue,SceneCue
+        from creative_studio_lite import assemble
+        clip=self.clips[0]
+        subprocess.run([shutil.which("ffmpeg"),"-y","-v","error","-f","lavfi","-i","color=c=blue:s=160x90:r=30:d=1.5",
+                        "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+        invalid=SceneDialogue(self.timed.audio_sha256,(SceneCue(0,1200,"Quá dài"),))
+        out=self.root/"invalid.mp4"
+        with self.assertRaises(ValueError):assemble([clip],out,mute=True,dialogue={clip:(self.audio,invalid)},preview=True,progress=lambda _:None)
+        self.assertFalse(out.exists())
+
 if __name__ == "__main__":
     unittest.main()
 

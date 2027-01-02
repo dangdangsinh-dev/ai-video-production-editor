@@ -1156,9 +1156,12 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         note=lip_sync_alignment_note(cache.get(clip,{}),dialogue.get(clip,(None,))[0],
             project.transition_ms if i else 0,project.transition_ms if i<len(clips)-1 else 0,cancelled)
         if note is not None:add(note[0],"lip_sync_alignment",f"Cảnh {i+1}: {note[1]}")
+    from scene_dialogue import SceneDialogue
+    scene_cue_counts={}
     for i,clip in enumerate(clips):
         if clip not in dialogue:continue
-        source,_=dialogue[clip]
+        source,scene_text=dialogue[clip]
+        if isinstance(scene_text,SceneDialogue):scene_cue_counts[clip]=len(scene_text.cues)
         if isinstance(source,engine.LocalVoice):
             try:engine.piper_command()
             except Exception as err:add("error","piper",str(err))
@@ -1169,6 +1172,9 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         d=durations.get(clip)
         if d is not None:
             voice_notes[clip]=voice_timing_note(take[3] if take else None,d-fade*((i>0)+(i<len(clips)-1)))
+        if isinstance(scene_text,SceneDialogue) and take and take[3] is not None:
+            try:scene_text.check_duration(round(take[3]*1000))
+            except ValueError as err:add("error","dialogue_timing",f"Cảnh {i+1}: {err}")
         if take and take[3] is not None and d is not None:
             measured_scene_lengths[clip]=take[3]
             available=d-fade*((i>0)+(i<len(clips)-1))
@@ -1182,7 +1188,7 @@ def audit_project(project, *, engine=None, inspect=None, cancelled=None):
         if project.asr_model:
             timeline_notes.append("Phụ đề Whisper: chưa nhận dạng, chưa thể xác định các mốc.")
         report.timeline=tuple(replace(entry,voice_note=voice_notes.get(entry.clip,""),
-            subtitle_count=count_subtitles_in_scene(entry,subtitle_intervals) if subtitle_intervals is not None else None)
+            subtitle_count=count_subtitles_in_scene(entry,subtitle_intervals) if subtitle_intervals is not None else scene_cue_counts.get(entry.clip))
             for entry in report.timeline)
     if not any(level=="error" and code not in TIMING_REPAIR_ERRORS for level,code,_ in report.issues):
         incomplete=(len(measured_scene_lengths)!=len(project.dialogue or {}) or

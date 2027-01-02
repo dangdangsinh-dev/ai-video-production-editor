@@ -1303,7 +1303,8 @@ def checked_numbered_movie_dialogue(dialogue,count):
         if type(scene) is not int or not 1<=scene<=count or not isinstance(entry,(tuple,list)) or len(entry)!=2:
             raise ValueError("Số cảnh lời thoại không hợp lệ.")
         voice,text=entry
-        if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
+        from scene_dialogue import SceneDialogue
+        if not isinstance(text,SceneDialogue) and (not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text)):
             raise ValueError(f"Lời thoại cảnh {scene} cần nội dung một dòng, tối đa 160 ký tự.")
         if isinstance(voice,LocalVoice):
             source=checked_voice(LocalVoice(project_path(voice.model),voice.speaker))
@@ -1312,7 +1313,10 @@ def checked_numbered_movie_dialogue(dialogue,count):
             if not source.is_file() or source.suffix.lower() not in AUDIO_EXTENSIONS or not source.stat().st_size:
                 raise ValueError(f"Cảnh {scene}: bản thu không hợp lệ.")
         else:raise ValueError(f"Cảnh {scene}: chọn Piper cục bộ hoặc bản thu đã lưu.")
-        lines[scene]=(source,text.strip())
+        if isinstance(text,SceneDialogue):
+            if isinstance(source,LocalVoice):raise ValueError("Hội thoại nhiều vai cần bản thu.")
+            text.verify_audio(source)
+        lines[scene]=(source,text if isinstance(text,SceneDialogue) else text.strip())
     return lines
 
 def revise_movie_scene_dialogue(dialogue,piper_text,count,scene,*,take=None,caption=None,music=None):
@@ -1347,11 +1351,12 @@ def revise_movie_scene_dialogue(dialogue,piper_text,count,scene,*,take=None,capt
         if caption is not None:raise ValueError("Cần chọn bản thu cho lời thoại.")
         updated.pop(scene,None)
     else:
-        if not isinstance(take,(str,Path)) or not take or not isinstance(caption,str):
+        from scene_dialogue import SceneDialogue
+        if not isinstance(take,(str,Path)) or not take or not isinstance(caption,(str,SceneDialogue)):
             raise ValueError("Chọn bản thu và nội dung lời thoại.")
         source=project_path(Path(take).expanduser().absolute())
         source=checked_movie_take(source,music)
-        updated[scene]=(source,checked_scene_text(caption))
+        updated[scene]=(source,caption.verify_audio(source) if isinstance(caption,SceneDialogue) else checked_scene_text(caption))
     return updated,"".join(kept)
 
 

@@ -1290,9 +1290,10 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             from comfy_bridge import (revise_movie_scene_dialogue,verify_movie_scene_voice,
                 scene_voice_timing_text,scene_voice_lip_sync_reason,scene_voice_lip_sync_window)
             from vietnamese_voice_bridge import scene_character_names
+            from scene_dialogue import SceneDialogue
             count=len(movie_plan["shots"])
             w=tk.Toplevel(settings);scene_voice_window=w
-            w.title("Giọng AI theo cảnh");w.geometry("540x480");w.minsize(420,420)
+            w.title("Giọng AI theo cảnh");w.geometry("560x530");w.minsize(420,480)
             w.transient(settings);w.grab_set()
             area=ttk.Frame(w,padding=14);area.pack(fill="both",expand=True)
             labels=[f"Cảnh {i:02}" for i in range(1,count+1)]
@@ -1319,7 +1320,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             def number():return labels.index(selected.get())+1
             def summary(entry):
                 if entry is None:return "Chưa có lời thoại"
-                return "Giọng Piper đã gán" if isinstance(entry[0],LocalVoice) else "Bản thu: "+Path(entry[0]).name
+                return "Giọng Piper đã gán" if isinstance(entry[0],LocalVoice) else ("Hội thoại nhiều vai: " if isinstance(entry[1],SceneDialogue) else "Bản thu: ")+Path(entry[0]).name
             def chosen_character():return speaker_options.get(speaker_choice.get())
             def refresh(*_):
                 nonlocal speaker_scene,speaker_options
@@ -1336,13 +1337,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 entry=dialogue.get(n);source_status.set(summary(entry))
                 assigned.set(f"{len(dialogue)}/{count} cảnh có thoại")
                 preview.configure(state="normal");preview.delete("1.0","end")
-                if entry:preview.insert("1.0",entry[1])
+                if entry:preview.insert("1.0",str(entry[1]))
                 preview.configure(state="disabled")
                 remove_button.configure(state="normal" if entry else "disabled")
                 next_button.configure(state="normal" if len(dialogue)<count else "disabled")
                 recorded=entry is not None and not isinstance(entry[0],LocalVoice)
                 timing_button.configure(state="normal" if recorded else "disabled")
-                lip_button.configure(state="normal" if recorded and existing_folder is not None else "disabled")
+                lip_button.configure(state="normal" if recorded and existing_folder is not None and not isinstance(entry[1],SceneDialogue) else "disabled")
             def next_missing():
                 if voice_ticket is not None:return
                 n=number()
@@ -1361,20 +1362,25 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại.")
                     apply_revision(rows,text)
                 except Exception as error:messagebox.showwarning("Chưa bỏ lời thoại",str(error),parent=w)
-            def create_scene_voice(*,local=False):
+            def create_scene_voice(*,local=False,multi=False):
                 nonlocal voice_ticket
                 if draft_saving or voice_ticket is not None or scene_voice_conflict(w):return
                 from voice_bridge_gui import open_voice_bridge
                 from local_voice_gui import open_local_voice
+                from local_dialogue_gui import open_local_dialogue
+                from scene_dialogue import SceneDialogue,from_srt
                 n=number();before=movie_voice_state();old=dialogue.get(n);character=chosen_character()
                 ticket=object();voice_ticket=ticket
                 def current():
                     return (voice_ticket is ticket and scene_voice_window is w and w.winfo_exists()
                         and settings.winfo_exists() and not draft_saving and number()==n and chosen_character()==character
                         and movie_voice_state()==before)
-                def use_take(path,caption):
+                def use_take(path,caption,*,srt=None):
                     nonlocal voice_ticket
                     if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại cảnh cần lồng tiếng.")
+                    if multi:
+                        if srt is None:raise ValueError("Thiếu SRT hội thoại theo cảnh.")
+                        caption=from_srt(path,srt)
                     rows,text=revise_movie_scene_dialogue(dialogue,dialogue_text.get(),count,n,take=path,caption=caption,music=music.get())
                     take,line=rows[n];signature=input_stat_signature(take.stat())
                     transition=fades[fade.get()]
@@ -1385,21 +1391,25 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         messagebox.showwarning("Lời thoại chưa vừa cảnh",scene_voice_timing_text(timing)+
                             "\nBản thu đã lưu. Không gán hoặc thay lời thoại đang có.",parent=w)
                         return False
+                    if isinstance(line,SceneDialogue) and timing.take_seconds is not None:
+                        line.check_duration(round(timing.take_seconds*1000),round(timing.available_seconds*1000) if timing.available_seconds is not None else None)
                     note=f"Cảnh {n}"+(f" · {character}" if character else "")+": "+("thay lời thoại đang gán?" if old else "dùng bản thu này?")+f"\n{summary(old)} → {take.name}\n{line}"
                     note+="\n"+scene_voice_timing_text(timing)
                     note+=f"\nGiữ các cảnh khác, nền gốc {ambient_level.get()}% và lời thoại {voice_volume.get()}%. Chưa xuất phim."
                     if not messagebox.askyesno("Gán bản thu vào cảnh",note,parent=w):return False
                     if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi trong lúc xác nhận.")
                     verify_movie_scene_voice(timing,existing_folder,count,n,take,transition)
-                    if revise_movie_scene_dialogue(dialogue,dialogue_text.get(),count,n,take=path,caption=caption,music=music.get())!=(rows,text) or input_stat_signature(take.stat())!=signature:
+                    if (multi and from_srt(path,srt)!=caption) or revise_movie_scene_dialogue(dialogue,dialogue_text.get(),count,n,take=path,caption=caption,music=music.get())!=(rows,text) or input_stat_signature(take.stat())!=signature:
                         raise ValueError("Bản thu đã đổi trong lúc xác nhận. Chọn lại.")
                     voice_ticket=None
                     apply_revision(rows,text)
                     return True
                 try:
                     kwargs={"character":character} if character else {}
-                    opener=open_local_voice if local else open_voice_bridge
-                    child=opener(w,on_audio=use_take,initial_text=old[1] if old else "",scene=True,palette=palette,**kwargs)
+                    if multi:child=open_local_dialogue(w,on_audio=use_take,scene=True,palette=palette)
+                    else:
+                        opener=open_local_voice if local else open_voice_bridge
+                        child=opener(w,on_audio=use_take,initial_text=old[1] if old and isinstance(old[1],str) else "",scene=True,palette=palette,**kwargs)
                     if child is not None:
                         def bridge_closed(event):
                             nonlocal voice_ticket
@@ -1415,6 +1425,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if draft_saving or voice_ticket is not None:return
                 n=number();old=dialogue.get(n)
                 if old is None or isinstance(old[0],LocalVoice):return
+                if lip and isinstance(old[1],SceneDialogue):
+                    messagebox.showwarning("Khẩu hình nhiều vai","Chưa hỗ trợ khẩu hình từng nhân vật trong cùng cảnh.",parent=w);return
                 take=old[0];transition=fades[fade.get()];before=movie_voice_state()
                 ticket=object();voice_ticket=ticket
                 def current():
@@ -1511,12 +1523,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             source_actions=ttk.Frame(area);source_actions.pack(fill="x",pady=(6,0))
             local_create_button=ttk.Button(source_actions,text="Tạo bằng Voice AI nội bộ…",command=lambda:create_scene_voice(local=True))
             local_create_button.pack(side="left")
+            multi_actions=ttk.Frame(area);multi_actions.pack(fill="x",pady=(6,0))
+            multi_create_button=ttk.Button(multi_actions,text="Hội thoại nhiều vai cho cảnh…",command=lambda:create_scene_voice(multi=True))
+            multi_create_button.pack(side="left")
             media_actions=ttk.Frame(area);media_actions.pack(fill="x",pady=(6,0))
             timing_button=ttk.Button(media_actions,text="Kiểm tra thời lượng",command=check_assigned_voice);timing_button.pack(side="left")
             lip_button=ttk.Button(media_actions,text="Khẩu hình AI…",command=lambda:check_assigned_voice(lip=True));lip_button.pack(side="left",padx=6)
             w.protocol("WM_DELETE_WINDOW",close);w.bind("<Destroy>",destroyed,add="+")
             scoped_variable_traces(w)(selected,refresh);refresh()
-            if check_layout:return w,selected,speaker_choice,create_button,next_button,remove_button,close_button,timing_button,lip_button,local_create_button
+            if check_layout:return w,selected,speaker_choice,create_button,next_button,remove_button,close_button,timing_button,lip_button,local_create_button,multi_create_button
 
         scene_bridge_row=ttk.Frame(body);scene_bridge_row.pack(fill="x",pady=(4,0))
         scene_voice_button=ttk.Button(scene_bridge_row,text="Giọng AI theo cảnh…",command=open_scene_voice_dialog)
@@ -1913,7 +1928,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     return {"streams":[{"codec_type":"audio","duration":str(voice_seconds[0])}],"format":{"duration":str(voice_seconds[0])}}
                 with patch("comfy_bridge.numbered_scene_clip",return_value=test_clip.resolve()),patch("quality_check.local_probe",side_effect=inspect_timing_fixture):
                     with patch("vietnamese_voice_bridge.scene_character_names",return_value=("Đinh","Ninh")):
-                        manager,selected,speaker_choice,create,next_missing,remove,close,timing_button,lip_button,local_create=open_scene_voice_dialog()
+                        manager,selected,speaker_choice,create,next_missing,remove,close,timing_button,lip_button,local_create,multi_create=open_scene_voice_dialog()
                     selected.set("Cảnh 01");before=movie_voice_state()
                     if speaker_choice.get()!="Không gán":raise RuntimeError("Character was automatically selected")
                     speaker_choice.set("Nhân vật: Ninh")
@@ -2035,6 +2050,20 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         lip_button.invoke()
                         if opener.called or not warn.called:raise RuntimeError("Stale scene lip-sync handoff opened")
                     test_clip.write_bytes(original_clip)
+                    from scene_dialogue import from_srt
+                    local_srt.write_text("1\n00:00:00,000 --> 00:00:00,100\nĐinh: Chào!\n\n2\n00:00:00,200 --> 00:00:00,300\nNinh: Vâng.\n",encoding="utf-8")
+                    def multi_scene(_parent,*,on_audio,scene,palette):
+                        if not scene:raise AssertionError("Wrong multi-role scope")
+                        try:on_audio(take,"Đinh: Chào!")
+                        except ValueError:pass
+                        else:raise AssertionError("Scene multi-role accepted missing SRT")
+                        if not on_audio(take,"Đinh: Chào!",srt=local_srt):raise AssertionError("Multi-role scene rejected")
+                    with patch("local_dialogue_gui.open_local_dialogue",side_effect=multi_scene),patch.object(messagebox,"askyesno",return_value=True) as confirm:
+                        multi_create.invoke()
+                        if confirm.call_count!=1:raise RuntimeError("Multi-role scene missing confirmation")
+                    revised[1]=(take.resolve(),from_srt(take,local_srt))
+                    if dialogue!=revised or collect_options()["dialogue"]!=revised or not lip_button.instate(["disabled"]):
+                        raise RuntimeError("Multi-role scene handoff lost timing or enabled one-face lip-sync")
                     with patch.object(messagebox,"askyesno",return_value=False):remove.invoke()
                     if dialogue!=revised:raise RuntimeError("Declined scene removal changed dialogue")
                     with patch.object(messagebox,"askyesno",return_value=True):remove.invoke()

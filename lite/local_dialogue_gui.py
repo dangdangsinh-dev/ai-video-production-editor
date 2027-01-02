@@ -18,11 +18,11 @@ def display_time(ms):
     return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
 
 
-def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False):
+def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=False):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     previous=parent.grab_current()
-    win=tk.Toplevel(parent);win.title("Creative Studio · Hội thoại nhiều vai")
+    win=tk.Toplevel(parent);win.title("Creative Studio · Hội thoại theo cảnh" if scene else "Creative Studio · Hội thoại nhiều vai")
     win.geometry("1050x650");win.minsize(720,520);win.transient(parent);win.grab_set()
     path=settings_path();problem=""
     try:data={"install":"","characters":{}} if smoke else load_settings(path)
@@ -52,7 +52,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False):
     out=ttk.Frame(footer);out.pack(fill="x",pady=5)
     generate=button(out,"Tạo & lưu hội thoại",primary=True)
     listen=button(out,"Nghe bản thu")
-    use=button(out,"Dùng cho phim",primary=True) if on_audio else None
+    use=button(out,"Dùng cho cảnh" if scene else "Dùng cho phim",primary=True) if on_audio else None
     close_button=ttk.Button(out,text="Đóng");close_button.pack(side="right")
     ttk.Label(footer,textvariable=status,wraplength=690,style="Muted.TLabel").pack(anchor="w")
     ttk.Label(body,text="Hội thoại nhiều vai",style="Section.TLabel").pack(anchor="w")
@@ -307,7 +307,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False):
                     try:saved=remember_install(path,client.install)["characters"]
                     except Exception as ex:problem=str(ex)
                 status.set(f"Đã kết nối · {len(voices)} giọng. Chọn lượt và gán giọng."+(" Không lưu được cấu hình." if problem else ""))
-            else:take=value;status.set("Đã lưu WAV/MP3 và SRT. Mốc bắt đầu/kết thúc lấy từ số khung PCM; có thể nghe và dùng cho phim.")
+            else:take=value;status.set("Đã lưu WAV/MP3 và SRT. Mốc lấy từ số khung PCM; có thể nghe và dùng cho "+("cảnh." if scene else "phim."))
             busy=False;refresh()
         poll_id=win.after(120,poll)
 

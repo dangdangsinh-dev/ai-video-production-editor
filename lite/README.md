@@ -635,9 +635,8 @@ Trong **Lồng tiếng theo cảnh** chọn **Voice AI nội bộ**, tạo bản
 Nút **Lưu giọng vai** ghi nhớ mã giọng riêng của nhân vật trong cấu hình
 Voice AI cục bộ, không đụng thư viện giọng AL/Piper. Cầu nối Planner kiểm
 tra bản thu vừa thời lượng cảnh (trừ vùng chuyển tiếp) trước khi gán; trình
-dựng kiểm tra lại lúc xuất. Phụ đề của mỗi cảnh hiện là một mốc theo bản
-thu; SRT chi tiết được lưu cạnh bản thu nếu bật, chưa ghép các SRT chi tiết
-từng cảnh thành một timeline nhiều mốc. **Hội thoại nhiều vai cho toàn phim:** trong cửa sổ chính hoặc Planner,
+dựng kiểm tra lại lúc xuất. Lời thoại một vai vẫn dùng một mốc theo bản
+thu. **Hội thoại nhiều vai cho toàn phim:** trong cửa sổ chính hoặc Planner,
 chọn **Hội thoại nhiều vai**, kết nối thư mục Voice AI đã cài, chọn mô hình
 và **Lấy giọng**. Dán kịch bản theo dạng `Đinh: ...`, `Ninh: ...` mỗi dòng,
 chọn **Sửa lượt / gán giọng**; mọi lượt cùng vai dùng cùng mã giọng. Có thể
@@ -650,6 +649,22 @@ bản thu; kiểm tra số lượt, vai, lời thoại, thời gian nghỉ và S
 lượt trước khi lưu. Không tự chia hội thoại cho từng cảnh hay tự khớp khẩu
 hình; kiểm tra thời lượng phim trước khi dựng. Vẫn giữ nhập âm thanh/SRT
 thủ công, Piper và AL độc lập.
+
+**Hội thoại nhiều vai theo cảnh:** chọn clip, **Lồng tiếng theo cảnh →
+Hội thoại nhiều vai cho cảnh…** (hoặc Planner → **Giọng AI theo cảnh…**
+→ nút tương ứng). Tạo và nghe bản thu, bấm **Dùng cho cảnh**, xác nhận,
+**Lưu cảnh này → Áp dụng** ở cửa sổ chính. Planner gán sau xác nhận.
+Không thay các cảnh khác. Mỗi cảnh giữ tối đa 40 mốc đo từ bản thu,
+lưu cả nội dung và SHA-256 âm thanh trong dự án .cstudio.json phiên bản
+3 (v1/v2 vẫn mở được; bản cũ không đọc dự án v3). Khi dựng, cộng mốc
+từng lượt vào thời điểm bắt đầu thoại của cảnh, chừa vùng mờ chồng
+đầu/cuối và giảm nhạc nền theo từng lượt. Từ chối bản thu quá dài hoặc
+âm thanh đã đổi, không tự cắt/tăng tốc. Nếu Planner chưa có clip, kiểm
+tra thời lượng chính xác ở lúc dựng. SRT gốc vẫn giữ nguyên; các mốc
+đã nhập được nhúng vào dự án, không cần giữ SRT cạnh bản thu để dựng lại.
+Chưa có gán khẩu hình riêng từng người trong cùng clip; không gửi cả
+bản thoại nhiều vai vào công cụ khẩu hình một mặt. Nối timeline không
+phải nhận dạng khẩu hình hoặc tạo video nhân vật.
 
 Sử dụng tiến trình Python cục bộ, kiểm tra giao thức phiên bản 1, SHA-256
 bản thu/SRT, thời lượng, quyền sử dụng mẫu và chống ghi đè. Thư mục Voice AI
