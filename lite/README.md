@@ -611,3 +611,42 @@ Khi chọn **Mở dự án** từ nhật ký, chuyển cả điều kiện xác 
 **Kiểm tra tín hiệu bản thu:** Studio đọc PCM mono 16 kHz, chia theo lưới 25 fps (40 ms/khung), và tính RMS với ngưỡng -55 dBFS. Nếu không có khung nào đạt ngưỡng trong khoảng lời thoại, dừng trước khi gọi engine và yêu cầu kiểm tra lại bản thu. Báo cáo đối chiếu có cả số khung khác trong toàn khoảng lời thoại và số khung khác tại phần có tín hiệu. Nếu chỉ có khác biệt trong khoảng dưới ngưỡng, chặn nhập trực tiếp dù tổng số khung khác lớn hơn 0. Đây là ngưỡng kiểm tra kỹ thuật được lựa chọn cho bản thử, không phải VAD/nhận dạng lời nói hoặc đo chuyển động môi: tiếng ồn, nhạc, nén video và tín hiệu nhỏ có thể ảnh hưởng. Không tự tăng âm lượng hay thay đổi bản thu gốc. Chất lượng thật vẫn cần kiểm tra bằng video/giọng được phép sử dụng và mô hình thật.
 
 **Dựng phiên mới từ nhật ký một chạm:** mục **Dựng theo lệnh → Nhật ký hậu kỳ gần đây → Mốc dựng phim → Dựng bản mới…** chỉ cho phép khi MP4 cũ chưa xuất hiện và người dùng xác nhận lần dựng cũ đã dừng. Nhật ký mới ghi dấu SHA-256 tổng hợp của toàn bộ nguồn tại mốc chuẩn bị; không lưu danh sách nguồn mới trong dấu. Kiểm tra mới đối chiếu nội dung, và khi nguồn thay đổi hoặc nhật ký cũ thiếu dấu thì cần xác nhận rõ nguồn hiện tại. Chọn đường dẫn MP4 mới khác đường dẫn cũ; kiểm tra lại dự án, nhật ký và nguồn trong lúc dựng. Không ghi đè, không sửa nhật ký cũ, không đổi dự án đang mở, không tiếp tục mã hóa dở hoặc tự gọi AI. Dấu nguồn không chứng minh chất lượng phim hay tính xác thực của nhật ký; bản xem thử vẫn cần được duyệt. Nhật ký gián đoạn không có ID lần dựng nên không tự gán dấu nguồn của nhật ký bên cạnh.
+
+### Voice AI nội bộ (tích hợp thử nghiệm với ứng dụng Voice AI riêng)
+
+Giữ **Giọng AI v4.0**, Piper và nhập bản thu thủ công nguyên như trước.
+Để tạo giọng qua ứng dụng riêng của Creative Studio, cập nhật Voice AI bằng
+gói *Phòng thu và kết nối Video* (cần có `voice_cli.py bridge-info`). Trong
+Video Studio chọn **Voice AI nội bộ → Chọn thư mục…** (thư mục đã cài có
+`2-MO-VOICE-AI.cmd` và `.venv`), chọn Turbo/Nano rồi **Lấy giọng**. Không
+cần mở cửa sổ Voice AI hay chạy AL Voice Clone Pro, không dùng cổng 18024.
+Chỉ cần Internet khi chuẩn bị mô hình chưa đủ trong ứng dụng Voice AI riêng.
+
+Chọn giọng theo số/tên, tốc độ 0,75–1,25, WAV/MP3, biểu cảm và tùy chọn
+xuất SRT. Giọng cá nhân cần xác nhận quyền sử dụng mỗi lần tạo; không lưu
+xác nhận đó. Bấm **Tạo và lưu**, nghe thử, sau đó **Dùng cho phim** và xác
+nhận để chọn bản âm thanh cùng SRT (nếu xuất). Không thay âm lượng nền/giọng,
+không tự dựng phim, không thay nguồn thoại theo cảnh hoặc Whisper khi xung
+đột. Bản thu/SRT luôn ở tên tệp mới; không ghi đè.
+
+Trong **Lồng tiếng theo cảnh** chọn **Voice AI nội bộ**, tạo bản thu cho cảnh
+đang chọn, bấm **Gán cho cảnh** rồi lưu cảnh. Trong Planner, mở hậu kỳ →
+**Giọng AI theo cảnh…**, chọn cảnh, nhân vật và **Tạo bằng Voice AI nội bộ…**.
+Nút **Lưu giọng vai** ghi nhớ mã giọng riêng của nhân vật trong cấu hình
+Voice AI cục bộ, không đụng thư viện giọng AL/Piper. Cầu nối Planner kiểm
+tra bản thu vừa thời lượng cảnh (trừ vùng chuyển tiếp) trước khi gán; trình
+dựng kiểm tra lại lúc xuất. Phụ đề của mỗi cảnh hiện là một mốc theo bản
+thu; SRT chi tiết được lưu cạnh bản thu nếu bật, chưa ghép các SRT chi tiết
+từng cảnh thành một timeline nhiều mốc. Hội thoại nhiều vai đã xuất từ app
+Voice AI vẫn có thể nhập dưới dạng tệp âm thanh/SRT chung; chưa có editor
+nhiều vai trong cửa sổ Video.
+
+Sử dụng tiến trình Python cục bộ, kiểm tra giao thức phiên bản 1, SHA-256
+bản thu/SRT, thời lượng, quyền sử dụng mẫu và chống ghi đè. Thư mục Voice AI
+do người dùng chọn và được ghi nhớ sau kết nối thành công; không tự tìm hoặc
+chạy thư mục lạ. Nếu chọn thư mục khác khi đã có giọng nhân vật được lưu,
+kết nối phiên hiện tại và giữ cấu hình nhân vật cũ. Giọng mất khỏi danh mục
+không tự đổi sang giọng khác. Không trộn dữ liệu bản quyền hoặc mẫu giọng
+của AL Voice Clone Pro. Kiểm thử cục bộ dùng worker giọng mô phỏng và
+FFmpeg thật; chưa chạy giao diện Windows hoặc mô hình Voice AI thật trong
+lần tích hợp này. Bản cập nhật vẫn là source preview, không phát hành EXE.

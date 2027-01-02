@@ -2820,6 +2820,34 @@ def gui(smoke=False):
             set_status(f"Đã chọn giọng AI · nền gốc: {ambient_level.get()}%","success")
             return True
         open_voice_bridge(root,on_audio=use_audio,palette=UI_COLORS)
+    def local_voice_bridge():
+        from local_voice_gui import open_local_voice
+        from local_voice_source import checked_srt_for_audio,file_signature
+        from vietnamese_voice_bridge import checked_movie_take
+        def use_audio(path,_text,*,srt=None):
+            if dialogue:
+                messagebox.showwarning("Lồng tiếng theo cảnh","Đã có lời thoại từng cảnh; không thay bằng bản thu chung.",parent=root);return False
+            if srt and asr_model.get():
+                messagebox.showwarning("Phụ đề","Bỏ Whisper trước khi dùng SRT của Voice AI.",parent=root);return False
+            take=checked_movie_take(path,music_path.get())
+            sub=checked_srt_for_audio(take,srt) if srt else None
+            before=(audio.get(),subtitle_path.get(),asr_model.get(),music_path.get(),mute.get(),ambient_level.get(),voice_level.get(),dict(dialogue))
+            stamp=file_signature(take);sub_stamp=file_signature(sub) if sub else None
+            note="Dùng bản thu này làm lời thoại phim?\n"+take.name
+            if audio.get():note+="\nThay bản âm thanh chính đang chọn."
+            if sub:note+="\n"+("Thay SRT hiện tại bằng " if subtitle_path.get() else "Dùng SRT ")+sub.name
+            elif subtitle_path.get():note+="\nGiữ SRT hiện tại; kiểm tra lại mốc thời gian."
+            note+=f"\nGiữ mức nền gốc {ambient_level.get()}% và lời thoại {voice_level.get()}%."
+            if not messagebox.askyesno("Voice AI nội bộ",note,parent=root):return False
+            if before!=(audio.get(),subtitle_path.get(),asr_model.get(),music_path.get(),mute.get(),ambient_level.get(),voice_level.get(),dict(dialogue)):
+                raise ValueError("Thiết lập phim đã đổi. Chọn lại bản thu.")
+            if checked_movie_take(path,music_path.get())!=take or file_signature(take)!=stamp or (sub and (checked_srt_for_audio(take,srt)!=sub or file_signature(sub)!=sub_stamp)):
+                raise ValueError("Bản thu hoặc SRT đã đổi. Chọn lại.")
+            audio.set(str(take))
+            if sub:subtitle_path.set(str(sub))
+            mute.set(True);set_status("Đã chọn Voice AI nội bộ · giữ âm lượng đã chọn.","success")
+            return True
+        open_local_voice(root,on_audio=use_audio,palette=UI_COLORS)
     lip_sync_settings = {}  # Remember only within this application session.
     def lip_sync_dialog():
         from lip_sync_gui import open_lip_sync
@@ -2832,11 +2860,14 @@ def gui(smoke=False):
         elif len(files)==1:
             take=audio.get()
         open_lip_sync(root,video=str(clip or ""),voice=take,settings=lip_sync_settings)
+    voice_sources=ttk.Frame(panel);voice_sources.pack(fill="x",pady=(0,5))
+    local_bridge_button=ttk.Button(voice_sources,text="Voice AI nội bộ",command=local_voice_bridge)
+    local_bridge_button.pack(side="left")
+    bridge_button=ttk.Button(voice_sources,text="Giọng AI v4.0",command=voice_bridge)
+    bridge_button.pack(side="left",padx=6)
     ai_row=ttk.Frame(panel);ai_row.pack(fill="x",pady=(0,5))
-    bridge_button=ttk.Button(ai_row,text="Giọng AI v4.0",command=voice_bridge)
-    bridge_button.pack(side="left")
     lip_button=ttk.Button(ai_row,text="Khẩu hình AI",command=lip_sync_dialog)
-    lip_button.pack(side="left",padx=6)
+    lip_button.pack(side="left",padx=(0,6))
     files = []
     dialogue = {}
     dialogue_label = tk.StringVar(value="Chưa có lời thoại")
@@ -2858,7 +2889,7 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = [planner_button,library_button,bridge_button,lip_button]
+    controls = [planner_button,library_button,bridge_button,local_bridge_button,lip_button]
     def quality_dialog(smoke=False):
         from quality_check import audit_project
         from quality_gui import open_quality
@@ -3315,7 +3346,7 @@ def gui(smoke=False):
         selected=tk.StringVar(value=labels[0])
         voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar();speaker=tk.StringVar(value="0")
         ttk.Label(body,text="Chọn cảnh, giọng đọc và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Chọn bản thu, Piper hoặc Giọng AI v4.0. Lưu từng cảnh; tiếng nền gốc theo mức đã chọn ở màn hình chính.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
+        ttk.Label(body,text="Chọn Voice AI nội bộ, Giọng AI v4.0, Piper hoặc bản thu. Lưu từng cảnh; tiếng nền gốc theo mức đã chọn ở màn hình chính.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
         combo=ttk.Combobox(body,textvariable=selected,values=labels,state="readonly");combo.pack(fill="x")
         def current():return paths[labels.index(selected.get())]
         def show_choice(v,t):
@@ -3365,14 +3396,29 @@ def gui(smoke=False):
                 show_choice(*validated)
                 return True
             open_voice_bridge(window,on_audio=use_take,initial_text=line.get(),scene=True,palette=UI_COLORS)
+        def pick_local_voice():
+            from local_voice_gui import open_local_voice
+            from local_voice_source import file_signature
+            target=current();before=draft()
+            def use_take(path,text):
+                if current()!=target or draft()!=before:raise ValueError("Cảnh hoặc bản nháp đã đổi. Chọn lại.")
+                validated=validate_dialogue(paths,{target:(path,text)})[target]
+                stamp=file_signature(path)
+                if not messagebox.askyesno("Voice AI nội bộ","Gán bản thu vào cảnh đang chọn? Bấm Lưu cảnh để giữ thiết lập.",parent=window):return False
+                if current()!=target or draft()!=before or file_signature(path)!=stamp:
+                    raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
+                show_choice(*validated)
+                return True
+            open_local_voice(window,on_audio=use_take,initial_text=line.get(),scene=True,palette=UI_COLORS)
         voice_row=ttk.Frame(body);voice_row.pack(fill="x",pady=(8,0))
         ttk.Button(voice_row,text="Chọn bản thu",command=pick_voice).pack(side="left")
         ttk.Button(voice_row,text="Piper",command=pick_model).pack(side="left",padx=6)
         ttk.Button(voice_row,text="Giọng AI v4.0",command=pick_external_voice).pack(side="left",padx=(0,6))
-        ttk.Label(voice_row,text="Mã giọng:").pack(side="left")
-        speaker_box=ttk.Combobox(voice_row,textvariable=speaker,values=["0"],state="disabled",width=5)
-        speaker_box.pack(side="left",padx=6)
+        ttk.Button(voice_row,text="Voice AI nội bộ",command=pick_local_voice).pack(side="left",padx=(0,6))
         saved_row=ttk.Frame(body);saved_row.pack(fill="x",pady=(8,0))
+        ttk.Label(saved_row,text="Mã Piper:").pack(side="right")
+        speaker_box=ttk.Combobox(saved_row,textvariable=speaker,values=["0"],state="disabled",width=5)
+        speaker_box.pack(side="right",padx=6)
         saved=tk.StringVar()
         try:
             profiles=load_voice_library(voice_library_path())
@@ -4406,12 +4452,16 @@ def gui(smoke=False):
 
         from voice_bridge_gui import open_voice_bridge
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
+        from local_voice_gui import open_local_voice
+        open_local_voice(root,smoke=True,palette=UI_COLORS)
         from lip_sync_gui import open_lip_sync
         open_lip_sync(root,smoke=True)
         open_lip_sync(root,smoke=True,video="shot-001.mp4",voice="voice.wav",input_guard=lambda:None,on_import=lambda *_:True)
         modal=tk.Toplevel(root);modal.transient(root);modal.update_idletasks();modal.grab_set()
         open_voice_bridge(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS,character="Ninh")
         if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")
+        open_local_voice(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS,character="Ninh")
+        if modal.grab_current()!=modal:raise RuntimeError("Local Voice AI did not restore parent modal")
         modal.destroy()
         open_voice_library(smoke=True)
         quality_dialog(smoke=True)

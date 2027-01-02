@@ -1101,7 +1101,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             return (sound.get(),music.get(),captions.get(),whisper.get(),fade.get(),
                     keep_original.get(),ambient_level.get(),voice_volume.get(),music_volume.get(),
                     dialogue_text.get(),dict(dialogue))
-        def open_movie_voice():
+        def open_movie_voice(*,local=False):
             nonlocal voice_ticket
             if draft_saving or voice_ticket is not None:return
             if dialogue:
@@ -1109,18 +1109,25 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     "Đang có lời thoại theo cảnh. Chủ động bỏ lời thoại theo cảnh trước khi dùng bản thu chung cho cả phim.",parent=settings)
                 return
             from voice_bridge_gui import open_voice_bridge
+            from local_voice_gui import open_local_voice
+            from local_voice_source import checked_srt_for_audio,file_signature
             from vietnamese_voice_bridge import checked_movie_take
             ticket=object();voice_ticket=ticket
             before=movie_voice_state()
             def current():
                 return (voice_ticket is ticket and settings.winfo_exists() and not draft_saving
                         and movie_voice_state()==before)
-            def use_take(path,_text):
+            def use_take(path,_text,*,srt=None):
                 nonlocal voice_ticket
                 if not current():raise ValueError("Thiết lập phim đã đổi. Mở lại Giọng AI để chọn bản thu.")
                 take=checked_movie_take(path,music.get());take_stat=take.stat()
+                if srt and whisper.get():
+                    messagebox.showwarning("Phụ đề","Bỏ Whisper trước khi dùng SRT của Voice AI.",parent=settings);return False
+                sub=checked_srt_for_audio(take,srt) if srt else None
+                sub_stamp=file_signature(sub) if sub else None
                 note=("Thay bản âm thanh chính đang chọn?" if sound.get() else "Dùng bản thu này làm lời thoại chung của phim?")
-                if captions.get():note+="\nGiữ SRT hiện tại; cần xem lại thời điểm phụ đề."
+                if sub:note+="\n"+("Thay SRT hiện tại bằng " if captions.get() else "Dùng SRT ")+sub.name
+                elif captions.get():note+="\nGiữ SRT hiện tại; cần xem lại thời điểm phụ đề."
                 if whisper.get():note+="\nGiữ mô hình Whisper đã chọn."
                 note+=f"\n{take.name}\nNền gốc {ambient_level.get()}% · lời thoại {voice_volume.get()}%. Giữ các thiết lập khác; chưa xuất phim."
                 if not messagebox.askyesno("Chọn bản thu cho phim",note,parent=settings):return False
@@ -1130,11 +1137,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 after=take.stat()
                 if any(getattr(take_stat,key)!=getattr(after,key) for key in ("st_dev","st_ino","st_size","st_mtime_ns")):
                     raise ValueError("Bản thu đã đổi trong lúc xác nhận. Chọn lại.")
+                if sub and (checked_srt_for_audio(take,srt)!=sub or file_signature(sub)!=sub_stamp):
+                    raise ValueError("SRT đã đổi trong lúc xác nhận. Chọn lại.")
                 voice_ticket=None
                 sound.set(str(take))
+                if sub:captions.set(str(sub))
                 return True
             try:
-                child=open_voice_bridge(settings,on_audio=use_take,palette=palette)
+                opener=open_local_voice if local else open_voice_bridge
+                child=opener(settings,on_audio=use_take,palette=palette)
                 if child is not None:
                     def bridge_closed(event):
                         nonlocal voice_ticket
@@ -1148,7 +1159,9 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         voice_bridge_row=ttk.Frame(body);voice_bridge_row.pack(fill="x",pady=(0,4))
         movie_voice_button=ttk.Button(voice_bridge_row,text="Giọng AI v4.0",command=open_movie_voice)
         movie_voice_button.pack(side="left")
-        ttk.Label(voice_bridge_row,text="Tạo bản thu chung cho phim · giữ âm lượng đã chọn",
+        local_movie_voice_button=ttk.Button(voice_bridge_row,text="Voice AI nội bộ",command=lambda:open_movie_voice(local=True))
+        local_movie_voice_button.pack(side="left",padx=5)
+        ttk.Label(voice_bridge_row,text="Bản thu chung cho phim",
                   style="Muted.TLabel",wraplength=310).pack(side="left",padx=6,fill="x",expand=True)
         original_check=ttk.Checkbutton(body,text="Giữ tiếng gốc khi không có lời thoại",variable=keep_original)
         original_check.pack(anchor="w",pady=(4,0))
@@ -1277,7 +1290,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             from vietnamese_voice_bridge import scene_character_names
             count=len(movie_plan["shots"])
             w=tk.Toplevel(settings);scene_voice_window=w
-            w.title("Giọng AI v4.0 theo cảnh");w.geometry("520x445");w.minsize(420,390)
+            w.title("Giọng AI theo cảnh");w.geometry("540x480");w.minsize(420,420)
             w.transient(settings);w.grab_set()
             area=ttk.Frame(w,padding=14);area.pack(fill="both",expand=True)
             labels=[f"Cảnh {i:02}" for i in range(1,count+1)]
@@ -1346,10 +1359,11 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại.")
                     apply_revision(rows,text)
                 except Exception as error:messagebox.showwarning("Chưa bỏ lời thoại",str(error),parent=w)
-            def create_scene_voice():
+            def create_scene_voice(*,local=False):
                 nonlocal voice_ticket
                 if draft_saving or voice_ticket is not None or scene_voice_conflict(w):return
                 from voice_bridge_gui import open_voice_bridge
+                from local_voice_gui import open_local_voice
                 n=number();before=movie_voice_state();old=dialogue.get(n);character=chosen_character()
                 ticket=object();voice_ticket=ticket
                 def current():
@@ -1382,7 +1396,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     return True
                 try:
                     kwargs={"character":character} if character else {}
-                    child=open_voice_bridge(w,on_audio=use_take,initial_text=old[1] if old else "",scene=True,palette=palette,**kwargs)
+                    opener=open_local_voice if local else open_voice_bridge
+                    child=opener(w,on_audio=use_take,initial_text=old[1] if old else "",scene=True,palette=palette,**kwargs)
                     if child is not None:
                         def bridge_closed(event):
                             nonlocal voice_ticket
@@ -1491,15 +1506,18 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             next_button=ttk.Button(actions,text="Cảnh thiếu tiếp",command=next_missing);next_button.pack(side="left",padx=5)
             remove_button=ttk.Button(actions,text="Bỏ thoại",command=remove_scene);remove_button.pack(side="left")
             close_button=ttk.Button(actions,text="Đóng",command=close);close_button.pack(side="right")
+            source_actions=ttk.Frame(area);source_actions.pack(fill="x",pady=(6,0))
+            local_create_button=ttk.Button(source_actions,text="Tạo bằng Voice AI nội bộ…",command=lambda:create_scene_voice(local=True))
+            local_create_button.pack(side="left")
             media_actions=ttk.Frame(area);media_actions.pack(fill="x",pady=(6,0))
             timing_button=ttk.Button(media_actions,text="Kiểm tra thời lượng",command=check_assigned_voice);timing_button.pack(side="left")
             lip_button=ttk.Button(media_actions,text="Khẩu hình AI…",command=lambda:check_assigned_voice(lip=True));lip_button.pack(side="left",padx=6)
             w.protocol("WM_DELETE_WINDOW",close);w.bind("<Destroy>",destroyed,add="+")
             scoped_variable_traces(w)(selected,refresh);refresh()
-            if check_layout:return w,selected,speaker_choice,create_button,next_button,remove_button,close_button,timing_button,lip_button
+            if check_layout:return w,selected,speaker_choice,create_button,next_button,remove_button,close_button,timing_button,lip_button,local_create_button
 
         scene_bridge_row=ttk.Frame(body);scene_bridge_row.pack(fill="x",pady=(4,0))
-        scene_voice_button=ttk.Button(scene_bridge_row,text="Giọng AI v4.0 theo cảnh…",command=open_scene_voice_dialog)
+        scene_voice_button=ttk.Button(scene_bridge_row,text="Giọng AI theo cảnh…",command=open_scene_voice_dialog)
         scene_voice_button.pack(side="left")
         ttk.Label(scene_bridge_row,text="Chọn cảnh, tạo và gán bản thu",style="Muted.TLabel").pack(side="left",padx=6)
         row=ttk.Frame(body);row.pack(fill="x",pady=6)
@@ -1805,6 +1823,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 options=collect_options()
                 if options is None or options["audio"]!=str(take.resolve()) or options["ambient_volume"]!=42 or options["voice_volume"]!=83:
                     raise RuntimeError("Voice take missing from movie pipeline")
+                # The local provider reuses the same guarded handoff and attaches only its paired SRT.
+                local_srt=take.with_suffix(".srt")
+                local_srt.write_text("1\n00:00:00,000 --> 00:00:00,100\nChào em!\n",encoding="utf-8")
+                def local_movie(_parent,*,on_audio,palette):
+                    if not on_audio(take,"Chào em!",srt=local_srt):raise AssertionError("Local voice was rejected")
+                with patch("local_voice_gui.open_local_voice",side_effect=local_movie),patch.object(messagebox,"askyesno",return_value=True) as confirm:
+                    local_movie_voice_button.invoke()
+                    if confirm.call_count!=1:raise RuntimeError("Local voice confirmation missing")
+                if sound.get()!=str(take.resolve()) or captions.get()!=str(local_srt.resolve()) or music.get()!=original_state[1] or movie_voice_state()[3:]!=original_state[3:]:
+                    raise RuntimeError("Local provider did not preserve unrelated movie settings")
                 sound.set("mock.wav");music.set("");captions.set("")
                 dialogue[1]=("Piper","Chào em!")
                 with patch("voice_bridge_gui.open_voice_bridge") as bridge,patch.object(messagebox,"showwarning") as warn:
@@ -1873,7 +1901,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     return {"streams":[{"codec_type":"audio","duration":str(voice_seconds[0])}],"format":{"duration":str(voice_seconds[0])}}
                 with patch("comfy_bridge.numbered_scene_clip",return_value=test_clip.resolve()),patch("quality_check.local_probe",side_effect=inspect_timing_fixture):
                     with patch("vietnamese_voice_bridge.scene_character_names",return_value=("Đinh","Ninh")):
-                        manager,selected,speaker_choice,create,next_missing,remove,close,timing_button,lip_button=open_scene_voice_dialog()
+                        manager,selected,speaker_choice,create,next_missing,remove,close,timing_button,lip_button,local_create=open_scene_voice_dialog()
                     selected.set("Cảnh 01");before=movie_voice_state()
                     if speaker_choice.get()!="Không gán":raise RuntimeError("Character was automatically selected")
                     speaker_choice.set("Nhân vật: Ninh")
@@ -1959,6 +1987,15 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         create.invoke()
                         if confirm.call_count!=1:raise RuntimeError("Scene voice applied without one confirmation")
                     revised={**wanted,1:(take.resolve(),"Lời mới")}
+                    # Local Voice AI must pass the same timing guard and character selection.
+                    speaker_choice.set("Nhân vật: Ninh")
+                    def local_scene(_parent,*,on_audio,initial_text,scene,palette,character=None):
+                        if not scene or character!="Ninh" or initial_text!="Lời mới":raise AssertionError("Local scene handoff lost character/text")
+                        if not on_audio(take,"Lời mới"):raise AssertionError("Local scene take rejected")
+                    with patch("local_voice_gui.open_local_voice",side_effect=local_scene),patch.object(messagebox,"askyesno",return_value=True) as confirm:
+                        local_create.invoke()
+                        if confirm.call_count!=1:raise RuntimeError("Local scene did not confirm")
+                    speaker_choice.set("Không gán")
                     if dialogue!=revised or dialogue_text.get() or movie_voice_state()[:9]!=before[:9]:
                         raise RuntimeError("Scene replacement modified other sources or left stale Piper text")
                     with patch.object(messagebox,"showinfo") as info:

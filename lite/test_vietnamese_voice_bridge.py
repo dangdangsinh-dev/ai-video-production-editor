@@ -408,6 +408,140 @@ class VoiceBridgeTests(unittest.TestCase):
             self.assertEqual(take.path.read_bytes(), data.getvalue())
 
 
+
+# Local Voice AI is a separate subprocess protocol. The worker below produces
+# deterministic synthetic test PCM, not a human voice or model inference.
+LOCAL_WORKER = r"""
+import json,sys,wave,hashlib
+from pathlib import Path
+args=sys.argv[1:]
+def get(k):return args[args.index(k)+1]
+result=Path(get("--result-file")); command=args[2]
+if command=="bridge-info":
+    payload={"ok":True,"protocol":"creative-studio.voice.local","protocol_version":1}
+elif command=="catalog":
+    payload={"ok":True,"voices":[{"key":"preset:v3turbo:1","mode":"v3turbo","name":"Nam","number":1},
+           {"key":"preset:v3turbo:2","mode":"v3turbo","name":"Nam","number":1},
+           {"key":"profile:"+"a"*32,"mode":"v3turbo","name":"Riêng","number":38}]}
+else:
+    output=Path(get("--output"))
+    text=Path(get("--text-file")).read_text(encoding="utf-8")
+    if text=="fail":sys.exit(1)
+    with wave.open(str(output),"wb") as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000)
+        w.writeframes((b"\x00\x10\x00\xf0"*80)*100)
+    def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+    payload={"ok":True,"output":str(output.absolute()),"seconds":1.0,
+             "sha256":digest(output),"sample_rate":16000,"channels":1}
+    if text=="bad hash":payload["sha256"]="wrong"
+    if "--srt" in args:
+        srt=output.with_suffix(".srt")
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nChào em!\n",encoding="utf-8")
+        payload["srt"]={"output":str(srt.absolute()),"sha256":digest(srt),"cues":1}
+result.write_text(json.dumps(payload),encoding="utf-8")
+"""
+
+
+class LocalVoiceIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        import sys
+        from voice_video_bridge import VoiceClient
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.install=self.root/"Voice AI có dấu"
+        self.install.mkdir()
+        (self.install/"voice_cli.py").write_text(LOCAL_WORKER,encoding="utf-8")
+        self.client=VoiceClient(self.install,python_exe=sys.executable,timeout=12)
+
+    def render(self, name="take.wav", **options):
+        from local_voice_source import render_take
+        return render_take(self.client,self.root/name,**{
+            "text":"Chào em!","mode":"v3turbo","key":"preset:v3turbo:1",
+            "speed":1.0,"fmt":"wav",**options})
+
+    def test_catalog_distinguishes_duplicate_names_and_stable_ids(self):
+        from local_voice_source import label_catalog
+        rows=self.client.catalog()
+        labels=label_catalog(rows)
+        self.assertEqual(len(labels),3)
+        self.assertEqual(set(labels.values()),{"preset:v3turbo:1","preset:v3turbo:2","profile:"+"a"*32})
+        self.assertNotEqual(list(labels)[0],list(labels)[1])
+
+    def test_local_scene_take_caption_and_verified_srt(self):
+        from local_voice_source import checked_srt_for_audio
+        take=self.render("Đinh.wav",text="Chào em! [nghỉ 1s] [cười]",scene=True)
+        self.assertEqual(take.caption,"Chào em! [cười]")
+        self.assertEqual(take.seconds,1.0)
+        self.assertEqual(checked_srt_for_audio(take.path,take.srt),take.path.with_suffix(".srt"))
+        self.assertEqual(take.verify(),take)
+        take.srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nĐã đổi\n",encoding="utf-8")
+        with self.assertRaises(ValueError):take.verify()
+
+    def test_consent_limits_and_exclusive_output(self):
+        with self.assertRaises(ValueError):self.render(key="profile:"+"a"*32)
+        with self.assertRaises(ValueError):self.render(scene=True,text="A"*161)
+        with self.assertRaises(ValueError):self.render(scene=True,text="A\nB")
+        self.assertFalse((self.root/"take.wav").exists())
+        take=self.render(key="profile:"+"a"*32,consent=True)
+        before=take.path.read_bytes()
+        with self.assertRaises(FileExistsError):self.render(text="Khác")
+        self.assertEqual(take.path.read_bytes(),before)
+        take.path.write_bytes(before+b"x")
+        with self.assertRaises(ValueError):take.verify()
+
+    def test_worker_failure_and_hash_mismatch_never_publish(self):
+        for text in ("fail","bad hash"):
+            with self.assertRaises((ValueError,RuntimeError)):self.render(text=text)
+            self.assertFalse((self.root/"take.wav").exists())
+            self.assertFalse((self.root/"take.srt").exists())
+
+    def test_character_preferences_separate_and_guarded(self):
+        from local_voice_source import remember_install,remember_character,choice,load_settings
+        config=self.root/"voice-ai-local.json"
+        old_al=self.root/"voice-bridge-characters.json";old_al.write_text("keep")
+        remember_install(config,self.install)
+        first=choice("v3turbo","preset:v3turbo:1",1.0,"wav")
+        second=choice("v3turbo","profile:"+"a"*32,.95,"mp3")
+        remember_character(config,self.install,"Đinh",first,expected=None)
+        remember_character(config,self.install,"Ninh",second,expected=None)
+        self.assertEqual(load_settings(config)["characters"],{"đinh":first,"ninh":second})
+        before=config.read_bytes()
+        with self.assertRaises(ValueError):remember_character(config,self.install,"Đinh",second,expected=None)
+        new=self.root/"Other";new.mkdir()
+        with self.assertRaises(ValueError):remember_install(config,new)
+        self.assertEqual(config.read_bytes(),before)
+        self.assertEqual(old_al.read_text(),"keep")
+        self.assertNotIn("consent",config.read_text(encoding="utf-8"))
+
+    def test_bad_settings_not_overwritten(self):
+        from local_voice_source import remember_install
+        path=self.root/"voice-ai-local.json";path.write_bytes(b"broken")
+        with self.assertRaises(ValueError):remember_install(path,self.install)
+        self.assertEqual(path.read_bytes(),b"broken")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg needed")
+    def test_real_movie_and_scene_renders_from_local_worker(self):
+        from creative_studio_lite import assemble,probe,validate_dialogue
+        clip=self.root/"shot-001.mp4"
+        subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=c=blue:s=160x90:r=30:d=1.5",
+                       "-f","lavfi","-i","sine=frequency=440:duration=1.5","-c:v","libx264","-pix_fmt","yuv420p",
+                       "-c:a","aac","-shortest",str(clip)],check=True,timeout=30)
+        take=self.render(scene=True)
+        source=take.path.read_bytes()
+        with patch.object(bridge,"_request",side_effect=AssertionError("AL HTTP must not run")):
+            movie=assemble([clip],self.root/"movie.mp4",mute=True,audio=take.path,subtitles=take.srt,
+                            ambient_volume=25,preview=True,progress=lambda _:None)
+            dialog=validate_dialogue([clip.resolve()],{clip:(take.path,take.caption)})
+            scene=assemble([clip],self.root/"scene.mp4",mute=True,dialogue=dialog,
+                            ambient_volume=25,preview=True,progress=lambda _:None)
+        for out in (movie,scene):
+            info=probe(out,shutil.which("ffprobe"))
+            self.assertTrue(any(x["codec_type"]=="audio" for x in info["streams"]))
+            self.assertAlmostEqual(float(info["format"]["duration"]),1.5,delta=.1)
+        self.assertEqual(take.path.read_bytes(),source)
+
+
 if __name__ == "__main__":
     unittest.main()
 
