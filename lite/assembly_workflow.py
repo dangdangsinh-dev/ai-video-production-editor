@@ -454,3 +454,59 @@ def read_subtitles(path, *, include_intervals=False):
         last_start=start;max_end=max(max_end,end)
     result=("\n\n".join(normalized)+"\n",max_end)
     return (*result,tuple(intervals)) if include_intervals else result
+
+
+def compact_caption_style(width,height):
+    """Libass font size is on its default 288-line SRT canvas, not pixels."""
+    if width<height:
+        return "FontName=Arial,FontSize=11,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=1,Shadow=0,Alignment=2,MarginV=34,MarginL=12,MarginR=12,WrapStyle=0",26
+    if width==height:
+        return "FontName=Arial,FontSize=14,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=1.2,Shadow=0,Alignment=2,MarginV=28,MarginL=16,MarginR=16,WrapStyle=0",30
+    return "FontName=Arial,FontSize=16,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=1.3,Shadow=0,Alignment=2,MarginV=22,MarginL=24,MarginR=24,WrapStyle=0",40
+
+
+def compact_caption_text(normalized,columns):
+    """Format display-only SRT. Reflow plain captions to at most 2 lines.
+
+    For a cue too long to fit, apportion its existing time range by number of
+    visible characters. This is not word-level alignment. Keep authored SRT
+    untouched; do not strip unknown tags or split markup. Pure effect captions
+    remain visible for accessibility. Keep speaker prefixes.
+    """
+    import textwrap
+    from speech_clock import TAGS,NATIVE_SECONDS,EFFECT_SECONDS,PAUSE
+    def stamp(ms):
+        secs,ms=divmod(ms,1000);mins,secs=divmod(secs,60);hours,mins=divmod(mins,60)
+        return f"{hours:02}:{mins:02}:{secs:02},{ms:03}"
+    chunks=[]
+    for block in re.split(r"\n[ \t]*\n",normalized.strip()):
+        lines=block.splitlines()
+        if len(lines)<3:raise ValueError("SRT hiển thị không hợp lệ.")
+        m=TIMING.fullmatch(lines[1].strip())
+        if not m:raise ValueError("SRT hiển thị thiếu mốc thời gian.")
+        start=round(_seconds(m.groups()[:4])*1000);end=round(_seconds(m.groups()[4:])*1000)
+        raw="\n".join(lines[2:])
+        # Recognized speech/effect instructions are not dialog text. If removing
+        # them would leave only a name (or nothing), retain the original cue.
+        def clean_tag(match):
+            tag=match.group(0)
+            if tag.startswith("<|"):return " "
+            key=tag[1:-1].strip().casefold()
+            return " " if key in NATIVE_SECONDS or key in EFFECT_SECONDS or PAUSE.fullmatch(key) else tag
+        clean=" ".join(TAGS.sub(clean_tag,raw).split())
+        if not clean or clean.endswith(":"):clean=" ".join(raw.split())
+        # Leave styling in place: do not split HTML/ASS tags across cue boundaries.
+        if re.search(r"<[^>]+>|\{[^}]+\}",clean):
+            chunks.append((start,end,raw));continue
+        wrapped=textwrap.wrap(clean,width=columns,break_long_words=True,break_on_hyphens=False)
+        pages=["\n".join(wrapped[i:i+2]) for i in range(0,len(wrapped),2)]
+        if not pages:pages=[raw]
+        if len(pages)==1 or end-start<len(pages):
+            chunks.append((start,end,pages[0] if len(pages)==1 else raw));continue
+        weights=[max(1,len(page.replace("\n"," "))) for page in pages];total=sum(weights);used=0;last=start
+        for i,(page,weight) in enumerate(zip(pages,weights)):
+            used+=weight
+            stop=end if i==len(pages)-1 else min(end-(len(pages)-1-i),max(last+1,start+round((end-start)*used/total)))
+            chunks.append((last,stop,page));last=stop
+    chunks.sort(key=lambda t:t[0])
+    return "\n\n".join(f"{i}\n{stamp(a)} --> {stamp(b)}\n{line}" for i,(a,b,line) in enumerate(chunks,1))+"\n"

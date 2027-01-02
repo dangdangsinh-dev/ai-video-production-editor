@@ -726,3 +726,24 @@ không tự đổi sang giọng khác. Không trộn dữ liệu bản quyền h
 của AL Voice Clone Pro. Kiểm thử cục bộ dùng worker giọng mô phỏng và
 FFmpeg thật; chưa chạy giao diện Windows hoặc mô hình Voice AI thật trong
 lần tích hợp này. Bản cập nhật vẫn là source preview, không phát hành EXE.
+
+### Đồng hồ lời thoại và phụ đề gọn
+
+- Trong **Hội thoại nhiều vai cho cảnh**, **Dán kịch bản…** và **Sửa lượt /
+  gán giọng**, xem thời lượng ước tính ngay khi gõ hoặc đổi tốc độ/khoảng nghỉ.
+  Đồng hồ lượt tính cả nghỉ sau lượt; đồng hồ cả cảnh so sánh với phần cảnh
+  đo bằng FFprobe sau khi chừa chuyển cảnh. Nếu chưa có clip, chỉ hiện dự
+  đoán, không đoán thời lượng đích. **Voice AI nội bộ** một vai cũng có đồng hồ
+  và nhận thời lượng cảnh khi chọn clip.
+- Ước tính theo số tiếng tiếng Việt (4,2 tiếng/giây ở tốc độ 1×), dấu câu,
+  tốc độ, khoảng nghỉ và thời lượng giả định của hiệu ứng; không gọi mô hình.
+  Giọng, ngắt nhịp và mẫu hiệu ứng thật có thể khác. Chỉ thời lượng WAV/MP3
+  đo sau khi tạo mới quyết định **Dùng cho cảnh**, không khóa theo dự đoán.
+- Khi xem thử và xuất MP4, phụ đề mặc định chữ trắng viền đen nhỏ hơn, nằm
+  gần đáy nhưng chừa lề dưới; văn bản thường được chia tối đa hai dòng một
+  cụm (có điều chỉnh theo tỷ lệ video). Giữ tên nhân vật; ẩn mã biểu cảm
+  được nhận biết ở câu có lời thoại, giữ cue chỉ có hiệu ứng. SRT nguồn và
+  mọi mốc đầu/cuối của từng lượt giữ nguyên. Với câu quá dài, các cụm hiển
+  thị được phân bổ thời gian theo độ dài chữ trong phạm vi cue, chưa phải
+  căn từng từ qua nhận dạng âm thanh. Định dạng đặc biệt có thể xuống dòng
+  khác. Chưa có lựa chọn riêng phông chữ, màu chữ và vị trí cho từng dự án.

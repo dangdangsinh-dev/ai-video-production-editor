@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import threading
 from typing import Callable
-from assembly_workflow import parse_command, read_subtitles
+from assembly_workflow import parse_command, read_subtitles,compact_caption_text,compact_caption_style
 from scene_dialogue import SceneDialogue
 
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)}
@@ -960,11 +960,12 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             duration=float(video.get("duration") or video_info["format"]["duration"])
             if caption_end>duration+0.15:
                 raise ValueError("Phụ đề dài hơn video. Hãy chỉnh mốc thời gian SRT trước khi xuất.")
-            (work/"captions.srt").write_text(caption_text,encoding="utf-8")
+            style,columns=compact_caption_style(width,height)
+            (work/"captions.srt").write_text(compact_caption_text(caption_text,columns),encoding="utf-8")
             rendered=work/"captioned.mp4"
             progress("Đang chèn phụ đề SRT…")
             # Controlled relative filename avoids FFmpeg filter escaping and Windows drive-letter issues.
-            filter_="subtitles=captions.srt:force_style='FontName=Arial,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=0,Alignment=2,MarginV=28,MarginL=20,MarginR=20,WrapStyle=0'"
+            filter_=f"subtitles=captions.srt:force_style='{style}'"
             run_ffmpeg(ffmpeg,["-i",final,"-map","0:v:0","-map","0:a:0?","-vf",filter_,"-c:v","libx264","-preset",preset,"-crf",crf,"-c:a","copy","-movflags","+faststart",rendered],cancelled,cwd=work)
             final=rendered
         if cancelled.is_set():
@@ -3441,7 +3442,11 @@ def gui(smoke=False):
                     raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
                 show_choice(*validated)
                 return True
-            open_local_voice(window,on_audio=use_take,initial_text="" if timed_caption else line.get(),scene=True,palette=UI_COLORS)
+            from local_dialogue_source import scene_dialogue_budget
+            budget=None
+            try:budget=scene_dialogue_budget(target,paths.index(target),len(paths),TRANSITIONS[transition.get()])
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+            open_local_voice(window,on_audio=use_take,initial_text="" if timed_caption else line.get(),scene=True,palette=UI_COLORS,scene_budget=budget)
         def pick_scene_dialogue():
             from local_dialogue_gui import open_local_dialogue
             from scene_dialogue import from_srt

@@ -6,17 +6,22 @@ import threading
 from pathlib import Path
 
 from voice_video_bridge import VoiceClient
+from speech_clock import estimate_speech,clock_text
 from local_voice_source import (CUES, MODES, settings_path, load_settings,
     remember_install, remember_character, choice, label_catalog, normalized_caption, render_take)
 from vietnamese_voice_bridge import checked_character_name, character_voice_key
 from voice_bridge_gui import open_saved_audio
 
 
-def open_local_voice(parent,on_audio=None,*,initial_text="",scene=False,palette=None,character=None,smoke=False):
+def open_local_voice(parent,on_audio=None,*,initial_text="",scene=False,palette=None,character=None,smoke=False,scene_budget=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
     character=checked_character_name(character) if character else None
     if character and not scene:raise ValueError("Nhân vật chỉ dùng cho lời thoại cảnh.")
+    if scene_budget is not None:
+        from local_dialogue_source import numeric
+        if not scene:raise ValueError("Chỉ dùng thời lượng cảnh khi lồng tiếng cảnh.")
+        scene_budget=numeric(scene_budget,.001,3600,"Thời lượng cảnh")
     previous=parent.grab_current()
     win=tk.Toplevel(parent);win.title("Creative Studio Voice AI · "+("Lồng tiếng cảnh" if scene else "Lời thoại phim"))
     win.geometry("650x570");win.minsize(520,505);win.transient(parent);win.grab_set()
@@ -65,6 +70,8 @@ def open_local_voice(parent,on_audio=None,*,initial_text="",scene=False,palette=
     fmt_box=ttk.Combobox(options,textvariable=fmt,values=("wav","mp3"),state="readonly",width=6);fmt_box.pack(side="left",padx=3)
     srt_box=ttk.Checkbutton(options,text="Xuất SRT",variable=srt);srt_box.pack(side="left",padx=5)
     generate=ttk.Button(options,text="Tạo và lưu",style="Primary.TButton");generate.pack(side="right")
+    speech_clock=tk.StringVar(master=win)
+    ttk.Label(body,textvariable=speech_clock,style="Muted.TLabel",wraplength=485).pack(anchor="w",pady=(0,4))
     edit_area=ttk.Frame(body);edit_area.pack(fill="both",expand=True)
     editor=tk.Text(edit_area,height=5,width=1,wrap="word",font=("Segoe UI",11),padx=10,pady=6)
     if palette:editor.configure(bg=palette["field"],fg=palette["text"],insertbackground=palette["text"])
@@ -73,6 +80,10 @@ def open_local_voice(parent,on_audio=None,*,initial_text="",scene=False,palette=
     editor.insert("1.0",initial_text);editor.edit_modified(False)
 
     def update():
+        try:
+            if take:speech_clock.set(clock_text(take.seconds,scene_budget,measured=True))
+            else:speech_clock.set(clock_text(estimate_speech(editor.get("1.0","end-1c"),float(speed.get())),scene_budget)+" · chưa tạo giọng")
+        except (ValueError,TypeError):speech_clock.set("Ước tính: kiểm tra tốc độ và lời thoại.")
         valid=client is not None and voice.get() in voices and not busy
         personal=valid and voices[voice.get()].startswith("profile:")
         for widget in (choose,connect,insert,speed_box,srt_box):widget.configure(state="disabled" if busy else "normal")
@@ -214,6 +225,10 @@ def open_local_voice(parent,on_audio=None,*,initial_text="",scene=False,palette=
         win.update_idletasks();win.update()
         if str(generate.cget("state"))!="disabled":raise RuntimeError("Voice AI allowed generation without catalog")
         if editor.get("1.0","end-1c")!=initial_text:raise RuntimeError("Voice AI initial speech changed")
+        if not speech_clock.get().startswith("Ước tính:"):raise RuntimeError("Thiếu đồng hồ lời thoại.")
+        editor.insert("end"," Chúc bạn một ngày thật đẹp.");win.update();require_text=speech_clock.get()
+        speed.set("1.25");win.update()
+        if speech_clock.get()==require_text:raise RuntimeError("Đồng hồ không cập nhật khi đổi tốc độ.")
         close();return
     poll_id=win.after(120,poll)
     return win

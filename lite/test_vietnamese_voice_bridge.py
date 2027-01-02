@@ -587,6 +587,73 @@ result.write_text(json.dumps(payload),encoding="utf-8")
 """
 
 
+class SpeechClockAndCaptionTests(unittest.TestCase):
+    def test_speeds_pauses_and_live_budget(self):
+        from speech_clock import estimate_speech,estimate_dialogue,clock_text,optional_target
+        import local_dialogue_source as d
+        text="Xin chào, hôm nay trời đẹp."
+        normal=estimate_speech(text)
+        self.assertAlmostEqual(estimate_speech(text,1.25),normal/1.25)
+        self.assertGreater(estimate_speech(text+" Chúng ta đi thôi."),normal)
+        self.assertAlmostEqual(estimate_speech(text+" [nghỉ 1,5s]",1.25,.25),normal/1.25+1.75)
+        self.assertGreater(estimate_speech(text+" [cười]"),normal)
+        self.assertEqual(estimate_speech(""),0)
+        self.assertEqual(optional_target("8,5"),8.5)
+        self.assertIsNone(optional_target(""))
+        for value in ("nan","-1","inf","0","s"):
+            with self.assertRaises(ValueError):optional_target(value)
+        with self.assertRaises(ValueError):estimate_speech(text,float("nan"))
+        with self.assertRaises(ValueError):estimate_speech(text+" [nghỉ 99s]")
+        draft=d.parse_script("Đinh: Xin chào!\nNinh: Em khỏe.")
+        self.assertAlmostEqual(estimate_dialogue(draft["lines"]),sum(estimate_speech(l["text"],l["speed"],l["pause"]) for l in draft["lines"]))
+        self.assertIn("vượt",clock_text(10,8))
+        self.assertIn("còn",clock_text(6,8))
+        self.assertIn("gần vừa",clock_text(8.05,8))
+        self.assertIn("3 ms",clock_text(8.003,8,measured=True))
+        self.assertIn("Ước tính",clock_text(7,8))
+
+    def test_compact_captions_keep_original_boundaries_and_plain_words(self):
+        from assembly_workflow import compact_caption_style,compact_caption_text,read_subtitles
+        text="Đinh: Không sao, chúng ta đi uống cà phê nhé? [cười]"
+        long="Ninh: "+" ".join(["một ngày thật đẹp"]*10)
+        before=f"1\n00:00:00,000 --> 00:00:02,000\n{text}\n\n2\n00:00:02,100 --> 00:00:07,500\n{long}\n"
+        style,columns=compact_caption_style(720,1280)
+        self.assertIn("FontSize=11",style)
+        out=compact_caption_text(before,columns)
+        self.assertNotIn("[cười]",out)
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"test.srt";p.write_text(out,encoding="utf-8")
+            normalized,end,intervals=read_subtitles(p,include_intervals=True)
+        self.assertEqual((end,intervals[0],intervals[1][0]),(7.5,(0,2),2.1))
+        self.assertAlmostEqual(intervals[-1][1],7.5)
+        for i in range(1,len(intervals)-1):self.assertEqual(intervals[i][1],intervals[i+1][0])
+        blocks=normalized.strip().split("\n\n");words=" ".join(" ".join(b.splitlines()[2:]) for b in blocks)
+        self.assertEqual(words,text.replace(" [cười]","")+" "+long)
+        self.assertTrue(all(1<=len(b.splitlines()[2:])<=2 for b in blocks))
+        self.assertIn("[ho]",compact_caption_text("1\n00:00:00,000 --> 00:00:01,000\n[ho]\n",columns))
+        self.assertIn("<i>Chào em</i>",compact_caption_text("1\n00:00:00,000 --> 00:00:01,000\n<i>Chào em</i>\n",columns))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg needed")
+    def test_real_render_compact_caption_lower_region_source_intact(self):
+        from creative_studio_lite import assemble,probe
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve();clip=root/"clip.mp4";srt=root/"source.srt";output=root/"out.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=black:s=160x90:r=30:d=1",
+                            "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+            srt.write_text("1\n00:00:00,000 --> 00:00:00,950\nĐinh: Em đến rồi à? Anh đợi em một lúc rồi. [cười]\n",encoding="utf-8")
+            old=clip.read_bytes(),srt.read_bytes()
+            assemble([clip],output,ratio="9:16",subtitles=srt,progress=lambda _:None,preview=True)
+            data=probe(output,shutil.which("ffprobe"));v=next(x for x in data["streams"] if x["codec_type"]=="video")
+            w,h=v["width"],v["height"]
+            raw=subprocess.check_output([shutil.which("ffmpeg"),"-v","error","-ss","0.4","-i",str(output),"-frames:v","1","-pix_fmt","gray","-f","rawvideo","-"],timeout=30)
+            self.assertEqual(len(raw),w*h)
+            rows=[y for y in range(h) if max(raw[y*w:(y+1)*w])>100]
+            self.assertTrue(rows)
+            self.assertGreater(min(rows),int(h*.70))
+            self.assertLess(max(rows)-min(rows),int(h*.15))
+            self.assertEqual((clip.read_bytes(),srt.read_bytes()),old)
+
+
 class LocalDialogueIntegrationTests(unittest.TestCase):
     def setUp(self):
         import sys

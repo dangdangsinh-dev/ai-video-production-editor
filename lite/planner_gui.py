@@ -1423,6 +1423,13 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         child=open_local_dialogue(w,on_audio=use_take,scene=True,palette=palette,scene_budget=budget,scene_preview=preview_spec)
                     else:
                         opener=open_local_voice if local else open_voice_bridge
+                        if local:
+                            from comfy_bridge import numbered_scene_clip
+                            from local_dialogue_source import scene_dialogue_budget
+                            budget=None
+                            try:budget=scene_dialogue_budget(numbered_scene_clip(existing_folder,count,n),n-1,count,fades[fade.get()])
+                            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+                            kwargs["scene_budget"]=budget
                         child=opener(w,on_audio=use_take,initial_text=old[1] if old and isinstance(old[1],str) else "",scene=True,palette=palette,**kwargs)
                     if child is not None:
                         def bridge_closed(event):

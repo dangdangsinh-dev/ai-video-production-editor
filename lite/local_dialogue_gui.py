@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 import local_dialogue_source as d
+from speech_clock import estimate_speech,estimate_dialogue,clock_text
 from local_voice_source import CUES,MODES,settings_path,load_settings,remember_install,label_catalog
 from voice_video_bridge import VoiceClient
 from voice_bridge_gui import open_saved_audio
@@ -91,10 +92,11 @@ class ParameterSlider:
 
 class LineEditor:
     """Compact, scrollable editor with fixed actions and a visible preset picker."""
-    def __init__(self,parent,old,characters,mapping,on_save,*,palette=None,adding=False,default_pause=.3):
+    def __init__(self,parent,old,characters,mapping,on_save,*,palette=None,adding=False,default_pause=.3,scene_budget=None,other_seconds=0.):
         import tkinter as tk
         from tkinter import ttk,messagebox
         self.parent=parent;self.mapping=mapping;self.on_save=on_save;self.default_pause=default_pause
+        self.scene_budget=scene_budget;self.other_seconds=other_seconds
         self.win=child=tk.Toplevel(parent);child.title("Thêm lượt thoại" if adding else "Sửa lượt và gán giọng")
         # Work on the user's 1366x768 display as well as smaller/high-DPI work areas.
         width=min(760,max(560,child.winfo_screenwidth()-60))
@@ -150,7 +152,11 @@ class LineEditor:
         cue_row=ttk.Frame(area);cue_row.pack(fill="x",pady=(4,4))
         ttk.Combobox(cue_row,textvariable=self.cue,values=CUES,state="readonly",width=20).pack(side="left",fill="x",expand=True)
         ttk.Button(cue_row,text="Chèn biểu cảm",command=self.insert_cue).pack(side="right",padx=(5,0))
-        editor_wrap=ttk.Frame(area);editor_wrap.pack(fill="x",pady=(0,8))
+        self.clock=tk.StringVar(master=child)
+        self.clock_label=ttk.Label(area,textvariable=self.clock,style="Muted.TLabel",wraplength=500)
+        self.clock_label.pack(anchor="w",fill="x",pady=(0,3))
+        self.clock_label.bind("<Configure>",lambda e:self.clock_label.configure(wraplength=max(200,e.width)))
+        editor_wrap=ttk.Frame(area);editor_wrap.pack(fill="x",pady=(0,6))
         self.editor=tk.Text(editor_wrap,height=4,width=20,wrap="word",padx=8,pady=5,bg=colors["field"],fg=colors["text"],insertbackground=colors["text"])
         self.editor.pack(side="left",fill="x",expand=True)
         editor_scroll=ttk.Scrollbar(editor_wrap,orient="vertical",command=self.editor.yview)
@@ -159,6 +165,7 @@ class LineEditor:
         def count(_e=None):
             self.counter.set(f"{len(self.editor.get('1.0','end-1c'))}/{d.MAX_LINE} ký tự")
             self.editor.edit_modified(False)
+            self.update_clock()
         self.editor.bind("<<Modified>>",count);count()
 
         # Preset comes BEFORE the parameter controls; it cannot be pushed off
@@ -171,7 +178,7 @@ class LineEditor:
         initial={"speed":old["speed"],"pause":old["pause"],**old["changer"]}
         self.params={}
         for i,key in enumerate(SLIDER_SPECS):
-            slider=ParameterSlider(grid,key,initial[key]);self.params[key]=slider
+            slider=ParameterSlider(grid,key,initial[key],on_change=lambda _v:self.update_clock() if len(self.params)==len(SLIDER_SPECS) else None);self.params[key]=slider
             slider.frame.grid(row=i//2,column=i%2,sticky="ew",padx=(0,8) if i%2==0 else (8,0),pady=(0,4))
         reset_row=ttk.Frame(grid);reset_row.grid(row=2,column=1,sticky="sew",padx=(8,0),pady=(0,4))
         self.reset_button=ttk.Button(reset_row,text="Đặt lại thông số",command=self.reset)
@@ -180,7 +187,19 @@ class LineEditor:
         for widget in (self.name_box,self.voice_box,self.editor,self.preset_box,self.reset_button,*(p.scale for p in self.params.values())):
             widget.bind("<FocusIn>",self.reveal,add="+")
         child.bind("<Destroy>",self.cleanup,add="+")
+        self.update_clock()
         child.grab_set()
+
+    def update_clock(self):
+        if not hasattr(self,"params") or len(self.params)!=len(SLIDER_SPECS):return
+        try:
+            values=self.values()
+            seconds=estimate_speech(self.editor.get("1.0","end-1c"),values["speed"],values["pause"])
+            note=f"Lượt ≈ {seconds:.2f} s (gồm nghỉ)"
+            if self.scene_budget is not None:
+                note+=(" · Cả cảnh "+clock_text(self.other_seconds+seconds,self.scene_budget) if self.other_seconds is not None else " · Kiểm tra các lượt còn lại")
+            self.clock.set(note)
+        except (ValueError,TypeError):self.clock.set("Ước tính: kiểm tra lời thoại/thông số.")
 
     def reveal(self,event):
         self.win.update_idletasks()
@@ -446,7 +465,9 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
     mode_box=ttk.Combobox(toolbar,textvariable=mode,values=MODES,state="readonly",width=10);mode_box.pack(side="left",padx=(0,5));controls.append((mode_box,"readonly"))
     paste=button(toolbar,"Dán kịch bản…");load=button(toolbar,"Mở JSON…");save=button(toolbar,"Lưu JSON…")
     recall=button(toolbar,"Nạp giọng vai đã lưu")
-    ttk.Label(body,textvariable=summary,style="Muted.TLabel").pack(anchor="w",pady=(4,5))
+    ttk.Label(body,textvariable=summary,style="Muted.TLabel").pack(anchor="w",pady=(4,2))
+    draft_clock=tk.StringVar(master=win)
+    ttk.Label(body,textvariable=draft_clock,style="Muted.TLabel").pack(anchor="w",pady=(0,5))
     table=ttk.Frame(body);table.pack(fill="both",expand=True)
     columns=("n","speaker","voice","text","speed","gap","fx","start","end")
     tree=ttk.Treeview(table,columns=columns,show="headings",selectmode="browse",height=6)
@@ -500,6 +521,8 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
                 timing_note+=" · "+scene_delta_label(delta)
         summary.set(f"{len(project['characters'])} vai · {len(project['lines'])}/40 lượt · {sum(len(x['text']) for x in project['lines'])}/3000 ký tự · {missing()} vai chưa có giọng khả dụng"+
             (f" · {take.audio.seconds:.3f} giây" if take else "")+timing_note)
+        try:draft_clock.set(clock_text(take.audio.seconds,scene_budget,measured=True) if take else clock_text(estimate_dialogue(project["lines"]),scene_budget)+" · dự đoán, chưa tạo giọng")
+        except ValueError:draft_clock.set("Ước tính: kiểm tra khoảng nghỉ hoặc lời thoại.")
         update()
 
     def replace(new,index=None):
@@ -552,9 +575,19 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         area=ttk.Frame(child,padding=12);area.pack(fill="both",expand=True)
         ttk.Label(area,text="Mỗi dòng: Tên nhân vật: Lời thoại.").pack(anchor="w")
         row=ttk.Frame(area);row.pack(side="bottom",fill="x",pady=5)
+        script_clock=tk.StringVar(master=child)
+        ttk.Label(area,textvariable=script_clock,style="Muted.TLabel",wraplength=570).pack(anchor="w",pady=4)
         editor=tk.Text(area,wrap="word",height=8,padx=10,pady=5)
         if palette:editor.configure(bg=palette["field"],fg=palette["text"],insertbackground=palette["text"])
         editor.pack(fill="both",expand=True);editor.insert("1.0","\n".join(f"{line['speaker']}: {line['text']}" for line in project["lines"]))
+        def count_script(_event=None):
+            if _event is not None and not editor.edit_modified():return
+            editor.edit_modified(False)
+            try:
+                draft=d.parse_script(editor.get("1.0","end-1c"),project["mode"],project)
+                script_clock.set(clock_text(estimate_dialogue(draft["lines"]),scene_budget)+" · tốc độ mặc định, chưa tạo giọng")
+            except ValueError:script_clock.set("Ước tính: nhập từng dòng Tên nhân vật: Lời thoại.")
+        editor.bind("<<Modified>>",count_script);count_script()
         def close_child():child.destroy();win.grab_set()
         def apply():
             try:new=d.parse_script(editor.get("1.0","end-1c"),project["mode"],project)
@@ -590,8 +623,11 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         def apply(line,key):
             new=d.edit_turn(project,index,line,key)
             replace(new,index if index is not None else len(new["lines"])-1)
+        try:other=estimate_dialogue([line for i,line in enumerate(project["lines"]) if i!=index])
+        except ValueError:other=None
         return LineEditor(win,old,project["characters"],mapping,apply,palette=palette,
-                          adding=index is None,default_pause=0 if index is None or index==len(project["lines"])-1 else .3)
+                          adding=index is None,default_pause=0 if index is None or index==len(project["lines"])-1 else .3,
+                          scene_budget=scene_budget,other_seconds=other)
 
     def remove_selected():
         i=selected()
@@ -771,6 +807,12 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         from types import SimpleNamespace
         editor.reveal(SimpleNamespace(widget=editor.preset_box));editor.win.update_idletasks()
         require(visible(editor.preset_box,editor.canvas),"Không cuộn tới kiểu biến đổi giọng được.")
+        require(editor.clock.get().startswith("Lượt ≈"),"Thiếu đồng hồ trong ô lời thoại.")
+        prior_clock=editor.clock.get();editor.params["speed"].move(1.25)
+        require(editor.clock.get()!=prior_clock,"Đồng hồ không cập nhật khi đổi tốc độ.")
+        prior_clock=editor.clock.get();editor.editor.insert("end"," Xin chào.");editor.win.update()
+        require(editor.clock.get()!=prior_clock,"Đồng hồ không cập nhật khi gõ lời thoại.")
+        editor.editor.delete("1.0","end");editor.editor.insert("1.0",original["lines"][1]["text"]);editor.win.update()
         editor.reset_button.invoke()
         require(editor.values()=={"speed":1,"pause":.3,"pitch":0,"volume":0,"strength":100},"Đặt lại thông số không đúng.")
         editor.preset_box.current(list(d.PRESETS).index("robot"))
