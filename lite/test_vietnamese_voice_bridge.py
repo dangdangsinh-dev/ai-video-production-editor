@@ -662,6 +662,66 @@ class LocalDialogueIntegrationTests(unittest.TestCase):
         self.assertIn("Vâng, đi thôi anh! [cười]",out.with_suffix(".srt").read_text(encoding="utf-8"))
         self.assertEqual(result.take.verify(),result.take)
 
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg needed")
+    def test_microfit_three_milliseconds_over_budget_no_voice_regeneration(self):
+        from creative_studio_lite import timecode,probe
+        from voice_video_bridge import digest
+        from local_dialogue_gui import scene_delta_label
+        d=self.d
+        self.project["lines"]=[
+            d.make_line("Đinh","Em đến rồi à?",speed=1.25,pause=0),
+            d.make_line("Ninh","Em xin lỗi nhé.",speed=1.20,pause=0),
+            d.make_line("Đinh","Đi uống cà phê nhé?",speed=1.25,pause=0),
+            d.make_line("Ninh","Vâng, đi thôi anh! [cười]",speed=1.16,pause=0),
+        ]
+        p=d.validate_project(self.project,draft=False)
+        audio=self.root/"Sát giới hạn.wav";srt=audio.with_suffix(".srt")
+        subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i",
+                        "sine=frequency=440:sample_rate=48000:duration=8.003",str(audio)],check=True,timeout=30)
+        bounds=[0,2363,4170,6610,8003]
+        turns=tuple(d.TurnTiming(i+1,line["speaker"],line["text"],bounds[i],bounds[i+1])
+                    for i,line in enumerate(p["lines"]))
+        caption="\n".join(f"{t.speaker}: {t.text}" for t in turns)
+        srt.write_text("\n".join(f"{t.number}\n{timecode(t.start_ms)} --> {timecode(t.end_ms)}\n{t.speaker}: {t.text}\n" for t in turns),encoding="utf-8")
+        take=d.DialogueTake(d.LocalTake(audio,caption,8.003,digest(audio),srt,digest(srt)),turns).verify()
+        before=(audio.read_bytes(),srt.read_bytes())
+        self.assertEqual(scene_delta_label(8.003-8),"Vượt 3 ms")
+        self.assertIsNone(d.microfit_target(8.14,8,"wav"))
+        self.assertIsNone(d.microfit_target(.103,.1,"wav"))
+        with patch.object(self.client,"dialogue",side_effect=AssertionError("Must not regenerate for 3ms")):
+            for fmt in ("wav","mp3"):
+                with self.subTest(fmt=fmt):
+                    result=d.fit_dialogue_take(self.client,self.root/("Căn tinh-"+fmt+"."+fmt),p,take,8,catalog=self.keys)
+                    self.assertEqual(result.attempts,0)
+                    self.assertGreater(result.correction_rate,1)
+                    self.assertLessEqual(result.correction_rate,1.02)
+                    self.assertLessEqual(result.take.audio.seconds,8)
+                    data=probe(result.take.audio.path,shutil.which("ffprobe"))
+                    self.assertLessEqual(float(data["format"]["duration"]),8)
+                    self.assertLessEqual(result.take.turns[-1].end_ms,8000)
+                    d.verify_timeline(result.project,d._fit_timing_receipt(result.take),result.take.audio.srt)
+                    d.timeline_revision(result.project,result.take,result.project)
+                    self.assertEqual(result.project["characters"],p["characters"])
+                    for old,new in zip(p["lines"],result.project["lines"]):
+                        for key in ("speaker","text","changer","speed"):self.assertEqual(old[key],new[key])
+                        self.assertLessEqual(new["pause"],.001)
+                    self.assertEqual((audio.read_bytes(),srt.read_bytes()),before)
+                    self.assertEqual(result.take.verify(),result.take)
+                    if fmt=="wav":wav_result=result
+            out=self.root/"Invalid.wav"
+            with self.assertRaises(ValueError):
+                d.fit_dialogue_take(self.client,out,p,take,8,catalog=self.keys,measure=lambda _:8.01)
+            self.assertFalse(out.exists());self.assertFalse(out.with_suffix(".srt").exists())
+        clip=self.root/"Cảnh 8s.mp4"
+        subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i",
+                        "color=c=blue:s=160x90:r=30:d=8","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+        spec=d.make_scene_preview(clip,0,1,0,"9:16",0,100)
+        output=self.root/"Xem thử căn tinh.mp4"
+        self.assertEqual(d.render_scene_preview(spec,wav_result.take,output),output.resolve())
+        data=probe(output,shutil.which("ffprobe"))
+        self.assertTrue(any(x.get("codec_type")=="audio" for x in data["streams"]))
+        self.assertEqual((audio.read_bytes(),srt.read_bytes()),before)
+
     def test_fit_uses_gaps_before_speed_and_rejects_impossible_duration(self):
         d=self.d;take=self.render()
         plan=d.scene_fit_plan(self.project,take,.8)

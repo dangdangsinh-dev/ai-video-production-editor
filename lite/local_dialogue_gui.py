@@ -18,6 +18,15 @@ def display_time(ms):
     return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
 
 
+def scene_delta_label(delta):
+    """Do not show a positive overrun as 'Vượt 0.00s'."""
+    import math
+    label="Vượt" if delta>0 else "Còn"
+    seconds=abs(delta)
+    if 0<seconds<.01:return f"{label} {max(1,math.ceil(seconds*1000-1e-8))} ms"
+    return f"{label} {seconds:.2f}s"
+
+
 # (label, lower, upper, step, unit, decimals)
 SLIDER_SPECS={
     "speed":("Tốc độ",.75,1.25,.01,"×",2),
@@ -351,7 +360,7 @@ class DialogueTimeline:
             c.create_text(x-4,29,text="Giới hạn cảnh",anchor="e",fill="#F2BA61",font=("Segoe UI",9))
         t=rows[self.index]
         timing="Ước tính nếu tạo lại" if dirty else "Mốc đo từ bản thu"
-        self.status.set(f"{timing} · {seconds:.2f}s"+(f" / cảnh {self.budget:.2f}s" if self.budget is not None else ""))
+        self.status.set(f"{timing} · {seconds:.3f}s"+(f" / cảnh {self.budget:.3f}s · {scene_delta_label(seconds-self.budget)}" if self.budget is not None else ""))
         self.detail.set(f"Lượt {t.number} · {t.speaker} · bắt đầu {display_time(t.start_ms)} · kết thúc {display_time(t.end_ms)}"
                         +f" · đọc {t.seconds:.2f}s")
         can_preview=not dirty and self.preview_spec is not None and self.budget is not None and seconds<=self.budget
@@ -485,12 +494,12 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
             keep=max(0,min(index if index is not None else 0,len(project["lines"])-1));tree.selection_set(str(keep));tree.see(str(keep))
         timing_note=""
         if scene:
-            timing_note=(f" · Phần cảnh: {scene_budget:.2f}s" if scene_budget is not None else " · Chưa xác định thời lượng cảnh")
+            timing_note=(f" · Phần cảnh: {scene_budget:.3f}s" if scene_budget is not None else " · Chưa xác định thời lượng cảnh")
             if take and scene_budget is not None:
                 delta=take.audio.seconds-scene_budget
-                timing_note+=f" · Vượt {delta:.2f}s" if delta>0 else f" · Còn {max(0,-delta):.2f}s"
+                timing_note+=" · "+scene_delta_label(delta)
         summary.set(f"{len(project['characters'])} vai · {len(project['lines'])}/40 lượt · {sum(len(x['text']) for x in project['lines'])}/3000 ký tự · {missing()} vai chưa có giọng khả dụng"+
-            (f" · {take.audio.seconds:.2f} giây" if take else "")+timing_note)
+            (f" · {take.audio.seconds:.3f} giây" if take else "")+timing_note)
         update()
 
     def replace(new,index=None):
@@ -606,14 +615,21 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         if busy or not client or not take or scene_budget is None or take.audio.seconds<=scene_budget:return
         try:
             p=d.checked_render_project(project,voices.values(),consent.get())
-            plan=d.scene_fit_plan(p,take,scene_budget)
+            target=d.microfit_target(take.audio.seconds,scene_budget,fmt.get())
+            if target is not None:
+                # The confirmed correction is much smaller than a new TTS read.
+                note=(f"Căn tinh bản thu sát giới hạn tới khoảng {target:.3f}s.\n"
+                      f"Hiệu chỉnh tốc độ toàn bản thu khoảng {(take.audio.seconds/target-1)*100:.2f}% (tối đa 2%); cao độ đổi rất nhẹ.\n"
+                      "Không cắt lời, không tạo lại giọng. Căn lại toàn bộ mốc SRT theo âm thanh mới.\n")
+            else:
+                plan=d.scene_fit_plan(p,take,scene_budget)
+                changes=sum(a["speed"]!=b["speed"] or a["pause"]!=b["pause"] for a,b in zip(p["lines"],plan.project["lines"]))
+                note=(f"Dự kiến {plan.estimated_seconds:.2f}s · chỉnh {changes} lượt, ưu tiên giảm nghỉ rồi tăng tốc tối đa 1,25×.\n"
+                      "Tạo lại tối đa 2 lần; nếu chỉ còn vượt rất ít, căn tinh âm thanh/SRT tối đa 2% (cao độ đổi rất nhẹ).\n")
         except Exception as ex:warn(ex);return
-        changes=sum(a["speed"]!=b["speed"] or a["pause"]!=b["pause"] for a,b in zip(p["lines"],plan.project["lines"]))
         if not messagebox.askyesno("Căn vừa cảnh",
-                f"Bản thu {take.audio.seconds:.2f}s / cảnh {scene_budget:.2f}s.\n"
-                f"Dự kiến {plan.estimated_seconds:.2f}s · chỉnh {changes} lượt, ưu tiên giảm nghỉ rồi tăng tốc tối đa 1,25×.\n"
-                "Giữ nguyên lời thoại, giọng và hiệu ứng. Tạo lại tối đa 2 lần; chỉ lưu nếu thời lượng đo được vừa cảnh.\n"
-                "Bản thu cũ được giữ nguyên. Tiếp tục?",parent=win):return
+                f"Bản thu {take.audio.seconds:.3f}s / cảnh {scene_budget:.3f}s · {scene_delta_label(take.audio.seconds-scene_budget)}.\n"
+                +note+"Chỉ lưu nếu thời lượng đo được vừa cảnh. Bản thu cũ được giữ nguyên. Tiếp tục?",parent=win):return
         output=filedialog.asksaveasfilename(parent=win,defaultextension="."+fmt.get(),
             initialfile=take.audio.path.stem+"-vua-canh."+fmt.get(),filetypes=[("Âm thanh","*."+fmt.get())])
         if not output:return
@@ -696,7 +712,9 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
                 status.set(f"Đã kết nối · {len(voices)} giọng. Chọn lượt và gán giọng."+(" Không lưu được cấu hình." if problem else ""))
             elif kind=="fit":
                 project=d.validate_project(value.project);take=value.take
-                status.set(f"Đã căn {take.audio.seconds:.2f}s / {scene_budget:.2f}s sau {value.attempts} lần thử. WAV/MP3 và SRT mới; nghe thử rồi Dùng cho cảnh.")
+                if value.correction_rate>1:
+                    status.set(f"Đã căn tinh {(value.correction_rate-1)*100:.2f}%: {take.audio.seconds:.3f}s / {scene_budget:.3f}s. Âm thanh và SRT mới; nghe thử rồi Dùng cho cảnh.")
+                else:status.set(f"Đã căn {take.audio.seconds:.2f}s / {scene_budget:.2f}s sau {value.attempts} lần thử. WAV/MP3 và SRT mới; nghe thử rồi Dùng cho cảnh.")
             elif kind=="preview":
                 status.set("Đã lưu MP4 xem thử: "+value.name+" · Chưa gán bản thu hoặc xuất phim chính thức.")
                 try:
@@ -786,6 +804,15 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
                     patch.object(filedialog,"asksaveasfilename") as choose_output:
                 fit.invoke()
                 require(confirm.called and not choose_output.called and not busy,"Hủy căn vừa cảnh vẫn khởi chạy.")
+            take.audio.seconds=scene_budget+.003;refresh()
+            require("Vượt 3 ms" in summary.get() and fit.instate(["!disabled"]) and use.instate(["disabled"]),
+                    "Vượt 3 ms bị làm tròn về 0 hoặc không hiện nút căn tinh.")
+            with patch.object(d,"scene_fit_plan",side_effect=AssertionError("Không cần tạo lại giọng để căn tinh")), \
+                    patch.object(messagebox,"askyesno",return_value=False) as confirm, \
+                    patch.object(filedialog,"asksaveasfilename") as choose_output:
+                fit.invoke()
+                require(confirm.called and "Căn tinh" in confirm.call_args.args[1] and not choose_output.called,
+                        "Căn tinh không xác nhận đúng hoặc hủy vẫn khởi chạy.")
             take.audio.seconds=scene_budget-.2;refresh()
             require(fit.instate(["disabled"]) and use.instate(["!disabled"]),"Bản thu vừa cảnh vẫn bị chặn.")
             require(timeline_button.instate(["!disabled"]),"Đã có bản thu nhưng khóa timeline.")

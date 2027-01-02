@@ -359,11 +359,113 @@ def scene_fit_plan(project,take,budget):
     return FitPlan(validate_project(p,draft=False),estimate_seconds,budget)
 
 
+# Tiny overrun: a uniform sample-rate correction maps every PCM boundary to
+# the same time scale, unlike a fresh (variable) model inference or trimming.
+# Never apply it to a substantial mismatch; user must confirm the new file.
+MICROFIT_OVERRUN=.10
+MICROFIT_MAX_RATE=1.02
+
+
+def microfit_target(seconds,budget,fmt):
+    """Return a conservative target when the final correction is at most 2%."""
+    if fmt not in ("wav","mp3"):raise ValueError("Chọn WAV hoặc MP3.")
+    seconds=numeric(seconds,.001,3600,"Thời lượng bản thu")
+    budget=numeric(budget,.001,3600,"Thời lượng cảnh")
+    # Leave room for normalizing to 30 FPS and, for MP3, encoder padding.
+    target=budget-min(.080 if fmt=="mp3" else .050,budget*.01)
+    if 0<seconds-budget<=MICROFIT_OVERRUN+1e-8 and target>0 and seconds/target<=MICROFIT_MAX_RATE:
+        return target
+    return None
+
+
 @dataclass(frozen=True)
 class FitResult:
     project:dict
     take:DialogueTake
     attempts:int
+    correction_rate:float=1.
+
+
+def _fit_timing_receipt(take):
+    return {"timeline":[{"turn":t.number,"speaker":t.speaker,"text":t.text,
+        "start_ms":t.start_ms,"end_ms":t.end_ms} for t in take.turns],"seconds":take.audio.seconds}
+
+
+def _microfit_candidate(project,take,output,budget,target,measure):
+    """Resample all of the verified take, then scale all subtitle boundaries.
+
+    FFmpeg decodes both formats into PCM. Uniform rate correction preserves the
+    waveform order and relative timing with a tiny corresponding pitch change;
+    no speech is cut and no voice model is called. The reported model speed
+    stays as the original synthesis setting; only measured pauses are updated.
+    """
+    import threading,wave
+    from creative_studio_lite import executable,run_ffmpeg,timecode
+    from voice_video_bridge import digest
+    p=validate_project(project,draft=False);take.verify()
+    verify_timeline(p,_fit_timing_receipt(take),take.audio.srt)
+    ffmpeg=executable("ffmpeg");cancel=threading.Event()
+    work=Path(output).parent;original_pcm=work/"micro-source.wav";adjusted=work/"micro-adjusted.wav"
+    run_ffmpeg(ffmpeg,["-i",take.audio.path,"-map","0:a:0","-vn","-ar","48000","-c:a","pcm_s16le",original_pcm],cancel)
+    with wave.open(str(original_pcm),"rb") as audio:
+        frames=audio.getnframes();rate=audio.getframerate();channels=audio.getnchannels()
+        if rate!=48000 or channels not in (1,2) or audio.getsampwidth()!=2 or frames<=0:
+            raise ValueError("Không đọc được PCM để căn tinh.")
+    if abs(frames/rate-take.audio.seconds)>.030:
+        raise ValueError("Thời lượng giải mã không khớp bản thu; cần tạo lại hội thoại.")
+    new_rate=math.ceil(frames/target)
+    factor=new_rate/rate
+    if not 1<factor<=MICROFIT_MAX_RATE:
+        raise ValueError("Cần căn quá 2%; hãy rút ngắn câu hoặc dùng Căn vừa cảnh thông thường.")
+    run_ffmpeg(ffmpeg,["-i",original_pcm,"-map","0:a:0","-af",f"asetrate={new_rate},aresample={rate}",
+                       "-c:a","pcm_s16le",adjusted],cancel)
+    with wave.open(str(adjusted),"rb") as audio:
+        if (audio.getframerate(),audio.getnchannels(),audio.getsampwidth())!=(rate,channels,2):
+            raise ValueError("PCM căn tinh không đúng định dạng.")
+        new_frames=audio.getnframes();seconds=new_frames/rate
+    if new_frames<=0 or abs(new_frames-frames/factor)>2 or seconds>target+.00005:
+        raise ValueError("Căn tinh không đạt số mẫu âm thanh dự kiến; giữ bản thu cũ.")
+    # Map from the old verified receipt to the actual new PCM frame count.
+    scale=seconds/take.audio.seconds
+    turns=tuple(TurnTiming(t.number,t.speaker,t.text,round(t.start_ms*scale),round(t.end_ms*scale))
+                for t in take.turns)
+    if any(t.end_ms<=t.start_ms or (i and t.start_ms<turns[i-1].end_ms) for i,t in enumerate(turns)):
+        raise ValueError("Mốc phụ đề sau căn tinh không hợp lệ.")
+    for i,line in enumerate(p["lines"]):
+        end=turns[i].end_ms/1000
+        next_start=turns[i+1].start_ms/1000 if i+1<len(turns) else seconds
+        line["pause"]=round(max(0,next_start-end),8)
+    p=validate_project(p,draft=False)
+    output=Path(output)
+    if output.suffix.lower()==".mp3":
+        # Verify the actual encoded duration in addition to the PCM duration.
+        run_ffmpeg(ffmpeg,["-i",adjusted,"-map","0:a:0","-c:a","libmp3lame","-b:a","192k",output],cancel)
+    else:publish_new(adjusted,output)
+    srt=output.with_suffix(".srt")
+    blocks=[f"{t.number}\n{timecode(t.start_ms)} --> {timecode(t.end_ms)}\n{t.speaker}: {t.text}\n" for t in turns]
+    srt.write_text("\n".join(blocks),encoding="utf-8")
+    measured=measure(output)
+    if (type(measured) not in (int,float) or not math.isfinite(measured) or measured<=0
+            or max(measured,seconds)>budget or turns[-1].end_ms>math.floor(budget*1000)):
+        raise ValueError("Bản thu căn tinh vẫn vượt thời lượng cảnh sau mã hóa; không lưu.")
+    result=DialogueTake(LocalTake(output.resolve(),take.audio.caption,seconds,digest(output),srt.resolve(),digest(srt)),turns)
+    verify_timeline(p,_fit_timing_receipt(result),srt);result.verify();take.verify()
+    return p,result,factor
+
+
+def _publish_fit(project,candidate,original,output,attempts,correction_rate=1.):
+    from dataclasses import replace
+    from local_voice_source import file_signature
+    candidate.verify();original.verify();subtitle=output.with_suffix(".srt")
+    publish_new(candidate.audio.srt,subtitle);stamp=file_signature(subtitle)
+    try:publish_new(candidate.audio.path,output)
+    except BaseException:
+        try:
+            if file_signature(subtitle)==stamp:subtitle.unlink()
+        except OSError:pass
+        raise
+    final=replace(candidate,audio=replace(candidate.audio,path=output.resolve(),srt=subtitle.resolve()))
+    return FitResult(project,final.verify(),attempts,correction_rate)
 
 
 def fit_dialogue_take(client,output,project,original,budget,*,catalog,consent=False,measure=None):
@@ -372,8 +474,6 @@ def fit_dialogue_take(client,output,project,original,budget,*,catalog,consent=Fa
     All trial files stay in a private temporary directory. If no fit is
     achieved, the caller's current project, audio and SRT remain untouched.
     """
-    from dataclasses import replace
-    from local_voice_source import file_signature
     from quality_check import duration,local_probe
     from creative_studio_lite import executable
     p=checked_render_project(project,catalog,consent);original.verify()
@@ -391,12 +491,17 @@ def fit_dialogue_take(client,output,project,original,budget,*,catalog,consent=Fa
             data=local_probe(path,binary)
             stream=next((x for x in data["streams"] if x.get("codec_type")=="audio"),None)
             return duration(stream,data) if stream else None
+    fmt=output.suffix.lower()[1:]
     with tempfile.TemporaryDirectory(prefix=".cstudio-fit-",dir=output.parent) as directory:
-        current=original
+        work=Path(directory);current=original
+        target=microfit_target(current.audio.seconds,budget,fmt)
+        if target is not None:
+            p,new,rate=_microfit_candidate(p,current,work/("micro."+fmt),budget,target,measure)
+            return _publish_fit(p,new,original,output,0,rate)
         for attempt in range(1,FIT_ATTEMPTS+1):
             plan=scene_fit_plan(p,current,budget)
             if plan.project==p:raise ValueError("Không còn thông số để căn vừa cảnh.")
-            candidate=render_dialogue_take(client,Path(directory)/f"fit-{attempt}{output.suffix.lower()}",
+            candidate=render_dialogue_take(client,work/f"fit-{attempt}{output.suffix.lower()}",
                                            plan.project,catalog=catalog,consent=consent)
             measured=measure(candidate.audio.path)
             if type(measured) not in (int,float) or not math.isfinite(measured) or measured<=0:
@@ -404,22 +509,17 @@ def fit_dialogue_take(client,output,project,original,budget,*,catalog,consent=Fa
             p=plan.project;current=candidate
             if (max(measured,candidate.audio.seconds)<=budget
                     and candidate.turns[-1].end_ms<=math.floor(budget*1000)):
-                candidate.verify();original.verify()
-                publish_new(candidate.audio.srt,subtitle);stamp=file_signature(subtitle)
-                try:publish_new(candidate.audio.path,output)
-                except BaseException:
-                    try:
-                        if file_signature(subtitle)==stamp:subtitle.unlink()
-                    except OSError:pass
-                    raise
-                final=replace(candidate,audio=replace(candidate.audio,path=output.resolve(),srt=subtitle.resolve()))
-                return FitResult(p,final.verify(),attempt)
-            # If encoded padding alone exceeded the limit, leave current take
-            # untouched and report rather than silently accepting a bad fit.
+                return _publish_fit(p,candidate,original,output,attempt)
+            # Tiny residual overrun after synthesis: avoid another unpredictable
+            # inference. Coded padding alone is handled using the PCM duration.
+            target=microfit_target(max(measured,current.audio.seconds),budget,fmt)
+            if target is not None:
+                p,new,rate=_microfit_candidate(p,current,work/("micro."+fmt),budget,target,measure)
+                return _publish_fit(p,new,original,output,attempt,rate)
             if candidate.audio.seconds<=budget:
-                raise ValueError(f"Bản thu mới {measured:.2f}s vẫn vượt cảnh {budget:.2f}s sau mã hóa. "
+                raise ValueError(f"Bản thu mới {measured:.3f}s vẫn vượt cảnh {budget:.3f}s sau mã hóa. "
                                  "Hãy giảm thêm thời lượng lời thoại.")
-        raise ValueError(f"Sau {FIT_ATTEMPTS} lần thử, bản thu vẫn dài {max(measured,current.audio.seconds):.2f}s / {budget:.2f}s. "
+        raise ValueError(f"Sau {FIT_ATTEMPTS} lần thử, bản thu vẫn dài {max(measured,current.audio.seconds):.3f}s / {budget:.3f}s. "
                          "Giữ nguyên bản thu cũ; hãy rút ngắn lời thoại hoặc dùng cảnh dài hơn.")
 
 

@@ -686,6 +686,17 @@ mới, sau đó **Dùng cho cảnh** để xác nhận gán. Không tự gán, k
 clip/chuyển cảnh/nhạc nền. Nếu thiếu clip hoặc thời lượng luồng video
 không xác định, không tự đoán thời lượng; chức năng căn bị khóa.
 
+Nếu bản thu chỉ vượt tối đa 0,10 giây và hiệu chỉnh tốc độ toàn bản thu
+không quá 2%, **Căn vừa cảnh…** đề xuất **Căn tinh** sau khi xác nhận,
+không cần chạy lại mô hình Voice AI. Ví dụ: 8,003 giây / cảnh 8 giây
+hiển thị vượt 3 ms, không làm tròn thành 0,00 giây. Căn tinh bằng
+FFmpeg, giữ thứ tự toàn bộ âm thanh (không cắt), cao độ có thể thay đổi
+rất nhẹ; dịch mọi mốc SRT theo thời lượng PCM mới và chừa biên nhỏ cho
+khung hình/mã hóa. Kiểm tra lại FFprobe, chỉ mở **Dùng cho cảnh** khi
+bản thu đã vừa cảnh thực sự. Lưu tệp mới, giữ tệp cũ và thông số tốc độ
+tạo giọng ban đầu. Căn tinh cũng có thể xử lý phần vượt nhỏ còn lại sau
+khi tạo lại hội thoại, theo xác nhận từ đầu.
+
 **Timeline hội thoại:** sau khi đã tạo bản thu (toàn phim hoặc theo cảnh),
 bấm **Timeline hội thoại…** ở hàng định dạng. Mỗi nhân vật có một làn
 màu, các khối là từng lượt thoại theo mốc PCM đo thực tế (mốc từ đầu bản
