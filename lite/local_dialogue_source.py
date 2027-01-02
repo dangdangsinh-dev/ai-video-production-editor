@@ -421,3 +421,129 @@ def fit_dialogue_take(client,output,project,original,budget,*,catalog,consent=Fa
                                  "Hãy giảm thêm thời lượng lời thoại.")
         raise ValueError(f"Sau {FIT_ATTEMPTS} lần thử, bản thu vẫn dài {max(measured,current.audio.seconds):.2f}s / {budget:.2f}s. "
                          "Giữ nguyên bản thu cũ; hãy rút ngắn lời thoại hoặc dùng cảnh dài hơn.")
+
+
+def timeline_revision(project,take,revision):
+    """Validate a timing-only revision against the actual immutable take.
+
+    Predictions are never exported as subtitles. The actual Voice AI render
+    measures fresh PCM boundaries; subsequent turns move with the revision.
+    The first turn still starts at zero and the final pause is preserved.
+    """
+    p=validate_project(project,draft=False);new=validate_project(revision,draft=False);take.verify()
+    timeline=[{"turn":t.number,"speaker":t.speaker,"text":t.text,
+               "start_ms":t.start_ms,"end_ms":t.end_ms} for t in take.turns]
+    verify_timeline(p,{"timeline":timeline,"seconds":take.audio.seconds},take.audio.srt)
+    estimate_timeline(p,new,take.turns)
+    if new["lines"][-1]["pause"]!=p["lines"][-1]["pause"]:
+        raise ValueError("Timeline chỉnh khoảng nghỉ trước lượt, không thay đổi nghỉ cuối bản thu.")
+    return new
+
+
+def estimate_timeline(original,revision,turns):
+    """Draw an estimate, using the old measured speech duration and speed ratio.
+
+    A changed speed is not an edit of the old audio; a model may produce a
+    different actual length. Keeping unchanged turns uses their measured bounds.
+    """
+    original=validate_project(original,draft=False);revision=validate_project(revision,draft=False)
+    if (original["mode"],original["characters"],len(original["lines"]))!=(revision["mode"],revision["characters"],len(revision["lines"])) or len(turns)!=len(original["lines"]):
+        raise ValueError("Timeline không khớp hội thoại.")
+    for a,b,t in zip(original["lines"],revision["lines"],turns):
+        if (a["speaker"],a["text"],a["changer"])!=(b["speaker"],b["text"],b["changer"]) or (t.speaker,t.text)!=(a["speaker"],a["text"]):
+            raise ValueError("Lời thoại, giọng hoặc hiệu ứng đã thay đổi.")
+    elapsed=0.;rows=[]
+    for a,b,t in zip(original["lines"],revision["lines"],turns):
+        start=round(elapsed);elapsed+=(t.end_ms-t.start_ms)*a["speed"]/b["speed"]
+        end=max(start+1,round(elapsed))
+        rows.append(TurnTiming(t.number,t.speaker,t.text,start,end))
+        elapsed+=b["pause"]*1000
+    return tuple(rows),round(elapsed)/1000
+
+
+@dataclass(frozen=True)
+class ScenePreviewSpec:
+    clip:Path
+    index:int
+    count:int
+    transition_ms:int
+    ratio:str
+    ambient:int
+    voice:int
+    signature:tuple
+
+    @property
+    def head_ms(self):return self.transition_ms if self.index>0 else 0
+
+    @property
+    def tail_ms(self):return self.transition_ms if self.index<self.count-1 else 0
+
+    def verify(self):
+        from local_voice_source import file_signature
+        if file_signature(self.clip)!=self.signature:raise ValueError("Clip đã đổi; mở lại cảnh để xem thử.")
+        return self
+
+
+def make_scene_preview(clip,index,count,transition_ms,ratio,ambient,voice):
+    from creative_studio_lite import RATIOS,TRANSITIONS,VOLUME_LEVELS,VIDEO_EXTENSIONS
+    from local_voice_source import file_signature
+    if (type(index) is not int or type(count) is not int or not 0<=index<count
+            or type(transition_ms) is not int or transition_ms not in TRANSITIONS.values()
+            or ratio not in RATIOS or type(ambient) is not int or ambient not in VOLUME_LEVELS
+            or type(voice) is not int or voice not in VOLUME_LEVELS):
+        raise ValueError("Thiết lập xem thử cảnh không hợp lệ.")
+    if clip is None:return None
+    clip=Path(clip).resolve(strict=True)
+    if not clip.is_file() or clip.suffix.lower() not in VIDEO_EXTENSIONS:raise ValueError("Chọn clip video cục bộ.")
+    return ScenePreviewSpec(clip,index,count,transition_ms,ratio,ambient,voice,file_signature(clip))
+
+
+def render_scene_preview(spec,take,output,*,cancelled=None):
+    """Render a separate preview of exactly the selected scene, with timed cues.
+
+    Use the established Video Studio renderer for final size, ambience and
+    subtitles. Incoming/outgoing transition time is reserved, but neighbouring
+    pictures and external soundtrack are not part of this single-scene preview.
+    """
+    import threading,wave
+    from creative_studio_lite import executable,run_ffmpeg,assemble,timecode,publish_exclusive
+    from quality_check import duration,local_probe
+    if not isinstance(spec,ScenePreviewSpec):raise ValueError("Chưa có clip cảnh để xem thử.")
+    cancelled=cancelled or threading.Event()
+    def guard():
+        if cancelled.is_set():raise RuntimeError("Đã dừng xem thử.")
+        spec.verify();take.verify()
+    guard()
+    dest=Path(output).expanduser().absolute()
+    if dest.suffix.lower()!=".mp4" or not dest.parent.is_dir():raise ValueError("Chọn tên MP4 mới trong thư mục đã có.")
+    if dest.exists() or dest.is_symlink():raise FileExistsError("Tệp xem thử đã tồn tại; chọn tên mới.")
+    budget=scene_dialogue_budget(spec.clip,spec.index,spec.count,spec.transition_ms)
+    if budget is None or take.audio.seconds>budget:raise ValueError("Bản thu chưa vừa phần cảnh; hãy căn vừa cảnh trước.")
+    ffmpeg=executable("ffmpeg");ffprobe=executable("ffprobe")
+    with tempfile.TemporaryDirectory(prefix=".cstudio-scene-preview-",dir=dest.parent) as directory:
+        work=Path(directory);padded=work/"voice.wav";shifted=work/"dialogue.srt";movie=work/"preview.mp4"
+        # PCM padding, not a cut; the configured first gap is reserved by the renderer.
+        run_ffmpeg(ffmpeg,["-i",take.audio.path,"-map","0:a:0","-vn","-af",f"aresample=48000,aformat=channel_layouts=stereo,adelay={spec.head_ms}:all=1",
+                           "-ar","48000","-ac","2","-c:a","pcm_s16le",padded],cancelled)
+        with wave.open(str(padded),"rb") as audio:
+            seconds=audio.getnframes()/audio.getframerate()
+        if seconds>budget+spec.head_ms/1000+1e-6:
+            raise ValueError("Âm thanh giải mã vượt phần cảnh; không cắt lời thoại.")
+        blocks=[]
+        for t in take.turns:
+            a=t.start_ms+spec.head_ms;b=t.end_ms+spec.head_ms
+            if b>math.floor((budget+spec.head_ms/1000)*1000+1e-6):raise ValueError("Mốc phụ đề vượt phần cảnh.")
+            blocks.append(f"{t.number}\n{timecode(a)} --> {timecode(b)}\n{t.speaker}: {t.text}\n")
+        shifted.write_text("\n".join(blocks),encoding="utf-8")
+        guard()
+        assemble([spec.clip],movie,ratio=spec.ratio,mute=True,audio=padded,subtitles=shifted,
+                 ambient_volume=spec.ambient,voice_volume=spec.voice,preview=True,
+                 cancelled=cancelled,source_check=guard,progress=lambda _:None)
+        data=local_probe(movie,ffprobe)
+        stream=next((x for x in data["streams"] if x.get("codec_type")=="video"),None)
+        length=duration(stream,{}) if stream else None
+        if (length is None or not any(x.get("codec_type")=="audio" for x in data["streams"])
+                or max(seconds,(take.turns[-1].end_ms+spec.head_ms)/1000)+spec.tail_ms/1000>length+.001):
+            raise ValueError("Xem thử không còn đủ thời lượng sau chuẩn hóa video; không xuất bản xem thử.")
+        guard();publish_exclusive(movie,dest)
+    return dest.resolve(strict=True)

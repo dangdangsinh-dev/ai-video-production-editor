@@ -701,6 +701,66 @@ class LocalDialogueIntegrationTests(unittest.TestCase):
         self.assertIsNone(d.scene_dialogue_budget(clip,0,1,0,inspect=lambda _:data))
         self.assertIsNone(d.scene_dialogue_budget(None,0,1,0))
 
+    def test_timeline_adjustments_are_estimates_until_new_render(self):
+        d=self.d;take=self.render()
+        before=(take.audio.path.read_bytes(),take.audio.srt.read_bytes())
+        draft=d.validate_project(self.project)
+        draft["lines"][0]["pause"]=.1;draft["lines"][1]["speed"]=1.2
+        revision=d.timeline_revision(self.project,take,draft)
+        rows,seconds=d.estimate_timeline(self.project,revision,take.turns)
+        self.assertEqual([(t.start_ms,t.end_ms) for t in rows],[(0,300),(400,650)])
+        self.assertAlmostEqual(seconds,.65)
+        self.assertEqual(take.turns[1].start_ms,600)
+        # Fixture ignores speed, so the real new PCM length differs from estimate.
+        out=self.root/"Timeline mới.wav"
+        actual=d.render_dialogue_take(self.client,out,revision,catalog=self.keys)
+        self.assertEqual([(t.start_ms,t.end_ms) for t in actual.turns],[(0,300),(400,700)])
+        self.assertEqual((take.audio.path.read_bytes(),take.audio.srt.read_bytes()),before)
+        self.assertEqual(self.project["lines"][0]["pause"],.3)
+        for key,value in (("text","Changed"),("changer",{"preset":"robot","pitch":0,"strength":100,"volume":0}),("pause",.2)):
+            changed=d.validate_project(draft);changed["lines"][-1][key]=value
+            with self.assertRaises(ValueError):d.timeline_revision(self.project,take,changed)
+        # Changed voice assignment must also be rejected.
+        changed=d.validate_project(draft);changed["characters"]["Đinh"]=self.keys[1]
+        with self.assertRaises(ValueError):d.timeline_revision(self.project,take,changed)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg needed")
+    def test_scene_preview_real_mp4_reserves_overlap_shifts_cues_and_keeps_source(self):
+        import wave
+        from creative_studio_lite import assemble,probe
+        from assembly_workflow import read_subtitles
+        d=self.d;clip=self.root/"Cảnh 2.mp4"
+        subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=c=blue:s=160x90:r=30:d=1.8",
+                       "-f","lavfi","-i","sine=frequency=440:duration=1.8","-c:v","libx264","-pix_fmt","yuv420p",
+                       "-c:a","aac","-shortest",str(clip)],check=True,timeout=30)
+        take=self.render();spec=d.make_scene_preview(clip,1,3,200,"9:16",25,83)
+        originals=(clip.read_bytes(),take.audio.path.read_bytes(),take.audio.srt.read_bytes())
+        def inspect(files,output,**kwargs):
+            self.assertEqual(files,[clip.resolve()])
+            self.assertEqual((kwargs["ambient_volume"],kwargs["voice_volume"]),(25,83))
+            self.assertTrue(kwargs["preview"])
+            _,_,intervals=read_subtitles(kwargs["subtitles"],include_intervals=True)
+            self.assertEqual(intervals,((.2,.5),(.8,1.1)))
+            with wave.open(str(kwargs["audio"]),"rb") as audio:
+                rate=audio.getframerate();self.assertEqual(rate,48000)
+                self.assertEqual(audio.readframes(rate//5),b"\0"*(rate//5*4))
+                self.assertTrue(any(audio.readframes(300)))
+            return assemble(files,output,**kwargs)
+        output=self.root/"Xem thử.mp4"
+        with patch("creative_studio_lite.assemble",side_effect=inspect) as renderer:
+            self.assertEqual(d.render_scene_preview(spec,take,output),output.resolve())
+            self.assertEqual(renderer.call_count,1)
+        data=probe(output,shutil.which("ffprobe"))
+        self.assertTrue(any(x.get("codec_name")=="h264" and x.get("width")==360 and x.get("height")==640 for x in data["streams"]))
+        self.assertTrue(any(x.get("codec_type")=="audio" for x in data["streams"]))
+        self.assertEqual((clip.read_bytes(),take.audio.path.read_bytes(),take.audio.srt.read_bytes()),originals)
+        old=output.read_bytes()
+        with self.assertRaises(FileExistsError):d.render_scene_preview(spec,take,output)
+        self.assertEqual(output.read_bytes(),old)
+        clip.write_bytes(originals[0]+b"changed")
+        with self.assertRaises(ValueError):d.render_scene_preview(spec,take,self.root/"Stale.mp4")
+        self.assertFalse((self.root/"Stale.mp4").exists())
+
     def test_project_roundtrip_and_exclusive_save(self):
         file=self.root/"project.json"
         self.d.save_project(self.project,file)

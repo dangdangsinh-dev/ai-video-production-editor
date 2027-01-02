@@ -47,16 +47,16 @@ def slider_label(name,value):
 
 
 class ParameterSlider:
-    def __init__(self,parent,name,value):
+    def __init__(self,parent,name,value,*,label=None,on_change=None):
         import tkinter as tk
         from tkinter import ttk
         title,lo,hi,step,_,_=SLIDER_SPECS[name]
-        self.name=name
+        self.name=name;self.on_change=on_change
         self.frame=ttk.Frame(parent,padding=(0,2,0,3))
         self.value=tk.DoubleVar(master=self.frame,value=value)
         self.display=tk.StringVar(master=self.frame,value=slider_label(name,value))
         heading=ttk.Frame(self.frame);heading.pack(fill="x")
-        ttk.Label(heading,text=title).pack(side="left")
+        ttk.Label(heading,text=label or title).pack(side="left")
         ttk.Label(heading,textvariable=self.display,style="Section.TLabel").pack(side="right")
         self.scale=ttk.Scale(self.frame,from_=lo,to=hi,variable=self.value,orient="horizontal",
                              command=self.move,takefocus=True,length=180)
@@ -68,9 +68,14 @@ class ParameterSlider:
 
     def move(self,value):
         value=slider_value(self.name,value)
+        self.set_value(value)
+        if self.on_change:self.on_change(value)
+
+    def set_value(self,value):
         self.value.set(value);self.display.set(slider_label(self.name,value))
 
     def key_move(self,value):
+        if self.scale.instate(["disabled"]):return "break"
         self.move(value)
         return "break"
 
@@ -218,9 +223,170 @@ class LineEditor:
         if self.parent.winfo_exists():self.parent.grab_set()
 
 
-def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=False,scene_budget=None):
+
+ROLE_COLORS=("#50C9B6","#78A8FE","#DB91CB","#E9AD59","#A9D875","#9F99F5",
+             "#E9958A","#75CEDD","#D8C76B","#B2A6A1","#D5A5F1","#91CBA2")
+
+
+class DialogueTimeline:
+    """Measured multi-role lane view and non-destructive timing draft."""
+    def __init__(self,parent,project,take,index,on_revision,on_preview,*,budget=None,preview_spec=None,palette=None):
+        import tkinter as tk
+        from tkinter import ttk,messagebox
+        self.parent=parent;self.original=d.validate_project(project,draft=False);self.take=take
+        self.revision=d.validate_project(project,draft=False)
+        self.budget=budget;self.preview_spec=preview_spec;self.on_revision=on_revision;self.on_preview=on_preview
+        self.index=max(0,min(index,len(self.original["lines"])-1));self.roles=list(self.original["characters"])
+        self.zoom=1;self.loading=True;self.colors=palette or {"bg":"#15141B","panel":"#22212C","field":"#111016","text":"#F4F1F8","muted":"#C3BFD0"}
+        self.win=child=tk.Toplevel(parent);child.title("Creative Studio · Timeline hội thoại")
+        child.geometry(f"{min(1050,max(700,child.winfo_screenwidth()-60))}x{min(620,max(470,child.winfo_screenheight()-100))}")
+        child.minsize(700,470);child.transient(parent);child.protocol("WM_DELETE_WINDOW",self.close)
+        body=ttk.Frame(child,padding=12);body.pack(fill="both",expand=True)
+        footer=ttk.Frame(body);footer.pack(side="bottom",fill="x",pady=(8,0))
+        self.info=tk.StringVar(master=child)
+        ttk.Label(footer,textvariable=self.info,style="Muted.TLabel",wraplength=665).pack(anchor="w",pady=(0,5))
+        controls=ttk.Frame(footer);controls.pack(fill="x")
+        self.save_button=ttk.Button(controls,text="Tạo bản thu theo chỉnh sửa…",style="Primary.TButton",command=self.apply)
+        self.save_button.pack(side="left",padx=(0,5))
+        self.preview_button=ttk.Button(controls,text="Xem thử cảnh…",command=self.preview)
+        self.preview_button.pack(side="left",padx=(0,5))
+        self.reset_button=ttk.Button(controls,text="Bỏ chỉnh sửa",command=self.reset)
+        self.reset_button.pack(side="left")
+        ttk.Button(controls,text="Đóng",command=self.close).pack(side="right")
+        header=ttk.Frame(body);header.pack(fill="x",pady=(0,6))
+        self.status=tk.StringVar(master=child)
+        ttk.Label(header,textvariable=self.status,style="Section.TLabel").pack(side="left",fill="x",expand=True)
+        ttk.Label(header,text="Thu phóng").pack(side="right",padx=(3,5))
+        zoom=ttk.Combobox(header,values=("1×","2×","4×","8×"),state="readonly",width=4)
+        zoom.current(0);zoom.pack(side="right")
+        def zoom_changed(_e):
+            self.zoom=(1,2,4,8)[zoom.current()];self.draw()
+        zoom.bind("<<ComboboxSelected>>",zoom_changed)
+        # Controls are fixed; the expanding timeline can scroll in both directions.
+        detail=ttk.Frame(body);detail.pack(side="bottom",fill="x",pady=(8,0))
+        self.turn_box=ttk.Combobox(detail,state="readonly",values=[f"{t.number:02d} · {t.speaker} · {t.text[:55]}" for t in take.turns])
+        self.turn_box.pack(fill="x");self.turn_box.bind("<<ComboboxSelected>>",lambda _e:self.select(self.turn_box.current()))
+        row=ttk.Frame(detail);row.pack(fill="x",pady=(5,0))
+        for col in (0,1):row.columnconfigure(col,weight=1,uniform="time")
+        self.gap=ParameterSlider(row,"pause",0,label="Nghỉ trước lượt",on_change=lambda v:self.adjust("pause",v))
+        self.gap.frame.grid(row=0,column=0,sticky="ew",padx=(0,8))
+        self.speed=ParameterSlider(row,"speed",1,label="Tốc độ lượt",on_change=lambda v:self.adjust("speed",v))
+        self.speed.frame.grid(row=0,column=1,sticky="ew",padx=(8,0))
+        self.detail=tk.StringVar(master=child)
+        ttk.Label(detail,textvariable=self.detail,style="Muted.TLabel",wraplength=670).pack(anchor="w",pady=(4,0))
+        frame=ttk.Frame(body);frame.pack(fill="both",expand=True)
+        self.canvas=tk.Canvas(frame,highlightthickness=0,bd=0,bg=self.colors["field"],height=180)
+        sy=ttk.Scrollbar(frame,orient="vertical",command=self.canvas.yview)
+        sx=ttk.Scrollbar(frame,orient="horizontal",command=self.canvas.xview)
+        self.canvas.configure(xscrollcommand=sx.set,yscrollcommand=sy.set)
+        frame.columnconfigure(0,weight=1);frame.rowconfigure(0,weight=1)
+        self.canvas.grid(row=0,column=0,sticky="nsew");sy.grid(row=0,column=1,sticky="ns");sx.grid(row=1,column=0,sticky="ew")
+        self.canvas.bind("<Configure>",lambda _e:self.draw())
+        self.canvas.bind("<MouseWheel>",lambda e:self.canvas.yview_scroll(-int(e.delta/120),"units"))
+        self.canvas.bind("<Button-4>",lambda _e:self.canvas.yview_scroll(-1,"units"))
+        self.canvas.bind("<Button-5>",lambda _e:self.canvas.yview_scroll(1,"units"))
+        self.loading=False;self.select(self.index);child.grab_set()
+
+    def changed(self):return self.revision!=self.original
+
+    def select(self,index):
+        if not 0<=index<len(self.revision["lines"]):return
+        self.index=index;self.loading=True
+        self.turn_box.current(index);self.speed.set_value(self.revision["lines"][index]["speed"])
+        self.gap.set_value(self.revision["lines"][index-1]["pause"] if index else 0)
+        self.gap.scale.configure(state="normal" if index else "disabled")
+        self.loading=False;self.draw()
+
+    def adjust(self,key,value):
+        if self.loading:return
+        if key=="pause":
+            if not self.index:return
+            self.revision["lines"][self.index-1]["pause"]=value
+        else:self.revision["lines"][self.index]["speed"]=value
+        self.draw()
+
+    def draw(self):
+        if self.loading:return
+        import math
+        c=self.canvas;c.delete("all")
+        dirty=self.changed()
+        if dirty:rows,seconds=d.estimate_timeline(self.original,self.revision,self.take.turns)
+        else:rows,seconds=self.take.turns,self.take.audio.seconds
+        total=max(.1,seconds,self.budget or 0)
+        left=120;right=24;top=36;row_h=38
+        w=max(480,c.winfo_width()-left-right)*self.zoom
+        scale=w/total
+        height=top+len(self.roles)*row_h+12
+        c.configure(scrollregion=(0,0,left+w+right,height))
+        # Tick spacing uses a 1/2/5 scale, readable even for long takes.
+        raw=total/(max(1,w/90));base=10**math.floor(math.log10(raw))
+        step=next(k*base for k in (1,2,5,10) if k*base>=raw)
+        for k in range(min(1000,int(total/step)+1)):
+            t=k*step;x=left+t*scale
+            c.create_line(x,top-5,x,height,fill="#36343F")
+            c.create_text(x,14,text=f"{t:g}s",fill=self.colors["muted"],font=("Segoe UI",9))
+        if self.budget is not None:
+            x=left+self.budget*scale
+            c.create_rectangle(x,top,left+w,height,fill="#39282B",outline="")
+        for i,role in enumerate(self.roles):
+            y=top+i*row_h
+            c.create_rectangle(left,y,left+w,y+row_h-3,outline="#44414D")
+            c.create_rectangle(8,y+9,17,y+27,fill=ROLE_COLORS[i],outline="")
+            label=role if len(role)<=14 else role[:13]+"…"
+            c.create_text(23,y+row_h/2,text=label,anchor="w",fill=self.colors["text"],font=("Segoe UI",10))
+        for i,t in enumerate(rows):
+            role=self.roles.index(t.speaker);y=top+role*row_h+3
+            x0=left+t.start_ms/1000*scale;x1=left+t.end_ms/1000*scale
+            tag=f"turn-{i}";color=ROLE_COLORS[role]
+            c.create_rectangle(x0,y,max(x0+2,x1),y+row_h-10,fill=color,outline="#FAFAFA" if self.index==i else color,
+                               width=2 if self.index==i else 1,tags=(tag,"speech"))
+            width=x1-x0
+            if width>22:
+                label=f"{i+1:02d}" if width<80 else f"{i+1:02d} · {t.speaker}"
+                c.create_text(x0+4,y+(row_h-10)/2,anchor="w",text=label[:max(2,int(width/8))],fill="#15141B",font=("Segoe UI",9,"bold"),tags=(tag,))
+            c.tag_bind(tag,"<Button-1>",lambda _e,i=i:self.select(i))
+        if self.budget is not None:
+            x=left+self.budget*scale
+            c.create_line(x,top-5,x,height,fill="#F2BA61",dash=(4,3),width=2)
+            c.create_text(x-4,29,text="Giới hạn cảnh",anchor="e",fill="#F2BA61",font=("Segoe UI",9))
+        t=rows[self.index]
+        timing="Ước tính nếu tạo lại" if dirty else "Mốc đo từ bản thu"
+        self.status.set(f"{timing} · {seconds:.2f}s"+(f" / cảnh {self.budget:.2f}s" if self.budget is not None else ""))
+        self.detail.set(f"Lượt {t.number} · {t.speaker} · bắt đầu {display_time(t.start_ms)} · kết thúc {display_time(t.end_ms)}"
+                        +f" · đọc {t.seconds:.2f}s")
+        can_preview=not dirty and self.preview_spec is not None and self.budget is not None and seconds<=self.budget
+        self.preview_button.configure(state="normal" if can_preview else "disabled")
+        self.save_button.configure(state="normal" if dirty else "disabled")
+        self.reset_button.configure(state="normal" if dirty else "disabled")
+        if dirty:note="Mốc ước tính, chưa thay âm thanh/SRT. Tạo bản thu mới để đo thời gian thật."
+        elif self.preview_spec is None:note="Chỉ có timeline bản thu; cần chọn clip trong Hội thoại theo cảnh để xem video."
+        elif self.budget is None or seconds>self.budget:note="Chưa vừa phần cảnh; đóng timeline và chọn Căn vừa cảnh…"
+        else:note=f"Xem thử một cảnh, giữ tiếng nền gốc và lời thoại; chưa ghép nhạc nền hoặc cảnh liền kề. Lời thoại bắt đầu sau {self.preview_spec.head_ms/1000:g}s."
+        self.info.set(note)
+
+    def reset(self):
+        self.revision=d.validate_project(self.original,draft=False);self.select(self.index)
+
+    def apply(self):
+        from tkinter import messagebox
+        if not self.changed():return
+        try:new=d.timeline_revision(self.original,self.take,self.revision)
+        except Exception as ex:messagebox.showwarning("Timeline",str(ex),parent=self.win);return
+        if self.on_revision(new,self.index,self.win):self.close()
+
+    def preview(self):
+        if not self.changed() and self.preview_button.instate(["!disabled"]) and self.on_preview(self.win):self.close()
+
+    def close(self):
+        self.win.destroy()
+        if self.parent.winfo_exists():self.parent.grab_set()
+
+
+def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=False,scene_budget=None,scene_preview=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
+    if scene_preview is not None and (not scene or not isinstance(scene_preview,d.ScenePreviewSpec)):
+        raise ValueError("Chỉ xem thử clip đã chọn theo cảnh.")
     if scene_budget is not None:
         if not scene:raise ValueError("Chỉ căn thời lượng theo cảnh.")
         scene_budget=d.numeric(scene_budget,.001,3600,"Thời lượng cảnh")
@@ -250,6 +416,8 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
     ttk.Label(options,text="Định dạng").pack(side="left")
     fmt_box=ttk.Combobox(options,textvariable=fmt,values=("wav","mp3"),width=6,state="readonly");fmt_box.pack(side="left",padx=5);controls.append((fmt_box,"readonly"))
     ttk.Label(options,text="SRT theo lượt · tính từ đầu bản thu",style="Muted.TLabel").pack(side="left",padx=5)
+    timeline_button=ttk.Button(options,text="Timeline hội thoại…")
+    timeline_button.pack(side="right");controls.append((timeline_button,"normal"))
     consent_box=ttk.Checkbutton(footer,text="Tôi có quyền sử dụng tất cả mẫu giọng cá nhân đã chọn",variable=consent)
     consent_box.pack(anchor="w",pady=2);controls.append((consent_box,"normal"))
     out=ttk.Frame(footer);out.pack(fill="x",pady=5)
@@ -293,6 +461,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         for widget,allowed in ((edit,ok),(remove,ok and len(project["lines"])>1),(up,ok and i>0),(down,ok and i<len(project["lines"])-1),
                                (add,len(project["lines"])<d.MAX_TURNS),(recall,bool(client and saved and voices)),(listen,take is not None)):
             widget.configure(state="normal" if allowed and not busy else "disabled")
+        timeline_button.configure(state="normal" if take and not busy else "disabled")
         personal=any(key and key.startswith("profile:") for key in project["characters"].values())
         consent_box.configure(state="normal" if personal and not busy else "disabled")
         generate.configure(state="normal" if not busy and client and not missing() and (not personal or consent.get()) else "disabled")
@@ -349,7 +518,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
     def launch(kind,operation):
         nonlocal busy
         if busy:return
-        busy=True;status.set("Đang "+("lấy danh mục giọng…" if kind=="connect" else "căn vừa cảnh trên CPU (tối đa 2 lần thử)…" if kind=="fit" else "tạo hội thoại trên CPU…"));update()
+        busy=True;status.set("Đang "+("lấy danh mục giọng…" if kind=="connect" else "căn vừa cảnh trên CPU (tối đa 2 lần thử)…" if kind=="fit" else "dựng MP4 xem thử một cảnh…" if kind=="preview" else "tạo hội thoại trên CPU…"));update()
         def worker():
             try:events.put((kind,True,operation()))
             except Exception as ex:events.put((kind,False,str(ex)))
@@ -451,6 +620,32 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         if Path(output).suffix.lower()!="."+fmt.get():warn("Đuôi tệp không khớp định dạng.");return
         connected=client;catalog=tuple(voices.values());permission=consent.get();original=take
         launch("fit",lambda:d.fit_dialogue_take(connected,output,p,original,scene_budget,catalog=catalog,consent=permission))
+    def open_timeline():
+        if busy or not take:return
+        try:take.verify()
+        except Exception as ex:warn(ex);return
+        def revise(new,index,owner):
+            if busy or not client or not take:return False
+            try:p=d.checked_render_project(new,voices.values(),consent.get())
+            except Exception as ex:warn(ex);return False
+            output=filedialog.asksaveasfilename(parent=owner,defaultextension="."+fmt.get(),
+                initialfile=take.audio.path.stem+"-timeline."+fmt.get(),filetypes=[("Âm thanh","*."+fmt.get())])
+            if not output:return False
+            if Path(output).suffix.lower()!="."+fmt.get():warn("Đuôi tệp không khớp định dạng.");return False
+            connected=client;catalog=tuple(voices.values());permission=consent.get()
+            tree.selection_set(str(index));tree.see(str(index))
+            launch("timeline",lambda:(p,d.render_dialogue_take(connected,output,p,catalog=catalog,consent=permission)))
+            return True
+        def scene_preview_job(owner):
+            if busy or not take or scene_preview is None or scene_budget is None or take.audio.seconds>scene_budget:return False
+            output=filedialog.asksaveasfilename(parent=owner,defaultextension=".mp4",
+                initialfile=scene_preview.clip.stem+"-xem-thu-hoi-thoai.mp4",filetypes=[("Video xem thử","*.mp4")])
+            if not output:return False
+            current=take;launch("preview",lambda:d.render_scene_preview(scene_preview,current,output))
+            return True
+        return DialogueTimeline(win,project,take,selected() or 0,revise,scene_preview_job,
+                                budget=scene_budget,preview_spec=scene_preview,palette=palette)
+
     def listen_take():
         if take and not busy:
             try:open_saved_audio(take.verify().audio.path)
@@ -491,7 +686,8 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         except queue.Empty:pass
         else:
             if not ok:
-                status.set("Căn chưa thành công; giữ nguyên bản thu và thông số cũ." if kind=="fit" else "Không hoàn thành.");warn(value)
+                status.set("Chỉnh thời lượng chưa thành công; giữ nguyên bản thu và thông số cũ." if kind in ("fit","timeline") else
+                           "Xem thử chưa hoàn thành; không thay bản thu." if kind=="preview" else "Không hoàn thành.");warn(value)
             elif kind=="connect":
                 client,voices=value;saved={}
                 if not problem:
@@ -501,8 +697,15 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
             elif kind=="fit":
                 project=d.validate_project(value.project);take=value.take
                 status.set(f"Đã căn {take.audio.seconds:.2f}s / {scene_budget:.2f}s sau {value.attempts} lần thử. WAV/MP3 và SRT mới; nghe thử rồi Dùng cho cảnh.")
+            elif kind=="preview":
+                status.set("Đã lưu MP4 xem thử: "+value.name+" · Chưa gán bản thu hoặc xuất phim chính thức.")
+                try:
+                    from creative_studio_lite import open_local_video
+                    open_local_video(value)
+                except Exception as ex:warn(f"Đã lưu {value}; không mở được trình phát: {ex}")
             else:
-                take=value
+                if kind=="timeline":project,take=value
+                else:take=value
                 if scene_budget is not None and take.audio.seconds>scene_budget:
                     status.set("Đã lưu bản thu và SRT nhưng vượt phần cảnh. Bấm Căn vừa cảnh… để tạo bản mới.")
                 else:status.set("Đã lưu WAV/MP3 và SRT. Mốc lấy từ số khung PCM; có thể nghe và dùng cho "+("cảnh." if scene else "phim."))
@@ -514,6 +717,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
     edit.configure(command=lambda:edit_turn(selected()) if selected() is not None else None);add.configure(command=lambda:edit_turn(None))
     remove.configure(command=remove_selected);up.configure(command=lambda:move_selected(-1));down.configure(command=lambda:move_selected(1))
     generate.configure(command=generate_dialogue);listen.configure(command=listen_take);close_button.configure(command=close)
+    timeline_button.configure(command=open_timeline)
     if fit:fit.configure(command=auto_fit)
     if use:use.configure(command=use_take)
     for var in (fmt,consent):traces.append((var,var.trace_add("write",invalidate)))
@@ -525,6 +729,8 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         if str(generate.cget("state"))!="disabled" or len(tree.get_children())!=4:
             raise RuntimeError("Hội thoại chưa kết nối không được tạo âm thanh.")
         if use and str(use.cget("state"))!="disabled":raise RuntimeError("Hội thoại chưa có bản thu không được áp dụng.")
+        if not timeline_button.instate(["disabled"]) or not timeline_button.winfo_ismapped():
+            raise RuntimeError("Nút timeline chưa có bản thu mà đã hoạt động hoặc bị che.")
         if fit and (str(fit.cget("state"))!="disabled" or not fit.winfo_ismapped()):
             raise RuntimeError("Chưa có bản thu mà đã căn thời lượng hoặc nút căn bị che.")
         # Exercise the actual editor through the same save and cancel actions.
@@ -582,6 +788,24 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
                 require(confirm.called and not choose_output.called and not busy,"Hủy căn vừa cảnh vẫn khởi chạy.")
             take.audio.seconds=scene_budget-.2;refresh()
             require(fit.instate(["disabled"]) and use.instate(["!disabled"]),"Bản thu vừa cảnh vẫn bị chặn.")
+            require(timeline_button.instate(["!disabled"]),"Đã có bản thu nhưng khóa timeline.")
+            original_timing=d.validate_project(project,draft=False)
+            spec=d.ScenePreviewSpec(Path("clip.mp4"),1,3,200,"9:16",25,83,())
+            timeline=DialogueTimeline(win,project,take,1,lambda *_:False,lambda *_:False,budget=scene_budget,preview_spec=spec,palette=palette)
+            timeline.win.update_idletasks();timeline.win.update()
+            blocks=timeline.canvas.find_withtag("speech")
+            require(len(blocks)==4 and len({timeline.canvas.itemcget(b,"fill") for b in blocks})==2,"Timeline thiếu lượt hoặc màu nhân vật.")
+            require(timeline.preview_button.instate(["!disabled"]) and timeline.save_button.instate(["disabled"]),"Timeline bản thu đã đo không đúng trạng thái.")
+            timeline.gap.scale.set(.5);timeline.speed.scale.set(1.05)
+            require(timeline.changed() and timeline.status.get().startswith("Ước tính") and timeline.preview_button.instate(["disabled"]) and timeline.save_button.instate(["!disabled"]),"Chỉnh timeline không đánh dấu ước tính.")
+            timeline.select(0)
+            require(timeline.gap.scale.instate(["disabled"]),"Lượt đầu được phép nghỉ trước lượt ngoài timeline.")
+            require(project==original_timing,"Timeline sửa trực tiếp dự án trước xác nhận.")
+            timeline.reset_button.invoke()
+            require(not timeline.changed() and timeline.preview_button.instate(["!disabled"]),"Bỏ chỉnh sửa không phục hồi timeline.")
+            timeline.win.geometry("700x470");timeline.win.update_idletasks();timeline.win.update()
+            require(visible(timeline.save_button,timeline.win) and visible(timeline.preview_button,timeline.win),"Nút timeline bị che ở cửa sổ nhỏ.")
+            timeline.close();require(win.grab_current()==win,"Timeline không trả điều khiển cho hội thoại.")
         close();return
     poll_id=win.after(120,poll)
     return win

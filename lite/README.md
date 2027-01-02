@@ -686,6 +686,26 @@ mới, sau đó **Dùng cho cảnh** để xác nhận gán. Không tự gán, k
 clip/chuyển cảnh/nhạc nền. Nếu thiếu clip hoặc thời lượng luồng video
 không xác định, không tự đoán thời lượng; chức năng căn bị khóa.
 
+**Timeline hội thoại:** sau khi đã tạo bản thu (toàn phim hoặc theo cảnh),
+bấm **Timeline hội thoại…** ở hàng định dạng. Mỗi nhân vật có một làn
+màu, các khối là từng lượt thoại theo mốc PCM đo thực tế (mốc từ đầu bản
+thu). Bấm khối hoặc chọn lượt trong danh sách; thu phóng 1×–8×, cuộn
+ngang/dọc để xem các mốc. Thanh **Nghỉ trước lượt** đổi khoảng nghỉ sau
+lượt liền trước; lượt đầu luôn bắt đầu tại 0. **Tốc độ lượt** thay đổi
+độ dài lời, các lượt sau dịch tương ứng. Khi chỉnh, timeline hiện **Ước
+tính nếu tạo lại**; không sửa mốc phụ đề cũ. Bấm **Tạo bản thu theo chỉnh
+sửa…**, chọn tên WAV/MP3 mới; chỉ cập nhật dự án và mốc đo SRT mới khi
+Voice AI tạo thành công, giữ tệp cũ. **Bỏ chỉnh sửa** hoặc đóng không
+thay đổi dự án. Nghe lại và căn vừa cảnh nếu cần.
+**Xem thử cảnh…** chỉ hoạt động khi có clip, bản thu đã đo vừa phần cảnh
+và chưa có chỉnh sửa chờ tạo. Chọn tên MP4 mới; dựng bản xem thử nửa kích
+thước với lời thoại, phụ đề và âm lượng nền gốc/lời thoại theo thiết lập
+đã chọn. Chừa đúng khoảng thời gian mờ chồng đầu/cuối, dịch cả âm thanh
+và SRT theo mốc đầu; không cắt lời thoại nếu vượt cảnh. Không có hình
+cảnh liền kề, nhạc nền riêng của phim hay khẩu hình mới. Không thay clip
+nguồn, bản thu, dự án hoặc xuất phim chính thức. Sau khi lưu, mở MP4 trong
+trình phát video mặc định.
+
 Sử dụng tiến trình Python cục bộ, kiểm tra giao thức phiên bản 1, SHA-256
 bản thu/SRT, thời lượng, quyền sử dụng mẫu và chống ghi đè. Thư mục Voice AI
 do người dùng chọn và được ghi nhớ sau kết nối thành công; không tự tìm hoặc

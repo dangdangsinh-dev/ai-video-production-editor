@@ -3469,10 +3469,14 @@ def gui(smoke=False):
                     raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
                 show_choice(*checked)
                 return True
-            from local_dialogue_source import scene_dialogue_budget
-            try:budget=scene_dialogue_budget(target,paths.index(target),len(paths),TRANSITIONS[settings[2]])
-            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):budget=None
-            open_local_dialogue(window,on_audio=use_take,palette=UI_COLORS,scene=True,scene_budget=budget)
+            from local_dialogue_source import scene_dialogue_budget,make_scene_preview
+            scene_index=paths.index(target);fade_ms=TRANSITIONS[settings[2]]
+            budget=None;preview_spec=None
+            try:
+                budget=scene_dialogue_budget(target,scene_index,len(paths),fade_ms)
+                if budget is not None:preview_spec=make_scene_preview(target,scene_index,len(paths),fade_ms,ratio.get(),ambient_level.get(),voice_level.get())
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+            open_local_dialogue(window,on_audio=use_take,palette=UI_COLORS,scene=True,scene_budget=budget,scene_preview=preview_spec)
         voice_row=ttk.Frame(body);voice_row.pack(fill="x",pady=(8,0))
         ttk.Button(voice_row,text="Chọn bản thu",command=pick_voice).pack(side="left")
         ttk.Button(voice_row,text="Piper",command=pick_model).pack(side="left",padx=6)

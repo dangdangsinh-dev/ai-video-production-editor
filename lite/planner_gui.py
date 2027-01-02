@@ -1409,15 +1409,18 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     kwargs={"character":character} if character else {}
                     if multi:
                         from comfy_bridge import numbered_scene_clip
-                        from local_dialogue_source import scene_dialogue_budget
+                        from local_dialogue_source import scene_dialogue_budget,make_scene_preview
                         # Missing clip or unreadable stream metadata is not a
                         # guessed target; the user may still prepare dialogue.
+                        budget=None;preview_spec=None
                         try:
                             clip=numbered_scene_clip(existing_folder,count,n)
                             budget=scene_dialogue_budget(clip,n-1,count,fades[fade.get()])
-                        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):budget=None
+                            if clip and budget is not None:
+                                preview_spec=make_scene_preview(clip,n-1,count,fades[fade.get()],movie_plan["ratio"],ambient_level.get(),int(voice_volume.get()))
+                        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
                         if not current():raise ValueError("Cảnh hoặc thiết lập đã đổi trong lúc kiểm tra.")
-                        child=open_local_dialogue(w,on_audio=use_take,scene=True,palette=palette,scene_budget=budget)
+                        child=open_local_dialogue(w,on_audio=use_take,scene=True,palette=palette,scene_budget=budget,scene_preview=preview_spec)
                     else:
                         opener=open_local_voice if local else open_voice_bridge
                         child=opener(w,on_audio=use_take,initial_text=old[1] if old and isinstance(old[1],str) else "",scene=True,palette=palette,**kwargs)
@@ -2063,10 +2066,12 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     test_clip.write_bytes(original_clip)
                     from scene_dialogue import from_srt
                     local_srt.write_text("1\n00:00:00,000 --> 00:00:00,100\nĐinh: Chào!\n\n2\n00:00:00,200 --> 00:00:00,300\nNinh: Vâng.\n",encoding="utf-8")
-                    def multi_scene(_parent,*,on_audio,scene,palette,scene_budget=None):
+                    def multi_scene(_parent,*,on_audio,scene,palette,scene_budget=None,scene_preview=None):
                         if not scene:raise AssertionError("Wrong multi-role scope")
                         if scene_budget is None or abs(scene_budget-(1.5-(fades[fade.get()]/1000 if count>1 else 0)))>.04:
                             raise AssertionError("Missing or incorrect measured scene budget")
+                        if scene_preview is None or scene_preview.clip!=test_clip.resolve() or scene_preview.index!=0 or scene_preview.ambient!=42 or scene_preview.voice!=83:
+                            raise AssertionError("Scene preview lost clip or mix settings")
                         try:on_audio(take,"Đinh: Chào!")
                         except ValueError:pass
                         else:raise AssertionError("Scene multi-role accepted missing SRT")
