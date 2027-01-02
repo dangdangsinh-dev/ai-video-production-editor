@@ -2820,11 +2820,13 @@ def gui(smoke=False):
             set_status(f"Đã chọn giọng AI · nền gốc: {ambient_level.get()}%","success")
             return True
         open_voice_bridge(root,on_audio=use_audio,palette=UI_COLORS)
-    def local_voice_bridge():
+    def local_voice_bridge(*,multi=False):
         from local_voice_gui import open_local_voice
+        from local_dialogue_gui import open_local_dialogue
         from local_voice_source import checked_srt_for_audio,file_signature
         from vietnamese_voice_bridge import checked_movie_take
         def use_audio(path,_text,*,srt=None):
+            if multi and srt is None:raise ValueError("Hội thoại nhiều vai cần SRT theo lượt.")
             if dialogue:
                 messagebox.showwarning("Lồng tiếng theo cảnh","Đã có lời thoại từng cảnh; không thay bằng bản thu chung.",parent=root);return False
             if srt and asr_model.get():
@@ -2847,7 +2849,8 @@ def gui(smoke=False):
             if sub:subtitle_path.set(str(sub))
             mute.set(True);set_status("Đã chọn Voice AI nội bộ · giữ âm lượng đã chọn.","success")
             return True
-        open_local_voice(root,on_audio=use_audio,palette=UI_COLORS)
+        opener=open_local_dialogue if multi else open_local_voice
+        opener(root,on_audio=use_audio,palette=UI_COLORS)
     lip_sync_settings = {}  # Remember only within this application session.
     def lip_sync_dialog():
         from lip_sync_gui import open_lip_sync
@@ -2865,6 +2868,8 @@ def gui(smoke=False):
     local_bridge_button.pack(side="left")
     bridge_button=ttk.Button(voice_sources,text="Giọng AI v4.0",command=voice_bridge)
     bridge_button.pack(side="left",padx=6)
+    dialogue_bridge_button=ttk.Button(voice_sources,text="Hội thoại nhiều vai",command=lambda:local_voice_bridge(multi=True))
+    dialogue_bridge_button.pack(side="left")
     ai_row=ttk.Frame(panel);ai_row.pack(fill="x",pady=(0,5))
     lip_button=ttk.Button(ai_row,text="Khẩu hình AI",command=lip_sync_dialog)
     lip_button.pack(side="left",padx=(0,6))
@@ -2889,7 +2894,7 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = [planner_button,library_button,bridge_button,local_bridge_button,lip_button]
+    controls = [planner_button,library_button,bridge_button,local_bridge_button,dialogue_bridge_button,lip_button]
     def quality_dialog(smoke=False):
         from quality_check import audit_project
         from quality_gui import open_quality
@@ -4454,6 +4459,8 @@ def gui(smoke=False):
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from local_voice_gui import open_local_voice
         open_local_voice(root,smoke=True,palette=UI_COLORS)
+        from local_dialogue_gui import open_local_dialogue
+        open_local_dialogue(root,smoke=True,palette=UI_COLORS,on_audio=lambda *_args,**_kwargs:True)
         from lip_sync_gui import open_lip_sync
         open_lip_sync(root,smoke=True)
         open_lip_sync(root,smoke=True,video="shot-001.mp4",voice="voice.wav",input_guard=lambda:None,on_import=lambda *_:True)
@@ -4462,6 +4469,8 @@ def gui(smoke=False):
         if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")
         open_local_voice(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS,character="Ninh")
         if modal.grab_current()!=modal:raise RuntimeError("Local Voice AI did not restore parent modal")
+        open_local_dialogue(modal,smoke=True,palette=UI_COLORS)
+        if modal.grab_current()!=modal:raise RuntimeError("Dialogue workspace did not restore parent modal")
         modal.destroy()
         open_voice_library(smoke=True)
         quality_dialog(smoke=True)

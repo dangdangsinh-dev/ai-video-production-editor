@@ -637,9 +637,19 @@ Voice AI cục bộ, không đụng thư viện giọng AL/Piper. Cầu nối Pl
 tra bản thu vừa thời lượng cảnh (trừ vùng chuyển tiếp) trước khi gán; trình
 dựng kiểm tra lại lúc xuất. Phụ đề của mỗi cảnh hiện là một mốc theo bản
 thu; SRT chi tiết được lưu cạnh bản thu nếu bật, chưa ghép các SRT chi tiết
-từng cảnh thành một timeline nhiều mốc. Hội thoại nhiều vai đã xuất từ app
-Voice AI vẫn có thể nhập dưới dạng tệp âm thanh/SRT chung; chưa có editor
-nhiều vai trong cửa sổ Video.
+từng cảnh thành một timeline nhiều mốc. **Hội thoại nhiều vai cho toàn phim:** trong cửa sổ chính hoặc Planner,
+chọn **Hội thoại nhiều vai**, kết nối thư mục Voice AI đã cài, chọn mô hình
+và **Lấy giọng**. Dán kịch bản theo dạng `Đinh: ...`, `Ninh: ...` mỗi dòng,
+chọn **Sửa lượt / gán giọng**; mọi lượt cùng vai dùng cùng mã giọng. Có thể
+đổi tốc độ, khoảng nghỉ và hiệu ứng giọng từng lượt, thêm/xóa/sắp xếp lượt,
+mở/lưu dự án JSON tương thích Creative Studio Voice AI (không lưu quyền dùng
+giọng). **Nạp giọng vai đã lưu** chỉ điền giọng còn thiếu từ cùng cài đặt
+và mô hình. Tạo WAV/MP3 kèm SRT bắt buộc, nghe bản thu, xem thời điểm bắt
+đầu/kết thúc từng lượt rồi xác nhận **Dùng cho phim**. Timeline tính từ đầu
+bản thu; kiểm tra số lượt, vai, lời thoại, thời gian nghỉ và SRT theo từng
+lượt trước khi lưu. Không tự chia hội thoại cho từng cảnh hay tự khớp khẩu
+hình; kiểm tra thời lượng phim trước khi dựng. Vẫn giữ nhập âm thanh/SRT
+thủ công, Piper và AL độc lập.
 
 Sử dụng tiến trình Python cục bộ, kiểm tra giao thức phiên bản 1, SHA-256
 bản thu/SRT, thời lượng, quyền sử dụng mẫu và chống ghi đè. Thư mục Voice AI

@@ -542,6 +542,138 @@ class LocalVoiceIntegrationTests(unittest.TestCase):
         self.assertEqual(take.path.read_bytes(),source)
 
 
+# The fixture implements the public subprocess contract, using test PCM.
+DIALOGUE_WORKER = r"""
+import json,sys,wave,hashlib
+from pathlib import Path
+args=sys.argv[1:]
+def get(k):return args[args.index(k)+1]
+def stamp(ms):
+    h,ms=divmod(ms,3600000);m,ms=divmod(ms,60000);s,ms=divmod(ms,1000)
+    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+result=Path(get("--result-file")); command=args[2]
+if command=="bridge-info":
+    payload={"ok":True,"protocol":"creative-studio.voice.local","protocol_version":1}
+elif command=="catalog":
+    payload={"ok":True,"voices":[{"key":"preset:v3turbo:1","mode":"v3turbo","name":"Nam","number":1},
+           {"key":"preset:v3turbo:2","mode":"v3turbo","name":"Nữ","number":2},
+           {"key":"profile:"+"a"*32,"mode":"v3turbo","name":"Riêng","number":38}]}
+else:
+    p=json.loads(Path(get("--project")).read_text(encoding="utf-8"))
+    assert command=="dialogue"
+    assert "--srt" in args
+    if any(v.startswith("profile:") for v in p["characters"].values()):assert "--consent" in args
+    output=Path(get("--output"));timeline=[];blocks=[];cursor=0
+    with wave.open(str(output),"wb") as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(24000)
+        for i,line in enumerate(p["lines"],1):
+            start=round(cursor/24);w.writeframes(b"\x00\x10\x00\xf0"*3600);cursor+=7200
+            end=round(cursor/24);timeline.append(dict(turn=i,speaker=line["speaker"],text=line["text"],start_ms=start,end_ms=end))
+            blocks.append(f'{i}\n{stamp(start)} --> {stamp(end)}\n{line["speaker"]}: {line["text"]}')
+            gap=round(line["pause"]*24000);w.writeframes(b"\0\0"*gap);cursor+=gap
+    if p["lines"][0]["text"]=="bad timeline":timeline[0]["speaker"]="Wrong"
+    if p["lines"][0]["text"]=="bad srt":blocks[0]=blocks[0].replace("bad srt","Wrong")
+    if p["lines"][0]["text"]=="bad gap":timeline[-1]["start_ms"]+=30
+    srt=output.with_suffix(".srt");srt.write_text("\n\n".join(blocks)+"\n",encoding="utf-8")
+    payload={"ok":True,"output":str(output.absolute()),"seconds":cursor/24000,"sha256":digest(output),
+             "sample_rate":24000,"channels":1,"timeline":timeline,
+             "srt":{"output":str(srt.absolute()),"sha256":digest(srt),"cues":len(timeline)}}
+result.write_text(json.dumps(payload),encoding="utf-8")
+"""
+
+
+class LocalDialogueIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        import sys
+        import local_dialogue_source as d
+        from voice_video_bridge import VoiceClient
+        self.d=d;tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name).resolve();install=self.root/"Voice AI có dấu";install.mkdir()
+        (install/"voice_cli.py").write_text(DIALOGUE_WORKER,encoding="utf-8")
+        self.client=VoiceClient(install,python_exe=sys.executable,timeout=12)
+        self.keys=[row["key"] for row in self.client.catalog()]
+        self.project=d.parse_script("Đinh: Chào em!\nNinh: Chào anh!")
+        self.project["characters"]={"Đinh":self.keys[0],"Ninh":self.keys[1]}
+
+    def render(self,project=None,consent=False):
+        return self.d.render_dialogue_take(self.client,self.root/"Hội thoại.wav",project or self.project,
+                                           catalog=self.keys,consent=consent)
+
+    def test_parse_edit_reorder_and_shared_role(self):
+        d=self.d;p=self.project
+        self.assertEqual(p["lines"][-1]["pause"],0)
+        edited=d.edit_turn(p,None,d.make_line("Đinh","Đi thôi!"),self.keys[1])
+        self.assertEqual(edited["characters"]["Đinh"],self.keys[1])
+        self.assertEqual(p["characters"]["Đinh"],self.keys[0])
+        moved=d.move_turn(edited,2,-1)
+        self.assertEqual(moved["lines"][1]["text"],"Đi thôi!")
+        self.assertEqual(set(d.remove_turn(moved,2)["characters"]),{"Đinh"})
+        for bad in ("Không có tên","Đinh: "+"a"*241,"\n".join(["Đinh: A"]*41),"Đinh: A\nđinh: B"):
+            with self.assertRaises(ValueError):d.parse_script(bad)
+
+    def test_project_roundtrip_and_exclusive_save(self):
+        file=self.root/"project.json"
+        self.d.save_project(self.project,file)
+        self.assertEqual(self.d.read_project(file),self.project)
+        with self.assertRaises(ValueError):self.d.save_project(self.project,file)
+        bad=self.root/"bad.json"
+        bad.write_text('{"kind":"a","kind":"b"}',encoding="utf-8")
+        with self.assertRaises(ValueError):self.d.read_project(bad)
+
+    def test_recall_only_exact_missing_voice_for_mode_and_catalog(self):
+        p=self.d.parse_script("Đinh: A\nNinh: B")
+        p["characters"]["Ninh"]=self.keys[1]
+        saved={"đinh":{"mode":"v3turbo","key":self.keys[0]},"ninh":{"mode":"v3turbo","key":self.keys[0]}}
+        loaded,count=self.d.apply_saved_roles(p,saved,self.keys)
+        self.assertEqual(count,1);self.assertEqual(loaded["characters"],self.project["characters"])
+        self.assertIsNone(p["characters"]["Đinh"])
+
+    def test_exact_timeline_srt_and_final_gap(self):
+        self.project["lines"][-1]["pause"]=.125
+        take=self.render()
+        self.assertEqual([(t.speaker,t.start_ms,t.end_ms) for t in take.turns],[("Đinh",0,300),("Ninh",600,900)])
+        self.assertAlmostEqual(take.audio.seconds,1.025)
+        self.assertEqual(take.verify(),take)
+        self.assertIn("Ninh: Chào anh!",take.audio.srt.read_text(encoding="utf-8"))
+        before=take.audio.path.read_bytes()
+        with self.assertRaises(FileExistsError):self.render()
+        self.assertEqual(take.audio.path.read_bytes(),before)
+        take.audio.srt.write_text("changed",encoding="utf-8")
+        with self.assertRaises(ValueError):take.verify()
+
+    def test_timeline_gap_and_subtitle_mismatch_never_publish(self):
+        for text in ("bad timeline","bad srt","bad gap"):
+            self.project["lines"][0]["text"]=text
+            with self.assertRaises(ValueError):self.render()
+            self.assertFalse((self.root/"Hội thoại.wav").exists())
+            self.assertFalse((self.root/"Hội thoại.srt").exists())
+
+    def test_profile_consent_and_missing_voice(self):
+        self.project["characters"]["Đinh"]=None
+        with self.assertRaises(ValueError):self.render()
+        self.project["characters"]["Đinh"]="preset:v3turbo:missing"
+        with self.assertRaises(ValueError):self.render()
+        self.project["characters"]["Đinh"]=self.keys[2]
+        with self.assertRaises(ValueError):self.render()
+        self.assertTrue(self.render(consent=True).audio.path.is_file())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg needed")
+    def test_actual_ffmpeg_movie_with_two_turn_subtitles(self):
+        from creative_studio_lite import assemble,probe
+        clip=self.root/"shot-001.mp4"
+        subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=c=blue:s=160x90:r=30:d=1.5",
+                       "-f","lavfi","-i","sine=frequency=440:duration=1.5","-c:v","libx264","-pix_fmt","yuv420p",
+                       "-c:a","aac","-shortest",str(clip)],check=True,timeout=30)
+        take=self.render()
+        with patch.object(bridge,"_request",side_effect=AssertionError("AL HTTP must not run")):
+            movie=assemble([clip],self.root/"movie.mp4",mute=True,audio=take.audio.path,subtitles=take.audio.srt,
+                            ambient_volume=25,preview=True,progress=lambda _:None)
+        info=probe(movie,shutil.which("ffprobe"))
+        self.assertTrue(any(x["codec_type"]=="audio" for x in info["streams"]))
+        self.assertAlmostEqual(float(info["format"]["duration"]),1.5,delta=.1)
+        take.verify()
+
 if __name__ == "__main__":
     unittest.main()
 

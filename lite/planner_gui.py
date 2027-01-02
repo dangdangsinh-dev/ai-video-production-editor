@@ -1101,7 +1101,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
             return (sound.get(),music.get(),captions.get(),whisper.get(),fade.get(),
                     keep_original.get(),ambient_level.get(),voice_volume.get(),music_volume.get(),
                     dialogue_text.get(),dict(dialogue))
-        def open_movie_voice(*,local=False):
+        def open_movie_voice(*,local=False,multi=False):
             nonlocal voice_ticket
             if draft_saving or voice_ticket is not None:return
             if dialogue:
@@ -1110,6 +1110,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 return
             from voice_bridge_gui import open_voice_bridge
             from local_voice_gui import open_local_voice
+            from local_dialogue_gui import open_local_dialogue
             from local_voice_source import checked_srt_for_audio,file_signature
             from vietnamese_voice_bridge import checked_movie_take
             ticket=object();voice_ticket=ticket
@@ -1119,6 +1120,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                         and movie_voice_state()==before)
             def use_take(path,_text,*,srt=None):
                 nonlocal voice_ticket
+                if multi and srt is None:raise ValueError("Hội thoại nhiều vai cần SRT theo lượt.")
                 if not current():raise ValueError("Thiết lập phim đã đổi. Mở lại Giọng AI để chọn bản thu.")
                 take=checked_movie_take(path,music.get());take_stat=take.stat()
                 if srt and whisper.get():
@@ -1144,7 +1146,7 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                 if sub:captions.set(str(sub))
                 return True
             try:
-                opener=open_local_voice if local else open_voice_bridge
+                opener=open_local_dialogue if multi else (open_local_voice if local else open_voice_bridge)
                 child=opener(settings,on_audio=use_take,palette=palette)
                 if child is not None:
                     def bridge_closed(event):
@@ -1161,8 +1163,8 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
         movie_voice_button.pack(side="left")
         local_movie_voice_button=ttk.Button(voice_bridge_row,text="Voice AI nội bộ",command=lambda:open_movie_voice(local=True))
         local_movie_voice_button.pack(side="left",padx=5)
-        ttk.Label(voice_bridge_row,text="Bản thu chung cho phim",
-                  style="Muted.TLabel",wraplength=310).pack(side="left",padx=6,fill="x",expand=True)
+        movie_dialogue_button=ttk.Button(voice_bridge_row,text="Hội thoại nhiều vai",command=lambda:open_movie_voice(multi=True))
+        movie_dialogue_button.pack(side="left")
         original_check=ttk.Checkbutton(body,text="Giữ tiếng gốc khi không có lời thoại",variable=keep_original)
         original_check.pack(anchor="w",pady=(4,0))
         ambient_row=ttk.Frame(body);ambient_row.pack(fill="x",pady=4)
@@ -1833,6 +1835,16 @@ def open_planner(parent,palette,initial_ratio="9:16",smoke=False,on_clips=None,*
                     if confirm.call_count!=1:raise RuntimeError("Local voice confirmation missing")
                 if sound.get()!=str(take.resolve()) or captions.get()!=str(local_srt.resolve()) or music.get()!=original_state[1] or movie_voice_state()[3:]!=original_state[3:]:
                     raise RuntimeError("Local provider did not preserve unrelated movie settings")
+                def multi_movie(_parent,*,on_audio,palette):
+                    try:on_audio(take,"Đinh: Chào")
+                    except ValueError:pass
+                    else:raise AssertionError("Multi-role take without SRT accepted")
+                    if not on_audio(take,"Đinh: Chào",srt=local_srt):raise AssertionError("Multi-role voice was rejected")
+                multi_before=movie_voice_state()
+                with patch("local_dialogue_gui.open_local_dialogue",side_effect=multi_movie),patch.object(messagebox,"askyesno",return_value=True) as confirm:
+                    movie_dialogue_button.invoke()
+                    if confirm.call_count!=1:raise RuntimeError("Multi-role confirmation missing")
+                if movie_voice_state()!=multi_before:raise RuntimeError("Multi-role handoff changed unrelated settings")
                 sound.set("mock.wav");music.set("");captions.set("")
                 dialogue[1]=("Piper","Chào em!")
                 with patch("voice_bridge_gui.open_voice_bridge") as bridge,patch.object(messagebox,"showwarning") as warn:

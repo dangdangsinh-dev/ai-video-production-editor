@@ -1,0 +1,331 @@
+"""Multi-role dialogue workspace directly in Video Studio."""
+from __future__ import annotations
+
+import queue
+import threading
+from pathlib import Path
+
+import local_dialogue_source as d
+from local_voice_source import CUES,MODES,settings_path,load_settings,remember_install,label_catalog
+from voice_video_bridge import VoiceClient
+from voice_bridge_gui import open_saved_audio
+
+SAMPLE="Đinh: Em đến rồi à? Anh đợi em một lúc rồi.\nNinh: Em xin lỗi nhé, đường hôm nay hơi đông.\nĐinh: Không sao, chúng ta đi uống cà phê nhé?\nNinh: Vâng, đi thôi anh! [cười]"
+
+
+def display_time(ms):
+    minutes,rest=divmod(ms,60000);seconds,millis=divmod(rest,1000)
+    return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False):
+    import tkinter as tk
+    from tkinter import ttk,filedialog,messagebox
+    previous=parent.grab_current()
+    win=tk.Toplevel(parent);win.title("Creative Studio · Hội thoại nhiều vai")
+    win.geometry("1050x650");win.minsize(720,520);win.transient(parent);win.grab_set()
+    path=settings_path();problem=""
+    try:data={"install":"","characters":{}} if smoke else load_settings(path)
+    except (OSError,ValueError,TypeError) as ex:data={"install":"","characters":{}};problem=str(ex)
+    install=tk.StringVar(master=win,value=data["install"])
+    mode=tk.StringVar(master=win,value="v3turbo");fmt=tk.StringVar(master=win,value="wav")
+    consent=tk.BooleanVar(master=win,value=False)
+    status=tk.StringVar(master=win,value="Chọn thư mục Voice AI và lấy giọng. Có thể sửa kịch bản trước.")
+    summary=tk.StringVar(master=win);description=tk.StringVar(master=win)
+    project=d.parse_script(SAMPLE);client=None;voices={};saved={};take=None
+    busy=False;closed=False;poll_id=None;events=queue.Queue();controls=[];traces=[]
+    body=ttk.Frame(win,padding=14);body.pack(fill="both",expand=True)
+    footer=ttk.Frame(body);footer.pack(side="bottom",fill="x")
+    ttk.Label(footer,textvariable=description,wraplength=665,style="Muted.TLabel").pack(anchor="w",pady=(4,4))
+    actions=ttk.Frame(footer);actions.pack(fill="x")
+    def button(row,text,fn=None,primary=False):
+        widget=ttk.Button(row,text=text,command=fn,**({"style":"Primary.TButton"} if primary else {}))
+        widget.pack(side="left",padx=(0,5));controls.append((widget,"normal"));return widget
+    edit=button(actions,"Sửa lượt / gán giọng");add=button(actions,"Thêm lượt")
+    remove=button(actions,"Xóa lượt");up=button(actions,"Lên");down=button(actions,"Xuống")
+    options=ttk.Frame(footer);options.pack(fill="x",pady=(6,3))
+    ttk.Label(options,text="Định dạng").pack(side="left")
+    fmt_box=ttk.Combobox(options,textvariable=fmt,values=("wav","mp3"),width=6,state="readonly");fmt_box.pack(side="left",padx=5);controls.append((fmt_box,"readonly"))
+    ttk.Label(options,text="SRT theo lượt · tính từ đầu bản thu",style="Muted.TLabel").pack(side="left",padx=5)
+    consent_box=ttk.Checkbutton(footer,text="Tôi có quyền sử dụng tất cả mẫu giọng cá nhân đã chọn",variable=consent)
+    consent_box.pack(anchor="w",pady=2);controls.append((consent_box,"normal"))
+    out=ttk.Frame(footer);out.pack(fill="x",pady=5)
+    generate=button(out,"Tạo & lưu hội thoại",primary=True)
+    listen=button(out,"Nghe bản thu")
+    use=button(out,"Dùng cho phim",primary=True) if on_audio else None
+    close_button=ttk.Button(out,text="Đóng");close_button.pack(side="right")
+    ttk.Label(footer,textvariable=status,wraplength=690,style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(body,text="Hội thoại nhiều vai",style="Section.TLabel").pack(anchor="w")
+    # Keep configuration in two compact rows, fixed footer above the expanding table.
+    folder=ttk.Frame(body);folder.pack(fill="x",pady=(5,4))
+    entry=ttk.Entry(folder,textvariable=install,state="readonly");entry.pack(side="left",fill="x",expand=True)
+    choose=ttk.Button(folder,text="Chọn thư mục Voice AI…");choose.pack(side="left",padx=5);controls.append((choose,"normal"))
+    connect=ttk.Button(folder,text="Lấy giọng");connect.pack(side="left");controls.append((connect,"normal"))
+    toolbar=ttk.Frame(body);toolbar.pack(fill="x",pady=4)
+    mode_box=ttk.Combobox(toolbar,textvariable=mode,values=MODES,state="readonly",width=10);mode_box.pack(side="left",padx=(0,5));controls.append((mode_box,"readonly"))
+    paste=button(toolbar,"Dán kịch bản…");load=button(toolbar,"Mở JSON…");save=button(toolbar,"Lưu JSON…")
+    recall=button(toolbar,"Nạp giọng vai đã lưu")
+    ttk.Label(body,textvariable=summary,style="Muted.TLabel").pack(anchor="w",pady=(4,5))
+    table=ttk.Frame(body);table.pack(fill="both",expand=True)
+    columns=("n","speaker","voice","text","speed","gap","fx","start","end")
+    tree=ttk.Treeview(table,columns=columns,show="headings",selectmode="browse",height=6)
+    for name,label,width in zip(columns,("STT","Nhân vật","Giọng đọc","Lời thoại","Tốc độ","Nghỉ (s)","Hiệu ứng","Bắt đầu","Kết thúc"),(42,80,145,220,63,64,100,92,92)):
+        tree.heading(name,text=label);tree.column(name,width=width,minwidth=38,stretch=name=="text",anchor="w")
+    sy=ttk.Scrollbar(table,orient="vertical",command=tree.yview);sx=ttk.Scrollbar(table,orient="horizontal",command=tree.xview)
+    tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
+    table.columnconfigure(0,weight=1);table.rowconfigure(0,weight=1)
+    tree.grid(row=0,column=0,sticky="nsew");sy.grid(row=0,column=1,sticky="ns");sx.grid(row=1,column=0,sticky="ew")
+
+    def warn(ex):messagebox.showwarning("Hội thoại Voice AI",str(ex),parent=win)
+    def selected():
+        selection=tree.selection()
+        return int(selection[0]) if selection else None
+    def names():return {key:label for label,key in voices.items()}
+    def missing():
+        return sum(key not in names() for key in project["characters"].values())
+    def update(*_):
+        for widget,normal in controls:widget.configure(state="disabled" if busy else normal)
+        i=selected();ok=i is not None and 0<=i<len(project["lines"])
+        for widget,allowed in ((edit,ok),(remove,ok and len(project["lines"])>1),(up,ok and i>0),(down,ok and i<len(project["lines"])-1),
+                               (add,len(project["lines"])<d.MAX_TURNS),(recall,bool(client and saved and voices)),(listen,take is not None)):
+            widget.configure(state="normal" if allowed and not busy else "disabled")
+        personal=any(key and key.startswith("profile:") for key in project["characters"].values())
+        consent_box.configure(state="normal" if personal and not busy else "disabled")
+        generate.configure(state="normal" if not busy and client and not missing() and (not personal or consent.get()) else "disabled")
+        if use:use.configure(state="normal" if take and not busy else "disabled")
+        if ok:
+            line=project["lines"][i];description.set(line["speaker"]+": "+line["text"])
+        else:description.set("Chọn lượt để gán giọng hoặc chỉnh thời gian nghỉ.")
+
+    def refresh(index=None):
+        if index is None:index=selected()
+        for row in tree.get_children():tree.delete(row)
+        labels=names();timing=take.turns if take else ()
+        for i,line in enumerate(project["lines"]):
+            key=project["characters"][line["speaker"]];t=timing[i] if timing else None;fx=line["changer"]
+            label=labels.get(key,"Giọng thiếu / chưa nạp" if key else "Chưa gán")
+            tree.insert("","end",iid=str(i),values=(i+1,line["speaker"],label,line["text"],f"{line['speed']:.2f}×",f"{line['pause']:g}",
+                d.PRESETS[fx["preset"]],display_time(t.start_ms) if t else "—",display_time(t.end_ms) if t else "—"))
+        if project["lines"]:
+            keep=max(0,min(index if index is not None else 0,len(project["lines"])-1));tree.selection_set(str(keep));tree.see(str(keep))
+        summary.set(f"{len(project['characters'])} vai · {len(project['lines'])}/40 lượt · {sum(len(x['text']) for x in project['lines'])}/3000 ký tự · {missing()} vai chưa có giọng khả dụng"+
+            (f" · {take.audio.seconds:.2f} giây" if take else ""))
+        update()
+
+    def replace(new,index=None):
+        nonlocal project,take
+        project=d.validate_project(new);take=None;consent.set(False);mode.set(project["mode"]);refresh(index)
+    def reset_connection():
+        nonlocal client,voices,saved,take
+        client=None;voices={};saved={};take=None;consent.set(False);refresh()
+    def choose_folder():
+        if busy:return
+        folder=filedialog.askdirectory(parent=win,title="Chọn thư mục Creative Studio Voice AI đã cài")
+        if folder and folder!=install.get():
+            if any(project["characters"].values()) and not messagebox.askyesno("Đổi thư mục","Đổi thư mục và bỏ gán giọng hiện tại? Giữ mọi lượt thoại.",parent=win):return
+            install.set(folder);new=d.validate_project(project);new["characters"]={name:None for name in new["characters"]}
+            reset_connection();replace(new)
+    def change_mode(_event=None):
+        if busy:return
+        new_mode=mode.get()
+        if new_mode==project["mode"]:return
+        if any(project["characters"].values()) and not messagebox.askyesno("Đổi mô hình","Bỏ gán giọng mọi vai, giữ nguyên lời thoại và hiệu ứng?",parent=win):
+            mode.set(project["mode"]);return
+        new=d.validate_project(project);new["mode"]=new_mode;new["characters"]={name:None for name in new["characters"]}
+        reset_connection();replace(new);status.set("Đã đổi mô hình · bấm Lấy giọng.")
+
+    def launch(kind,operation):
+        nonlocal busy
+        if busy:return
+        busy=True;status.set("Đang "+("lấy danh mục giọng…" if kind=="connect" else "tạo hội thoại trên CPU…"));update()
+        def worker():
+            try:events.put((kind,True,operation()))
+            except Exception as ex:events.put((kind,False,str(ex)))
+        threading.Thread(target=worker,daemon=True).start()
+    def get_voices():
+        if busy:return
+        folder=install.get().strip();selected_mode=project["mode"]
+        if not folder:warn("Chọn thư mục Voice AI đã cài.");return
+        reset_connection()
+        def operation():
+            connected=VoiceClient(folder)
+            return connected,label_catalog(connected.catalog(selected_mode))
+        launch("connect",operation)
+    def recall_roles():
+        if busy or not client:return
+        try:new,count=d.apply_saved_roles(project,saved,voices.values());replace(new);status.set(f"Đã nạp {count} giọng vai đã lưu; không thay giọng đã gán.")
+        except Exception as ex:warn(ex)
+
+    def paste_script():
+        if busy:return
+        child=tk.Toplevel(win);child.title("Dán kịch bản hội thoại");child.geometry("640x430");child.transient(win);child.grab_set()
+        area=ttk.Frame(child,padding=12);area.pack(fill="both",expand=True)
+        ttk.Label(area,text="Mỗi dòng: Tên nhân vật: Lời thoại.").pack(anchor="w")
+        row=ttk.Frame(area);row.pack(side="bottom",fill="x",pady=5)
+        editor=tk.Text(area,wrap="word",height=8,padx=10,pady=5)
+        if palette:editor.configure(bg=palette["field"],fg=palette["text"],insertbackground=palette["text"])
+        editor.pack(fill="both",expand=True);editor.insert("1.0","\n".join(f"{line['speaker']}: {line['text']}" for line in project["lines"]))
+        def close_child():child.destroy();win.grab_set()
+        def apply():
+            try:new=d.parse_script(editor.get("1.0","end-1c"),project["mode"],project)
+            except ValueError as ex:messagebox.showwarning("Kịch bản",str(ex),parent=child);return
+            if not messagebox.askyesno("Thay kịch bản","Giữ mã giọng của vai trùng tên; đặt lại tốc độ, khoảng nghỉ, hiệu ứng từng lượt?",parent=child):return
+            replace(new,0);status.set("Đã nạp kịch bản.");close_child()
+        ttk.Button(row,text="Áp dụng",style="Primary.TButton",command=apply).pack(side="left")
+        ttk.Button(row,text="Hủy",command=close_child).pack(side="right")
+        child.protocol("WM_DELETE_WINDOW",close_child)
+
+    def open_project():
+        if busy:return
+        f=filedialog.askopenfilename(parent=win,filetypes=[("Dự án hội thoại","*.json")])
+        if not f:return
+        try:new=d.read_project(f)
+        except Exception as ex:warn(ex);return
+        if not messagebox.askyesno("Mở dự án","Thay kịch bản đang sửa bằng dự án đã chọn?",parent=win):return
+        if new["mode"]!=project["mode"]:reset_connection()
+        replace(new,0);status.set("Đã mở dự án; kiểm tra giọng và quyền sử dụng trước khi tạo.")
+    def save_current():
+        if busy:return
+        f=filedialog.asksaveasfilename(parent=win,defaultextension=".json",initialfile="Hoi-thoai.json",filetypes=[("Dự án hội thoại","*.json")])
+        if f:
+            try:d.save_project(project,f);status.set("Đã lưu dự án hội thoại JSON.")
+            except Exception as ex:warn(ex)
+
+    def edit_turn(index):
+        if busy:return
+        old=project["lines"][index] if index is not None else d.make_line(next(iter(project["characters"])),"Nhập lời thoại mới.",pause=0)
+        child=tk.Toplevel(win);child.title("Sửa lượt và gán giọng" if index is not None else "Thêm lượt thoại")
+        child.geometry("640x560");child.minsize(560,500);child.transient(win);child.grab_set()
+        area=ttk.Frame(child,padding=12);area.pack(fill="both",expand=True)
+        foot=ttk.Frame(area);foot.pack(side="bottom",fill="x",pady=(6,0))
+        name=tk.StringVar(master=child,value=old["speaker"]);voice=tk.StringVar(master=child)
+        speed=tk.StringVar(master=child,value=str(old["speed"]));pause=tk.StringVar(master=child,value=str(old["pause"]))
+        fx=old["changer"];preset=tk.StringVar(master=child,value=d.PRESETS[fx["preset"]])
+        pitch=tk.StringVar(master=child,value=str(fx["pitch"]));strength=tk.StringVar(master=child,value=str(fx["strength"]));volume=tk.StringVar(master=child,value=str(fx["volume"]))
+        cue=tk.StringVar(master=child,value=CUES[0])
+        mapping={"Chưa gán":None,**voices}
+        for key in project["characters"].values():
+            if key and key not in mapping.values():mapping[f"Giọng cũ (chưa nạp): {key}"]=key
+        ttk.Label(area,text="Nhân vật").pack(anchor="w");name_box=ttk.Combobox(area,textvariable=name,values=list(project["characters"]));name_box.pack(fill="x",pady=3)
+        ttk.Label(area,text="Giọng cho mọi lượt của nhân vật này").pack(anchor="w")
+        ttk.Combobox(area,textvariable=voice,values=tuple(mapping),state="readonly").pack(fill="x",pady=3)
+        def select_role(*_):
+            key=project["characters"].get(name.get().strip())
+            voice.set(next((label for label,value in mapping.items() if value==key),"Chưa gán"))
+        trace=name.trace_add("write",select_role);select_role()
+        ttk.Label(area,text="Lời thoại (tối đa 240 ký tự)").pack(anchor="w")
+        cue_row=ttk.Frame(area);cue_row.pack(fill="x",pady=3)
+        ttk.Combobox(cue_row,textvariable=cue,values=CUES,state="readonly",width=22).pack(side="left")
+        editor=tk.Text(area,height=4,wrap="word",padx=8,pady=5)
+        if palette:editor.configure(bg=palette["field"],fg=palette["text"],insertbackground=palette["text"])
+        def insert_cue():
+            a=editor.get("1.0","insert");b=editor.get("insert","end-1c")
+            fragment=(" " if a and not a[-1].isspace() else "")+cue.get()+(" " if b and not b[0].isspace() else "")
+            if len(a+fragment+b)>d.MAX_LINE:messagebox.showwarning("Lượt thoại","Tối đa 240 ký tự.",parent=child);return
+            editor.insert("insert",fragment);editor.focus_set()
+        ttk.Button(cue_row,text="Chèn biểu cảm",command=insert_cue).pack(side="left",padx=5)
+        editor.pack(fill="both",expand=True,pady=(0,4));editor.insert("1.0",old["text"])
+        grid=ttk.Frame(area);grid.pack(fill="x")
+        for i,(label,var) in enumerate((("Tốc độ (0.75–1.25)",speed),("Nghỉ sau lượt (s)",pause),("Cao độ (-12…12)",pitch),("Âm lượng (dB)",volume),("Cường độ (%)",strength))):
+            cell=ttk.Frame(grid);cell.grid(row=i//2,column=i%2,sticky="ew",padx=(0,5),pady=2);grid.columnconfigure(i%2,weight=1)
+            ttk.Label(cell,text=label).pack(anchor="w");ttk.Entry(cell,textvariable=var,width=12).pack(fill="x")
+        ttk.Label(area,text="Kiểu biến đổi giọng").pack(anchor="w",pady=(4,0))
+        ttk.Combobox(area,textvariable=preset,values=list(d.PRESETS.values()),state="readonly").pack(fill="x")
+        def close_child():
+            name.trace_remove("write",trace);child.destroy();win.grab_set()
+        def apply():
+            try:
+                num=lambda x:float(x.get().strip().replace(",","."))
+                change={"preset":next(k for k,v in d.PRESETS.items() if v==preset.get()),"pitch":num(pitch),"strength":num(strength),"volume":num(volume)}
+                line=d.make_line(name.get(),editor.get("1.0","end-1c"),num(speed),num(pause),change)
+                new=d.edit_turn(project,index,line,mapping[voice.get()])
+            except (ValueError,KeyError,TypeError) as ex:messagebox.showwarning("Lượt thoại",str(ex),parent=child);return
+            replace(new,index if index is not None else len(new["lines"])-1);close_child()
+        ttk.Button(foot,text="Lưu lượt và gán giọng",style="Primary.TButton",command=apply).pack(side="left")
+        ttk.Button(foot,text="Hủy",command=close_child).pack(side="right")
+        child.protocol("WM_DELETE_WINDOW",close_child)
+
+    def remove_selected():
+        i=selected()
+        if not busy and i is not None and len(project["lines"])>1:
+            if messagebox.askyesno("Xóa lượt","Xóa lượt đã chọn? Không xóa giọng hoặc bản thu.",parent=win):replace(d.remove_turn(project,i),i)
+    def move_selected(delta):
+        i=selected()
+        if not busy and i is not None and 0<=i+delta<len(project["lines"]):replace(d.move_turn(project,i,delta),i+delta)
+
+    def generate_dialogue():
+        nonlocal take
+        if busy or not client:return
+        try:p=d.checked_render_project(project,voices.values(),consent.get())
+        except ValueError as ex:warn(ex);return
+        output=filedialog.asksaveasfilename(parent=win,defaultextension="."+fmt.get(),initialfile="Hoi-thoai."+fmt.get(),filetypes=[("Âm thanh","*."+fmt.get())])
+        if not output:return
+        if Path(output).suffix.lower()!="."+fmt.get():warn("Đuôi tệp không khớp định dạng.");return
+        connected=client;catalog=tuple(voices.values());permission=consent.get();take=None;refresh()
+        launch("render",lambda:d.render_dialogue_take(connected,output,p,catalog=catalog,consent=permission))
+    def listen_take():
+        if take and not busy:
+            try:open_saved_audio(take.verify().audio.path)
+            except Exception as ex:warn(ex)
+    def use_take():
+        if take and on_audio and not busy:
+            try:
+                result=take.verify().audio
+                if on_audio(result.path,result.caption,srt=result.srt):close()
+            except Exception as ex:warn(ex)
+    def invalidate(*_):
+        nonlocal take
+        if not busy and take:
+            take=None;status.set("Thiết lập đã đổi; tạo lại hội thoại.");refresh()
+        else:update()
+    def cleanup(event=None):
+        nonlocal poll_id,closed
+        if event is not None and event.widget is not win:return
+        closed=True
+        for var,trace in traces:
+            try:var.trace_remove("write",trace)
+            except tk.TclError:pass
+        traces.clear()
+        if poll_id is not None:
+            try:win.after_cancel(poll_id)
+            except tk.TclError:pass
+            poll_id=None
+    def close():
+        if busy:messagebox.showinfo("Đang tạo hội thoại","Đợi tác vụ hoàn thành hoặc hết thời gian chờ.",parent=win);return
+        cleanup();win.grab_release();win.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    def poll():
+        nonlocal client,voices,saved,take,busy,poll_id,problem
+        if closed:return
+        try:kind,ok,value=events.get_nowait()
+        except queue.Empty:pass
+        else:
+            if not ok:status.set("Không hoàn thành.");warn(value)
+            elif kind=="connect":
+                client,voices=value;saved={}
+                if not problem:
+                    try:saved=remember_install(path,client.install)["characters"]
+                    except Exception as ex:problem=str(ex)
+                status.set(f"Đã kết nối · {len(voices)} giọng. Chọn lượt và gán giọng."+(" Không lưu được cấu hình." if problem else ""))
+            else:take=value;status.set("Đã lưu WAV/MP3 và SRT. Mốc bắt đầu/kết thúc lấy từ số khung PCM; có thể nghe và dùng cho phim.")
+            busy=False;refresh()
+        poll_id=win.after(120,poll)
+
+    choose.configure(command=choose_folder);connect.configure(command=get_voices);mode_box.bind("<<ComboboxSelected>>",change_mode)
+    paste.configure(command=paste_script);load.configure(command=open_project);save.configure(command=save_current);recall.configure(command=recall_roles)
+    edit.configure(command=lambda:edit_turn(selected()) if selected() is not None else None);add.configure(command=lambda:edit_turn(None))
+    remove.configure(command=remove_selected);up.configure(command=lambda:move_selected(-1));down.configure(command=lambda:move_selected(1))
+    generate.configure(command=generate_dialogue);listen.configure(command=listen_take);close_button.configure(command=close)
+    if use:use.configure(command=use_take)
+    for var in (fmt,consent):traces.append((var,var.trace_add("write",invalidate)))
+    tree.bind("<<TreeviewSelect>>",update);tree.bind("<Double-1>",lambda _e:edit_turn(selected()) if selected() is not None else None)
+    win.bind("<Destroy>",cleanup,add="+");win.protocol("WM_DELETE_WINDOW",close)
+    refresh(0)
+    if smoke:
+        win.update_idletasks();win.update()
+        if str(generate.cget("state"))!="disabled" or len(tree.get_children())!=4:
+            raise RuntimeError("Hội thoại chưa kết nối không được tạo âm thanh.")
+        if use and str(use.cget("state"))!="disabled":raise RuntimeError("Hội thoại chưa có bản thu không được áp dụng.")
+        close();return
+    poll_id=win.after(120,poll)
+    return win

@@ -113,7 +113,7 @@ class VoiceClient:
                 rows.append({k:row[k] for k in ("key","name","number","mode","source","gender","region","style") if k in row})
         return rows
 
-    def _render(self,output, command, make_args, export_srt):
+    def _render(self,output, command, make_args, export_srt, validator=None):
         if type(export_srt) is not bool:raise ValueError("Chọn tùy chọn xuất phụ đề hợp lệ.")
         output=Path(output).expanduser().absolute()
         if output.suffix.lower() not in (".wav",".mp3") or not output.parent.is_dir():
@@ -145,6 +145,8 @@ class VoiceClient:
                 if (not srt.is_file() or srt.is_symlink() or not 0<srt.stat().st_size<=MAX_JSON or not isinstance(srt_receipt,dict)
                     or srt_receipt.get("output")!=str(srt.absolute()) or srt_receipt.get("sha256")!=digest(srt)):
                     raise ValueError("Phụ đề không khớp kết quả xác minh.")
+            if validator is not None:validator(receipt,audio,srt if subtitle else None)
+            if subtitle:
                 publish_new(srt,subtitle)
                 stamp=subtitle.stat()
             try:publish_new(audio,output)
@@ -172,7 +174,7 @@ class VoiceClient:
             return ["--mode",mode,"--text-file",str(txt),"--speed",str(speed),*voice]+(["--consent"] if voice[0]=="--profile" else [])
         return self._render(output,"synthesize",make,export_srt)
 
-    def dialogue(self,output,*,project,consent=False,export_srt=True):
+    def dialogue(self,output,*,project,consent=False,export_srt=True,validator=None):
         if not isinstance(project,dict):raise ValueError("Cần dự án hội thoại JSON.")
         text=json.dumps(project,ensure_ascii=False,allow_nan=False)
         if len(text.encode("utf-8"))>128*1024:raise ValueError("Dự án quá lớn.")
@@ -180,4 +182,4 @@ class VoiceClient:
         def make(work):
             path=work/"dialogue.json";path.write_text(text,encoding="utf-8")
             return ["--project",str(path)]+(["--consent"] if consent is True else [])
-        return self._render(output,"dialogue",make,export_srt)
+        return self._render(output,"dialogue",make,export_srt,validator=validator)
