@@ -1135,6 +1135,112 @@ class QuickVoiceTests(unittest.TestCase):
         self.assertEqual(updated[2].speaker,"Ninh");self.assertEqual(updated[3],rows[3])
         self.assertEqual([(t.start_ms,t.end_ms) for t in updated],[(t.start_ms,t.end_ms) for t in rows])
         with self.assertRaises(ValueError):q.group_edit(rows,0,replace(rows[0],action="replace",replacement=self.voice),self.info)
+    def test_timeline_drag_clamps_keeps_source_and_restores(self):
+        from dataclasses import replace
+        q=self.q
+        rows=[q.Turn(100,500,"Câu mới","Đinh","replace",replacement=self.voice),
+              q.Turn(1400,1800,"Giữ nguyên","Ninh")]
+        moved=q.move_turn(rows,0,1200,self.info)
+        self.assertEqual((moved[0].start_ms,moved[0].end_ms),(1000,1400))
+        self.assertEqual(q.source_span(moved[0]),(100,500))
+        again=q.move_turn(moved,0,750,self.info)
+        self.assertEqual(q.source_span(again[0]),(100,500))
+        self.assertEqual(again[0].start_ms,750)
+        self.assertEqual(again[1],rows[1])
+        self.assertEqual(q.move_turn(again,0,100,self.info),tuple(rows))
+        self.assertEqual(q.move_turn(again,0,-500,self.info)[0].start_ms,0)
+        with self.assertRaisesRegex(ValueError,"bản thu mới"):q.move_turn(rows,1,700,self.info)
+        with self.assertRaisesRegex(ValueError,"mốc nguồn"):q.checked_turns([replace(again[0],end_ms=1100),again[1]],self.info)
+        with self.assertRaisesRegex(ValueError,"chồng"):q.checked_turns([replace(again[0],source_start_ms=1400,source_end_ms=1800),again[1]],self.info)
+
+    def test_shifted_dialogue_removes_old_voice_keeps_ambient_and_srt(self):
+        q=self.q;before=self.video.read_bytes();take=self.root/"new-voice.wav"
+        self.ff("-f","lavfi","-i","sine=frequency=660:sample_rate=48000:duration=0.4","-c:a","pcm_s16le",take)
+        row=q.Turn(100,500,"Lời mới","Đinh","replace",replacement=take)
+        moved=q.move_turn([row],0,900,self.info)
+        out=q.render_quick(self.info,moved,self.root/"shift.mp4",speech=self.voice,background=self.bed)
+        self.assertEqual(self.md5(out.movie),self.md5(self.video));self.assertEqual(self.video.read_bytes(),before)
+        self.assertIn("00:00:00,900 --> 00:00:01,300",out.srt.read_text())
+        self.assertLess(self.strength(out.movie,440,.17,.43),300)
+        self.assertGreater(self.strength(out.movie,660,.96,1.24),1500)
+        self.assertLess(self.strength(out.movie,440,.96,1.24),300)
+        self.assertGreater(self.strength(out.movie,440,1.5,1.8),1500)
+        for start,end in ((.17,.43),(.96,1.24),(1.5,1.8)):
+            self.assertGreater(self.strength(out.movie,880,start,end),1500)
+        image=q.preview_video_frame(self.info,900,self.root/"frame.png",threading.Event())
+        self.assertEqual(image.read_bytes()[:8],b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(q.inspect_clip(out.movie).frames,self.info.frames)
+
+    def test_batch_voice_group_plan_saved_ids_and_consent(self):
+        q=self.q
+        rows=[q.Turn(0,400,"Một","Đinh"),q.Turn(400,800,"Hai","Ninh","effect","bright"),
+              q.Turn(800,1200,"Ba","Đinh","replace",replacement=self.voice),
+              q.Turn(1200,1600,"","Ninh"),q.Turn(1600,2000,"Năm","")]
+        a="preset:v3turbo:1";b="profile:"+"a"*32
+        groups=q.batch_roles(rows)
+        self.assertEqual(groups,{"Đinh":[0],"Ninh":[1,3]})
+        setting={"install":str(self.root),"characters":{"đinh":{"mode":"v3turbo","key":a,"speed":.95,"format":"wav"},
+                 "ninh":{"mode":"v3turbo","key":"preset:v3turbo:missing","speed":1.0,"format":"wav"}}}
+        self.assertEqual(q.saved_batch_choices(groups,"v3turbo",[a,b],self.root,setting),{"Đinh":q.BatchVoiceChoice(a,.95)})
+        self.assertEqual(q.saved_batch_choices(groups,"v3turbo",[a,b],self.root/"another",setting),{})
+        indices,plan=q.batch_voice_plan(self.info,rows,"v3turbo",{"Đinh":q.BatchVoiceChoice(a)},[a,b])
+        self.assertEqual(indices,(0,));self.assertEqual(plan["lines"][0]["pause"],0)
+        with self.assertRaisesRegex(ValueError,"chưa có lời"):
+            q.batch_voice_plan(self.info,rows,"v3turbo",{"Ninh":q.BatchVoiceChoice(b)},[a,b],consent=True)
+        with self.assertRaisesRegex(ValueError,"quyền"):
+            q.batch_voice_plan(self.info,rows,"v3turbo",{"Đinh":q.BatchVoiceChoice(b)},[a,b])
+        with self.assertRaisesRegex(ValueError,"danh mục"):
+            q.batch_voice_plan(self.info,rows,"v3turbo",{"Đinh":q.BatchVoiceChoice(a)},[b])
+
+    def batch_client(self,worker=DIALOGUE_WORKER):
+        import sys
+        from voice_video_bridge import VoiceClient
+        install=self.root/"voice-install";install.mkdir();(install/"voice_cli.py").write_text(worker,encoding="utf-8")
+        return VoiceClient(install,python_exe=sys.executable,timeout=15)
+
+    def test_batch_voice_real_bridge_and_export_same_video(self):
+        q=self.q;client=self.batch_client()
+        rows=(q.Turn(0,500,"Một","Đinh","effect","deep",pitch=1),q.Turn(500,1000,"Hai","Ninh"),
+              q.Turn(1000,1500,"Ba","Đinh"),q.Turn(1500,2000,"Bốn","Đinh","replace",replacement=self.voice))
+        # Last existing take is deliberately longer than its slot; batch must
+        # preserve it, and export only first three turns for this media check.
+        path=self.root/"batch";path.mkdir()
+        catalog=[r["key"] for r in client.catalog()]
+        result=q.render_batch_voices(self.info,rows,client,path,"v3turbo",
+            {"Đinh":q.BatchVoiceChoice(catalog[0]),"Ninh":q.BatchVoiceChoice(catalog[1])},catalog)
+        self.assertEqual([x[0] for x in result.generated],[0,1,2])
+        self.assertEqual(result.turns[-1],rows[-1]);self.assertEqual(result.turns[0].effect,"deep")
+        self.assertEqual(result.turns[0].pitch,1)
+        self.assertEqual([(t.start_ms,t.end_ms,t.text,t.speaker) for t in result.turns],
+                         [(t.start_ms,t.end_ms,t.text,t.speaker) for t in rows])
+        self.assertEqual(len(set(t.replacement for t in result.turns[:3])),3)
+        preview=self.root/"preview-batch";preview.mkdir()
+        self.assertEqual(len(q._pcm(q.preview_replacement(self.info,result.turns[0],preview,threading.Event()))),500*48*4)
+        movie=q.render_quick(self.info,result.turns[:3],self.root/"batch.mp4",speech=self.voice,background=self.bed,duck_db=8)
+        self.assertEqual(self.md5(self.video),self.md5(movie.movie))
+        self.assertEqual(movie.changed,3);self.assertEqual(q.inspect_clip(movie.movie).frames,self.info.frames)
+
+    def test_batch_voice_retry_measured_speed_then_atomic_failure(self):
+        q=self.q
+        worker=DIALOGUE_WORKER.replace("frames=7200","frames=round((.59 if line['text']=='Thử' else 1.5 if line['text']=='Dài' else .30)*24000/line['speed'])")
+        client=self.batch_client(worker);catalog=[r["key"] for r in client.catalog()]
+        settings={"Đinh":q.BatchVoiceChoice(catalog[0])}
+        rows=(q.Turn(0,500,"Thử","Đinh"),q.Turn(500,1000,"Ngắn","Đinh"))
+        folder=self.root/"retry";folder.mkdir()
+        result=q.render_batch_voices(self.info,rows,client,folder,"v3turbo",settings,catalog)
+        self.assertGreater(result.generated[0][2],1.0)
+        self.assertEqual(result.generated[1][2],1.0)
+        self.assertEqual(result.turns[0].start_ms,0);self.assertEqual(result.turns[0].end_ms,500)
+        bad=self.root/"bad-batch";bad.mkdir()
+        rows=(q.Turn(0,500,"Ngắn","Đinh"),q.Turn(500,1000,"Dài","Đinh"))
+        with self.assertRaisesRegex(ValueError,"Đoạn 2"):
+            q.render_batch_voices(self.info,rows,client,bad,"v3turbo",settings,catalog)
+        self.assertFalse(any(bad.iterdir()));self.assertEqual(rows[0].action,"keep")
+        cancelled=threading.Event();cancelled.set();skip=self.root/"cancel-batch";skip.mkdir()
+        with self.assertRaisesRegex(RuntimeError,"dừng"):
+            q.render_batch_voices(self.info,rows,client,skip,"v3turbo",settings,catalog,cancelled=cancelled)
+        self.assertFalse(any(skip.iterdir()))
+
     def test_recognition_keeps_only_unambiguous_group_label(self):
         q=self.q
         groups=[q.Turn(0,900,"","Nhóm A"),q.Turn(1000,1900,"","Nhóm B")]

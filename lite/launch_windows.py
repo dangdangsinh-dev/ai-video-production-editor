@@ -16,7 +16,7 @@ RUNTIME_FILES=("creative_studio_lite.py","assembly_workflow.py","production_plan
                "style_gui.py","style_library.py","style_library_gui.py","quality_check.py",
                "quality_gui.py","quality_lessons.py","quality_lessons_gui.py","postflight.py",
                "production_memory.py","production_memory_gui.py","planner_gui.py","comfy_bridge.py",
-               "vietnamese_voice_bridge.py","voice_bridge_gui.py","voice_video_bridge.py","local_voice_source.py","local_voice_gui.py","local_dialogue_source.py","local_dialogue_gui.py","speech_clock.py","quick_voice.py","quick_voice_gui.py","quick_analysis.py","quick_asr.py","scene_dialogue.py","lip_sync_bridge.py",
+               "vietnamese_voice_bridge.py","voice_bridge_gui.py","voice_video_bridge.py","local_voice_source.py","local_voice_gui.py","local_dialogue_source.py","local_dialogue_gui.py","speech_clock.py","quick_voice.py","quick_voice_gui.py","quick_timeline_gui.py","quick_analysis.py","quick_asr.py","scene_dialogue.py","lip_sync_bridge.py",
                "lip_sync_gui.py","video_skills.json")
 
 

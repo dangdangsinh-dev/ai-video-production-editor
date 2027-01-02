@@ -4537,6 +4537,13 @@ def gui(smoke=False):
         from voice_bridge_gui import open_voice_bridge
         from quick_voice_gui import open_quick_voice
         open_quick_voice(root,smoke=True)
+        from quick_timeline_gui import open_quick_timeline
+        from quick_voice import ClipInfo as TimelineClip,Turn as TimelineTurn
+        with tempfile.TemporaryDirectory(prefix="creative-timeline-smoke-") as timeline_folder:
+            audio=Path(timeline_folder)/"voice.wav";audio.write_bytes(b"fixture")
+            clip=TimelineClip(Path(timeline_folder)/"clip.mp4",8.,384000,"h264",720,1280,0.,"")
+            open_quick_timeline(root,clip,[TimelineTurn(1000,2500,"Lời thoại thử","Đinh","replace",replacement=audio)],
+                                lambda _:None,smoke=True)
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
         from local_voice_gui import open_local_voice
         open_local_voice(root,smoke=True,palette=UI_COLORS)

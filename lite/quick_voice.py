@@ -54,6 +54,8 @@ class Turn:
     replacement:Path|None=None
     reference:Path|None=None
     consent:bool=False
+    source_start_ms:int|None=None
+    source_end_ms:int|None=None
 
 @dataclass(frozen=True)
 class AnalysisResult:
@@ -179,8 +181,55 @@ def checked_turns(turns,info):
         if t.action=="seed":
             if t.reference is None or t.consent is not True:raise ValueError("Seed-VC cần mẫu giọng và xác nhận quyền sử dụng.")
             _audio(t.reference)
+        if (t.source_start_ms is None)!=(t.source_end_ms is None):
+            raise ValueError("Thiếu mốc lời thoại gốc.")
+        if t.source_start_ms is not None:
+            if (t.action!="replace" or type(t.source_start_ms) is not int or type(t.source_end_ms) is not int
+                or not 0<=t.source_start_ms<t.source_end_ms<=info.frames//48
+                or t.source_end_ms-t.source_start_ms!=t.end_ms-t.start_ms):
+                raise ValueError("Kéo lời thoại giữ nguyên độ dài và mốc nguồn; chỉ áp dụng bản thu mới.")
         previous=t.end_ms;result.append(t)
+    spans=sorted(source_span(t) for t in result)
+    if any(a[1]>b[0] for a,b in zip(spans,spans[1:])):
+        raise ValueError("Mốc lời thoại gốc chồng nhau; không thể xác định vùng cần thay.")
     return tuple(result)
+
+
+def source_span(turn):
+    return (turn.start_ms,turn.end_ms) if turn.source_start_ms is None else (turn.source_start_ms,turn.source_end_ms)
+
+
+def move_turn(turns,index,start_ms,info):
+    """Move one replacement without stretching; clamp to neighboring slots.
+    The original interval stays anchored even through repeated drags."""
+    rows=list(checked_turns(turns,info))
+    if type(index) is not int or not 0<=index<len(rows) or type(start_ms) is not int:
+        raise ValueError("Chọn đoạn và mốc mili giây hợp lệ.")
+    old=rows[index]
+    if old.action!="replace":raise ValueError("Tạo hoặc nạp bản thu mới cho đoạn trước khi kéo.")
+    length=old.end_ms-old.start_ms
+    lo=rows[index-1].end_ms if index else 0
+    hi=(rows[index+1].start_ms if index+1<len(rows) else info.frames//48)-length
+    start=max(lo,min(hi,start_ms));end=start+length
+    a,b=source_span(old)
+    rows[index]=replace(old,start_ms=start,end_ms=end,
+                        source_start_ms=None if (start,end)==(a,b) else a,
+                        source_end_ms=None if (start,end)==(a,b) else b)
+    return checked_turns(rows,info)
+
+
+def preview_video_frame(info,ms,output,cancelled):
+    """A frame near the requested cut; no video modification or external model."""
+    from creative_studio_lite import executable,run_ffmpeg
+    if type(ms) is not int or not 0<=ms<=info.frames//48:raise ValueError("Mốc xem ngoài clip.")
+    verify_clip(info)
+    p=_new_output(output,".png")
+    # At exact EOF there is no frame. Seek slightly earlier.
+    at=min(ms/1000,max(0,info.seconds-.06))
+    run_ffmpeg(executable("ffmpeg"),["-ss",f"{at:.6f}","-i",info.path,"-map","0:v:0","-frames:v","1",
+        "-vf","scale=360:220:force_original_aspect_ratio=decrease","-threads","1",p],cancelled)
+    if not p.is_file() or p.stat().st_size==0:raise ValueError("Không lấy được khung hình.")
+    verify_clip(info);return p
 
 def _aligned_stem(path,info,work,name,cancelled):
     from creative_studio_lite import probe,executable
@@ -361,6 +410,151 @@ def _fit_piece(raw,slot,work,name,cancelled):
     if len(raw)>slot*4:raise ValueError("Bản thu sau căn vẫn dài hơn lượt; không cắt lời.")
     return raw+b"\0"*(slot*4-len(raw))
 
+def preview_replacement(info,turn,folder,cancelled):
+    """Render a replacement's effects and fixed slot without exporting a movie."""
+    checked_turns([turn],info)
+    if turn.action!="replace":raise ValueError("Chưa có bản thu mới.")
+    verify_clip(info)
+    source=_audio(turn.replacement);stamp=digest(source)
+    raw=_decode(source,folder/"preview-fx.wav",cancelled,_effect_filters(turn))
+    pcm=_fit_piece(raw,(turn.end_ms-turn.start_ms)*48,folder,"preview",cancelled)
+    result=folder/"preview-new.wav";_write_pcm(result,pcm)
+    if digest(source)!=stamp:raise ValueError("Bản thu đã thay đổi.")
+    verify_clip(info)
+    return result
+
+
+@dataclass(frozen=True)
+class BatchVoiceChoice:
+    key:str
+    speed:float=1.
+
+@dataclass(frozen=True)
+class BatchVoiceResult:
+    turns:tuple[Turn,...]
+    generated:tuple[tuple[int,float,float],...]  # original row index, seconds, TTS speed
+
+
+def batch_roles(turns):
+    """Only unrendered named groups; manual takes and VC are never overwritten."""
+    groups={}
+    for i,t in enumerate(turns):
+        if t.action in ("keep","effect") and t.speaker.strip():
+            groups.setdefault(t.speaker,[]).append(i)
+    return groups
+
+
+def saved_batch_choices(groups,mode,catalog,install,settings):
+    """Reuse exact installed stable IDs only, and never persist consent."""
+    from vietnamese_voice_bridge import character_voice_key
+    if settings.get("install")!=str(Path(install).resolve()):return {}
+    available=set(catalog)
+    result={}
+    for name in groups:
+        try:row=settings.get("characters",{}).get(character_voice_key(name))
+        except ValueError:continue
+        if row and row["mode"]==mode and row["key"] in available:
+            result[name]=BatchVoiceChoice(row["key"],row["speed"])
+    return result
+
+
+def batch_voice_plan(info,turns,mode,choices,catalog,*,consent=False,auto_fit=True):
+    """Compile the selected roles into a single verified Voice AI dialogue job."""
+    from local_dialogue_source import KIND,make_line,checked_render_project
+    from speech_clock import estimate_speech
+    rows=checked_turns(turns,info);groups=batch_roles(rows)
+    if not choices or any(name not in groups for name in choices):
+        raise ValueError("Chọn ít nhất một nhóm có tên và chưa có bản thu.")
+    chars={};lines=[];indices=[]
+    for i,t in enumerate(rows):
+        if t.action not in ("keep","effect") or t.speaker not in choices:continue
+        choice=choices[t.speaker]
+        if not isinstance(choice,BatchVoiceChoice) or type(choice.speed) not in (int,float) or not math.isfinite(choice.speed) or not .75<=choice.speed<=1.25:
+            raise ValueError("Tốc độ Voice AI phải từ 0,75–1,25.")
+        if not t.text.strip():
+            raise ValueError(f"Đoạn {i+1} ({t.speaker}) chưa có lời; nhận dạng hoặc nhập lời trước.")
+        speed=choice.speed;slot=(t.end_ms-t.start_ms)/1000
+        try:
+            if auto_fit:
+                speed=min(1.25,round(max(speed,speed*estimate_speech(t.text,speed)/slot),3))
+            line=make_line(t.speaker,t.text,speed,0)
+        except ValueError as ex:raise ValueError(f"Đoạn {i+1}: {ex}") from ex
+        if line["speaker"] in chars and chars[line["speaker"]]!=choice.key:
+            raise ValueError("Tên nhóm trùng sau chuẩn hóa; đổi tên nhóm trước.")
+        chars[line["speaker"]]=choice.key;lines.append(line);indices.append(i)
+    project=checked_render_project({"kind":KIND,"schema_version":1,"mode":mode,"characters":chars,"lines":lines},catalog,consent)
+    return tuple(indices),project
+
+
+def render_batch_voices(info,turns,client,folder,mode,choices,catalog,*,consent=False,auto_fit=True,
+                        cancelled=None,progress=lambda _:None):
+    """One local model load for the first pass, optionally one for overlong rows.
+
+    Only commit the new row tuple after every selected take has been verified.
+    The isolated folder is session-temporary and owned by the caller.
+    Existing recordings and source video are not modified.
+    """
+    from local_dialogue_source import render_dialogue_take,checked_render_project
+    import shutil
+    cancelled=cancelled or threading.Event()
+    rows=checked_turns(turns,info)
+    indices,project=batch_voice_plan(info,rows,mode,choices,catalog,consent=consent,auto_fit=auto_fit)
+    folder=Path(folder).resolve(strict=True)
+    if not folder.is_dir() or any(folder.iterdir()):raise ValueError("Cần thư mục xử lý mới và trống.")
+    verify_clip(info)
+    work=folder/"takes";work.mkdir()
+    new=list(rows);measured={};pending=list(zip(indices,project["lines"]))
+    try:
+        for attempt in range(2):
+            if not pending:break
+            if cancelled.is_set():raise RuntimeError("Đã dừng.")
+            requested=[line for i,line in pending]
+            subproject=checked_render_project({**project,"lines":requested,
+                "characters":{line["speaker"]:project["characters"][line["speaker"]] for line in requested}},catalog,consent)
+            progress(f"Voice AI: {'tạo' if attempt==0 else 'đọc lại'} {len(pending)} lượt cùng mô hình {mode}…")
+            # Voice AI's verified dialogue protocol returns measured PCM boundaries.
+            # A stop requested during the external job is honored before any rows are applied.
+            batch=render_dialogue_take(client,work/f"batch-{attempt}.wav",subproject,catalog=catalog,consent=consent)
+            if cancelled.is_set():raise RuntimeError("Đã dừng.")
+            batch.verify();retry=[]
+            with wave.open(str(batch.audio.path),"rb") as wav:
+                rate=wav.getframerate();n=wav.getnframes();channels=wav.getnchannels()
+                if wav.getsampwidth()!=2 or channels not in (1,2):raise ValueError("PCM hội thoại không hợp lệ.")
+                if abs(n/rate-batch.audio.seconds)>.002:raise ValueError("PCM hội thoại lệch mốc.")
+                for j,((i,line),timing) in enumerate(zip(pending,batch.turns)):
+                    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+                    t=rows[i];slot=(t.end_ms-t.start_ms)*48
+                    # Shared measured ms boundaries round to the same PCM cut.
+                    a=round(timing.start_ms*rate/1000);b=n if j==len(pending)-1 else round(timing.end_ms*rate/1000)
+                    if not 0<=a<b<=n or (b-a)/rate>MAX_SEC+1:
+                        raise ValueError(f"Đoạn {i+1}: thời lượng bản thu không hợp lệ.")
+                    wav.setpos(a);raw=wav.readframes(b-a)
+                    if len(raw)!=(b-a)*channels*2:raise ValueError("Bản thu thiếu PCM.")
+                    take=work/f"turn-{i}-{attempt}.wav"
+                    with wave.open(str(take),"wb") as w:
+                        w.setparams((channels,2,rate,0,"NONE","not compressed"));w.writeframes(raw)
+                    candidate=replace(t,action="replace",replacement=take,reference=None,consent=False)
+                    processed=_decode(take,work/f"fx-{i}-{attempt}.wav",cancelled,_effect_filters(candidate))
+                    try:_fit_piece(processed,slot,work,f"check-{i}-{attempt}",cancelled)
+                    except ValueError as ex:
+                        seconds=len(processed)/4/RATE;budget=slot/RATE
+                        faster=min(1.25,round(max(line["speed"]+.025,line["speed"]*seconds/budget*1.02),3))
+                        if auto_fit and attempt==0 and faster>line["speed"]+.001:
+                            retry.append((i,{**line,"speed":faster}));continue
+                        raise ValueError(f"Đoạn {i+1} ({t.speaker}): bản thu {seconds:.2f}s / khung {budget:.2f}s. Rút ngắn câu hoặc chỉnh mốc; không cắt lời. {ex}") from ex
+                    new[i]=candidate;measured[i]=(i,(b-a)/rate,line["speed"])
+                    progress(f"Đã kiểm tra khung đoạn {i+1}: {(b-a)/rate:.2f}s / {slot/RATE:.2f}s")
+            # Keep raw single-turn recordings, never reuse the combined dialogue.
+            batch.verify();pending=retry
+        if pending or set(measured)!=set(indices):raise ValueError("Chưa tạo đầy đủ các đoạn.")
+        verify_clip(info)
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        return BatchVoiceResult(checked_turns(new,info),tuple(measured[i] for i in indices))
+    except BaseException:
+        shutil.rmtree(work,ignore_errors=True)
+        raise
+
+
 def _run_local(args,cwd,cancelled,env,deadline_seconds,label):
     deadline=time.monotonic()+deadline_seconds
     with tempfile.TemporaryFile() as logs:
@@ -487,6 +681,11 @@ def render_quick(info,turns,output,*,clean_voice=False,speech=None,background=No
             original=_aligned_stem(speech,info,work,"speech.wav",cancelled)
             bed=_aligned_stem(background,info,work,"bed.wav",cancelled);_write_pcm(work/"bed.wav",bed)
         edited=bytearray(original)
+        # Clear the OLD speech before placing any shifted replacement. Otherwise
+        # a drag into a quiet gap leaves the original voice audible.
+        for t in turns:
+            if t.source_start_ms is not None:
+                a,b=source_span(t);edited[a*48*4:b*48*4]=b"\0"*((b-a)*48*4)
         for i,t in enumerate(turns):
             if cancelled.is_set():raise RuntimeError("Đã dừng.")
             if t.action=="keep":continue
@@ -519,6 +718,9 @@ def render_quick(info,turns,output,*,clean_voice=False,speech=None,background=No
                 if t.action!="keep":
                     a,b=t.start_ms*48*4,t.end_ms*48*4
                     restored[a:b]=mixed[a:b]
+                    if t.source_start_ms is not None:
+                        a,b=source_span(t);a*=48*4;b*=48*4
+                        restored[a:b]=mixed[a:b]
             mix=work/"restored.wav";_write_pcm(mix,restored)
         movie=work/"movie.mp4"
         progress("Đang ghép âm thanh mới, giữ nguyên luồng hình ảnh…")
