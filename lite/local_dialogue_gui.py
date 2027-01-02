@@ -218,9 +218,12 @@ class LineEditor:
         if self.parent.winfo_exists():self.parent.grab_set()
 
 
-def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=False):
+def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=False,scene_budget=None):
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox
+    if scene_budget is not None:
+        if not scene:raise ValueError("Chỉ căn thời lượng theo cảnh.")
+        scene_budget=d.numeric(scene_budget,.001,3600,"Thời lượng cảnh")
     previous=parent.grab_current()
     win=tk.Toplevel(parent);win.title("Creative Studio · Hội thoại theo cảnh" if scene else "Creative Studio · Hội thoại nhiều vai")
     win.geometry("1050x650");win.minsize(720,520);win.transient(parent);win.grab_set()
@@ -252,6 +255,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
     out=ttk.Frame(footer);out.pack(fill="x",pady=5)
     generate=button(out,"Tạo & lưu hội thoại",primary=True)
     listen=button(out,"Nghe bản thu")
+    fit=button(out,"Căn vừa cảnh…") if scene else None
     use=button(out,"Dùng cho cảnh" if scene else "Dùng cho phim",primary=True) if on_audio else None
     close_button=ttk.Button(out,text="Đóng");close_button.pack(side="right")
     ttk.Label(footer,textvariable=status,wraplength=690,style="Muted.TLabel").pack(anchor="w")
@@ -292,7 +296,9 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         personal=any(key and key.startswith("profile:") for key in project["characters"].values())
         consent_box.configure(state="normal" if personal and not busy else "disabled")
         generate.configure(state="normal" if not busy and client and not missing() and (not personal or consent.get()) else "disabled")
-        if use:use.configure(state="normal" if take and not busy else "disabled")
+        over=bool(take and scene_budget is not None and take.audio.seconds>scene_budget)
+        if fit:fit.configure(state="normal" if over and client and not busy and not missing() and (not personal or consent.get()) else "disabled")
+        if use:use.configure(state="normal" if take and not busy and not over else "disabled")
         if ok:
             line=project["lines"][i];description.set(line["speaker"]+": "+line["text"])
         else:description.set("Chọn lượt để gán giọng hoặc chỉnh thời gian nghỉ.")
@@ -308,8 +314,14 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
                 d.PRESETS[fx["preset"]],display_time(t.start_ms) if t else "—",display_time(t.end_ms) if t else "—"))
         if project["lines"]:
             keep=max(0,min(index if index is not None else 0,len(project["lines"])-1));tree.selection_set(str(keep));tree.see(str(keep))
+        timing_note=""
+        if scene:
+            timing_note=(f" · Phần cảnh: {scene_budget:.2f}s" if scene_budget is not None else " · Chưa xác định thời lượng cảnh")
+            if take and scene_budget is not None:
+                delta=take.audio.seconds-scene_budget
+                timing_note+=f" · Vượt {delta:.2f}s" if delta>0 else f" · Còn {max(0,-delta):.2f}s"
         summary.set(f"{len(project['characters'])} vai · {len(project['lines'])}/40 lượt · {sum(len(x['text']) for x in project['lines'])}/3000 ký tự · {missing()} vai chưa có giọng khả dụng"+
-            (f" · {take.audio.seconds:.2f} giây" if take else ""))
+            (f" · {take.audio.seconds:.2f} giây" if take else "")+timing_note)
         update()
 
     def replace(new,index=None):
@@ -337,7 +349,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
     def launch(kind,operation):
         nonlocal busy
         if busy:return
-        busy=True;status.set("Đang "+("lấy danh mục giọng…" if kind=="connect" else "tạo hội thoại trên CPU…"));update()
+        busy=True;status.set("Đang "+("lấy danh mục giọng…" if kind=="connect" else "căn vừa cảnh trên CPU (tối đa 2 lần thử)…" if kind=="fit" else "tạo hội thoại trên CPU…"));update()
         def worker():
             try:events.put((kind,True,operation()))
             except Exception as ex:events.put((kind,False,str(ex)))
@@ -421,12 +433,32 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         if Path(output).suffix.lower()!="."+fmt.get():warn("Đuôi tệp không khớp định dạng.");return
         connected=client;catalog=tuple(voices.values());permission=consent.get();take=None;refresh()
         launch("render",lambda:d.render_dialogue_take(connected,output,p,catalog=catalog,consent=permission))
+    def auto_fit():
+        if busy or not client or not take or scene_budget is None or take.audio.seconds<=scene_budget:return
+        try:
+            p=d.checked_render_project(project,voices.values(),consent.get())
+            plan=d.scene_fit_plan(p,take,scene_budget)
+        except Exception as ex:warn(ex);return
+        changes=sum(a["speed"]!=b["speed"] or a["pause"]!=b["pause"] for a,b in zip(p["lines"],plan.project["lines"]))
+        if not messagebox.askyesno("Căn vừa cảnh",
+                f"Bản thu {take.audio.seconds:.2f}s / cảnh {scene_budget:.2f}s.\n"
+                f"Dự kiến {plan.estimated_seconds:.2f}s · chỉnh {changes} lượt, ưu tiên giảm nghỉ rồi tăng tốc tối đa 1,25×.\n"
+                "Giữ nguyên lời thoại, giọng và hiệu ứng. Tạo lại tối đa 2 lần; chỉ lưu nếu thời lượng đo được vừa cảnh.\n"
+                "Bản thu cũ được giữ nguyên. Tiếp tục?",parent=win):return
+        output=filedialog.asksaveasfilename(parent=win,defaultextension="."+fmt.get(),
+            initialfile=take.audio.path.stem+"-vua-canh."+fmt.get(),filetypes=[("Âm thanh","*."+fmt.get())])
+        if not output:return
+        if Path(output).suffix.lower()!="."+fmt.get():warn("Đuôi tệp không khớp định dạng.");return
+        connected=client;catalog=tuple(voices.values());permission=consent.get();original=take
+        launch("fit",lambda:d.fit_dialogue_take(connected,output,p,original,scene_budget,catalog=catalog,consent=permission))
     def listen_take():
         if take and not busy:
             try:open_saved_audio(take.verify().audio.path)
             except Exception as ex:warn(ex)
     def use_take():
         if take and on_audio and not busy:
+            if scene_budget is not None and take.audio.seconds>scene_budget:
+                warn("Bản thu vượt phần cảnh. Chọn Căn vừa cảnh… hoặc sửa lượt thoại.");return
             try:
                 result=take.verify().audio
                 if on_audio(result.path,result.caption,srt=result.srt):close()
@@ -453,19 +485,27 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         cleanup();win.grab_release();win.destroy()
         if previous is not None and previous.winfo_exists():previous.grab_set()
     def poll():
-        nonlocal client,voices,saved,take,busy,poll_id,problem
+        nonlocal client,voices,saved,take,busy,poll_id,problem,project
         if closed:return
         try:kind,ok,value=events.get_nowait()
         except queue.Empty:pass
         else:
-            if not ok:status.set("Không hoàn thành.");warn(value)
+            if not ok:
+                status.set("Căn chưa thành công; giữ nguyên bản thu và thông số cũ." if kind=="fit" else "Không hoàn thành.");warn(value)
             elif kind=="connect":
                 client,voices=value;saved={}
                 if not problem:
                     try:saved=remember_install(path,client.install)["characters"]
                     except Exception as ex:problem=str(ex)
                 status.set(f"Đã kết nối · {len(voices)} giọng. Chọn lượt và gán giọng."+(" Không lưu được cấu hình." if problem else ""))
-            else:take=value;status.set("Đã lưu WAV/MP3 và SRT. Mốc lấy từ số khung PCM; có thể nghe và dùng cho "+("cảnh." if scene else "phim."))
+            elif kind=="fit":
+                project=d.validate_project(value.project);take=value.take
+                status.set(f"Đã căn {take.audio.seconds:.2f}s / {scene_budget:.2f}s sau {value.attempts} lần thử. WAV/MP3 và SRT mới; nghe thử rồi Dùng cho cảnh.")
+            else:
+                take=value
+                if scene_budget is not None and take.audio.seconds>scene_budget:
+                    status.set("Đã lưu bản thu và SRT nhưng vượt phần cảnh. Bấm Căn vừa cảnh… để tạo bản mới.")
+                else:status.set("Đã lưu WAV/MP3 và SRT. Mốc lấy từ số khung PCM; có thể nghe và dùng cho "+("cảnh." if scene else "phim."))
             busy=False;refresh()
         poll_id=win.after(120,poll)
 
@@ -474,6 +514,7 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
     edit.configure(command=lambda:edit_turn(selected()) if selected() is not None else None);add.configure(command=lambda:edit_turn(None))
     remove.configure(command=remove_selected);up.configure(command=lambda:move_selected(-1));down.configure(command=lambda:move_selected(1))
     generate.configure(command=generate_dialogue);listen.configure(command=listen_take);close_button.configure(command=close)
+    if fit:fit.configure(command=auto_fit)
     if use:use.configure(command=use_take)
     for var in (fmt,consent):traces.append((var,var.trace_add("write",invalidate)))
     tree.bind("<<TreeviewSelect>>",update);tree.bind("<Double-1>",lambda _e:edit_turn(selected()) if selected() is not None else None)
@@ -484,6 +525,8 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         if str(generate.cget("state"))!="disabled" or len(tree.get_children())!=4:
             raise RuntimeError("Hội thoại chưa kết nối không được tạo âm thanh.")
         if use and str(use.cget("state"))!="disabled":raise RuntimeError("Hội thoại chưa có bản thu không được áp dụng.")
+        if fit and (str(fit.cget("state"))!="disabled" or not fit.winfo_ismapped()):
+            raise RuntimeError("Chưa có bản thu mà đã căn thời lượng hoặc nút căn bị che.")
         # Exercise the actual editor through the same save and cancel actions.
         # Test both full-size and compact windows, not just the parent workspace.
         original=d.validate_project(project)
@@ -522,6 +565,23 @@ def open_local_dialogue(parent,on_audio=None,*,palette=None,smoke=False,scene=Fa
         require(editor.values()==expected and editor.preset.get()==d.PRESETS["robot"],"Không nạp lại thông số đã lưu.")
         editor.reset_button.invoke();editor.cancel_button.invoke()
         require(project["lines"][1]==line,"Hủy vẫn thay đổi lượt.")
+        if fit and scene_budget is not None:
+            from unittest.mock import patch
+            client=object();voices={"Nam":"preset:v3turbo:1","Nữ":"preset:v3turbo:2"}
+            project["characters"]={"Đinh":voices["Nam"],"Ninh":voices["Nữ"]}
+            rows=tuple(d.TurnTiming(i,line["speaker"],line["text"],1000*(i-1),1000*i)
+                       for i,line in enumerate(project["lines"],1))
+            take=SimpleNamespace(audio=SimpleNamespace(seconds=scene_budget+1.14,path=Path("original.wav")),turns=rows)
+            refresh()
+            require(fit.instate(["!disabled"]) and use.instate(["disabled"]),"Cảnh vượt thời lượng không chặn gán hoặc không mở Căn vừa cảnh.")
+            require("Vượt 1.14s" in summary.get(),"Thiếu số giây vượt cảnh.")
+            with patch.object(d,"scene_fit_plan",return_value=d.FitPlan(project,scene_budget-.08,scene_budget)), \
+                    patch.object(messagebox,"askyesno",return_value=False) as confirm, \
+                    patch.object(filedialog,"asksaveasfilename") as choose_output:
+                fit.invoke()
+                require(confirm.called and not choose_output.called and not busy,"Hủy căn vừa cảnh vẫn khởi chạy.")
+            take.audio.seconds=scene_budget-.2;refresh()
+            require(fit.instate(["disabled"]) and use.instate(["!disabled"]),"Bản thu vừa cảnh vẫn bị chặn.")
         close();return
     poll_id=win.after(120,poll)
     return win

@@ -3469,7 +3469,10 @@ def gui(smoke=False):
                     raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
                 show_choice(*checked)
                 return True
-            open_local_dialogue(window,on_audio=use_take,palette=UI_COLORS,scene=True)
+            from local_dialogue_source import scene_dialogue_budget
+            try:budget=scene_dialogue_budget(target,paths.index(target),len(paths),TRANSITIONS[settings[2]])
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):budget=None
+            open_local_dialogue(window,on_audio=use_take,palette=UI_COLORS,scene=True,scene_budget=budget)
         voice_row=ttk.Frame(body);voice_row.pack(fill="x",pady=(8,0))
         ttk.Button(voice_row,text="Chọn bản thu",command=pick_voice).pack(side="left")
         ttk.Button(voice_row,text="Piper",command=pick_model).pack(side="left",padx=6)
@@ -4517,7 +4520,7 @@ def gui(smoke=False):
         from local_voice_gui import open_local_voice
         open_local_voice(root,smoke=True,palette=UI_COLORS)
         from local_dialogue_gui import open_local_dialogue
-        open_local_dialogue(root,smoke=True,palette=UI_COLORS,on_audio=lambda *_args,**_kwargs:True)
+        open_local_dialogue(root,smoke=True,palette=UI_COLORS,on_audio=lambda *_args,**_kwargs:True,scene=True,scene_budget=8)
         from lip_sync_gui import open_lip_sync
         open_lip_sync(root,smoke=True)
         open_lip_sync(root,smoke=True,video="shot-001.mp4",voice="voice.wav",input_guard=lambda:None,on_import=lambda *_:True)

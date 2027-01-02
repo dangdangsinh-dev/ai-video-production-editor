@@ -671,6 +671,21 @@ Chưa có gán khẩu hình riêng từng người trong cùng clip; không gử
 bản thoại nhiều vai vào công cụ khẩu hình một mặt. Nối timeline không
 phải nhận dạng khẩu hình hoặc tạo video nhân vật.
 
+**Căn vừa cảnh:** cửa sổ hội thoại theo cảnh hiển thị thời lượng video
+đo bằng FFprobe sau khi trừ phần mờ chồng, thời lượng bản thu và số giây
+còn thiếu/vượt. Sau khi tạo bản đầu tiên, nếu dài hơn cảnh, bấm **Căn vừa
+cảnh…**, xác nhận và chọn tên WAV/MP3 mới. Dựa trên mốc thoại đã đo, ưu
+tiên bỏ nghỉ cuối và giảm khoảng nghỉ giữa lượt (giữ tối thiểu 0,1 giây
+nếu khoảng nghỉ ban đầu không ngắn hơn), rồi tăng tốc trong phạm vi
+tối đa 1,25×. Không thay chữ, người nói, mã giọng và hiệu ứng. Đây là
+ước tính để tạo lại hội thoại, không phải cắt âm thanh. Thử tối đa hai
+lần; kiểm tra lại thời lượng bản thu/SRT và FFprobe, chỉ lưu cặp tệp mới
+nếu đã vừa cảnh. Nếu không thành công, giữ nguyên thông số, bản thu và
+phụ đề cũ; có thể rút ngắn kịch bản hoặc dùng clip dài hơn. Nghe lại bản
+mới, sau đó **Dùng cho cảnh** để xác nhận gán. Không tự gán, không thay
+clip/chuyển cảnh/nhạc nền. Nếu thiếu clip hoặc thời lượng luồng video
+không xác định, không tự đoán thời lượng; chức năng căn bị khóa.
+
 Sử dụng tiến trình Python cục bộ, kiểm tra giao thức phiên bản 1, SHA-256
 bản thu/SRT, thời lượng, quyền sử dụng mẫu và chống ghi đè. Thư mục Voice AI
 do người dùng chọn và được ghi nhớ sau kết nối thành công; không tự tìm hoặc

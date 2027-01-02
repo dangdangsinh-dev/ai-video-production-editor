@@ -268,3 +268,156 @@ def render_dialogue_take(client,output,project,*,catalog,consent=False):
         "\n".join(f"{line['speaker']}: {line['text']}" for line in p["lines"]),
         receipt["seconds"],receipt["sha256"],Path(sub["output"]).resolve(strict=True),sub["sha256"])
     return DialogueTake(take,turns).verify()
+
+
+# Leave a small margin for codec padding, rounding and video frame boundaries.
+FIT_MARGIN=.08
+FIT_MIN_GAP=.1
+FIT_MAX_SPEED=1.25
+FIT_ATTEMPTS=2
+
+
+def scene_dialogue_budget(clip,index,count,transition_ms,*,inspect=None):
+    """Read the video stream only. Never guess a scene budget from container audio."""
+    from creative_studio_lite import TRANSITIONS
+    from quality_check import duration,local_probe
+    if (type(index) is not int or type(count) is not int or not 0<=index<count
+            or type(transition_ms) is not int or transition_ms not in TRANSITIONS.values()):
+        raise ValueError("Cảnh hoặc chuyển cảnh không hợp lệ.")
+    if clip is None:return None
+    clip=Path(clip).resolve(strict=True)
+    from local_voice_source import file_signature
+    stamp=file_signature(clip)
+    if inspect is None:
+        from creative_studio_lite import executable
+        binary=executable("ffprobe")
+        inspect=lambda p:local_probe(p,binary)
+    data=inspect(clip)
+    stream=next((x for x in data["streams"] if x.get("codec_type")=="video"
+                 and not x.get("disposition",{}).get("attached_pic")),None)
+    seconds=duration(stream,{}) if stream else None
+    if file_signature(clip)!=stamp:raise ValueError("Clip đã đổi trong lúc kiểm tra.")
+    if seconds is None:return None
+    fade=transition_ms/1000
+    if fade and seconds<=2*fade+1/30:return None
+    available=seconds-fade*((index>0)+(index<count-1))
+    return available if 0<available<=3600 else None
+
+
+@dataclass(frozen=True)
+class FitPlan:
+    project:dict
+    estimated_seconds:float
+    target_seconds:float
+
+
+def scene_fit_plan(project,take,budget):
+    """Estimate a bounded edit from measured speech intervals, never shorten text.
+
+    The next real synthesis is mandatory: TTS duration can vary and effects may
+    contain tails. No predicted duration is treated as an actual measured fit.
+    """
+    budget=numeric(budget,.001,3600,"Thời lượng cảnh")
+    p=validate_project(project,draft=False);take.verify()
+    timeline=[{"turn":t.number,"speaker":t.speaker,"text":t.text,
+               "start_ms":t.start_ms,"end_ms":t.end_ms} for t in take.turns]
+    verify_timeline(p,{"timeline":timeline,"seconds":take.audio.seconds},take.audio.srt)
+    if take.audio.seconds<=budget:
+        return FitPlan(p,take.audio.seconds,budget)
+    target=budget-min(FIT_MARGIN,budget*.02)
+    lines=p["lines"];durations=[t.seconds for t in take.turns]
+    # Remove excess trailing silence first, then share the remaining reduction
+    # across breaks. Preserve short breaks and never increase any break.
+    excess=sum(durations)+sum(line["pause"] for line in lines)-target
+    remove=min(lines[-1]["pause"],max(0,excess))
+    lines[-1]["pause"]=round(max(0,lines[-1]["pause"]-remove),8)
+    excess-=remove
+    available=[max(0,line["pause"]-FIT_MIN_GAP) for line in lines[:-1]]
+    total=sum(available)
+    ratio=min(1,max(0,excess)/total) if total else 0
+    for line,room in zip(lines[:-1],available):
+        if room and ratio:
+            floor=min(line["pause"],FIT_MIN_GAP)
+            line["pause"]=round(max(floor,math.floor((line["pause"]-room*ratio)*100+1e-8)/100),8)
+    speech_target=target-sum(line["pause"] for line in lines)
+    speeds=[line["speed"] for line in lines]
+    def estimate(factor):
+        return sum(length*old/min(FIT_MAX_SPEED,old*factor) for length,old in zip(durations,speeds))
+    if speech_target<estimate(2)-1e-8:
+        shortest=estimate(2)+sum(line["pause"] for line in lines)
+        raise ValueError(f"Với tốc độ tối đa 1,25× và khoảng nghỉ tự nhiên, dự kiến vẫn cần {shortest:.2f}s. "
+                         "Hãy rút ngắn lời thoại, giảm khoảng nghỉ thủ công hoặc dùng cảnh dài hơn.")
+    if sum(durations)>speech_target:
+        low,high=1.,2.
+        for _ in range(40):
+            mid=(low+high)/2
+            if estimate(mid)<=speech_target:high=mid
+            else:low=mid
+        for line,old in zip(lines,speeds):
+            line["speed"]=min(FIT_MAX_SPEED,max(old,math.ceil(old*high*100-1e-8)/100))
+    estimate_seconds=sum(length*old/line["speed"]+line["pause"] for length,old,line in zip(durations,speeds,lines))
+    return FitPlan(validate_project(p,draft=False),estimate_seconds,budget)
+
+
+@dataclass(frozen=True)
+class FitResult:
+    project:dict
+    take:DialogueTake
+    attempts:int
+
+
+def fit_dialogue_take(client,output,project,original,budget,*,catalog,consent=False,measure=None):
+    """One explicit new destination; bounded retries; publish only a measured fit.
+
+    All trial files stay in a private temporary directory. If no fit is
+    achieved, the caller's current project, audio and SRT remain untouched.
+    """
+    from dataclasses import replace
+    from local_voice_source import file_signature
+    from quality_check import duration,local_probe
+    from creative_studio_lite import executable
+    p=checked_render_project(project,catalog,consent);original.verify()
+    budget=numeric(budget,.001,3600,"Thời lượng cảnh")
+    if original.audio.seconds<=budget:
+        raise ValueError("Bản thu đã vừa cảnh; không cần tạo lại.")
+    output=Path(output).expanduser().absolute();subtitle=output.with_suffix(".srt")
+    if output.suffix.lower() not in (".wav",".mp3") or not output.parent.is_dir():
+        raise ValueError("Chọn WAV/MP3 trong thư mục đã có.")
+    if any(x.exists() or x.is_symlink() for x in (output,subtitle)):
+        raise FileExistsError("Chọn tên đầu ra mới; không ghi đè.")
+    if measure is None:
+        binary=executable("ffprobe")
+        def measure(path):
+            data=local_probe(path,binary)
+            stream=next((x for x in data["streams"] if x.get("codec_type")=="audio"),None)
+            return duration(stream,data) if stream else None
+    with tempfile.TemporaryDirectory(prefix=".cstudio-fit-",dir=output.parent) as directory:
+        current=original
+        for attempt in range(1,FIT_ATTEMPTS+1):
+            plan=scene_fit_plan(p,current,budget)
+            if plan.project==p:raise ValueError("Không còn thông số để căn vừa cảnh.")
+            candidate=render_dialogue_take(client,Path(directory)/f"fit-{attempt}{output.suffix.lower()}",
+                                           plan.project,catalog=catalog,consent=consent)
+            measured=measure(candidate.audio.path)
+            if type(measured) not in (int,float) or not math.isfinite(measured) or measured<=0:
+                raise ValueError("Không xác minh được thời lượng bản thu mới bằng FFprobe.")
+            p=plan.project;current=candidate
+            if (max(measured,candidate.audio.seconds)<=budget
+                    and candidate.turns[-1].end_ms<=math.floor(budget*1000)):
+                candidate.verify();original.verify()
+                publish_new(candidate.audio.srt,subtitle);stamp=file_signature(subtitle)
+                try:publish_new(candidate.audio.path,output)
+                except BaseException:
+                    try:
+                        if file_signature(subtitle)==stamp:subtitle.unlink()
+                    except OSError:pass
+                    raise
+                final=replace(candidate,audio=replace(candidate.audio,path=output.resolve(),srt=subtitle.resolve()))
+                return FitResult(p,final.verify(),attempt)
+            # If encoded padding alone exceeded the limit, leave current take
+            # untouched and report rather than silently accepting a bad fit.
+            if candidate.audio.seconds<=budget:
+                raise ValueError(f"Bản thu mới {measured:.2f}s vẫn vượt cảnh {budget:.2f}s sau mã hóa. "
+                                 "Hãy giảm thêm thời lượng lời thoại.")
+        raise ValueError(f"Sau {FIT_ATTEMPTS} lần thử, bản thu vẫn dài {max(measured,current.audio.seconds):.2f}s / {budget:.2f}s. "
+                         "Giữ nguyên bản thu cũ; hãy rút ngắn lời thoại hoặc dùng cảnh dài hơn.")

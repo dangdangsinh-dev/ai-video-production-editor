@@ -568,7 +568,11 @@ else:
     with wave.open(str(output),"wb") as w:
         w.setnchannels(1);w.setsampwidth(2);w.setframerate(24000)
         for i,line in enumerate(p["lines"],1):
-            start=round(cursor/24);w.writeframes(b"\x00\x10\x00\xf0"*3600);cursor+=7200
+            frames=7200
+            if p["lines"][0]["text"]=="Canh vua canh":
+                natural=[2.654*.93,1.826,2.640,1.120][i-1]
+                frames=round(natural*24000/line["speed"])
+            start=round(cursor/24);w.writeframes(b"\x00\x10\x00\xf0"*(frames//2)+b"\x00\x10"*(frames%2));cursor+=frames
             end=round(cursor/24);timeline.append(dict(turn=i,speaker=line["speaker"],text=line["text"],start_ms=start,end_ms=end))
             blocks.append(f'{i}\n{stamp(start)} --> {stamp(end)}\n{line["speaker"]}: {line["text"]}')
             gap=round(line["pause"]*24000);w.writeframes(b"\0\0"*gap);cursor+=gap
@@ -627,6 +631,75 @@ class LocalDialogueIntegrationTests(unittest.TestCase):
         self.assertEqual(slider_label("pitch",3.5),"+3.5 bán âm")
         self.assertEqual(slider_label("strength",65),"65%")
         self.assertEqual(slider_label("volume",-2.5),"-2.5 dB")
+
+    def test_fit_scene_nine_seconds_into_eight_preserves_roles_and_effects(self):
+        d=self.d
+        self.project["lines"]=[
+            d.make_line("Đinh","Canh vua canh",speed=.93,pause=.3),
+            d.make_line("Ninh","Em xin lỗi nhé.",pause=.3,changer={"preset":"child","pitch":2.5,"strength":65,"volume":-2}),
+            d.make_line("Đinh","Mình đi uống cà phê nhé?",pause=.3),
+            d.make_line("Ninh","Vâng, đi thôi anh! [cười]",pause=0),
+        ]
+        original=d.validate_project(self.project)
+        take=self.render()
+        self.assertAlmostEqual(take.audio.seconds,9.14,places=2)
+        plan=d.scene_fit_plan(self.project,take,8)
+        self.assertLessEqual(plan.estimated_seconds,7.92+1e-8)
+        self.assertEqual(self.project,original)
+        before=(take.audio.path.read_bytes(),take.audio.srt.read_bytes())
+        out=self.root/"Vừa cảnh.wav"
+        result=d.fit_dialogue_take(self.client,out,self.project,take,8,catalog=self.keys)
+        self.assertLessEqual(result.take.audio.seconds,8)
+        self.assertEqual(result.attempts,1);self.assertEqual(result.project,plan.project)
+        self.assertEqual(result.project["characters"],original["characters"])
+        for old,new in zip(original["lines"],result.project["lines"]):
+            self.assertEqual((old["speaker"],old["text"],old["changer"]),(new["speaker"],new["text"],new["changer"]))
+            self.assertLessEqual(new["pause"],old["pause"])
+            self.assertGreaterEqual(new["speed"],old["speed"])
+            self.assertLessEqual(new["speed"],1.25)
+        self.assertEqual(result.project["lines"][-1]["pause"],0)
+        self.assertEqual((take.audio.path.read_bytes(),take.audio.srt.read_bytes()),before)
+        self.assertIn("Vâng, đi thôi anh! [cười]",out.with_suffix(".srt").read_text(encoding="utf-8"))
+        self.assertEqual(result.take.verify(),result.take)
+
+    def test_fit_uses_gaps_before_speed_and_rejects_impossible_duration(self):
+        d=self.d;take=self.render()
+        plan=d.scene_fit_plan(self.project,take,.8)
+        self.assertEqual([x["speed"] for x in plan.project["lines"]],[1,1])
+        self.assertLess(plan.project["lines"][0]["pause"],.3)
+        self.assertEqual(d.scene_fit_plan(self.project,take,1).project,self.project)
+        out=self.root/"Impossible.wav"
+        with self.assertRaises(ValueError):d.fit_dialogue_take(self.client,out,self.project,take,.25,catalog=self.keys)
+        self.assertFalse(out.exists());self.assertFalse(out.with_suffix(".srt").exists())
+        take.verify()
+
+    def test_fit_rejects_stale_timing_and_never_overwrites_or_publishes_failed_trials(self):
+        d=self.d;take=self.render();before=self.project.copy()
+        changed=d.validate_project(self.project);changed["lines"][1]["text"]="Sửa lời thoại"
+        with self.assertRaises(ValueError):d.scene_fit_plan(changed,take,.8)
+        out=self.root/"Vừa cảnh.wav"
+        out.write_bytes(b"keep")
+        with self.assertRaises(FileExistsError):d.fit_dialogue_take(self.client,out,self.project,take,.8,catalog=self.keys)
+        self.assertEqual(out.read_bytes(),b"keep");out.unlink()
+        # This fixture deliberately ignores speed. The measured result must
+        # not be published merely because the estimate was within the budget.
+        with self.assertRaises(ValueError):d.fit_dialogue_take(self.client,out,self.project,take,.65,catalog=self.keys)
+        self.assertFalse(out.exists());self.assertFalse(out.with_suffix(".srt").exists())
+        with self.assertRaises(ValueError):d.fit_dialogue_take(self.client,out,self.project,take,.8,catalog=self.keys,measure=lambda _:None)
+        self.assertFalse(out.exists());self.assertFalse(out.with_suffix(".srt").exists())
+        self.assertEqual(self.project,before);take.verify()
+
+    def test_scene_budget_reserves_transition_and_requires_video_stream_duration(self):
+        from creative_studio_lite import TRANSITIONS
+        d=self.d;clip=self.root/"clip.mp4";clip.write_bytes(b"fixture")
+        fade=next(x for x in TRANSITIONS.values() if 0<x<1000)
+        data={"streams":[{"codec_type":"video","duration":"8.0"},{"codec_type":"audio","duration":"10"}],"format":{"duration":"10"}}
+        self.assertAlmostEqual(d.scene_dialogue_budget(clip,1,3,fade,inspect=lambda _:data),8-2*fade/1000)
+        self.assertAlmostEqual(d.scene_dialogue_budget(clip,0,3,fade,inspect=lambda _:data),8-fade/1000)
+        self.assertEqual(d.scene_dialogue_budget(clip,0,1,0,inspect=lambda _:data),8)
+        del data["streams"][0]["duration"]
+        self.assertIsNone(d.scene_dialogue_budget(clip,0,1,0,inspect=lambda _:data))
+        self.assertIsNone(d.scene_dialogue_budget(None,0,1,0))
 
     def test_project_roundtrip_and_exclusive_save(self):
         file=self.root/"project.json"
