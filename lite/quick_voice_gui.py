@@ -3,6 +3,9 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 import queue
+import os
+import sys
+import importlib.util
 import tempfile
 import threading
 import tkinter as tk
@@ -15,7 +18,7 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
     win=tk.Toplevel(parent);win.title("Creative Studio · Thay giọng thoại nhanh")
     win.geometry("1050x650");win.minsize(720,520);win.transient(parent);win.grab_set()
     temp=tempfile.TemporaryDirectory(prefix="creative-quick-")
-    work=Path(temp.name);info=None;turns=();speech=background=None;seed=None;last=None
+    work=Path(temp.name);info=None;turns=();speech=background=None;seed=None;last=None;analysis_python=None;asr_python=None;auto_stems=False
     busy=False;cancel=threading.Event();events=queue.Queue();timer=None;controls=[]
     source=tk.StringVar(master=win,value="Chọn video có lời thoại từ Flow / Muse.")
     status=tk.StringVar(master=win,value="Trích xuất âm thanh hoặc nạp phụ đề; giữ nguyên video nguồn.")
@@ -40,8 +43,9 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
     listen_btn=button(bar,"Nghe âm thanh gốc",lambda:listen())
     ttk.Label(root,textvariable=source,style="Muted.TLabel").pack(anchor="w")
     bar=ttk.Frame(root);bar.pack(fill="x",pady=5)
+    button(bar,"Phân tích nhanh…",lambda:analyze(),True)
     button(bar,"Nạp SRT…",lambda:load_srt())
-    button(bar,"Nhận dạng Whisper…",lambda:recognize())
+    button(bar,"Nhận dạng lời…",lambda:recognize())
     button(bar,"Thêm đoạn…",lambda:edit(None))
     button(bar,"Sửa đoạn / giọng…",lambda:edit(selected()))
     button(bar,"Xóa đoạn",lambda:remove())
@@ -53,6 +57,7 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
     checkrow=ttk.Frame(root);checkrow.pack(fill="x")
     button(checkrow,"Nghe stem thoại",lambda:listen_stem(speech))
     button(checkrow,"Nghe tiếng nền",lambda:listen_stem(background))
+    button(checkrow,"Nghe đoạn đang chọn",lambda:listen_turn())
     ttk.Label(root,textvariable=stems,style="Muted.TLabel",wraplength=700).pack(anchor="w")
     mixrow=ttk.Frame(root);mixrow.pack(fill="x",pady=2)
     duck_check=ttk.Checkbutton(mixrow,text="Tự giảm nền khi nói",variable=auto_duck,command=lambda:update())
@@ -72,7 +77,7 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
     table=ttk.Frame(root);table.pack(fill="both",expand=True)
     keys=("n","speaker","start","end","text","action","effect")
     tree=ttk.Treeview(table,columns=keys,show="headings",selectmode="browse",height=6)
-    for k,label,width in zip(keys,("STT","Nhân vật","Bắt đầu","Kết thúc","Lời thoại / phụ đề","Xử lý","Hiệu ứng"),(42,95,85,85,250,155,100)):
+    for k,label,width in zip(keys,("STT","Nhân vật","Bắt đầu","Kết thúc","Lời thoại / phụ đề","Xử lý","Hiệu ứng"),(42,160,85,85,250,155,100)):
         tree.heading(k,text=label);tree.column(k,width=width,minwidth=38,stretch=k=="text",anchor="w")
     sy=ttk.Scrollbar(table,orient="vertical",command=tree.yview);sx=ttk.Scrollbar(table,orient="horizontal",command=tree.xview)
     tree.configure(yscrollcommand=sy.set,xscrollcommand=sx.set)
@@ -108,24 +113,38 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
             except Exception as e:events.put(("error",kind,str(e)))
         threading.Thread(target=run,daemon=True).start()
     def poll():
-        nonlocal timer,busy,info,turns,speech,background,last
+        nonlocal timer,busy,info,turns,speech,background,last,auto_stems,analysis_python,asr_python
         try:
             while True:
                 typ,kind,value=events.get_nowait()
                 if typ=="progress":status.set(value);continue
                 busy=False
-                if typ=="error":status.set("Không hoàn thành.");warn(value)
+                if typ=="error":
+                    status.set("Không hoàn thành.")
+                    if kind=="phân tích nhanh":analysis_python=None
+                    if kind in ("nhận dạng","điền lời"):asr_python=None
+                    warn(value)
                 elif kind=="phân tích video":
-                    info=value;turns=(q.Turn(0,info.frames//48,"",""),);speech=background=last=None;clean.set(False)
+                    info=value;turns=(q.Turn(0,info.frames//48,"",""),);speech=background=last=None;clean.set(False);auto_stems=False
                     source.set(f"{info.path.name} · {info.seconds:.3f}s · {info.width}×{info.height}")
                     stems.set("Chưa tách nền — chỉ sửa giọng nếu audio thuần lời thoại.");status.set("Đã mở clip. Nạp SRT hoặc sửa mốc đoạn.")
                 elif kind=="trích âm thanh":status.set("Đã lưu WAV gốc: "+value.name)
-                elif kind=="nghe audio":
+                elif kind in ("nghe audio","nghe đoạn"):
                     try:open_saved_audio(value);status.set("Đã mở WAV trích xuất.")
                     except Exception as e:warn(e)
                 elif kind=="nhận dạng":
-                    turns=value;status.set("Whisper đã tạo mốc văn bản; chưa nhận diện người nói. Kiểm tra và gán tên.")
+                    turns=value;last=None;status.set("Whisper đã tạo văn bản và mốc. Kiểm tra lời nhận dạng và nhóm âm vực.")
+                elif kind=="điền lời":
+                    count=sum(not old.text.strip() and bool(new.text.strip()) for old,new in zip(turns,value))
+                    turns=value;last=None
+                    status.set(f"Đã điền {count} đoạn; còn {sum(not t.text.strip() for t in turns)} đoạn trống. Giữ nguyên mốc, tên và hiệu ứng. Kiểm tra nội dung.")
+                elif kind=="phân tích nhanh":
+                    turns=value.turns;speech=value.speech;background=value.background;last=None;auto_stems=True;clean.set(False)
+                    groups=len({t.speaker for t in turns if t.speaker})
+                    stems.set("Đã tách thử bằng phân tích nhẹ · nghe thoại/nền trước khi dùng.")
+                    status.set(f"{len(turns)} đoạn ứng viên · {groups} nhóm âm vực gợi ý. Chưa nhận diện nhân vật; nghe từng đoạn và gán tên.")
                 elif kind=="tách nền":
+                    auto_stems=False;last=None;clean.set(False)
                     speech,background=value;stems.set(f"Đã tách: {speech.name} + {background.name} · cần nghe kiểm tra độ sạch.")
                     status.set("Đã tách âm thanh bằng Demucs. Hãy kiểm tra chất lượng.")
                 elif kind=="xuất video":
@@ -147,6 +166,37 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
     def listen():
         if not ready():return
         folder=Path(tempfile.mkdtemp(dir=work));launch("nghe audio",lambda:q.extract_audio(info,folder/"original.wav",cancel))
+    def analyze():
+        nonlocal analysis_python
+        if not ready():return
+        if not 1<=info.seconds<=30:return warn("Phân tích nhẹ nhận clip 1–30 giây. Clip dài hơn dùng Whisper/Demucs hoặc SRT.")
+        if speech is not None or len(turns)>1 or any(t.text or t.speaker or t.action!="keep" for t in turns):
+            if not messagebox.askyesno("Phân tích lại","Phân tích mới sẽ thay bảng đoạn và stem hiện tại nếu thành công. Tiếp tục?",parent=win):return
+        if analysis_python is None:
+            if all(importlib.util.find_spec(n) is not None for n in ("numpy","scipy")):
+                analysis_python=Path(sys.executable)
+            else:
+                start=""
+                try:
+                    from local_voice_source import load_settings,settings_path
+                    start=load_settings(settings_path()).get("install","")
+                except Exception:pass
+                if not messagebox.askyesno("Môi trường phân tích","Python Video Studio chưa có NumPy/SciPy. Dùng môi trường .venv của Creative Studio Voice AI đã cài; không tải hay cài thêm. Chọn thư mục Voice AI?",parent=win):return
+                folder=filedialog.askdirectory(parent=win,title="Chọn thư mục Creative-Studio-Voice-AI đã cài",initialdir=start or None)
+                if not folder:return
+                p=Path(folder)/".venv"/("Scripts/python.exe" if os.name=="nt" else "bin/python")
+                if not p.is_file():return warn("Không thấy Python trong .venv. Chọn thư mục gốc Voice AI đã cài.")
+                analysis_python=p
+        if not messagebox.askyesno("Phân tích nhẹ thử nghiệm","Phân tích năng lượng stereo và khoảng nghỉ, không nhận dạng lời hay danh tính. Chỉ phù hợp clip có giọng nổi bật ở giữa và nền tương đối ổn định. Kiểm tra stem và mốc trước khi sử dụng. Tiếp tục?",parent=win):return
+        folder=Path(tempfile.mkdtemp(dir=work))
+        launch("phân tích nhanh",lambda:q.analyze_quick(info,analysis_python,folder,cancel))
+    def listen_turn():
+        if not ready():return
+        i=selected()
+        if i is None:return warn("Chọn đoạn cần nghe.")
+        turn=replace(turns[i],action="keep")
+        folder=Path(tempfile.mkdtemp(dir=work))
+        launch("nghe đoạn",lambda:q.extract_turn_audio(info,turn,folder,cancel,speech))
     def load_srt():
         nonlocal turns,last
         if not ready():return
@@ -157,17 +207,43 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
         if messagebox.askyesno("Nạp phụ đề","Thay bảng đoạn hiện tại? Không thay đổi video hoặc SRT nguồn.",parent=win):
             turns=rows;last=None;refresh()
     def recognize():
+        nonlocal asr_python
         if not ready():return
-        model=filedialog.askdirectory(parent=win,title="Chọn mô hình Whisper CTranslate2 đã cài")
+        meaningful=len(turns)>1 or any(t.speaker or t.text.strip() or t.action!="keep" or t.start_ms!=0 or t.end_ms!=info.frames//48 for t in turns)
+        fill=False
+        if meaningful:
+            mode=messagebox.askyesnocancel("Nhận dạng lời thoại",
+                "Có: điền lời vào các đoạn còn trống, giữ tên/mốc/hiệu ứng.\nKhông: tạo lại bảng bằng mốc Whisper (thay bảng hiện tại).\nHủy: giữ nguyên.",
+                parent=win)
+            if mode is None:return
+            fill=mode
+            if fill and not any(not t.text.strip() for t in turns):return warn("Bảng đã có lời ở mọi đoạn. Không ghi đè nội dung.")
+            if not fill and not messagebox.askyesno("Thay bảng","Tạo mốc mới sẽ bỏ các chỉnh sửa hiện tại. Tiếp tục?",parent=win):return
+        model=filedialog.askdirectory(parent=win,title="Chọn mô hình Whisper CTranslate2 đa ngôn ngữ đã tải")
         if not model:return
-        if not messagebox.askyesno("Nhận dạng","Whisper nhận dạng tiếng Việt từ âm thanh gốc; chưa tự gán nhân vật. Thay bảng hiện tại?",parent=win):return
-        def go():
-            from creative_studio_lite import checked_asr_model,recognize_captions,executable
-            folder=Path(tempfile.mkdtemp(dir=work));data=recognize_captions(info.path,checked_asr_model(model),folder,executable("ffmpeg"),executable("ffprobe"),cancel)
-            srt=folder/"recognized.srt";srt.write_text(data[0],encoding="utf-8");return q.load_turns(srt,info)
-        launch("nhận dạng",go)
+        try:
+            from creative_studio_lite import checked_asr_model
+            model=checked_asr_model(model)
+        except Exception as e:return warn(e)
+        if asr_python is None:
+            if importlib.util.find_spec("faster_whisper") is not None:
+                asr_python=Path(sys.executable)
+            else:
+                if not messagebox.askyesno("Python Whisper",
+                    "Video Studio chưa có faster-whisper. Nếu đã cài ở môi trường Python khác, hãy chọn python.exe đáng tin cậy của môi trường đó. Không tự tải hay cài thêm. Tiếp tục?",parent=win):return
+                chosen=filedialog.askopenfilename(parent=win,title="Chọn Python đã cài faster-whisper",filetypes=[("Python","*.exe *python*"),("Tất cả","*")])
+                if not chosen:return
+                asr_python=Path(chosen)
+        use_stem=None
+        if speech is not None:
+            choice=messagebox.askyesnocancel("Nguồn nhận dạng",
+                "Có: dùng stem lời thoại đã tách, giảm nhiễu nền.\nKhông: dùng âm thanh gốc.\nHủy: dừng.",parent=win)
+            if choice is None:return
+            if choice:use_stem=speech
+        snapshot=turns;folder=Path(tempfile.mkdtemp(dir=work))
+        launch("điền lời" if fill else "nhận dạng",lambda:q.recognize_quick(info,model,asr_python,folder,cancel,speech=use_stem,turns=snapshot,fill=fill))
     def pick_stems():
-        nonlocal speech,background,last
+        nonlocal speech,background,last,auto_stems
         if not ready():return
         files=[("Âm thanh","*.wav *.mp3 *.m4a *.flac")]
         v=filedialog.askopenfilename(parent=win,title="Stem lời thoại đã tách, cùng mốc clip",filetypes=files)
@@ -176,14 +252,14 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
         if not b:return
         if Path(v).resolve()==Path(b).resolve():warn("Hai stem phải khác nhau.");return
         if not messagebox.askyesno("Xác nhận stem","Hai stem phải được tách từ chính video này và cùng mốc thời gian. Nếu còn giọng gốc trong nền, bản mới có thể bị chồng tiếng. Tiếp tục?",parent=win):return
-        speech,background=Path(v),Path(b);last=None;clean.set(False);stems.set(f"Thoại: {speech.name} · Nền: {background.name}");refresh()
+        speech,background=Path(v),Path(b);last=None;auto_stems=False;clean.set(False);stems.set(f"Thoại: {speech.name} · Nền: {background.name}");refresh()
     def listen_stem(path):
         if not path:return warn("Chưa có stem. Chọn hoặc tách thoại/nền trước.")
         try:open_saved_audio(path)
         except Exception as e:warn(e)
     def clear_stems():
-        nonlocal speech,background,last
-        speech=background=last=None;stems.set("Chưa tách nền.");refresh()
+        nonlocal speech,background,last,auto_stems
+        speech=background=last=None;auto_stems=False;stems.set("Chưa tách nền.");refresh()
     def pick_seed():
         nonlocal seed
         script=filedialog.askopenfilename(parent=win,title="Chọn inference.py của Seed-VC đã cài",filetypes=[("Python","*.py")])
@@ -206,13 +282,14 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
         if not ready():return
         if index is None and len(turns)>=q.MAX_TURNS:return warn("Đã đủ 60 đoạn.")
         old=turns[index] if index is not None else q.Turn(0, min(1000,info.frames//48),"")
-        child=tk.Toplevel(win);child.title("Sửa mốc và giọng thoại");child.geometry("650x565");child.transient(win);child.grab_set()
+        child=tk.Toplevel(win);child.title("Sửa mốc và giọng thoại");child.geometry("650x625");child.transient(win);child.grab_set()
         body=ttk.Frame(child,padding=12);body.pack(fill="both",expand=True)
         endrow=ttk.Frame(body);endrow.pack(side="bottom",fill="x")
         def close_child():child.destroy();win.grab_set()
         name=tk.StringVar(value=old.speaker);a=tk.StringVar(value=str(old.start_ms/1000));b=tk.StringVar(value=str(old.end_ms/1000))
         act=tk.StringVar(value=q.ACTIONS[old.action]);effect=tk.StringVar(value=q.EFFECTS[old.effect]);pitch=tk.DoubleVar(value=old.pitch);vol=tk.DoubleVar(value=old.volume)
         replacement_path=old.replacement;reference_path=old.reference;permission=old.consent
+        apply_all=tk.BooleanVar(master=child,value=False)
         files=tk.StringVar(value=f"Bản thu: {replacement_path.name if replacement_path else '—'} · Mẫu: {reference_path.name if reference_path else '—'}")
         row=ttk.Frame(body);row.pack(fill="x")
         for label,var in (("Nhân vật",name),("Bắt đầu (s)",a),("Kết thúc (s)",b)):
@@ -255,6 +332,9 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
         ttk.Button(row,text="Tạo lời mới bằng Voice AI",command=create_take).pack(side="left",padx=3)
         ttk.Button(row,text="Chọn mẫu Seed-VC",command=pick_reference).pack(side="left",padx=3)
         ttk.Label(body,textvariable=files,wraplength=580,style="Muted.TLabel").pack(anchor="w")
+        if index is not None and old.speaker and sum(t.speaker==old.speaker for t in turns)>1:
+            ttk.Checkbutton(body,text="Áp tên + kiểu giọng cho mọi đoạn cùng nhóm",variable=apply_all).pack(anchor="w",pady=4)
+            ttk.Label(body,text="Giữ nguyên nội dung/mốc. Bản thu riêng không sao chép.",style="Muted.TLabel").pack(anchor="w")
         def save():
             nonlocal turns,last
             try:
@@ -265,7 +345,9 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
                 rows=list(turns)
                 if index is None:rows.append(line)
                 else:rows[index]=line
-                rows.sort(key=lambda t:t.start_ms);turns=q.checked_turns(rows,info)
+                if apply_all.get():turns=q.group_edit(turns,index,line,info)
+                else:
+                    rows.sort(key=lambda t:t.start_ms);turns=q.checked_turns(rows,info)
             except (ValueError,TypeError,OverflowError,StopIteration) as e:messagebox.showwarning("Đoạn thoại",str(e),parent=child);return
             last=None;refresh();close_child()
         ttk.Button(endrow,text="Lưu đoạn",style="Primary.TButton",command=save).pack(side="left")
@@ -284,6 +366,8 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
         if any(t.action=="seed" for t in rows) and seed is None:warn("Cần cấu hình Seed-VC trước.");return
         base=round(base_volume.get()) if speech else 100
         reduction=round(duck_amount.get()) if speech and auto_duck.get() else 0
+        if auto_stems and (any(t.action!="keep" for t in rows) or base!=100 or reduction):
+            if not messagebox.askyesno("Kiểm tra tách thử","Đã nghe và kiểm tra stem thoại/nền, mốc đoạn và nhóm âm vực chưa? Phương pháp nhẹ có thể còn giọng gốc hoặc mất âm môi trường. Chỉ tiếp tục nếu bạn chấp nhận chất lượng.",parent=win):return
         launch("xuất video",lambda:q.render_quick(info,rows,output,clean_voice=p,speech=speech,background=background,seed=seed,export_srt=sub,cancelled=cancel,progress=lambda msg:events.put(("progress","",msg)),background_pct=base,duck_db=reduction))
     def play():
         if last:

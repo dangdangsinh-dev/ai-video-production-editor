@@ -1124,6 +1124,77 @@ class QuickVoiceTests(unittest.TestCase):
         self.assertTrue(.90<ratio<1.10,ratio)
         ratio=self.strength(out,880,.5,1.5)/self.strength(ref,880,.5,1.5)
         self.assertTrue(.30<ratio<.53,ratio)
+    def test_group_edit_preserves_other_turn_contents_and_private_recording(self):
+        from dataclasses import replace
+        q=self.q
+        rows=[q.Turn(0,600,"Câu 1","Nhóm B"),q.Turn(600,1200,"Câu 2","Nhóm B","replace",replacement=self.voice),
+              q.Turn(1200,1600,"Câu 3","Nhóm B"),q.Turn(1600,2000,"Câu 4","Nhóm A")]
+        updated=q.group_edit(rows,0,replace(rows[0],speaker="Ninh",action="effect",pitch=2),self.info)
+        self.assertEqual(updated[1].replacement,self.voice);self.assertEqual(updated[1].action,"replace")
+        self.assertEqual(updated[2].text,"Câu 3");self.assertEqual(updated[2].pitch,2)
+        self.assertEqual(updated[2].speaker,"Ninh");self.assertEqual(updated[3],rows[3])
+        self.assertEqual([(t.start_ms,t.end_ms) for t in updated],[(t.start_ms,t.end_ms) for t in rows])
+        with self.assertRaises(ValueError):q.group_edit(rows,0,replace(rows[0],action="replace",replacement=self.voice),self.info)
+    def test_recognition_keeps_only_unambiguous_group_label(self):
+        q=self.q
+        groups=[q.Turn(0,900,"","Nhóm A"),q.Turn(1000,1900,"","Nhóm B")]
+        recognized=[q.Turn(0,700,"Một"),q.Turn(750,1250,"Hai"),q.Turn(1300,1800,"Ba")]
+        rows=q.label_recognized_turns(recognized,groups,self.info)
+        self.assertEqual([r.speaker for r in rows],["Nhóm A","","Nhóm B"])
+        self.assertEqual([r.text for r in rows],["Một","Hai","Ba"])
+    def test_analyzer_parent_validates_reconstruction_and_preview(self):
+        import sys
+        q=self.q;folder=self.root/"analysis";folder.mkdir()
+        def fake(args,cwd,cancelled,env,deadline,label):
+            raw=q._pcm(cwd/"original.wav")
+            q._write_pcm(cwd/"speech.wav",raw)
+            q._write_pcm(cwd/"background.wav",b"\0"*len(raw))
+            (cwd/"analysis.json").write_text(json.dumps({"version":1,"rows":[{"start_ms":0,"end_ms":600,"speaker":"Nhóm A · âm vực thấp","pitch_hz":115}]}),encoding="utf-8")
+        with patch.object(q,"_run_local",side_effect=fake):
+            r=q.analyze_quick(self.info,sys.executable,folder,threading.Event())
+        self.assertEqual(r.turns[0].end_ms,600);self.assertEqual(r.pitches,(115,))
+        p=self.root/"preview";p.mkdir()
+        clip=q.extract_turn_audio(self.info,r.turns[0],p,threading.Event(),speech=r.speech)
+        self.assertEqual(len(q._pcm(clip)),600*48*4)
+        bad=self.root/"bad";bad.mkdir()
+        def broken(*args):
+            fake(*args);q._write_pcm(args[1]/"background.wav",q._pcm(args[1]/"original.wav"))
+        with patch.object(q,"_run_local",side_effect=broken),self.assertRaisesRegex(ValueError,"tái hợp"):
+            q.analyze_quick(self.info,sys.executable,bad,threading.Event())
+    def test_recognize_quick_fills_only_blank_rows_and_preserves_settings(self):
+        import sys
+        from dataclasses import replace
+        q=self.q;model=self.root/"whisper";model.mkdir()
+        for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(model/name).write_bytes(b"fixture")
+        rows=[q.Turn(0,600,"","Ninh","effect",pitch=2),q.Turn(600,1200,"Đã sửa","Đinh","replace",replacement=self.voice),
+              q.Turn(1200,2000,"","Ninh")]
+        folder=self.root/"asr";folder.mkdir()
+        def fake(args,cwd,cancelled,env,deadline,label):
+            plan=json.loads((cwd/"asr-plan.json").read_text())
+            self.assertEqual([x["index"] for x in plan["slots"]],[0,2])
+            self.assertEqual(env["HF_HUB_OFFLINE"],"1")
+            with wave.open(str(cwd/"asr-input.wav"),"rb") as f:
+                self.assertEqual((f.getframerate(),f.getnchannels(),f.getnframes()),(16000,1,32000))
+            (cwd/"recognized.json").write_text(json.dumps({"version":1,"rows":[{"index":0,"text":"Xin chào"},{"index":2,"text":""}]}),encoding="utf-8")
+        with patch.object(q,"_run_local",side_effect=fake):
+            r=q.recognize_quick(self.info,model,sys.executable,folder,threading.Event(),speech=self.voice,turns=rows,fill=True)
+        self.assertEqual(r,(replace(rows[0],text="Xin chào"),rows[1],rows[2]))
+        bad=self.root/"bad-asr";bad.mkdir()
+        def broken(*args):
+            fake(*args);(args[1]/"recognized.json").write_text(json.dumps({"version":1,"rows":[{"index":1,"text":"Ghi đè"}]}))
+        with patch.object(q,"_run_local",side_effect=broken),self.assertRaisesRegex(ValueError,"khớp kế hoạch"):
+            q.recognize_quick(self.info,model,sys.executable,bad,threading.Event(),turns=rows,fill=True)
+        self.assertEqual(rows[1].text,"Đã sửa")
+    def test_recognize_quick_split_never_invents_speaker_from_colon(self):
+        import sys
+        q=self.q;model=self.root/"whisper";model.mkdir()
+        for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(model/name).write_bytes(b"fixture")
+        folder=self.root/"asr";folder.mkdir()
+        def fake(args,cwd,cancelled,env,deadline,label):
+            (cwd/"recognized.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nLời nhắn: nhớ em\n",encoding="utf-8")
+        with patch.object(q,"_run_local",side_effect=fake):
+            rows=q.recognize_quick(self.info,model,sys.executable,folder,threading.Event())
+        self.assertEqual(rows[0].speaker,"");self.assertEqual(rows[0].text,"Lời nhắn: nhớ em")
     def test_seed_adapter_contract_and_consent(self):
         import sys
         q=self.q;script=self.root/"inference.py";script.touch()
@@ -1147,6 +1218,66 @@ class QuickVoiceTests(unittest.TestCase):
         with patch.object(q,"_run_local",side_effect=fake):
             voice,bed=q.separate_stems(self.info,sys.executable,repo,folder,threading.Event())
         self.assertEqual(len(q._pcm(voice)),2*48000*4);self.assertEqual(len(q._pcm(bed)),2*48000*4)
+
+class LightweightAnalysisTests(unittest.TestCase):
+    def test_pitched_group_is_only_a_suggestion_and_needs_clear_gap(self):
+        import quick_analysis as a
+        self.assertEqual(a._groups([(95,115,130,20),(225,255,310,25),None]),
+                         [a.LABELS[1],a.LABELS[2],""])
+        self.assertEqual(a._groups([(110,150,185,20),(140,180,205,20)]),["",""])
+
+    @unittest.skipUnless(__import__("importlib").util.find_spec("numpy") and __import__("importlib").util.find_spec("scipy"),"Optional NumPy/SciPy")
+    def test_synthetic_stereo_foreground_with_pauses_reconstructs(self):
+        import quick_analysis as a
+        import numpy as np
+        rng=np.random.default_rng(42);n=4*a.RATE;t=np.arange(n)/a.RATE
+        base=rng.normal(0,.002,(n,2))
+        speech=np.zeros(n)
+        for start,end,hz in ((.3,1.3,118),(2.2,3.3,260)):
+            idx=(t>=start)&(t<end);local=t[idx]-start
+            envelope=np.minimum(1,np.minimum(local/.045,(end-start-local)/.045))
+            speech[idx]=envelope*(.13*np.sin(2*np.pi*hz*local)+.05*np.sin(4*np.pi*hz*local))
+        raw=np.round((base+speech[:,None])*32768).astype("<i2").tobytes()
+        voice,bed,rows=a.analyze_pcm(raw)
+        x=np.frombuffer(raw,dtype="<i2").astype(np.int32)
+        v=np.frombuffer(voice,dtype="<i2").astype(np.int32);b=np.frombuffer(bed,dtype="<i2").astype(np.int32)
+        self.assertTrue(np.array_equal(v+b,x))
+        self.assertEqual(len(rows),2);self.assertEqual([r["speaker"] for r in rows],list(a.LABELS[1:]))
+        self.assertTrue(abs(rows[0]["start_ms"]-300)<180)
+        self.assertTrue(abs(rows[1]["end_ms"]-3300)<180)
+        self.assertLess(float(np.sqrt(np.mean(b.reshape(-1,2)[20000:50000].astype(float)**2))),250)
+        mono=np.repeat(x.reshape(-1,2)[:,:1],2,axis=1).astype("<i2").tobytes()
+        with self.assertRaises(ValueError):a.analyze_pcm(mono)
+        with self.assertRaises(ValueError):a.analyze_pcm(b"\0"*len(raw))
+
+class QuickASRWorkerTests(unittest.TestCase):
+    def test_single_local_model_used_for_multiple_slots(self):
+        import quick_asr as a
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);model=root/"model";model.mkdir()
+            for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(model/name).write_bytes(b"fixture")
+            audio=root/"input.wav";a._write_mono(audio,b"\0"*(16000*2*2))
+            calls=[];transcripts=iter(("Xin chào",""))
+            class Fake:
+                model=SimpleNamespace(is_multilingual=True)
+                def transcribe(self,path,**kwargs):
+                    with wave.open(path,"rb") as f:calls.append(("frames",f.getnframes()))
+                    assert kwargs["language"]=="vi" and kwargs["vad_filter"]
+                    word=next(transcripts)
+                    return iter([SimpleNamespace(text=word)] if word else []),None
+            def factory(path,**kwargs):
+                calls.append(("model",kwargs));return Fake()
+            plan={"version":1,"mode":"fill","duration_ms":2000,"slots":[
+                {"index":0,"start_ms":0,"end_ms":600},{"index":2,"start_ms":1000,"end_ms":1800}]}
+            out=a.run(model,audio,plan,root,engine_factory=factory)
+            data=json.loads(out.read_text());self.assertEqual(data["rows"],[{"index":0,"text":"Xin chào"},{"index":2,"text":""}])
+            self.assertEqual(sum(name=="model" for name,_ in calls),1)
+            self.assertTrue(calls[0][1]["local_files_only"])
+            self.assertEqual([n for k,n in calls if k=="frames"],[9600,12800])
+            self.assertFalse(any(root.glob("asr-slot-*")))
+            with self.assertRaises(FileExistsError):a.run(model,audio,plan,root,engine_factory=factory)
+            with self.assertRaises(ValueError):a.validate_plan({**plan,"slots":[plan["slots"][0],{"index":2,"start_ms":500,"end_ms":1800}]})
 
 if __name__ == "__main__":
     unittest.main()

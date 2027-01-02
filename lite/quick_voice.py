@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 import math
+import json
 from array import array
 import sys
 import os
@@ -53,6 +54,13 @@ class Turn:
     replacement:Path|None=None
     reference:Path|None=None
     consent:bool=False
+
+@dataclass(frozen=True)
+class AnalysisResult:
+    turns:tuple[Turn,...]
+    speech:Path
+    background:Path
+    pitches:tuple[float|None,...]
 
 @dataclass(frozen=True)
 class SeedConfig:
@@ -141,14 +149,14 @@ def extract_audio(info,output,cancelled=None):
         publish_exclusive(work/"original.wav",output)
     return output
 
-def load_turns(path,info):
+def load_turns(path,info,*,speaker_prefix=True):
     normalized,_,intervals=read_subtitles(path,include_intervals=True)
     blocks=normalized.strip().split("\n\n")
     rows=[]
     for block,(a,b) in zip(blocks,intervals):
         text=" ".join(block.splitlines()[2:]);name,sep,rest=text.partition(":")
         # A short prefix is merely a label from existing SRT, not diarization.
-        speaker=name.strip() if sep and 1<=len(name)<=28 and rest.strip() else ""
+        speaker=name.strip() if speaker_prefix and sep and 1<=len(name)<=28 and rest.strip() else ""
         rows.append(Turn(round(a*1000),round(b*1000),rest.strip() if speaker else text,speaker))
     return checked_turns(rows,info)
 
@@ -184,6 +192,148 @@ def _aligned_stem(path,info,work,name,cancelled):
     if abs(len(raw)//4-info.frames)>round(.06*RATE):raise ValueError("PCM stem không khớp độ dài.")
     # Small codec padding can be rounded, but never silently trim a turn.
     return (raw[:info.frames*4]+b"\0"*max(0,info.frames*4-len(raw)))
+
+def analyze_quick(info,python,folder,cancelled):
+    """Run the bundled lightweight analyzer in an existing trusted Python.
+    No installation, model download or online service. Verify exact stems."""
+    from quick_analysis import LABELS,MAX_SEC
+    if not 1<=info.seconds<=MAX_SEC:raise ValueError("Phân tích nhanh nhận clip 1–30 giây.")
+    folder=Path(folder).resolve(strict=True)
+    python=Path(python).expanduser().absolute()
+    if not python.is_file() or not folder.is_dir() or any(folder.iterdir()):
+        raise ValueError("Chọn môi trường Python và thư mục xử lý mới.")
+    verify_clip(info)
+    raw=_source_pcm(info,folder,cancelled);source=folder/"original.wav"
+    stamp=digest(source)
+    script=Path(__file__).with_name("quick_analysis.py").resolve(strict=True)
+    env=dict(os.environ,PYTHONUTF8="1",HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",OMP_NUM_THREADS="2",OPENBLAS_NUM_THREADS="2")
+    _run_local([str(python),str(script),str(source),str(folder)],folder,cancelled,env,180,"Phân tích nhanh")
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    speech,background,report=(folder/n for n in ("speech.wav","background.wav","analysis.json"))
+    if any(not p.is_file() or p.is_symlink() for p in (speech,background,report)) or report.stat().st_size>64*1024:
+        raise ValueError("Kết quả phân tích thiếu hoặc không hợp lệ.")
+    if digest(source)!=stamp:raise ValueError("PCM đầu vào đã đổi.")
+    a,b=_pcm(speech),_pcm(background)
+    if len(a)!=len(raw) or len(b)!=len(raw):raise ValueError("Hai stem không cùng độ dài nguồn.")
+    if any(x!=y+z for x,y,z in zip(_pcm_array(raw),_pcm_array(a),_pcm_array(b))):
+        raise ValueError("Hai stem không tái hợp đúng PCM nguồn.")
+    data=json.loads(report.read_text(encoding="utf-8"))
+    if not isinstance(data,dict) or data.get("version")!=1 or not isinstance(data.get("rows"),list):
+        raise ValueError("Kết quả mốc không hợp lệ.")
+    turns=[];pitches=[]
+    for row in data["rows"]:
+        if not isinstance(row,dict) or set(row)!={"start_ms","end_ms","speaker","pitch_hz"} or row["speaker"] not in LABELS:
+            raise ValueError("Kết quả nhóm không hợp lệ.")
+        pitch=row["pitch_hz"]
+        if pitch is not None and (type(pitch) not in (int,float) or not math.isfinite(pitch) or not 65<=pitch<=500):
+            raise ValueError("Cao độ phân tích không hợp lệ.")
+        turns.append(Turn(row["start_ms"],row["end_ms"],"",row["speaker"]));pitches.append(pitch)
+    rows=checked_turns(turns,info);verify_clip(info)
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    return AnalysisResult(rows,speech,background,tuple(pitches))
+
+def label_recognized_turns(rows,groups,info):
+    """Keep ASR text and timestamps; transfer a label only when the cue has
+    one dominant prior group. Ambiguous/cross-group cues remain unassigned."""
+    result=[]
+    for row in checked_turns(rows,info):
+        if row.speaker:
+            result.append(row);continue
+        overlaps={}
+        for g in groups:
+            n=max(0,min(row.end_ms,g.end_ms)-max(row.start_ms,g.start_ms))
+            if n and g.speaker:overlaps[g.speaker]=overlaps.get(g.speaker,0)+n
+        label=""
+        if len(overlaps)==1:
+            candidate,n=next(iter(overlaps.items()))
+            if n>=.8*(row.end_ms-row.start_ms):label=candidate
+        result.append(replace(row,speaker=label))
+    return checked_turns(result,info)
+
+def recognize_quick(info,model,python,folder,cancelled,*,speech=None,turns=(),fill=False):
+    """Recognize aligned original speech, optionally using an isolated stem.
+    Keep existing edits in fill mode. All model execution is local/optional."""
+    from creative_studio_lite import checked_asr_model,executable,run_ffmpeg
+    from quick_asr import validate_plan
+    model=checked_asr_model(model)
+    folder=Path(folder).resolve(strict=True);python=Path(python).expanduser().absolute()
+    if not python.is_file() or not folder.is_dir() or any(folder.iterdir()):
+        raise ValueError("Chọn Python Whisper đáng tin cậy và thư mục xử lý mới.")
+    rows=checked_turns(turns,info) if turns else ()
+    duration_ms=info.frames//48
+    slots=[{"index":i,"start_ms":t.start_ms,"end_ms":t.end_ms}
+           for i,t in enumerate(rows) if not t.text.strip()] if fill else []
+    if fill and not slots:raise ValueError("Không còn đoạn trống để điền lời.")
+    plan=validate_plan({"version":1,"mode":"fill" if fill else "split","duration_ms":duration_ms,"slots":slots})
+    verify_clip(info)
+    stamp=None
+    if speech is not None:
+        p=_audio(speech);stamp=digest(p)
+        raw=_aligned_stem(p,info,folder,"stem-decoded.wav",cancelled)
+        source=folder/"aligned-speech.wav";_write_pcm(source,raw)
+        if digest(p)!=stamp:raise ValueError("Stem đã đổi; chọn lại.")
+    else:
+        _source_pcm(info,folder,cancelled);source=folder/"original.wav"
+    audio=folder/"asr-input.wav"
+    run_ffmpeg(executable("ffmpeg"),["-i",source,"-map","0:a:0","-vn","-ac","1","-ar","16000","-c:a","pcm_s16le","-t",f"{duration_ms/1000:.3f}",audio],cancelled)
+    control=folder/"asr-plan.json";control.write_text(json.dumps(plan),encoding="utf-8")
+    script=Path(__file__).with_name("quick_asr.py").resolve(strict=True)
+    env=dict(os.environ,PYTHONUTF8="1",HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",HF_HUB_DISABLE_TELEMETRY="1")
+    _run_local([str(python),str(script),str(model),str(audio),str(control),str(folder)],folder,cancelled,env,1800,"Whisper cục bộ")
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    verify_clip(info)
+    if speech is not None and digest(p)!=stamp:raise ValueError("Stem đã đổi khi nhận dạng.")
+    report=folder/("recognized.json" if fill else "recognized.srt")
+    if not report.is_file() or report.is_symlink() or report.stat().st_size>1_000_000:
+        raise ValueError("Kết quả nhận dạng thiếu hoặc không hợp lệ.")
+    if not fill:
+        return label_recognized_turns(load_turns(report,info,speaker_prefix=False),rows,info)
+    data=json.loads(report.read_text(encoding="utf-8"))
+    if not isinstance(data,dict) or type(data.get("version")) is not int or data["version"]!=1 or not isinstance(data.get("rows"),list):
+        raise ValueError("Kết quả điền lời không hợp lệ.")
+    expected={s["index"] for s in slots};seen=set();updated=list(rows)
+    for result in data["rows"]:
+        if (not isinstance(result,dict) or set(result)!={"index","text"} or type(result["index"]) is not int
+            or result["index"] not in expected or result["index"] in seen or not isinstance(result["text"],str)
+            or len(result["text"])>500 or any(ord(c)<32 for c in result["text"])):
+            raise ValueError("Kết quả đoạn không khớp kế hoạch.")
+        i=result["index"];seen.add(i)
+        updated[i]=replace(rows[i],text=result["text"].strip())
+    if seen!=expected:raise ValueError("Whisper bỏ sót kết quả đoạn; giữ nguyên bảng.")
+    return checked_turns(updated,info)
+
+def group_edit(turns,index,line,info):
+    """Apply name and non-text-specific processing to same named group.
+    Never duplicate a replacement recording into unrelated dialogue."""
+    if index is None or not 0<=index<len(turns) or not turns[index].speaker:
+        raise ValueError("Chọn đoạn có tên hoặc nhóm trước.")
+    original=turns[index];name=original.speaker
+    if line.action=="replace":raise ValueError("Bản thu mới chỉ dành cho một đoạn; không áp dụng cả nhóm.")
+    rows=list(turns);rows[index]=line
+    for i,old in enumerate(turns):
+        if i!=index and old.speaker==name:
+            if old.action=="replace":
+                # Preserve recording and edit its speaker label only.
+                rows[i]=replace(old,speaker=line.speaker)
+            else:
+                rows[i]=replace(old,speaker=line.speaker,action=line.action,effect=line.effect,
+                                pitch=line.pitch,volume=line.volume,reference=line.reference,consent=line.consent)
+    return checked_turns(sorted(rows,key=lambda t:t.start_ms),info)
+
+def extract_turn_audio(info,turn,folder,cancelled,speech=None):
+    """Preview a candidate (source or isolated speech) without editing it."""
+    folder=Path(folder).resolve(strict=True);checked_turns([turn],info)
+    verify_clip(info)
+    if speech is not None:
+        p=_audio(speech);stamp=digest(p)
+        raw=_aligned_stem(p,info,folder,"preview-source.wav",cancelled)
+        if digest(p)!=stamp:raise ValueError("Stem đã thay đổi.")
+    else:raw=_source_pcm(info,folder,cancelled)
+    result=folder/"listen-turn.wav"
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
+    _write_pcm(result,raw[turn.start_ms*48*4:turn.end_ms*48*4])
+    verify_clip(info)
+    return result
 
 def _effect_filters(t):
     pitch=t.pitch+{"deep":-4,"bright":4,"child":7}.get(t.effect,0)
