@@ -21,6 +21,7 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
     status=tk.StringVar(master=win,value="Trích xuất âm thanh hoặc nạp phụ đề; giữ nguyên video nguồn.")
     stems=tk.StringVar(master=win,value="Chưa tách nền — chỉ sửa giọng khi đã xác nhận audio thuần lời thoại.")
     clean=tk.BooleanVar(master=win,value=False);subtitles=tk.BooleanVar(master=win,value=True)
+    auto_duck=tk.BooleanVar(master=win,value=True);base_volume=tk.DoubleVar(master=win,value=100.);duck_amount=tk.DoubleVar(master=win,value=8.)
     root=ttk.Frame(win,padding=12);root.pack(fill="both",expand=True)
     footer=ttk.Frame(root);footer.pack(side="bottom",fill="x")
     ttk.Label(footer,textvariable=status,wraplength=680,style="Muted.TLabel").pack(anchor="w",pady=4)
@@ -53,6 +54,18 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
     button(checkrow,"Nghe stem thoại",lambda:listen_stem(speech))
     button(checkrow,"Nghe tiếng nền",lambda:listen_stem(background))
     ttk.Label(root,textvariable=stems,style="Muted.TLabel",wraplength=700).pack(anchor="w")
+    mixrow=ttk.Frame(root);mixrow.pack(fill="x",pady=2)
+    duck_check=ttk.Checkbutton(mixrow,text="Tự giảm nền khi nói",variable=auto_duck,command=lambda:update())
+    duck_check.pack(side="left",padx=(0,8))
+    def mixslider(label,var,lo,hi,unit):
+        cell=ttk.Frame(mixrow);cell.pack(side="left",fill="x",expand=True,padx=3)
+        val=tk.StringVar(master=win,value=f"{var.get():.0f}{unit}")
+        ttk.Label(cell,text=label).pack(side="left")
+        ttk.Label(cell,textvariable=val,width=6).pack(side="right")
+        w=ttk.Scale(cell,from_=lo,to=hi,variable=var,command=lambda x:val.set(f"{float(x):.0f}{unit}"))
+        w.pack(side="left",fill="x",expand=True);return w
+    base_slider=mixslider("Nền bình thường",base_volume,0,150,"%")
+    duck_slider=mixslider("Giảm khi nói",duck_amount,0,18," dB")
     cb=ttk.Checkbutton(root,text="Xác nhận audio gốc chỉ có lời thoại (không có nền cần giữ)",variable=clean)
     cb.pack(anchor="w",pady=3);controls.append(cb)
     ttk.Checkbutton(footer,text="Xuất SRT theo đoạn (tệp riêng)",variable=subtitles).pack(anchor="w",pady=3)
@@ -82,6 +95,10 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
         play_btn.configure(state="normal" if not busy and last else "disabled")
         listen_btn.configure(state="normal" if not busy and info else "disabled")
         stop.configure(state="normal" if busy else "disabled")
+        mix_enabled=not busy and speech is not None and background is not None
+        duck_check.configure(state="normal" if mix_enabled else "disabled")
+        base_slider.configure(state="normal" if mix_enabled else "disabled")
+        duck_slider.configure(state="normal" if mix_enabled and auto_duck.get() else "disabled")
     def launch(kind,fn):
         nonlocal busy
         if busy:return
@@ -265,7 +282,9 @@ def open_quick_voice(parent,*,initial_video=None,smoke=False):
         p=clean.get();rows=turns;sub=subtitles.get()
         if any(t.action!="keep" for t in rows) and not speech and not p:warn("Cần tách stem thoại/nền hoặc xác nhận clip thuần thoại.");return
         if any(t.action=="seed" for t in rows) and seed is None:warn("Cần cấu hình Seed-VC trước.");return
-        launch("xuất video",lambda:q.render_quick(info,rows,output,clean_voice=p,speech=speech,background=background,seed=seed,export_srt=sub,cancelled=cancel,progress=lambda msg:events.put(("progress","",msg))))
+        base=round(base_volume.get()) if speech else 100
+        reduction=round(duck_amount.get()) if speech and auto_duck.get() else 0
+        launch("xuất video",lambda:q.render_quick(info,rows,output,clean_voice=p,speech=speech,background=background,seed=seed,export_srt=sub,cancelled=cancel,progress=lambda msg:events.put(("progress","",msg)),background_pct=base,duck_db=reduction))
     def play():
         if last:
             from creative_studio_lite import open_local_video

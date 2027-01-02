@@ -1094,6 +1094,36 @@ class QuickVoiceTests(unittest.TestCase):
         rows=q.load_turns(srt,self.info);self.assertEqual(rows[1].speaker,"Ninh")
         with self.assertRaises(ValueError):q.checked_turns([rows[0],q.Turn(999,2000,"Chồng")],self.info)
         with self.assertRaises(ValueError):q.checked_turns([q.Turn(0,2001,"Vượt")],self.info)
+    def test_automatic_ducking_recovery_and_bypass(self):
+        from array import array
+        q=self.q;event=threading.Event()
+        frames=3*q.RATE;voice=array("h",[0])*(frames*2)
+        voice[round(.5*q.RATE)*2:round(1.5*q.RATE)*2]=array("h",[3000])*(q.RATE*2)
+        bed=array("h",[1000])*(frames*2)
+        v=q._pcm_bytes(voice);b=q._pcm_bytes(bed)
+        self.assertEqual(q._scaled_background(v,b,100,0,event),b)
+        a=q._pcm_array(q._scaled_background(v,b,100,8,event))
+        self.assertEqual(a[100],1000)
+        self.assertTrue(390<=a[round(1.0*q.RATE)*2]<=410)
+        self.assertGreater(a[round(2.4*q.RATE)*2],985)
+        self.assertLess(a[round(1.7*q.RATE)*2],800)
+        self.assertEqual(q._pcm_array(q._scaled_background(v,b,50,0,event))[40000],500)
+        self.assertEqual(q._adjust_unchanged_mix(v,b,b),v)
+        event.set()
+        with self.assertRaises(RuntimeError):q._scaled_background(v,b,100,8,event)
+    def test_ducking_requires_stems_and_changes_only_bed(self):
+        q=self.q
+        out=self.root/"ducked.mp4";turns=[q.Turn(0,2000,"Xin chào")]
+        with self.assertRaisesRegex(ValueError,"hai stem"):
+            q.render_quick(self.info,turns,out,duck_db=8)
+        self.assertFalse(out.exists())
+        ref=q.extract_audio(self.info,self.root/"normalized.wav")
+        q.render_quick(self.info,turns,out,speech=self.voice,background=self.bed,duck_db=8)
+        self.assertEqual(self.md5(self.video),self.md5(out))
+        ratio=self.strength(out,440,.5,1.5)/self.strength(ref,440,.5,1.5)
+        self.assertTrue(.90<ratio<1.10,ratio)
+        ratio=self.strength(out,880,.5,1.5)/self.strength(ref,880,.5,1.5)
+        self.assertTrue(.30<ratio<.53,ratio)
     def test_seed_adapter_contract_and_consent(self):
         import sys
         q=self.q;script=self.root/"inference.py";script.touch()

@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 import math
+from array import array
+import sys
 import os
 import re
 import subprocess
@@ -259,13 +261,70 @@ def seed_convert(config,source,reference,work,cancelled):
     if len(wavs)!=1 or wavs[0].is_symlink():raise ValueError("Seed-VC không trả về đúng một bản thu WAV.")
     return wavs[0]
 
+def _pcm_array(data):
+    a=array("h");a.frombytes(data)
+    if sys.byteorder!="little":a.byteswap()
+    return a
+
+def _pcm_bytes(a):
+    if sys.byteorder!="little":a.byteswap()
+    return a.tobytes()
+
+def _scaled_background(voice,bed,normal_pct,duck_db,cancelled):
+    """Speech-keyed background-only gain; 20 ms RMS, 40 ms lookahead,
+    ~40 ms attack, 140 ms hold and ~350 ms release. No model or numpy.
+    A gain of 100% / 0 dB is an exact bypass."""
+    if len(voice)!=len(bed) or len(voice)%4:raise ValueError("Stem không cùng mốc.")
+    if normal_pct==100 and duck_db==0:return bed
+    v=_pcm_array(voice);b=_pcm_array(bed)
+    step=RATE//50*2 # interleaved stereo, 20 ms
+    levels=[math.sqrt(sum(x*x for x in v[i:i+step])/min(step,len(v)-i))
+            for i in range(0,len(v),step)]
+    peak=max(levels,default=0.)
+    # Use a relative threshold too, so very quiet samples can trigger ducking
+    # without letting nearly silent stem leakage keep the bed permanently down.
+    threshold=max(90.,peak*.065)
+    base=normal_pct/100.;reduced=base*10**(-duck_db/20.)
+    gain=base;hold=0
+    for j,i in enumerate(range(0,len(b),step)):
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
+        active=duck_db>0 and max(levels[j:j+3],default=0)>threshold
+        if active:hold=7
+        elif hold:hold-=1
+        target=reduced if active or hold else base
+        # A linear ramp inside each block avoids abrupt gain jumps.
+        alpha=1-math.exp(-.02/(.012 if target<gain else .117))
+        next_gain=gain+(target-gain)*alpha
+        stop=min(i+step,len(b));n=stop-i
+        for k in range(i,stop,2):
+            g=gain+(next_gain-gain)*(k-i)/max(1,n)
+            b[k]=max(-32768,min(32767,round(b[k]*g)))
+            b[k+1]=max(-32768,min(32767,round(b[k+1]*g)))
+        gain=next_gain
+    return _pcm_bytes(b)
+
+def _adjust_unchanged_mix(original_mix,bed,scaled):
+    """Outside edited segments, preserve the original mix (only its isolated
+    background component changes). Avoid separation artifacts on untouched voice."""
+    if len(original_mix)!=len(bed) or len(bed)!=len(scaled):raise ValueError("Stem không cùng mốc.")
+    if bed==scaled:return bytearray(original_mix)
+    x=_pcm_array(original_mix);old=_pcm_array(bed);new=_pcm_array(scaled)
+    result=array("h",(max(-32768,min(32767,int(a)-int(b)+int(c))) for a,b,c in zip(x,old,new)))
+    return bytearray(_pcm_bytes(result))
+
 def render_quick(info,turns,output,*,clean_voice=False,speech=None,background=None,seed=None,
-                 export_srt=True,cancelled=None,progress=lambda _:None,converter=seed_convert):
+                 export_srt=True,cancelled=None,progress=lambda _:None,converter=seed_convert,
+                 background_pct=100,duck_db=0):
     from creative_studio_lite import executable,run_ffmpeg,probe,publish_exclusive,timecode
     from quality_check import duration
     cancelled=cancelled or threading.Event();turns=checked_turns(turns,info);output=_new_output(output,".mp4")
     srt=_new_output(output.with_suffix(".srt"),".srt") if export_srt and any(t.text.strip() for t in turns) else None
     modified=sum(t.action!="keep" for t in turns)
+    if (type(background_pct) not in (int,float) or not math.isfinite(background_pct) or not 0<=background_pct<=150
+        or type(duck_db) not in (int,float) or not math.isfinite(duck_db) or not 0<=duck_db<=18):
+        raise ValueError("Mức nền 0–150%, mức giảm khi nói 0–18 dB.")
+    adjust_bed=background_pct!=100 or duck_db!=0
+    if adjust_bed and speech is None:raise ValueError("Tự giảm/tăng nền cần hai stem thoại và môi trường.")
     if (speech is None)!=(background is None):raise ValueError("Chọn đủ hai stem thoại và nền của cùng clip.")
     if modified and speech is None and clean_voice is not True:raise ValueError("Âm thanh hỗn hợp cần tách thoại/nền trước. Chỉ xác nhận nếu clip thực sự chỉ có lời thoại.")
     if any(t.action=="seed" for t in turns) and not isinstance(seed,SeedConfig):raise ValueError("Chưa cấu hình Seed-VC.")
@@ -274,7 +333,7 @@ def render_quick(info,turns,output,*,clean_voice=False,speech=None,background=No
     refs={_audio(p):digest(_audio(p)) for p in (speech,background,*(t.replacement for t in turns if t.action=="replace"),*(t.reference for t in turns if t.action=="seed")) if p}
     with tempfile.TemporaryDirectory(prefix=".quick-voice-",dir=output.parent) as tmp:
         work=Path(tmp);original_mix=_source_pcm(info,work,cancelled); original=original_mix
-        if speech and modified:
+        if speech and (modified or adjust_bed):
             original=_aligned_stem(speech,info,work,"speech.wav",cancelled)
             bed=_aligned_stem(background,info,work,"bed.wav",cancelled);_write_pcm(work/"bed.wav",bed)
         edited=bytearray(original)
@@ -290,7 +349,14 @@ def render_quick(info,turns,output,*,clean_voice=False,speech=None,background=No
             edited[a*4:b*4]=_fit_piece(raw,slot,work,f"turn-{i}",cancelled)
         _write_pcm(work/"edited.wav",edited)
         mix=work/"edited.wav";ffmpeg=executable("ffmpeg")
-        if speech and modified:
+        if speech and (modified or adjust_bed):
+            if adjust_bed:
+                progress("Đang tự điều chỉnh tiếng môi trường theo lời thoại…")
+                scaled=_scaled_background(edited,bed,background_pct,duck_db,cancelled)
+                _write_pcm(work/"bed.wav",scaled)
+                restored=_adjust_unchanged_mix(original_mix,bed,scaled)
+            else:
+                restored=bytearray(original_mix)
             mix=work/"mixed.wav"
             run_ffmpeg(ffmpeg,["-i",work/"edited.wav","-i",work/"bed.wav","-filter_complex",
                 "[0:a][1:a]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:level=0:latency=1","-c:a","pcm_s16le",mix],cancelled)
@@ -299,7 +365,6 @@ def render_quick(info,turns,output,*,clean_voice=False,speech=None,background=No
             # Keep original soundtrack outside modified slots, so separation
             # artifacts cannot alter unaffected dialogue or ambience.
             mixed=(mixed+b"\0"*8)[:info.frames*4]
-            restored=bytearray(original_mix)
             for t in turns:
                 if t.action!="keep":
                     a,b=t.start_ms*48*4,t.end_ms*48*4
