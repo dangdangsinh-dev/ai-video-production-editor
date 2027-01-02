@@ -105,17 +105,55 @@ def style_context(profile):
             "không ghi đè chi tiết kịch bản cụ thể hoặc tái tạo video mẫu.\n"+style_instructions(profile))
 
 
-def apply_style_to_plan(plan,profile):
-    """Add only descriptive instructions; existing storyboard JSON schema stays intact."""
-    if profile is None:return plan
-    from production_planner import validate_plan
-    text="\nApproved visual direction (where appropriate): "+style_instructions(profile)
+STYLE_PREFIX="Approved visual direction (where appropriate): "
+
+
+def _known_direction(text):
+    """Recognize only complete combinations of the fixed authored instructions."""
+    for options in OPTIONS.values():
+        match=next((instruction for _,instruction in options.values()
+                    if text==instruction or text.startswith(instruction+" ")),None)
+        if match is None:return False
+        text=text[len(match):].removeprefix(" ")
+    return not text
+
+
+def revise_scene_style(prompt,profile):
+    """Replace/remove exact managed direction lines without touching continuity."""
+    from character_memory import continuity_base
+    base=continuity_base(prompt);tail=prompt[len(base):]
+    lines=base.split("\n");result=[];inserted=False
+    direction=STYLE_PREFIX+style_instructions(profile) if profile is not None else None
+    for line in lines:
+        if line.startswith(STYLE_PREFIX.rstrip()):
+            if not line.startswith(STYLE_PREFIX) or not _known_direction(line[len(STYLE_PREFIX):]):
+                raise ValueError("Dòng phong cách đã chỉnh khác định dạng. Hãy xem lại prompt cảnh trước khi cập nhật.")
+            if direction is not None and not inserted:result.append(direction);inserted=True
+        else:result.append(line)
+    if not "".join(result).strip():
+        raise ValueError("Cảnh không có prompt gốc ngoài dòng phong cách.")
+    if direction is not None and not inserted:result.append(direction)
+    return "\n".join(result)+tail
+
+
+def revise_style_in_plan(plan,profile):
+    """Explicitly replace or remove managed directions, atomically across a plan."""
+    from production_planner import validate_saved_plan,validate_plan
+    plan,_=validate_saved_plan(plan)
+    profile=validate_style(profile) if profile is not None else None
     rows=[]
     for shot in plan["shots"]:
         row={k:v for k,v in shot.items() if k!="shot"}
-        row["prompt"]+=text
+        try:row["prompt"]=revise_scene_style(row["prompt"],profile)
+        except ValueError as error:raise ValueError(f"Cảnh {shot['shot']}: {error}") from None
         rows.append(row)
     return validate_plan({"shots":rows},len(rows),plan["ratio"],plan["skillId"])
+
+
+def apply_style_to_plan(plan,profile):
+    """Add approved direction; no style selection leaves imported prompts intact."""
+    if profile is None:return plan
+    return revise_style_in_plan(plan,profile)
 
 
 def load_style(path):

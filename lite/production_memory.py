@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import re
@@ -51,6 +52,39 @@ def snapshot(ratio,transition_ms,mute,audio,dialogue,music,ambient,voice,music_v
 
 def export_snapshot(settings):
     return {"id":uuid.uuid4().hex,"settings":checked_settings(settings)}
+
+
+@dataclass(frozen=True)
+class MovieReceipt:
+    """Session-only link between a completed movie and its actual render settings."""
+    movie: Path
+    signature: tuple
+    export: dict
+
+
+def _movie_signature(movie):
+    if movie.is_symlink() or movie.suffix.lower()!=".mp4" or not movie.is_file():
+        raise ValueError("Không còn tệp MP4 hợp lệ để đánh giá.")
+    info=movie.stat()
+    if not info.st_size:raise ValueError("Tệp phim trống.")
+    return info.st_size,info.st_mtime_ns,info.st_ino,info.st_dev
+
+
+def make_movie_receipt(movie,settings):
+    path=Path(movie).expanduser().absolute()
+    signature=_movie_signature(path)
+    return MovieReceipt(path.resolve(strict=True),signature,export_snapshot(settings))
+
+
+def verify_movie_receipt(receipt):
+    if not isinstance(receipt,MovieReceipt) or _movie_signature(receipt.movie)!=receipt.signature:
+        raise ValueError("Phim đã thay đổi sau khi xuất. Không dùng đánh giá cho bản khác.")
+    return receipt.movie
+
+
+def approve_movie_receipt(folder,receipt,name):
+    verify_movie_receipt(receipt)
+    return approve_export(folder,receipt.export,name)
 
 
 def checked_record(value):
@@ -164,6 +198,59 @@ def recommend_for_plan(records,ratio,count,context):
         record=checked_record(raw);s=record["settings"]
         if s["ratio"]==ratio and (count>1 or s["transitionMs"]==0):eligible.append(record)
     return recommendation(eligible,context)
+
+
+def movie_experience_controls(settings,ratio,count,context):
+    """Return only applicable scalar render options, never media or aspect ratio."""
+    s=checked_settings(settings)
+    experience_context(s,count,ratio)
+    if (not isinstance(context,dict) or set(context)!={"audioMode","hasMusic"} or
+            context["audioMode"] not in MODES or type(context["hasMusic"]) is not bool):
+        raise ValueError("Ngữ cảnh âm thanh không hợp lệ.")
+    if any(s[k]!=v for k,v in context.items()):
+        raise ValueError("Kinh nghiệm khác kiểu âm thanh hoặc chọn nhạc nền hiện tại.")
+    result={"transition_ms":s["transitionMs"]}
+    for source,dest in (("ambientVolume","ambient_volume"),("voiceVolume","voice_volume"),("musicVolume","music_volume")):
+        if s[source] is not None:result[dest]=s[source]
+    return result
+
+
+def choose_movie_experience(approved,records,ratio,count,context):
+    """Prioritize explicitly approved compatible settings; otherwise offer a local majority."""
+    if approved is not None:
+        s=checked_settings(approved)
+        try:controls=movie_experience_controls(s,ratio,count,context)
+        except ValueError:pass
+        else:return {"settings":s,"controls":controls,"source":"approved","support":None}
+    result=recommend_for_plan(records,ratio,count,context)
+    if result is None:return None
+    s,votes,total=result
+    return {"settings":s,"controls":movie_experience_controls(s,ratio,count,context),
+            "source":"library","support":(votes,total)}
+
+
+
+def resolve_movie_command(command,count,ratio,approved,records,**current):
+    """Opt-in, compatible local experience as defaults; explicit settings override it."""
+    from assembly_workflow import command_parts,parse_movie_settings_command
+    if not isinstance(command,str) or not command.strip() or len(command)>500:
+        raise ValueError("Nhập câu lệnh tối đa 500 ký tự.")
+    parts=list(command_parts(command))
+    marker="dung kinh nghiem"
+    if marker not in parts:
+        return parse_movie_settings_command(command,count,ratio,**current),None
+    if parts[0]!=marker or parts.count(marker)!=1:
+        raise ValueError("Đặt ‘Dùng kinh nghiệm’ một lần ở đầu lệnh.")
+    context=audio_context(not current.get("keep_original",False),current.get("audio",False),
+                          current.get("dialogue",False),current.get("music",False))
+    choice=choose_movie_experience(approved,records,ratio,count,context)
+    if choice is None:
+        raise ValueError("Chưa có kinh nghiệm đã duyệt phù hợp tỷ lệ, số cảnh và nguồn âm thanh.")
+    base={**current,**choice["controls"]}
+    controls=parse_movie_settings_command("; ".join(["Dựng tất cả cảnh",*parts[1:]]),count,ratio,**base)
+    if controls["keep_original"]!=current.get("keep_original",False):
+        raise ValueError("Kinh nghiệm chỉ dùng cùng kiểu âm thanh. Bỏ ‘Dùng kinh nghiệm’ nếu muốn đổi kiểu.")
+    return controls,choice
 
 
 def experience_context(settings,count,ratio):

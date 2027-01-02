@@ -62,6 +62,33 @@ Khi cửa sổ rộng từ 1180 pixel, khung bên phải hiện ảnh đầu cli
 đã chọn, độ phân giải và thời lượng. Chỉ đọc ảnh PNG nhỏ trong RAM,
 không dựng lại clip. Nút Phát clip đã chọn mở trình phát của Windows.
 Cửa sổ hẹp ẩn khung ảnh nhưng vẫn có nút Phát clip đã chọn.
+Nút Lệnh ở thanh trên cùng mở ô soạn lệnh cả khi cửa sổ hẹp.
+Ô Lệnh Creative Studio trong khung rộng: nhập lệnh dựng, hoặc
+"Chỉ chỉnh Timeline: đặt giọng đọc 84%" để chỉnh thiết lập và
+"Hoàn tác lệnh Timeline" để hoàn tác. Vẫn cần xác nhận; các lệnh
+Timeline không dựng hay xuất phim.
+Ví dụ "Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow"
+sẽ mở hộp điều phối với bản nháp, chưa gọi AI hoặc tạo phim.
+Lệnh ngắn: Mở lập cảnh, Tiếp tục hồ sơ phim, Mở dự án, Kiểm tra kỹ thuật dự án,
+Kiểm tra MP4, Mở nhật ký hậu kỳ, Tiếp tục bản dựng đã lưu.
+Mỗi lệnh giữ nguyên bước xác nhận và lựa chọn nguồn tương ứng.
+Tiếp tục hồ sơ phim mở danh sách điểm tự lưu gần đây; xem ngày,
+ý tưởng, số cảnh, tỷ lệ và nguồn rồi chọn bản cần mở. Chọn tệp khác
+nếu không thấy bản cần dùng. Không tự đọc thư mục clip, gọi AI
+hoặc tạo lại cảnh khi mới mở danh sách. Bản đã thay đổi cần chọn lại.
+Ví dụ "Tiếp tục hồ sơ phim: Tiếp tục phim" sẽ mở hộp lệnh sản xuất
+với bản nháp sau khi khôi phục thành công. Nếu hủy hoặc khôi phục lỗi,
+không mở hộp lệnh. Hủy hộp lệnh vẫn giữ hồ sơ vừa khôi phục; chỉ thực
+hiện bước sản xuất sau khi kiểm tra và xác nhận lệnh.
+Tiếp tục phim: chọn thư mục clip trước; Studio xác minh dấu duyệt
+SHA-256 đã lưu. Khi đủ clip nhưng còn cảnh chưa duyệt hoặc dấu duyệt
+không khớp, Duyệt cảnh còn lại mở bộ lọc Cần xem/duyệt. Quét lại nếu
+tệp thay đổi. Lệnh "Tiếp tục hồ sơ phim: Duyệt cảnh còn lại" cũng mở
+bản nháp lệnh để xác nhận sau khôi phục. Không tự duyệt, tạo lại hoặc xuất phim.
+Sau khi ComfyUI tạo cảnh thiếu/làm lại hoặc bị dừng, chọn mở đúng
+batch vừa chạy: Nhập batch (clip đã tải), Khôi phục batch (tác vụ cũ).
+Hủy không làm mất gợi ý, Bỏ gợi ý để chọn batch khác. Không phát lại
+prompt; bộ cảnh chính thay đổi sẽ dừng trước lần gửi tiếp theo.
 Bấm Xem thử phim để kiểm tra cả lời thoại, tiếng nền, nhạc nền và
 phụ đề trước khi xuất MP4. Bản tạm có độ phân giải thấp hơn và mở
 bằng trình phát mặc định. Sau khi xuất MP4, chọn mở phim vừa xuất. 
@@ -133,7 +160,7 @@ Không tự kết nối hoặc phát sinh phí.
 
 PHÂN TÍCH VIDEO MẪU — NHỊP DỰNG (THỬ NGHIỆM)
 AI lập cảnh > Phân tích video mẫu > Chọn video > Phân tích CPU.
-Lấy mẫu tối đa 90 giây đầu, 5 fps; không đọc nhạc/lời thoại.
+Lấy mẫu tối đa 90 giây, 5 fps (đầu, giữa, cuối nếu video dài); không đọc nhạc/lời thoại.
 Lưu hồ sơ thống kê JSON, hoặc Dùng hồ sơ tham chiếu.
 Hồ sơ v2 có chỉ số độ sáng, tương phản, chênh lệch màu và biến đổi
 hình ảnh; vẫn mở được hồ sơ v1. Không đo tốc độ di chuyển camera.
@@ -200,7 +227,13 @@ Không kết hợp cả hai yêu cầu trong cùng câu lệnh.
 
 
 THƯ VIỆN CÂU LỆNH
-Dựng theo lệnh mở trình soạn có các mẫu phim dọc/ngang và xem thử.
+Dựng theo lệnh → Từ dự án đang mở: dùng clip/thiết lập đang làm.
+Dựng theo lệnh → Từ thư mục clip riêng…: dựng 1–30 clip trực tiếp,
+không đổi dự án hiện tại. Mặc định phim dọc, tắt tiếng gốc,
+không lấy nhạc, phụ đề hoặc giọng của dự án đang mở. Mẫu đầu
+kiểm tra trước, lưu kế hoạch và MP4 vào exports, kiểm tra sau xuất.
+Hủy trước xác nhận không tạo thư mục xuất. Có thể sửa câu lệnh.
+Trình soạn có các mẫu phim dọc/ngang và xem thử.
 Bấm Dùng mẫu để điền, Lưu mẫu để lưu câu lệnh của bạn trên máy,
 Xóa mẫu để xóa mẫu đã lưu (có xác nhận). Mẫu không tự thực thi.
 Dùng “Dựng tất cả clip” để áp dụng cho số clip khác nhau.
@@ -317,6 +350,52 @@ LƯU KẾ HOẠCH TỰ ĐỘNG
 Chọn mẫu Xuất MP4 và lưu kế hoạch, hoặc thêm "lưu kế hoạch tự động"
 vào lệnh xuất phim. Kế hoạch .cstudio.json nằm cạnh MP4 và được lưu
 trước khi dựng (sau kiểm tra trước nếu yêu cầu). Nếu dựng lỗi, mở
-kế hoạch bằng Mở dự án rồi dựng lại. Giữ các clip/âm thanh/SRT gốc;
+kế hoạch từ lịch sử Mở dự án rồi dựng lại (nếu lịch sử lỗi, mở trực
+tiếp tệp kế hoạch). Giữ các clip/âm thanh/SRT gốc;
 tệp kế hoạch chỉ chứa thiết lập và đường dẫn, không sao chép media.
 Không ghi đè kế hoạch hoặc MP4, kể cả khi lần trước chưa dựng xong.
+
+Khi dùng dòng lệnh render-project, thêm --verify để kiểm tra kỹ thuật
+trước và sau khi xuất lại. Lỗi trước khi dựng chặn xuất; lỗi kiểm tra
+sau xuất giữ MP4 đã tạo. Không tự chuyển sang AI trả phí.
+
+TẠO PHIM MP4 TỰ ĐỘNG
+Trong AI lập cảnh, chọn nguồn Clip có sẵn (Flow/Muse) hoặc ComfyUI
+cục bộ. Chọn Tạo phim MP4 tự động. Có thể chọn âm thanh chính hoặc
+Piper, chọn nhạc nền có sẵn và điều chỉnh âm lượng độc lập 0–100%.
+Cuộn xuống để chọn chuyển cảnh và phụ đề; nút tạo phim luôn ở dưới.
+Sau xác nhận, lưu film.cstudio.json vào lịch sử Mở dự án, kiểm tra
+trước khi dựng rồi xuất MP4 và kiểm tra sau xuất. Nếu có lỗi, giữ
+clip, dự án và MP4 đã tạo. Báo cáo quality-before.txt và
+quality-after.txt cạnh dự án chỉ có khi từng lần kiểm tra hoàn tất.
+Kiểm tra kỹ thuật lấy mẫu, cần xem lại phim để đánh giá nội dung.
+
+Tiếp tục hậu kỳ: sau khi Lưu nháp hậu kỳ từ bộ clip đang dùng, lưu điểm
+tiếp tục kèm thư mục (hoặc bật tự lưu). Khi khôi phục, xác nhận thư mục rồi
+dùng lệnh Tiếp tục hậu kỳ đã lưu. Xác nhận mở; nếu tệp nháp đã thay đổi,
+mở dự án riêng để kiểm tra. Không tự xuất MP4 hoặc gọi AI.
+
+Tiếp tục phim / Tiến độ sản xuất: nếu nháp hậu kỳ khớp hồ sơ và thư mục
+đã quét, ưu tiên Tiếp tục hậu kỳ đã lưu sau khi xử lý các cảnh thiếu,
+lỗi, chưa duyệt hoặc batch cần phục hồi. Chỉ tiếp tục khi xác nhận mở
+đúng nháp; quét tiến độ không đọc nháp hoặc tự xuất phim.
+
+Sau khi mở nháp hậu kỳ, nhập Xuất dự án đang mở hoặc chọn Dựng theo
+lệnh → Kiểm tra và xuất dự án đang mở. Giữ nguyên toàn bộ thiết lập;
+kiểm tra kỹ thuật, xác nhận, chọn tên MP4 mới. Lưu kế hoạch phục hồi
+trước dựng và kiểm tra sau xuất. Không tự chọn nguồn, sửa hoặc ghi đè.
+
+Xuất nháp hậu kỳ đã lưu: chọn bản tự lưu, xác nhận thư mục và lệnh,
+quét tiến độ. Nếu đủ điều kiện, xác nhận mở đúng nháp và đóng lập cảnh
+để chuyển sang kiểm tra xuất. Dấu duyệt, bộ clip và nháp được xác minh
+lại trước dựng. Không tự dựng, không tự duyệt hoặc chọn nháp khác.
+
+Hoàn thiện phim đã lưu: chọn bản tự lưu, xác nhận thư mục và lệnh.
+Studio quét tiến độ và đề xuất một bước hướng tới xuất MP4. Xử lý
+cảnh/batch/dấu duyệt trước; khi đủ, xuất đúng nháp qua kiểm tra bắt
+buộc hoặc chuẩn bị dựng clip đã có nếu chưa có nháp. Không tự chuyển
+sang dựng mới khi liên kết nháp không khớp. Sau khi đóng trợ lý, duyệt
+cảnh, chuẩn bị hậu kỳ hoặc hoàn tất bước cục bộ được hỗ trợ, bảng tự
+quét lại hồ sơ. Không tự thực hiện bước kế tiếp. Bấm Tạm dừng để rời;
+nút Hoàn thiện phim ở Lập cảnh mở lại ngay. Sau khi xác nhận xuất MP4,
+không tự mở lần dựng mới. Mỗi bước vẫn cần xác nhận.

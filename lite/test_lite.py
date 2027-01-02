@@ -1,10 +1,12 @@
 import json
+import os
 import shutil
 import subprocess
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from creative_studio_lite import assemble, ordered_inputs, probe, UI_COLORS, contrast_ratio, clip_preview
 
 FFMPEG=shutil.which("ffmpeg")
@@ -14,15 +16,24 @@ FFPROBE=shutil.which("ffprobe")
 class LiteTests(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)
+        # CLI subprocesses also write recovery history. Keep that state inside
+        # this case on Windows and POSIX, not in the real user's app directory.
+        self.state_temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.state_temp.cleanup)
+        self.test_home=Path(self.state_temp.name)
+        state_env=patch.dict(os.environ,{"HOME":str(self.test_home),
+                                        "USERPROFILE":str(self.test_home),
+                                        "LOCALAPPDATA":str(self.test_home)})
+        state_env.start()
+        self.addCleanup(state_env.stop)
         self.a=self.root/"shot-10.mp4"
         self.b=self.root/"shot-2.mp4"
         for path,color in [(self.a,"red"),(self.b,"blue")]:
             subprocess.run([FFMPEG,"-v","error","-y","-f","lavfi","-i",f"color={color}:s=160x90:r=30:d=0.4","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
         self.audio=self.root/"silence.wav"
         subprocess.run([FFMPEG,"-v","error","-y","-f","lavfi","-i","anullsrc=r=48000:cl=stereo","-t","0.2",str(self.audio)],check=True,timeout=30)
-    def tearDown(self):
-        self.temp.cleanup()
     def test_folder_import_renders_direct_clips_in_natural_order(self):
         from creative_studio_lite import clips_from_folder
         nested=self.root/"subfolder";nested.mkdir()
@@ -125,7 +136,7 @@ class LiteTests(unittest.TestCase):
 
     def test_command_saves_reopenable_project_and_preserves_orphan(self):
         import sys
-        from creative_studio_lite import load_edit_project,render_edit_project
+        from creative_studio_lite import load_edit_project,render_edit_project,load_recent_projects,recent_projects_path
         script=str(Path(__file__).with_name("creative_studio_lite.py").resolve())
         srt=self.root/"phu-de.srt"
         srt.write_text("1\n00:00:00,000 --> 00:00:00,600\nXin chào\n",encoding="utf-8")
@@ -136,6 +147,9 @@ class LiteTests(unittest.TestCase):
         folder=self.root/"exports";movie=folder/"Creative-Studio.mp4"
         plan=folder/"Creative-Studio.cstudio.json"
         project=load_edit_project(plan)
+        history=recent_projects_path()
+        self.assertTrue(history.is_relative_to(self.test_home))
+        self.assertEqual(load_recent_projects(history),[plan.resolve()])
         self.assertEqual(project.clips,(self.a.resolve(),self.b.resolve()))
         self.assertTrue(project.manual_order)
         self.assertEqual((project.ratio,project.audio,project.subtitles),("1:1",self.audio.resolve(),srt.resolve()))
@@ -148,16 +162,36 @@ class LiteTests(unittest.TestCase):
         self.assertFalse(movie.exists());self.assertEqual(plan.read_bytes(),before)
         self.assertTrue((folder/"Creative-Studio-002.mp4").is_file())
         self.assertTrue((folder/"Creative-Studio-002.cstudio.json").is_file())
+        self.assertEqual(load_recent_projects(history),[(folder/"Creative-Studio-002.cstudio.json").resolve(),plan.resolve()])
 
     def test_command_saved_plan_survives_failed_encode(self):
         import sys
-        from creative_studio_lite import load_edit_project
+        from creative_studio_lite import load_edit_project,load_recent_projects,recent_projects_path
         self.a.write_bytes(b"broken video")
         output=self.root/"failed.mp4"
         result=subprocess.run([sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(self.a),"--out",str(output),"--command","Dựng 1 clip; xuất MP4; lưu kế hoạch tự động"],capture_output=True,timeout=60)
         self.assertNotEqual(result.returncode,0)
         self.assertFalse(output.exists())
         self.assertEqual(load_edit_project(output.with_suffix(".cstudio.json")).clips,(self.a.resolve(),))
+        self.assertEqual(load_recent_projects(recent_projects_path()),[output.with_suffix(".cstudio.json").resolve()])
+
+    def test_command_keeps_corrupt_history_and_still_exports(self):
+        import sys
+        from creative_studio_lite import load_edit_project,recent_projects_path
+        history=recent_projects_path()
+        self.assertTrue(history.is_relative_to(self.test_home))
+        history.parent.mkdir(parents=True)
+        previous=b'{"version":1,"projects":'
+        history.write_bytes(previous)
+        output=self.root/"corrupt-history.mp4"
+        command=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
+                 str(self.a),"--out",str(output),"--command","Dựng 1 clip; xuất MP4; lưu kế hoạch tự động"]
+        result=subprocess.run(command,capture_output=True,timeout=60)
+        self.assertEqual(result.returncode,0,result.stderr.decode("utf-8",errors="replace"))
+        self.assertIn("Không cập nhật lịch sử",result.stdout.decode("utf-8",errors="replace"))
+        self.assertEqual(history.read_bytes(),previous)
+        self.assertEqual(load_edit_project(output.with_suffix(".cstudio.json")).clips,(self.a.resolve(),))
+        self.assertEqual(probe(output,FFPROBE)["streams"][0]["codec_name"],"h264")
 
     def test_command_check_only_and_mandatory_preflight_gate(self):
         import sys
@@ -260,7 +294,7 @@ class LiteTests(unittest.TestCase):
         out=self.root/"quiet.mp4"
         cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),
              str(self.a),str(self.b),"--out",str(out),"--audio",str(tone),"--command",
-             "Dựng 2 clip; tắt âm thanh gốc; lời thoại 0%; xuất MP4"]
+             "Dựng 2 clip; tắt âm thanh gốc; tắt giọng đọc; xuất MP4"]
         proc=subprocess.run(cmd,capture_output=True,timeout=60)
         self.assertEqual(proc.returncode,0,proc.stderr.decode("utf-8",errors="replace"))
         raw=subprocess.check_output([FFMPEG,"-v","error","-i",str(out),"-vn","-ac","1","-ar","16000","-f","s16le","-"],timeout=30)
@@ -366,8 +400,11 @@ class LiteTests(unittest.TestCase):
             self.assertAlmostEqual(float(probe(out,FFPROBE)["format"]["duration"]),1.2,delta=.1)
         bed=self.root/"bed-test.wav"
         subprocess.run([FFMPEG,"-v","error","-f","lavfi","-i","sine=frequency=600:duration=1.2",str(bed)],check=True,timeout=30)
+        from assembly_workflow import parse_mix_command
+        levels=parse_mix_command("Giữ tiếng môi trường ở 37%; giảm giọng đọc xuống 50%; đặt nhạc nền 40%",
+                                 has_voice=True,has_music=True)
         reduced=assemble([clip],self.root/"quieter-preview.mp4",ratio="1:1",mute=True,audio=voice,
-            ambient_volume=37,voice_volume=50,music=bed,music_volume=40,preview=True,progress=lambda _:None)
+            music=bed,preview=True,progress=lambda _:None,**levels)
         silenced=assemble([clip],self.root/"silent-dub.mp4",ratio="1:1",mute=True,dialogue={clip:(voice,"Xin chào")},
             ambient_volume=37,voice_volume=0,music=bed,music_volume=40,preview=True,progress=lambda _:None)
         self.assertAlmostEqual(magnitude(reduced,900,.15,.35)/magnitude(mixed,900,.15,.35),.5,delta=.12)
@@ -423,6 +460,9 @@ class PaletteTests(unittest.TestCase):
         for foreground,background in [
             ("text","bg"),("text","field"),("text","panel"),("muted","bg"),
             ("primary_text","primary"),("primary_text","primary_hover"),("text","secondary"),
+            ("muted","field"),("muted","panel"),("text","secondary_hover"),
+            ("text","selection"),("disabled_text","disabled"),("stop_text","error"),
+            ("success","panel"),("warning","panel"),("error","panel"),
             ("text","secondary_hover"),("text","selection"),("disabled_text","disabled"),
             ("success","panel"),("warning","panel"),("error","panel"),("stop_text","error"),
         ]:

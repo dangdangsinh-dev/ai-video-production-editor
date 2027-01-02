@@ -4,6 +4,7 @@ on:
     branches:
       - creative-studio/lite
       - creative-studio/lite-compact-ui
+      - creative-studio/recovery-verification
     paths:
       - 'lite/**'
       - '.github/workflows/creative-studio-lite.yml'

@@ -51,6 +51,43 @@ def suggest_from_references(skill_id,references,name=None):
     return validate_style(result)
 
 
+REFERENCE_FIELDS=("pace","light","contrast","palette","color")
+
+
+def reference_agreement(skill_id,references,current=None,name=None):
+    """Explain agreement across distinct, sufficiently sampled reference profiles.
+
+    With multiple useful profiles, only a strict majority of at least two
+    measured votes may replace a draft choice. A lone useful reference is
+    explicitly labeled as single-sample guidance, not learned consensus.
+    """
+    base=suggest_style(skill_id)
+    draft=validate_style(current) if current is not None else base
+    result=dict(draft)
+    if name is not None:result["name"]=name
+    useful=[p for p in normalize_references(references) if p["analyzedSeconds"]>=2]
+    votes={key:Counter() for key in REFERENCE_FIELDS}
+    for p in useful:
+        measured=suggest_style(skill_id,p)
+        if p["changeCount"]>0:votes["pace"][measured["pace"]]+=1
+        if p["schemaVersion"]==2:
+            for key in REFERENCE_FIELDS[1:]:votes[key][measured[key]]+=1
+    evidence={}
+    for key in REFERENCE_FIELDS:
+        counts=votes[key];total=sum(counts.values())
+        reason="none" if not total else "insufficient" if total==1 else "mixed"
+        chosen=None
+        if total:
+            winner,count=counts.most_common(1)[0]
+            if len(useful)==1:
+                chosen=winner;reason="single"
+            elif count>=2 and count*2>total:
+                chosen=winner;reason="majority"
+        if chosen is not None:result[key]=chosen
+        evidence[key]={"votes":dict(counts),"total":total,"selected":chosen,"reason":reason}
+    return {"style":validate_style(result),"useful":len(useful),"fields":evidence}
+
+
 def validate_entry(value):
     keys={"schemaVersion","skillId","style","references"}
     if (not isinstance(value,dict) or set(value)!=keys or type(value["schemaVersion"]) is not int
@@ -59,6 +96,95 @@ def validate_entry(value):
         raise ValueError("Mẫu thư viện không đúng định dạng.")
     return {"schemaVersion":1,"skillId":value["skillId"],"style":validate_style(value["style"]),
             "references":normalize_references(value["references"])}
+
+
+def learned_reference_style(entries,target_skill,reference=None,current=None):
+    """Offer measured agreement from distinct saved profiles of this exact Skill.
+
+    Keep at most MAX_REFERENCES profiles, prioritizing the current reference
+    and then longer historical samples. Never pool source media or other Skills.
+    """
+    if not isinstance(target_skill,str) or target_skill not in DEFAULTS:
+        raise ValueError("Skill đích không hợp lệ.")
+    base=suggest_style(target_skill,reference)
+    draft=validate_style(current) if current is not None else base
+    if not isinstance(entries,dict) or len(entries)>MAX_ENTRIES:
+        raise ValueError("Thư viện không hợp lệ.")
+
+    def useful(p):
+        return p["analyzedSeconds"]>=2 and (p["schemaVersion"]==2 or p["changeCount"]>0)
+
+    def identity(p):
+        # Numeric equality also deduplicates equivalent JSON integer/float values.
+        return (p["schemaVersion"],p["analyzedSeconds"],p["changeCount"],p["medianSegmentSeconds"],
+                tuple(sorted(p.get("visual",{}).items())))
+
+    historical={}
+    for raw in entries.values():
+        entry=validate_entry(raw)
+        if entry["skillId"]==target_skill:
+            for p in entry["references"]:
+                if useful(p):historical.setdefault(identity(p),p)
+    if not historical:return None
+    active=validate_profile(reference) if reference is not None else None
+    selected=[]
+    pooled=dict(historical)
+    if active is not None and useful(active):
+        selected.append(active)
+        pooled[identity(active)]=active
+    current_included=bool(selected)
+    others=sorted((p for key,p in pooled.items() if not selected or key!=identity(selected[0])),
+                  key=lambda p:(-p["analyzedSeconds"],repr(identity(p))))
+    selected.extend(others[:MAX_REFERENCES-len(selected)])
+    if len(selected)<2:return None
+    result=reference_agreement(target_skill,selected,current=draft,name="Học từ video "+target_skill)
+    if not any(field["reason"]=="majority" for field in result["fields"].values()):return None
+    return {"style":result["style"],"references":selected,"total":len(pooled),"used":len(selected),
+            "historical":len(historical),"fields":result["fields"],"current_included":current_included}
+
+
+def planning_style_proposal(entries,skill_id,reference=None,current=None,current_origin=None):
+    """Project-only, measured proposal; never change the library or source selection.
+
+    A compatible approved style is the baseline. Only measured fields may
+    change; if the history cannot establish a majority, use the active sample
+    alone, explicitly labeled as single-sample guidance. Do not select a lone
+    historical file or use evidence belonging to a different Skill.
+    """
+    base=current if current is not None and current_origin in (None,"general",skill_id) else None
+    baseline=validate_style(base) if base is not None else suggest_style(skill_id)
+    active=validate_profile(reference) if reference is not None else None
+    learned=learned_reference_style(entries,skill_id,active,baseline)
+    if learned is not None:
+        measured={key:field for key,field in learned["fields"].items() if field["reason"]=="majority"}
+        return {"style":learned["style"],"references":learned["references"],"skill":skill_id,
+                "mode":"majority","fields":measured,"used":learned["used"],"total":learned["total"],
+                "current_included":learned["current_included"],"keeps_baseline":base is not None}
+    if active is not None:
+        single=reference_agreement(skill_id,[active],baseline,name="Video tham khảo "+skill_id)
+        measured={key:field for key,field in single["fields"].items() if field["reason"]=="single"}
+        if measured:
+            return {"style":single["style"],"references":[active],"skill":skill_id,
+                    "mode":"single","fields":measured,"used":1,"total":1,
+                    "current_included":True,"keeps_baseline":base is not None}
+    raise ValueError("Cần video tham khảo đủ mẫu hoặc ít nhất hai hồ sơ cùng Skill có đặc điểm đồng thuận.")
+
+
+def planning_style_preview(proposal):
+    """Explain final options and distinguish measured guidance from defaults."""
+    labels=dict(zip(OPTIONS,("Nhịp dựng","Ánh sáng","Tương phản","Tông màu","Độ rực","Máy quay","Bố cục")))
+    if proposal["mode"]=="majority":
+        source=f"{proposal['used']}/{proposal['total']} hồ sơ khác biệt cùng Skill"
+        if proposal["current_included"]:source+=" (có mẫu hiện tại)"
+    else:source="Một video hiện tại; chưa có đồng thuận nhiều mẫu"
+    profile=proposal["style"]
+    lines=[source]
+    for key,options in OPTIONS.items():
+        field=proposal["fields"].get(key)
+        evidence=(f"{field['votes'][field['selected']]}/{field['total']} đồng thuận" if proposal["mode"]=="majority" else "một mẫu") if field else (
+            "giữ thiết lập đã duyệt" if proposal["keeps_baseline"] else "gợi ý Skill")
+        lines.append(f"{labels[key]}: {options[profile[key]][0]} ({evidence})")
+    return "\n".join(lines)
 
 
 def rank_styles(entries,target_skill,reference=None):

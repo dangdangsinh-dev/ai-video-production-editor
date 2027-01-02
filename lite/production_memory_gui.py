@@ -84,3 +84,66 @@ def open_production_memory(parent,palette,last_export,context,on_apply,*,smoke=F
         window.update_idletasks();window.update()
         if not save.instate(["disabled"]) or not use.winfo_ismapped():raise RuntimeError("Production memory not ready")
         close()
+
+def open_movie_receipt(parent,palette,receipt,on_play,*,folder=None,smoke=False):
+    """Review a completed automatic export before saving its settings."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    from pathlib import Path
+    from production_memory import verify_movie_receipt,approve_movie_receipt
+    folder=Path(folder) if folder is not None else memory_folder()
+    window=tk.Toplevel(parent);window.title("Kinh nghiệm phim vừa xuất")
+    window.geometry("580x300");window.minsize(460,260);window.transient(parent)
+    previous=parent.grab_current();window.grab_set()
+    body=ttk.Frame(window,padding=14);body.pack(fill="both",expand=True)
+    ttk.Label(body,text=receipt.movie.name,style="Heading.TLabel",wraplength=510).pack(anchor="w")
+    ttk.Label(body,text=settings_text(receipt.export["settings"]),wraplength=510).pack(anchor="w",pady=8)
+    status=tk.StringVar(value="Mở phim để xem lại. Chỉ lưu thiết lập khi bạn xác nhận hài lòng.")
+    name=tk.StringVar(value="Phim "+receipt.export["settings"]["ratio"])
+    ttk.Label(body,text="Tên kinh nghiệm").pack(anchor="w")
+    ttk.Entry(body,textvariable=name).pack(fill="x",pady=(3,8))
+    actions=ttk.Frame(body);actions.pack(fill="x")
+    viewed=False
+    def close():
+        window.grab_release();window.destroy()
+        if previous is not None and previous.winfo_exists():previous.grab_set()
+    def refresh():
+        try:verify_movie_receipt(receipt)
+        except (ValueError,OSError) as error:
+            status.set(str(error));play_button.configure(state="disabled");save_button.configure(state="disabled");return
+        play_button.configure(state="normal")
+        existing=folder/(receipt.export["id"]+".json")
+        if existing.exists() or existing.is_symlink():
+            status.set("Lần xuất này đã có mục kinh nghiệm; không ghi đè.")
+            save_button.configure(state="disabled")
+        else:save_button.configure(state="normal" if viewed else "disabled")
+    def play():
+        nonlocal viewed
+        try:on_play(verify_movie_receipt(receipt))
+        except Exception as error:
+            viewed=False;status.set("Không mở được phim: "+str(error));refresh();return
+        viewed=True;status.set("Xem phim trong trình phát. Nếu hài lòng, quay lại và bấm Ghi nhớ.");refresh()
+    def remember():
+        if not viewed:return
+        if not messagebox.askyesno("Ghi nhớ kinh nghiệm","Bạn đã xem và hài lòng với phim vừa xuất? "
+            "Chỉ lưu các thiết lập hậu kỳ thực tế, không lưu tệp phim hoặc lời thoại.",parent=window):return
+        try:approve_movie_receipt(folder,receipt,name.get())
+        except (ValueError,OSError) as error:status.set(str(error));refresh();return
+        refresh();status.set("Đã ghi nhớ. Có thể dùng lại trong Trợ lý sản xuất và Tạo phim tự động.")
+    play_button=ttk.Button(actions,text="Xem phim",command=play);play_button.pack(side="left")
+    save_button=ttk.Button(actions,text="Hài lòng · Ghi nhớ",style="Primary.TButton",command=remember);save_button.pack(side="left",padx=6)
+    ttk.Button(actions,text="Đóng",command=close).pack(side="right")
+    ttk.Label(body,textvariable=status,wraplength=510,style="Muted.TLabel").pack(anchor="w",pady=10)
+    refresh();window.protocol("WM_DELETE_WINDOW",close)
+    if smoke:
+        from unittest.mock import patch
+        window.update_idletasks();window.update()
+        if not save_button.instate(["disabled"]):raise RuntimeError("Movie must be opened before approval")
+        play_button.invoke()
+        if save_button.instate(["disabled"]):raise RuntimeError("Movie review did not enable approval")
+        with patch.object(messagebox,"askyesno",return_value=False):save_button.invoke()
+        if (folder/(receipt.export["id"]+".json")).exists():raise RuntimeError("Rejected approval was saved")
+        with patch.object(messagebox,"askyesno",return_value=True):save_button.invoke()
+        if not (folder/(receipt.export["id"]+".json")).is_file() or not save_button.instate(["disabled"]):
+            raise RuntimeError("Movie experience approval was not saved once")
+        close()

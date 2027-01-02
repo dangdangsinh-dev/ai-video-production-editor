@@ -18,7 +18,8 @@ import subprocess
 import tempfile
 import threading
 from typing import Callable
-from assembly_workflow import parse_command, read_subtitles
+from assembly_workflow import parse_command, read_subtitles,compact_caption_text,compact_caption_style
+from scene_dialogue import SceneDialogue
 
 RATIOS = {"9:16": (720, 1280), "16:9": (1280, 720), "1:1": (720, 720)}
 VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv"}
@@ -460,15 +461,23 @@ def build_dialogue(clips, dialogue, work, joined, transition_ms, ffmpeg, ffprobe
             path=synthesize_piper(path,text,work/f"tts-{i+1:03}.wav",cancelled)
         voice = work / f"voice-{i+1:03}.wav"
         progress(f"Đang đồng bộ lời thoại cảnh {i+1}…")
+        if isinstance(text,SceneDialogue):text.verify_audio(path)
         run_ffmpeg(ffmpeg, ["-i", path, "-map", "0:a:0", "-vn", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", voice], cancelled)
         info = probe(voice, ffprobe)
         duration_ms = round(float(info["format"]["duration"])*1000)
         if duration_ms <= 0 or start_ms + duration_ms > end_ms:
             raise ValueError(f"Lời thoại cảnh {i+1} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn câu thoại/bản thu hoặc giảm chuyển cảnh.")
-        index = len(captions) + 1
         recordings.append((start_frame*1600,end_frame*1600,voice))
-        intervals.append((start_ms/1000,(start_ms+duration_ms)/1000))
-        captions.append(f"{index}\n{timecode(start_ms)} --> {timecode(start_ms+duration_ms)}\n{text}\n")
+        if isinstance(text,SceneDialogue):
+            text.verify_audio(path)
+            text.check_duration(duration_ms,end_ms-start_ms)
+            for cue in text.cues:
+                a=start_ms+cue.start_ms;b=start_ms+cue.end_ms
+                intervals.append((a/1000,b/1000))
+                captions.append(f"{len(captions)+1}\n{timecode(a)} --> {timecode(b)}\n{cue.text}\n")
+        else:
+            intervals.append((start_ms/1000,(start_ms+duration_ms)/1000))
+            captions.append(f"{len(captions)+1}\n{timecode(start_ms)} --> {timecode(start_ms+duration_ms)}\n{text}\n")
     duration = total_frames / 30
     # Speech is deliberately non-overlapping. Assemble a finite PCM track
     # instead of using an unbounded multi-input amix/apad mux graph.
@@ -561,9 +570,14 @@ def validate_dialogue(clips, dialogue):
             voice = Path(voice).resolve(strict=True)
             if not voice.is_file() or voice.suffix.lower() not in AUDIO_EXTENSIONS:
                 raise ValueError("Lời thoại cần bản thu hoặc mô hình Việt Piper trên máy.")
-        if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
-            raise ValueError("Nhập lời thoại một dòng, tối đa 160 ký tự.")
-        result[clip] = (voice, text.strip())
+        if isinstance(text,SceneDialogue):
+            if isinstance(voice,LocalVoice):raise ValueError("Phụ đề hội thoại nhiều vai cần bản thu đã tạo.")
+            text.verify_audio(voice)
+        else:
+            if not isinstance(text,str) or not text.strip() or len(text.strip())>160 or any(ord(c)<32 for c in text):
+                raise ValueError("Nhập lời thoại một dòng, tối đa 160 ký tự.")
+            text=text.strip()
+        result[clip] = (voice, text)
     return result
 
 
@@ -739,6 +753,7 @@ def mix_original_ambience(video, original, volume, work, ffmpeg, ffprobe, cancel
 def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info,cancelled,progress):
     """Check all sources before the first expensive render; retain probe results."""
     from quality_check import duration as media_duration
+    from lip_sync_bridge import lip_sync_alignment_note
     inspected=[];durations=[];warnings=[]
     fade=transition_ms/1000
     def check_cancel():
@@ -754,16 +769,21 @@ def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info
         # Stream duration only; the container may also include longer audio.
         d=media_duration(stream,{})
         durations.append(d);inspected.append(data)
+        alignment=lip_sync_alignment_note(data,dialogue.get(clip,(None,))[0],
+            transition_ms if i>1 else 0,transition_ms if i<len(clips) else 0,cancelled)
+        if alignment is not None and alignment[0]=="warning":warn(f"Cảnh {i}: {alignment[1]}")
         if fade and d is not None and d+2/30<=2*fade:
             raise ValueError(f"Cảnh {i} ({clip.name}) quá ngắn cho chuyển cảnh đã chọn; giảm thời lượng mờ chồng.")
         if clip in dialogue:
-            source,_=dialogue[clip]
+            source,scene_text=dialogue[clip]
             if not isinstance(source,LocalVoice):
                 voice_info=probe(source,ffprobe);check_cancel()
                 voice_stream=next((x for x in voice_info["streams"] if x.get("codec_type")=="audio"),None)
                 if voice_stream is None:raise ValueError(f"Lời thoại cảnh {i} không có luồng âm thanh.")
                 length=media_duration(voice_stream,{})
                 available=None if d is None else d-fade*((i>1)+(i<len(clips)))
+                if isinstance(scene_text,SceneDialogue) and length is not None:
+                    scene_text.check_duration(round(length*1000))
                 if length is not None and available is not None and length>available+2/30:
                     raise ValueError(f"Lời thoại cảnh {i} dài hơn phần cảnh không chuyển tiếp. Hãy rút ngắn câu thoại/bản thu hoặc giảm chuyển cảnh.")
     numbers=[re.match(r"^shot[-_](\d{1,4})(?=[_.-]|$)",p.stem,re.I) for p in clips]
@@ -789,7 +809,7 @@ def preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info
 
 
 def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
-             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None, preserve_order=False) -> Path:
+             progress: Callable[[str], None] = print, cancelled: threading.Event | None = None, subtitles=None, transition_ms=0, dialogue=None, music=None, music_volume=25, asr_model=None, ambient_volume=0, *, preview=False, voice_volume=100, review_info=None, preserve_order=False, source_check=None) -> Path:
     cancelled = cancelled or threading.Event()
     clips = ordered_inputs(files, reverse,preserve_order=preserve_order)
     if transition_ms not in TRANSITIONS.values() or (transition_ms and len(clips)<2):
@@ -842,6 +862,10 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             raise ValueError("Phụ đề tự động cần âm thanh chính; không dùng cùng SRT hoặc lồng tiếng theo cảnh.")
         asr_worker_command()
     input_info,input_warnings=preflight_clips(clips,ffprobe,transition_ms,caption_data,dialogue,sound_info,cancelled,progress)
+    if source_check is not None:
+        progress("Đối chiếu SHA-256 nguồn trước khi mã hóa…")
+        source_check()
+    if cancelled.is_set():raise RuntimeError("Đã dừng.")
     if review_info is not None:review_info["inputWarnings"]=input_warnings
     mix_ambience = bool(ambient_volume and (sound or dialogue))
     keep_original = (not mute and not sound) or mix_ambience
@@ -873,7 +897,9 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
                     args += ["-af","apad","-shortest"]
             else:
                 args += ["-an"]
-            args += [work / f"clip-{i:03}.mp4"]
+            # Do not expose the source voice fingerprint in the published movie.
+            from lip_sync_bridge import LIP_SYNC_METADATA_KEY
+            args += ["-metadata",f"{LIP_SYNC_METADATA_KEY}=",work / f"clip-{i:03}.mp4"]
             run_ffmpeg(ffmpeg, args, cancelled)
         manifest = work / "concat.txt"
         manifest.write_text("".join(f"file 'clip-{i:03}.mp4'\n" for i in range(1, len(clips)+1)), encoding="utf-8")
@@ -934,11 +960,12 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
             duration=float(video.get("duration") or video_info["format"]["duration"])
             if caption_end>duration+0.15:
                 raise ValueError("Phụ đề dài hơn video. Hãy chỉnh mốc thời gian SRT trước khi xuất.")
-            (work/"captions.srt").write_text(caption_text,encoding="utf-8")
+            style,columns=compact_caption_style(width,height)
+            (work/"captions.srt").write_text(compact_caption_text(caption_text,columns),encoding="utf-8")
             rendered=work/"captioned.mp4"
             progress("Đang chèn phụ đề SRT…")
             # Controlled relative filename avoids FFmpeg filter escaping and Windows drive-letter issues.
-            filter_="subtitles=captions.srt:force_style='FontName=Arial,FontSize=22,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=0,Alignment=2,MarginV=28,MarginL=20,MarginR=20,WrapStyle=0'"
+            filter_=f"subtitles=captions.srt:force_style='{style}'"
             run_ffmpeg(ffmpeg,["-i",final,"-map","0:v:0","-map","0:a:0?","-vf",filter_,"-c:v","libx264","-preset",preset,"-crf",crf,"-c:a","copy","-movflags","+faststart",rendered],cancelled,cwd=work)
             final=rendered
         if cancelled.is_set():
@@ -946,6 +973,10 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
         info = probe(final, ffprobe)
         if not any(s.get("codec_name") == "h264" and s.get("width") == width and s.get("height") == height for s in info["streams"]):
             raise RuntimeError("Video xuất không đúng định dạng hoặc kích thước.")
+        if source_check is not None:
+            progress("Đối chiếu SHA-256 nguồn trước khi công bố video…")
+            source_check()
+        if cancelled.is_set():raise RuntimeError("Đã dừng.")
         publish_exclusive(final, dest)
         if review_info is not None:review_info["joinedDuration"]=joined_duration
     progress("Hoàn thành: " + str(dest))
@@ -954,13 +985,14 @@ def assemble(files, output, ratio="9:16", mute=False, audio=None, reverse=False,
 
 # Shared, high-contrast palette. Text and status labels never rely on colour alone.
 UI_COLORS = {
-    "bg": "#0B1220", "panel": "#142235", "field": "#0D1726", "text": "#F4F7FC",
-    "muted": "#B9C9DD", "border": "#74869D", "primary": "#67E8F9",
-    "primary_hover": "#A5F3FC", "primary_text": "#071B24",
-    "secondary": "#293B52", "secondary_hover": "#3A506D",
-    "selection": "#155E75", "success": "#86EFAC", "warning": "#FDE68A",
-    "error": "#FCA5A5", "stop_text": "#2B0D12", "disabled": "#29364A",
-    "disabled_text": "#BBC9DC",
+    # Cinematic charcoal and warm gold, aligned with the approved design concept.
+    "bg": "#15141B", "panel": "#22212C", "field": "#111016", "text": "#F4F1F8",
+    "muted": "#C3BFD0", "border": "#79758A", "primary": "#F2BA61",
+    "primary_hover": "#FFD58A", "primary_text": "#201509",
+    "secondary": "#302D3B", "secondary_hover": "#413C50",
+    "selection": "#5D4526", "success": "#86EFAC", "warning": "#FDE68A",
+    "error": "#FCA5A5", "stop_text": "#2B0D12", "disabled": "#302E3A",
+    "disabled_text": "#BFBACB",
 }
 
 
@@ -1060,6 +1092,55 @@ class EditProject:
 
 
 
+def plan_timeline_settings(command,source):
+    """Return a new draft and review data, addressing visible positions, not shot IDs."""
+    from dataclasses import replace
+    from assembly_workflow import parse_timeline_settings_command
+    updates=parse_timeline_settings_command(command,len(source.clips),
+        has_voice=bool(source.audio or source.dialogue),has_music=bool(source.music))
+    changes={k:v for k,v in updates.items() if k not in ("order","order_steps")}
+    old_order=()
+    if "order" in updates:
+        old_order=tuple(ordered_inputs(source.clips,source.reverse,preserve_order=source.manual_order))
+        proposed=tuple(old_order[i] for i in updates["order"])
+        changes.update(clips=proposed,manual_order=True,reverse=False)
+    return replace(source,**changes),updates,old_order
+
+
+TIMELINE_EDIT_FIELDS=("clips","reverse","manual_order","transition_ms","ambient_volume","voice_volume","music_volume")
+
+
+@dataclass(frozen=True)
+class TimelineUndoReceipt:
+    before: EditProject
+    after: EditProject
+
+
+def timeline_undo_receipt(before,after):
+    """Record only a non-destructive edit, never a project/asset replacement."""
+    from dataclasses import replace
+    if before==after:return None
+    if (not isinstance(before,EditProject) or not isinstance(after,EditProject)
+            or len(before.clips)!=len(after.clips) or len(set(before.clips))!=len(before.clips) or set(before.clips)!=set(after.clips)
+            or replace(before,**{key:getattr(after,key) for key in TIMELINE_EDIT_FIELDS})!=after):
+        raise ValueError("Không thể ghi hoàn tác vì nguồn hoặc thiết lập ngoài Timeline đã thay đổi.")
+    def copied(p):return replace(p,dialogue=None if p.dialogue is None else dict(p.dialogue))
+    return TimelineUndoReceipt(copied(before),copied(after))
+
+
+def prepare_timeline_undo(receipt,current):
+    """Never overwrite edits made after the last accepted Timeline command."""
+    if not isinstance(receipt,TimelineUndoReceipt):raise ValueError("Chưa có lệnh Timeline để hoàn tác trong phiên này.")
+    if current!=receipt.after:raise ValueError("Dự án đã thay đổi sau lệnh Timeline; không tự hoàn tác.")
+    if not timeline_undo_receipt(receipt.before,receipt.after):raise ValueError("Không có thay đổi để hoàn tác.")
+    before=receipt.before
+    order_changed=any(getattr(before,key)!=getattr(current,key) for key in ("clips","reverse","manual_order"))
+    if order_changed:
+        ordered_inputs(current.clips,current.reverse,preserve_order=current.manual_order)
+        ordered_inputs(before.clips,before.reverse,preserve_order=before.manual_order)
+    return before
+
+
 def project_has_unsaved_changes(current, baseline):
     """Compare in-memory edit settings, without opening files or touching disk."""
     return bool(current.clips) and current!=baseline
@@ -1116,12 +1197,25 @@ def recent_project_reference(value):
     return path
 
 
+def strict_project_json(raw):
+    """Reject duplicate fields and excessive nesting rather than silently accepting ambiguity."""
+    def unique_fields(pairs):
+        data={}
+        for key,value in pairs:
+            if key in data:raise ValueError(f"Tệp JSON chứa trường trùng: {key}")
+            data[key]=value
+        return data
+    try:return json.loads(raw,object_pairs_hook=unique_fields)
+    except RecursionError as error:
+        raise ValueError("Tệp JSON lồng quá sâu; không thể mở an toàn.") from error
+
+
 def load_recent_projects(path):
     path=Path(path)
     if not path.exists():return []
     if not path.is_file() or path.stat().st_size>100_000:raise ValueError("Tệp lịch sử không hợp lệ.")
     try:
-        data=json.loads(path.read_text(encoding="utf-8-sig"))
+        data=strict_project_json(path.read_text(encoding="utf-8-sig"))
         if not isinstance(data,dict) or set(data)!={"version","projects"} or type(data["version"]) is not int or data["version"]!=1 or not isinstance(data["projects"],list) or len(data["projects"])>15:
             raise ValueError("Định dạng lịch sử dự án không hợp lệ.")
         entries=[recent_project_reference(x) for x in data["projects"]]
@@ -1207,8 +1301,8 @@ def encode_project(project,folder):
     lines=[]
     for clip,(voice,line) in p.dialogue.items():
         source={"kind":"piper","path":ref(voice.model),"speaker":voice.speaker} if isinstance(voice,LocalVoice) else {"kind":"audio","path":ref(voice)}
-        lines.append({"clip":ref(clip),"voice":source,"text":line})
-    return {"schemaVersion":2 if p.manual_order else 1,"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
+        lines.append({"clip":ref(clip),"voice":source,"text":line.encode() if isinstance(line,SceneDialogue) else line})
+    return {"schemaVersion":3 if any(isinstance(line,SceneDialogue) for _,line in p.dialogue.values()) else (2 if p.manual_order else 1),"kind":"creative-studio-edit","clips":[ref(x) for x in p.clips],"ratio":p.ratio,
         "mute":p.mute,"reverse":p.reverse,"transitionMs":p.transition_ms,"audio":ref(p.audio),"subtitles":ref(p.subtitles),
         "music":ref(p.music),"musicVolume":p.music_volume,"asrModel":ref(p.asr_model),"dialogue":lines,
         **({"ambientVolume":p.ambient_volume} if p.ambient_volume else {}),
@@ -1216,7 +1310,7 @@ def encode_project(project,folder):
         **({"manualOrder":True} if p.manual_order else {})}
 
 
-def save_edit_project(path,project):
+def save_edit_project(path,project,*,before_publish=None,with_digest=False):
     path=Path(path).expanduser().absolute()
     folder=path.parent.resolve(strict=True)
     dest=folder/path.name
@@ -1229,7 +1323,11 @@ def save_edit_project(path,project):
     with tempfile.TemporaryDirectory(prefix=".creative-project-",dir=folder) as temp:
         staged=Path(temp)/"project.json"
         staged.write_bytes(payload)
+        if before_publish is not None:before_publish()
         publish_exclusive(staged,dest)
+    if with_digest:
+        import hashlib
+        return dest,hashlib.sha256(payload).hexdigest()
     return dest
 
 
@@ -1237,23 +1335,35 @@ class MissingProjectMedia(FileNotFoundError):
     """Project exists but a referenced source no longer exists."""
 
 
-def load_edit_project(path,*,recovery_folder=None,recovered=None):
+MAX_RECOVERY_FOLDERS=8
+
+
+def load_edit_project(path,*,recovery_folder=None,recovery_folders=None,recovered=None):
     path=project_path(Path(path).expanduser().absolute())
     if not path.is_file() or not path.name.lower().endswith(".cstudio.json"):
         raise ValueError("Chọn tệp dự án .cstudio.json.")
     with path.open("rb") as f:raw=f.read(1_000_001)
     if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
-    data=json.loads(raw.decode("utf-8-sig"))
+    data=strict_project_json(raw.decode("utf-8-sig"))
     fields={"schemaVersion","kind","clips","ratio","mute","reverse","transitionMs","audio","subtitles","music","musicVolume","asrModel","dialogue"}
     if (not isinstance(data,dict) or not fields <= set(data) <= fields|{"ambientVolume","voiceVolume","manualOrder"} or type(data["schemaVersion"]) is not int
-        or data["schemaVersion"] not in (1,2)
+        or data["schemaVersion"] not in (1,2,3)
         or (data["schemaVersion"]==1 and "manualOrder" in data)
-        or (data["schemaVersion"]==2 and data.get("manualOrder") is not True) or data["kind"]!="creative-studio-edit"
+        or (data["schemaVersion"]==2 and data.get("manualOrder") is not True)
+        or (data["schemaVersion"]==3 and "manualOrder" in data and data["manualOrder"] is not True) or data["kind"]!="creative-studio-edit"
         or not isinstance(data["clips"],list) or not 1<=len(data["clips"])<=30
         or not isinstance(data["dialogue"],list) or len(data["dialogue"])>30):
-        raise ValueError("Định dạng dự án Creative Studio Lite v1/v2 không hợp lệ.")
-    folder=project_path(Path(recovery_folder).expanduser().absolute()) if recovery_folder is not None else None
-    if folder is not None and not folder.is_dir():raise ValueError("Chọn thư mục nguồn mới.")
+        raise ValueError("Định dạng dự án Creative Studio Lite v1/v2/v3 không hợp lệ.")
+    if recovery_folder is not None and recovery_folders is not None:
+        raise ValueError("Chỉ dùng một cách chọn thư mục phục hồi.")
+    if recovery_folders is None:recovery_folders=() if recovery_folder is None else (recovery_folder,)
+    if not isinstance(recovery_folders,(list,tuple)) or len(recovery_folders)>MAX_RECOVERY_FOLDERS:
+        raise ValueError(f"Chọn tối đa {MAX_RECOVERY_FOLDERS} thư mục nguồn.")
+    folders=[]
+    for choice in recovery_folders:
+        folder=project_path(Path(choice).expanduser().absolute())
+        if not folder.is_dir():raise ValueError("Chọn thư mục nguồn mới.")
+        if folder not in folders:folders.append(folder)
     found={};resolved_refs={};claimed={}
     def ref(value,optional=False):
         if optional and value is None:return None
@@ -1262,9 +1372,17 @@ def load_edit_project(path,*,recovery_folder=None,recovered=None):
         try:resolved=project_path(value,path.parent)
         except FileNotFoundError as error:
             name=Path(value).name
-            if folder is None:raise MissingProjectMedia(f"Không tìm thấy nguồn: {name}") from error
-            try:resolved=project_path(name,folder)
-            except FileNotFoundError as missing:raise MissingProjectMedia(f"Không tìm thấy {name} trong thư mục mới.") from missing
+            if not folders:raise MissingProjectMedia(f"Không tìm thấy nguồn: {name}") from error
+            candidates=[]
+            for folder in folders:
+                try:candidate=project_path(name,folder)
+                except FileNotFoundError:continue
+                if candidate not in candidates:candidates.append(candidate)
+            if not candidates:
+                raise MissingProjectMedia(f"Không tìm thấy {name} trong {len(folders)} thư mục mới.") from error
+            if len(candidates)>1:
+                raise ValueError(f"Có nhiều tệp cùng tên {name} trong các thư mục đã chọn; không tự đoán nguồn. Hãy mở lại và chọn thư mục không trùng tên.")
+            resolved=candidates[0]
             found[value]=resolved
         # Do not silently map different references to a single replacement.
         previous=claimed.get(resolved)
@@ -1284,18 +1402,71 @@ def load_edit_project(path,*,recovery_folder=None,recovered=None):
         elif voice.get("kind")=="audio" and set(voice)=={"kind","path"}:
             source=ref(voice["path"])
         else:raise ValueError("Loại giọng không hợp lệ.")
-        dialogue[clip]=(source,row["text"])
+        line=row["text"]
+        if isinstance(line,dict):
+            if data["schemaVersion"]!=3:raise ValueError("Phụ đề nhiều vai cần dự án phiên bản 3.")
+            line=SceneDialogue.decode(line)
+        dialogue[clip]=(source,line)
     project=checked_project(EditProject(clips,data["ratio"],data["mute"],data["reverse"],data["transitionMs"],
         ref(data["audio"],True),ref(data["subtitles"],True),ref(data["music"],True),data["musicVolume"],ref(data["asrModel"],True),dialogue,data.get("ambientVolume",0),data.get("voiceVolume",100),data.get("manualOrder",False)))
     if recovered is not None:recovered.update(found)
     return project
 
 
-def render_edit_project(path,output,progress=print,cancelled=None):
+class ProjectVerificationError(RuntimeError):
+    """The requested technical quality gate could not be completed successfully."""
+
+
+def render_edit_project(path,output,progress=print,cancelled=None,*,verify=False,on_report=None,on_export=None,on_written=None,verify_reviewed_source=None,on_prepared=None,on_prepared_sources=None):
+    """Render saved settings, with optional technical and reviewed-source gates."""
+    if verify_reviewed_source is not None and not verify:
+        raise ValueError("Xác minh bộ cảnh cần bật kiểm tra trước/sau xuất.")
     project=load_edit_project(path)
-    return assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
+    cancelled=cancelled or threading.Event()
+    review_info={} if verify else None
+    def report_result(stage,report):
+        if on_report is None:progress(report.text())
+        else:on_report(stage,report)
+    if verify:
+        progress("Kiểm tra kỹ thuật trước khi dựng")
+        report,guard=audit_guarded_command(project,cancelled)
+        report_result("before",report)
+        if report.counts()["error"]:
+            raise ProjectVerificationError("Kiểm tra trước khi dựng có lỗi; chưa xuất MP4.")
+        if guard is None:raise ProjectVerificationError("Chưa có dấu kiểm tra nguồn; chưa xuất MP4.")
+        if verify_reviewed_source is not None:verify_reviewed_source(project)
+        verify_command_inputs(project,guard,cancelled)
+        if on_prepared is not None:on_prepared()
+        if on_prepared_sources is not None:on_prepared_sources(project,guard)
+    def check_source():
+        verify_command_inputs(project,guard,cancelled)
+        if verify_reviewed_source is not None:verify_reviewed_source(project)
+    movie=assemble(project.clips,output,project.ratio,project.mute,project.audio,project.reverse,
         progress=progress,cancelled=cancelled,subtitles=project.subtitles,transition_ms=project.transition_ms,
-        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order)
+        dialogue=project.dialogue,music=project.music,music_volume=project.music_volume,asr_model=project.asr_model,ambient_volume=project.ambient_volume,voice_volume=project.voice_volume,preserve_order=project.manual_order,review_info=review_info,
+        source_check=check_source if verify else None)
+    if on_written is not None:on_written(movie)
+    if verify:
+        progress("Kiểm tra kỹ thuật sau khi xuất")
+        from production_memory import snapshot
+        settings=snapshot(project.ratio,project.transition_ms,project.mute,project.audio,
+            project.dialogue,project.music,project.ambient_volume,project.voice_volume,project.music_volume)
+        try:
+            report=command_output_review(movie,settings,review_info,cancelled)
+            report_result("after",report)
+            if not report.counts()["error"]:check_source()
+        except Exception as error:
+            raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất chưa hoàn tất: {error}") from error
+        if report.counts()["error"]:
+            raise ProjectVerificationError(f"MP4 đã lưu tại {movie}; kiểm tra sau xuất có lỗi.")
+        if on_export is not None and not cancelled.is_set():
+            try:
+                from production_memory import make_movie_receipt
+                on_export(make_movie_receipt(movie,settings))
+            except Exception as error:
+                progress("MP4 đã xuất; không tạo được mục đánh giá kinh nghiệm: "+str(error))
+
+    return movie
 
 
 def default_piper_manifest(clips):
@@ -1310,7 +1481,7 @@ def default_piper_manifest(clips):
 
 def match_piper_manifest(clips,script,existing,profiles):
     """Match planner-format dialogue by explicit shot number, never list position."""
-    from comfy_bridge import parse_movie_dialogue
+    from comfy_bridge import read_movie_dialogue_text
     by_scene={}
     for clip in clips:
         match=re.match(r"shot[-_](\d{1,4})(?=[_.-]|$)",clip.stem,re.IGNORECASE)
@@ -1318,14 +1489,7 @@ def match_piper_manifest(clips,script,existing,profiles):
         if not 1<=number<=30 or number in by_scene:
             raise ValueError(f"Tên clip cần số cảnh shot-1 đến shot-30 không trùng: {clip.name}")
         by_scene[number]=clip
-    path=project_path(Path(script).expanduser().absolute())
-    if not path.is_file() or path.suffix.lower()!=".txt":
-        raise ValueError("Chọn một tệp danh sách cảnh TXT.")
-    with path.open("rb") as handle: raw=handle.read(48004)
-    if len(raw)>48003:raise ValueError("Danh sách cảnh quá lớn.")
-    try:text=raw.decode("utf-8-sig")
-    except UnicodeError as error:raise ValueError("Danh sách cảnh cần mã hóa UTF-8.") from error
-    rows=parse_movie_dialogue(text,max(by_scene),profiles)
+    _,rows=read_movie_dialogue_text(script,max(by_scene),profiles)
     if set(rows)-set(by_scene):raise ValueError("Danh sách có số cảnh không thuộc các clip đã chọn.")
     added={}
     for number,clip in by_scene.items():
@@ -1483,6 +1647,105 @@ def describe_assembly_plan(plan,clips,*,audio=None,subtitles=None,music=None,asr
     return mode,"\n".join(lines)
 
 
+def folder_command_source(folder):
+    """Independent, read-only command context; do not inherit another project's media."""
+    return EditProject(tuple(clips_from_folder(folder)))
+
+
+def parse_project_command(command,source):
+    """Apply command defaults from the selected source snapshot, not live widgets."""
+    return parse_command(command,len(source.clips),source.ratio,source.mute,source.reverse,
+        bool(source.audio),bool(source.subtitles),source.transition_ms,bool(source.music),bool(source.asr_model),
+        preserve_order=source.manual_order,music_volume=source.music_volume,ambient_volume=source.ambient_volume,
+        voice_volume=source.voice_volume,dialogue=bool(source.dialogue))
+
+
+def prepare_checked_project_export(source):
+    """Fixed checked export of the open editor snapshot; no discovery or mutations."""
+    if not isinstance(source,EditProject) or not source.clips:
+        raise ValueError("Mở dự án hoặc chọn clip trước khi xuất.")
+    plan=parse_project_command(
+        "Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",source)
+    project=command_project_snapshot(plan,source.clips,audio=source.audio,subtitles=source.subtitles,
+        music=source.music,asr_model=source.asr_model,dialogue=source.dialogue)
+    return plan,project
+
+
+def handoff_checked_draft_export(open_project,read_editor,close_planner,review_export):
+    """Continue only after the exact draft was opened and the planner actually closed."""
+    if open_project() is not True:return False
+    source=read_editor()
+    if close_planner() is not True:return False
+    if read_editor()!=source:
+        raise ProjectVerificationError("Dự án đang mở đã thay đổi khi đóng lập cảnh; không chuyển sang xuất.")
+    review_export(source)
+    return True
+
+
+def is_timeline_render_command(command):
+    from assembly_workflow import fold
+    prefix,separator,_=command.partition(":")
+    return bool(separator and fold(prefix)=="dung chuoi timeline")
+
+
+def route_quick_local_command(command):
+    """Route explicit editor/production intents; never infer or execute them."""
+    from assembly_workflow import fold
+    if not isinstance(command,str) or len(command.strip())>500:
+        raise ValueError("Câu lệnh tối đa 500 ký tự.")
+    draft=command.strip()
+    actions={
+        "hoan tac lenh timeline":"undo","hoan tac timeline":"undo",
+        "mo lap canh":"planner","mo ai lap canh":"planner",
+        "tiep tuc ho so phim":"planning_resume","khoi phuc ban tu luu":"planning_resume",
+        "mo du an":"open_project",
+        "kiem tra ky thuat du an":"source_check",
+        "kiem tra mp4":"movie_check",
+        "mo nhat ky hau ky":"journal",
+        "tiep tuc ban dung da luu":"resume",
+        "xuat du an dang mo":"checked_export","kiem tra va xuat du an dang mo":"checked_export",
+    }
+    if fold(draft).rstrip(".!?")=="hoan thien phim da luu":
+        return "planning_resume","Hoàn thiện phim"
+    if fold(draft).rstrip(".!?")=="xuat nhap hau ky da luu":
+        return "planning_resume","Xuất nháp hậu kỳ đã lưu"
+    action=actions.get(fold(draft).rstrip(".!?"))
+    if action:return action,None
+    prefix,separator,body=draft.partition(":")
+    if fold(prefix)=="chi chinh timeline":
+        if not separator or not body.strip():
+            raise ValueError("Nhập Chỉ chỉnh Timeline: rồi ghi thiết lập cần chỉnh.")
+        return "timeline",body.strip()
+    if separator and actions.get(fold(prefix))=="planning_resume":
+        if not body.strip():
+            raise ValueError("Nhập lệnh sản xuất sau dấu hai chấm hoặc bỏ dấu hai chấm để chỉ khôi phục hồ sơ.")
+        return "planning_resume",body.strip()
+    if fold(prefix)=="lenh san xuat":
+        if not separator or not body.strip():
+            raise ValueError("Nhập Lệnh sản xuất: rồi ghi yêu cầu lập cảnh hoặc bước sản xuất.")
+        return "planning",body.strip()
+    return "render",draft or None
+
+
+def prepare_timeline_render_command(command,source):
+    """Compile explicit Timeline operations into a checked, recoverable export."""
+    from assembly_workflow import command_parts
+    if not isinstance(command,str) or len(command)>500 or not is_timeline_render_command(command):
+        raise ValueError("Nhập Dựng chuỗi Timeline: ...; xuất MP4 (tối đa 500 ký tự).")
+    parts=list(command_parts(command.partition(":")[2]))
+    if not parts or parts[-1]!="xuat mp4" or parts.count("xuat mp4")!=1:
+        raise ValueError("Kết thúc chuỗi bằng đúng một yêu cầu xuất MP4.")
+    draft,updates,original=plan_timeline_settings("Chuỗi Timeline: "+"; ".join(parts[:-1]),source)
+    plan=parse_project_command("Dựng tất cả clip theo thứ tự hiện tại; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",draft)
+    lines=["DỰNG CHUỖI TIMELINE — không thay đổi dự án đang mở.",
+           "Ban đầu: "+" → ".join(p.name for p in original)]
+    lines.extend(f"Bước {i}: "+" → ".join(original[j].name for j in step)
+                 for i,step in enumerate(updates["order_steps"],1))
+    if draft.audio or draft.subtitles:
+        lines.append("MP3/SRT chung giữ nguyên; cần kiểm tra nội dung và mốc thoại sau khi đổi thứ tự (kiểm tra kỹ thuật không xác nhận nội dung).")
+    return plan,draft,"\n".join(lines)+"\n\n"
+
+
 def command_project_snapshot(plan,files,*,audio=None,subtitles=None,music=None,asr_model=None,dialogue=None):
     """The audit reads the exact command settings rather than the sliders."""
     return EditProject(tuple(files),plan.ratio,plan.mute,plan.reverse,plan.transition_ms,
@@ -1508,6 +1771,297 @@ def save_paired_command_project(output,project):
     return save_edit_project(paired_command_project(dest),absolute_command_project(project))
 
 
+def save_command_recovery(output,project):
+    """Make a saved command discoverable before rendering; history is best effort."""
+    saved=save_paired_command_project(output,project)
+    return saved,record_recent_project(saved)
+
+
+@dataclass(frozen=True)
+class SavedRenderResume:
+    plan_path: Path
+    movie_path: Path
+    plan_identity: tuple
+    movie_identity: tuple | None
+    project: EditProject | None
+
+
+def inspect_saved_render(path):
+    """Distinguish a missing output from a same-name MP4, without writing anything."""
+    import hashlib
+    plan_path=project_path(Path(path).expanduser().absolute())
+    suffix=".cstudio.json"
+    if not plan_path.name.lower().endswith(suffix) or not plan_path.is_file():
+        raise ValueError("Chọn một bản kế hoạch .cstudio.json.")
+    before=input_stat_signature(plan_path.stat())
+    with plan_path.open("rb") as stream:raw=stream.read(1_000_001)
+    if len(raw)>1_000_000:raise ValueError("Dự án vượt 1 MB.")
+    data=strict_project_json(raw.decode("utf-8-sig"))
+    if not isinstance(data,dict) or data.get("kind")!="creative-studio-edit" or type(data.get("schemaVersion")) is not int or data["schemaVersion"] not in (1,2,3):
+        raise ValueError("Không phải kế hoạch Creative Studio Lite.")
+    identity=(*before,hashlib.sha256(raw).hexdigest())
+    stem=plan_path.name[:-len(suffix)]
+    movie=plan_path.with_name(stem+".mp4")
+    # MP4 extension is accepted case-insensitively by the exporter. Detect
+    # every case variant without scanning unrelated files in the folder.
+    candidates={plan_path.with_name(stem+"."+first+second+"4")
+                for first in ("m","M") for second in ("p","P")}
+    existing={candidate for candidate in candidates if os.path.lexists(candidate)}
+    if len(existing)>1:raise ValueError("Có nhiều MP4 cùng tên khác cách viết đuôi; hãy kiểm tra từng phim riêng.")
+    movie_identity=None
+    project=None
+    if existing:
+        movie=next(iter(existing))
+        if movie.is_symlink() or not movie.is_file() or project_path(movie)!=movie:
+            raise ValueError("MP4 cùng tên không phải tệp cục bộ thông thường; không tự tiếp tục.")
+        stat=input_stat_signature(movie.stat())
+        movie_identity=(*stat,sample_input_digest(movie,stat[0]))
+        if input_stat_signature(movie.stat())!=stat:raise ValueError("MP4 thay đổi trong lúc kiểm tra.")
+    else:
+        project=load_edit_project(plan_path)
+    if input_stat_signature(plan_path.stat())!=before:raise ValueError("Kế hoạch đã thay đổi trong lúc đọc.")
+    return SavedRenderResume(plan_path,movie,identity,movie_identity,project)
+
+
+def verify_saved_render_resume(receipt):
+    """Reject an edited plan or an output that appeared/changed during confirmation."""
+    try:current=inspect_saved_render(receipt.plan_path)
+    except (OSError,ValueError) as error:raise ProjectVerificationError("Không xác minh được bản dựng đã lưu: "+str(error)) from error
+    if current!=receipt:raise ProjectVerificationError("Kế hoạch hoặc MP4 cùng tên đã thay đổi; hãy mở lại để tiếp tục.")
+    return current
+
+
+def render_journal_folder(receipt):
+    return receipt.plan_path.with_name(receipt.plan_path.name+".crender")
+
+
+def command_source_proof(guard):
+    """Aggregate canonical resolved paths, sizes and full SHA-256; no paths in the saved proof."""
+    import hashlib
+    entries={}
+    for value in guard.values():
+        if (not isinstance(value,tuple) or len(value)!=7 or not isinstance(value[0],Path) or not value[0].is_absolute()
+                or type(value[1]) is not int or value[1]<0 or not isinstance(value[-1],str)
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}",value[-1])):
+            raise ValueError("Cần dấu SHA-256 toàn bộ nguồn; không dùng dấu lấy mẫu cũ.")
+        name=os.path.normcase(str(value[0]))
+        item=(value[1],value[-1])
+        if name in entries and entries[name]!=item:raise ValueError("Dấu nguồn không đồng nhất.")
+        entries[name]=item
+    if not 1<=len(entries)<=256:raise ValueError("Số nguồn trong dấu kiểm tra không hợp lệ.")
+    payload=json.dumps(sorted(entries.items()),ensure_ascii=False,separators=(",",":")).encode("utf-8")
+    return {"algorithm":"sha256-canonical-sources-v1","fileCount":len(entries),
+            "sha256":hashlib.sha256(b"cstudio-render-sources-v1\0"+payload).hexdigest()}
+
+
+def _checked_source_proof(value):
+    if (not isinstance(value,dict) or set(value)!={"algorithm","fileCount","sha256"}
+            or value["algorithm"]!="sha256-canonical-sources-v1" or type(value["fileCount"]) is not int
+            or not 1<=value["fileCount"]<=256 or not isinstance(value["sha256"],str)
+            or not re.fullmatch(r"[a-f0-9]{64}",value["sha256"])):
+        raise ValueError("Dấu nguồn của nhật ký không hợp lệ.")
+    return value["fileCount"],value["sha256"]
+
+
+def _journal_stage(receipt,stage):
+    folder=render_journal_folder(receipt)
+    if folder.is_symlink() or not folder.is_dir() or project_path(folder)!=folder:
+        raise ValueError("Thư mục nhật ký không hợp lệ.")
+    path=folder/(stage+".json")
+    if not os.path.lexists(path):return None
+    if path.is_symlink() or not path.is_file():raise ValueError("Mốc nhật ký không hợp lệ.")
+    with path.open("rb") as stream:raw=stream.read(16_385)
+    if len(raw)>16_384:raise ValueError("Mốc nhật ký quá lớn.")
+    data=strict_project_json(raw.decode("utf-8"))
+    fields={"version","stage","planIdentity"}
+    extras={"prepared":{"postflightRequested"},"encoded":{"movieIdentity","settings","joinedDuration"},
+            "reviewed":{"movieIdentity","errors","warnings"}}[stage]
+    version=data.get("version") if isinstance(data,dict) else None
+    if stage=="prepared" and version==2:extras=extras|{"sourceProof"}
+    if not isinstance(data,dict) or set(data)!=fields|extras or type(version) is not int or version not in ((1,2) if stage=="prepared" else (1,)) or data["stage"]!=stage or data["planIdentity"]!=list(receipt.plan_identity):
+        raise ValueError("Mốc nhật ký không khớp kế hoạch hiện tại.")
+    if stage=="prepared":
+        if type(data["postflightRequested"]) is not bool:raise ValueError("Mốc chuẩn bị không hợp lệ.")
+        if version==2:_checked_source_proof(data["sourceProof"])
+    else:
+        identity=data["movieIdentity"]
+        if not isinstance(identity,list) or len(identity)!=6 or any(type(x) is not int for x in identity[:5]) or not isinstance(identity[-1],str) or not re.fullmatch(r"[a-f0-9]{64}",identity[-1]):
+            raise ValueError("Dấu vân tay MP4 không hợp lệ.")
+        if stage=="encoded":
+            from production_memory import checked_settings
+            checked_settings(data["settings"])
+            duration=data["joinedDuration"]
+            if duration is not None and (type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0):raise ValueError("Thời lượng nhật ký không hợp lệ.")
+        elif any(type(data[key]) is not int or not 0<=data[key]<=100000 for key in ("errors","warnings")):
+            raise ValueError("Kết quả kiểm tra không hợp lệ.")
+    return data
+
+
+def _write_render_stage(receipt,stage,*,version=1,**fields):
+    folder=render_journal_folder(receipt)
+    if folder.is_symlink() or not folder.is_dir() or project_path(folder)!=folder:
+        raise ValueError("Thư mục nhật ký không hợp lệ.")
+    data={"version":version,"stage":stage,"planIdentity":list(receipt.plan_identity),**fields}
+    with tempfile.TemporaryDirectory(prefix=".stage-",dir=folder) as temp:
+        staged=Path(temp)/"stage.json"
+        with staged.open("w",encoding="utf-8",newline="\n") as stream:
+            json.dump(data,stream,ensure_ascii=False,allow_nan=False);stream.flush();os.fsync(stream.fileno())
+        publish_exclusive(staged,folder/(stage+".json"))
+
+
+def begin_render_journal(saved_plan,postflight_requested,*,expected_project=None,source_guard=None,cancelled=None):
+    """Only call after preflight succeeded and the approved plan was saved."""
+    receipt=inspect_saved_render(saved_plan)
+    if receipt.movie_identity is not None:raise ValueError("MP4 đã tồn tại trước khi dựng.")
+    if expected_project is not None and receipt.project!=checked_project(absolute_command_project(expected_project)):
+        raise ValueError("Kế hoạch đã lưu không khớp thiết lập được duyệt.")
+    proof=None
+    if source_guard is not None:
+        proof=command_source_proof(source_guard)
+        verify_command_inputs(expected_project if expected_project is not None else receipt.project,source_guard,cancelled)
+    render_journal_folder(receipt).mkdir()
+    _write_render_stage(receipt,"prepared",postflightRequested=bool(postflight_requested),
+                        **({"version":2,"sourceProof":proof} if proof is not None else {}))
+    return receipt
+
+
+@dataclass(frozen=True)
+class SavedSourceEvidence:
+    state: str
+    proof: tuple | None = None
+    prepared_digest: str | None = None
+
+
+def read_saved_source_evidence(receipt):
+    """Read only the bounded prepared marker. Never inspect media or assume output provenance."""
+    import hashlib
+    if not os.path.lexists(render_journal_folder(receipt)):return SavedSourceEvidence("missing")
+    try:
+        prepared=_journal_stage(receipt,"prepared")
+        if prepared is None:return SavedSourceEvidence("invalid")
+        digest=hashlib.sha256(json.dumps(prepared,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode("utf-8")).hexdigest()
+        if prepared["version"]==1:return SavedSourceEvidence("legacy",prepared_digest=digest)
+        return SavedSourceEvidence("recorded",_checked_source_proof(prepared["sourceProof"]),digest)
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
+        return SavedSourceEvidence("invalid")
+
+
+def verify_saved_source_evidence(receipt,expected):
+    if read_saved_source_evidence(receipt)!=expected:
+        raise ProjectVerificationError("Dấu nguồn của lần dựng trước đã đổi; hãy mở lại kế hoạch để kiểm tra.")
+
+
+def compare_saved_source_evidence(evidence,guard):
+    """Use a fresh full-content guard; no metadata-only or sampled match claims."""
+    current=_checked_source_proof(command_source_proof(guard))
+    if evidence.state=="recorded":
+        if current==evidence.proof:
+            return "match","SHA-256 toàn bộ nguồn hiện tại khớp dấu lần chuẩn bị trước. Vẫn cần kiểm tra kỹ thuật mới và xuất bằng tên mới."
+        return "changed","Nguồn hiện tại không khớp dấu SHA-256 lần chuẩn bị trước. Chỉ dựng phiên mới nếu bạn xác nhận dùng nguồn hiện tại."
+    notices={"legacy":"Nhật ký cũ chưa lưu SHA-256 toàn bộ nguồn.","invalid":"Dấu nguồn của nhật ký không hợp lệ hoặc không đọc được.","missing":"Chưa có nhật ký nguồn của lần dựng trước."}
+    return "unverified",notices.get(evidence.state,"Chưa xác minh được dấu nguồn lần trước.")+" Chỉ dựng phiên mới nếu bạn xác nhận dùng nguồn hiện tại."
+
+
+def confirm_saved_source_use(comparison,confirm):
+    """Only a verified match may proceed without a separate current-source decision."""
+    if not isinstance(comparison,tuple) or len(comparison)!=2 or comparison[0] not in ("match","changed","unverified"):
+        raise ProjectVerificationError("Chưa có kết quả đối chiếu nguồn hợp lệ.")
+    if comparison[0]=="match":return True
+    return confirm(comparison[1]+"\n\nTạo kế hoạch và MP4 tên mới, không sửa nhật ký cũ. Bạn đã kiểm tra nguồn và muốn tiếp tục?") is True
+
+
+def audit_saved_render_resume(receipt,project,evidence,cancelled=None):
+    """Fresh preflight and comparison against the same prepared marker observed on opening."""
+    verify_saved_render_resume(receipt);verify_saved_source_evidence(receipt,evidence)
+    if receipt.project is None or checked_project(absolute_command_project(project))!=receipt.project:
+        raise ProjectVerificationError("Thiết lập dựng lại không khớp kế hoạch đã lưu.")
+    report,guard=audit_guarded_command(project,cancelled)
+    verify_saved_render_resume(receipt);verify_saved_source_evidence(receipt,evidence)
+    if guard is None or report.counts()["error"]:return report,None,None
+    state,notice=compare_saved_source_evidence(evidence,guard)
+    report.add("info" if state=="match" else "warning","resume_sources",notice)
+    return report,guard,(state,notice)
+
+
+def record_render_encoded(prepared,movie,settings,review_info):
+    receipt=inspect_saved_render(prepared.plan_path)
+    if receipt.plan_identity!=prepared.plan_identity or receipt.movie_identity is None or receipt.movie_path.resolve()!=Path(movie).resolve():
+        raise ValueError("MP4 hoặc kế hoạch không khớp lần dựng.")
+    if _journal_stage(receipt,"prepared") is None:raise ValueError("Thiếu mốc chuẩn bị.")
+    from production_memory import checked_settings
+    duration=review_info.get("joinedDuration")
+    if type(duration) not in (int,float) or not math.isfinite(duration) or duration<=0:duration=None
+    _write_render_stage(receipt,"encoded",movieIdentity=list(receipt.movie_identity),
+                        settings=checked_settings(settings),joinedDuration=duration)
+    return receipt
+
+
+def record_render_review(receipt,report):
+    verify_saved_render_resume(receipt)
+    if _journal_stage(receipt,"prepared") is None:raise ValueError("Thiếu mốc chuẩn bị.")
+    encoded=_journal_stage(receipt,"encoded")
+    if encoded is None or encoded["movieIdentity"]!=list(receipt.movie_identity or ()):
+        raise ValueError("Thiếu mốc xuất MP4 khớp tệp.")
+    # A report about a file changing during sampling is not a completed review.
+    if any(code in ("changed","changed_during") for _,code,_ in report.issues):
+        raise ValueError("MP4 thay đổi trong lúc kiểm tra.")
+    counts=report.counts()
+    _write_render_stage(receipt,"reviewed",movieIdentity=list(receipt.movie_identity),errors=counts["error"],warnings=counts["warning"])
+
+
+def render_journal_status(receipt):
+    """Return a conservative stage label and optional matching export metadata."""
+    folder=render_journal_folder(receipt)
+    if not os.path.lexists(folder):return "Chưa có nhật ký lần dựng; không suy đoán công đoạn hoàn thành.",None
+    try:
+        prepared=_journal_stage(receipt,"prepared")
+        encoded=_journal_stage(receipt,"encoded")
+        reviewed=_journal_stage(receipt,"reviewed")
+        if prepared is None or (reviewed is not None and (encoded is None or reviewed["movieIdentity"]!=encoded["movieIdentity"])):
+            raise ValueError("Chuỗi mốc không đầy đủ.")
+        if receipt.movie_identity is None:
+            return ("Nhật ký: từng xuất MP4 nhưng tệp hiện không còn; kiểm tra lại nguồn trước khi dựng." if encoded else
+                    "Nhật ký: đã lưu kế hoạch sau kiểm tra nguồn; chưa ghi nhận xuất MP4. Kiểm tra lại nguồn trước khi dựng.")+(" Có dấu SHA-256 nguồn cũ, chưa đối chiếu hiện tại." if prepared["version"]==2 else " Nhật ký cũ chưa lưu dấu toàn bộ nguồn."),None
+        if encoded is None or encoded["movieIdentity"]!=list(receipt.movie_identity):
+            return "Nhật ký: MP4 hiện có chưa khớp mốc xuất; chỉ kiểm tra độc lập.",None
+        if reviewed:
+            return f"Nhật ký: đã xuất và kiểm tra MP4, {reviewed['errors']} lỗi · {reviewed['warnings']} cảnh báo (kiểm tra lấy mẫu).",encoded
+        return ("Nhật ký: đã xuất MP4; chưa ghi nhận kiểm tra sau xuất." if prepared["postflightRequested"] else
+                "Nhật ký: đã xuất MP4; lần dựng trước không yêu cầu kiểm tra sau xuất."),encoded
+    except (OSError,ValueError,TypeError,KeyError,OverflowError):
+        return "Nhật ký không còn khớp hoặc không đọc được; không dùng làm bằng chứng hoàn thành.",None
+
+
+def saved_render_resume_plan(receipt):
+    """Rebuild only a missing export, preserving the saved project settings."""
+    if receipt.project is None or receipt.movie_identity is not None:
+        raise ValueError("MP4 cùng tên đã có; kiểm tra tệp trước, không tự dựng lại.")
+    draft=receipt.project
+    plan=parse_project_command("Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",draft)
+    return plan,draft
+
+
+def review_saved_render_movie(receipt,cancelled=None):
+    """Inspect an existing candidate independently; filename is not provenance."""
+    from postflight import audit_export
+    if receipt.movie_identity is None:raise ValueError("Không có MP4 cùng tên để kiểm tra.")
+    verify_saved_render_resume(receipt)
+    status,encoded=render_journal_status(receipt)
+    baseline={} if encoded is None else {"settings":encoded["settings"],"joined_duration":encoded["joinedDuration"],
+                                         "expected_signature":receipt.movie_identity[:2]}
+    report=audit_export(receipt.movie_path,engine=sys.modules[__name__],cancelled=cancelled,**baseline)
+    verify_saved_render_resume(receipt)
+    if encoded is None:
+        report.add("info","resume_candidate","Chỉ kiểm tra MP4 cùng tên; chưa xác minh phim được dựng từ kế hoạch này.")
+    else:
+        report.add("info","resume_journal",status+" Đối chiếu thiết lập đã ghi; dấu vân tay chỉ lấy mẫu.")
+        if not (cancelled and cancelled.is_set()):
+            try:
+                if _journal_stage(receipt,"reviewed") is None:record_render_review(receipt,report)
+            except (OSError,ValueError,RuntimeError) as error:report.add("warning","resume_journal_write","Không lưu được mốc kiểm tra: "+str(error))
+    return report
+
+
 def audit_command_plan(project,cancelled=None):
     """Read-only media audit plus a tiny encoder capability test (no project render)."""
     from quality_check import audit_project
@@ -1519,6 +2073,183 @@ def audit_command_plan(project,cancelled=None):
         except (RuntimeError,OSError) as error:report.add("error","ffmpeg",str(error))
         else:report.add("info","ffmpeg","Bộ mã hóa H.264 đã chạy thử thành công.")
     if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
+    return report
+
+
+INPUT_SAMPLE_BYTES=32*1024
+
+
+def input_stat_signature(st):
+    return st.st_size,st.st_mtime_ns,st.st_ctime_ns,st.st_dev,st.st_ino
+
+
+def sample_input_digest(path,size):
+    """Read at most 96 KiB: whole small files, head/middle/tail of larger ones."""
+    import hashlib
+    digest=hashlib.sha256()
+    block=INPUT_SAMPLE_BYTES
+    offsets=(0,) if size<=3*block else (0,(size-block)//2,size-block)
+    with path.open("rb") as stream:
+        for offset in offsets:
+            stream.seek(offset)
+            length=size if len(offsets)==1 else block
+            data=stream.read(length)
+            if len(data)!=length:raise ValueError(f"Nguồn đổi kích thước khi kiểm tra: {path.name}")
+            digest.update(data)
+    return digest.hexdigest()
+
+
+def full_input_digest(path,identity,cancelled=None):
+    """Hash the full local file in bounded memory, checking handle/path stability."""
+    import hashlib
+    digest=hashlib.sha256();read=0
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+    def same_file(sig):return sig[:2]+sig[3:]  # Windows fstat ctime may differ from path stat.
+    with path.open("rb") as stream:
+        handle=input_stat_signature(os.fstat(stream.fileno()))
+        if same_file(handle)!=same_file(identity):raise ValueError(f"Nguồn đã đổi: {path.name}")
+        while True:
+            if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+            data=stream.read(1024*1024)
+            if not data:break
+            read+=len(data);digest.update(data)
+        if read!=identity[0] or input_stat_signature(os.fstat(stream.fileno()))!=handle:
+            raise ValueError(f"Nguồn thay đổi trong lúc kiểm tra: {path.name}")
+    if input_stat_signature(path.stat())!=identity:raise ValueError(f"Nguồn đã đổi: {path.name}")
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+    return "sha256:"+digest.hexdigest()
+
+
+def command_input_manifest(project,*,full=False,cancelled=None):
+    """In-memory source fingerprints; full SHA-256 for render guards, legacy samples for old recovery receipts."""
+    sources=list(project.clips)
+    sources.extend(p for p in (project.audio,project.subtitles,project.music) if p)
+    for voice,_ in (project.dialogue or {}).values():
+        if isinstance(voice,LocalVoice):
+            sources.extend((voice.model,Path(str(voice.model)+".json")))
+        else:sources.append(voice)
+    if project.asr_model:
+        raw_model=Path(project.asr_model).expanduser().absolute()
+        model=checked_asr_model(project_path(raw_model))
+        for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt","vocabulary.json","preprocessor_config.json"):
+            if (model/name).exists():sources.append(raw_model/name)
+    result={}
+    for source in sources:
+        if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+        raw=Path(source).expanduser().absolute()
+        resolved=project_path(raw)
+        if not resolved.is_file():raise ValueError(f"Nguồn không phải tệp cục bộ: {raw.name}")
+        st=resolved.stat()
+        identity=input_stat_signature(st)
+        digest=full_input_digest(resolved,identity,cancelled) if full else sample_input_digest(resolved,st.st_size)
+        if input_stat_signature(resolved.stat())!=identity or project_path(raw)!=resolved:
+            raise ValueError(f"Nguồn thay đổi trong lúc kiểm tra: {raw.name}")
+        result[raw]=(resolved,*identity,digest)
+    if cancelled is not None and cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra nguồn.")
+    return result
+
+
+def verify_command_inputs(project,expected,cancelled=None):
+    """Reject stale source results; use exactly the captured digest mode."""
+    modes={value[-1].startswith("sha256:") for value in expected.values()}
+    if len(modes)>1:raise ProjectVerificationError("Dấu kiểm tra nguồn không đồng nhất; hãy kiểm tra lại.")
+    try:actual=command_input_manifest(project,full=True in modes,cancelled=cancelled)
+    except (OSError,ValueError) as error:
+        raise ProjectVerificationError("Nguồn đã thay đổi hoặc không còn đọc được; hãy kiểm tra lại. "+str(error)) from error
+    changed=[p.name for p in sorted(expected.keys()|actual.keys(),key=str) if expected.get(p)!=actual.get(p)]
+    if changed:
+        raise ProjectVerificationError("Nguồn đã thay đổi sau kiểm tra: "+", ".join(changed[:8])+("…" if len(changed)>8 else "")+". Hãy kiểm tra lại trước khi dựng.")
+
+
+def audit_command_with_repair_guard(project,cancelled=None):
+    """Separate permission to render from permission to revise a timing setting."""
+    before=None;capture_error=None
+    try:before=command_input_manifest(project,full=True,cancelled=cancelled)
+    except (OSError,ValueError) as error:capture_error=str(error)
+    report=audit_command_plan(project,cancelled)
+    failed=bool(report.counts()["error"])
+    recommended=getattr(report,"suggested_transition_ms",None)
+    from quality_check import TIMING_REPAIR_ERRORS
+    if recommended is not None and any(level=="error" and code not in TIMING_REPAIR_ERRORS
+                                      for level,code,_ in report.issues):
+        report.suggested_transition_ms=recommended=None
+    if failed and recommended is None:return report,None,None
+    if capture_error is not None:
+        report.suggested_transition_ms=None
+        report.add("error","command_inputs","Không xác minh được nguồn trước kiểm tra: "+capture_error)
+        return report,None,None
+    try:verify_command_inputs(project,before,cancelled)
+    except ProjectVerificationError as error:
+        report.suggested_transition_ms=None
+        report.add("error","command_inputs",str(error));return report,None,None
+    report.add("info","command_inputs","Đã xác minh SHA-256 toàn bộ tệp nguồn; sẽ đối chiếu lại trước mã hóa và trước khi công bố video.")
+    return report,None if failed else before,before if recommended is not None else None
+
+
+def audit_guarded_command(project,cancelled=None):
+    """Only return a usable render guard after successful preflight."""
+    report,guard,_=audit_command_with_repair_guard(project,cancelled)
+    return report,guard
+
+
+def approved_transition_update(checked,current,guard,recommended):
+    """Validate the checked project and files again before changing only the fade."""
+    if checked!=current:
+        raise ProjectVerificationError("Thiết lập dự án đã thay đổi; hãy kiểm tra lại.")
+    if type(recommended) is not int or recommended not in TRANSITIONS.values() or recommended>=checked.transition_ms:
+        raise ProjectVerificationError("Không có gợi ý chuyển cảnh hợp lệ.")
+    if guard is None:
+        raise ProjectVerificationError("Chưa xác minh được nguồn; hãy kiểm tra lại.")
+    verify_command_inputs(checked,guard)
+    return recommended
+
+
+def revised_command_transition(plan,snapshot,guard,recommended):
+    """Revise only the approved command; force a new preflight before rendering."""
+    from dataclasses import replace
+    if plan.check_only or plan.transition_ms!=snapshot.transition_ms:
+        raise ProjectVerificationError("Kế hoạch không khớp kết quả kiểm tra.")
+    value=approved_transition_update(snapshot,snapshot,guard,recommended)
+    return replace(plan,transition_ms=value,check_before=True),replace(snapshot,transition_ms=value)
+
+
+def verify_recovered_project(path,folders,checked,recovered,guard):
+    """Ensure the reviewed mappings and source samples are still the same."""
+    if guard is None:raise ProjectVerificationError("Chưa ghi nhận trạng thái nguồn phục hồi.")
+    fresh={}
+    try:project=load_edit_project(path,recovery_folders=folders,recovered=fresh)
+    except (OSError,ValueError) as error:
+        raise ProjectVerificationError("Không còn xác minh được bản phục hồi: "+str(error)) from error
+    if project!=checked or fresh!=recovered:
+        raise ProjectVerificationError("Dự án hoặc đường dẫn phục hồi đã thay đổi; hãy mở và kiểm tra lại.")
+    verify_command_inputs(checked,guard)
+
+
+def audit_recovered_project(path,folders,project,recovered,guard,cancelled=None):
+    """Optional technical review of a draft; it does not render or prove identity."""
+    from quality_check import audit_project,local_scene_sample
+    cancelled=cancelled or threading.Event()
+    def stop():
+        if cancelled.is_set():raise RuntimeError("Đã dừng kiểm tra.")
+    stop()
+    verify_recovered_project(path,folders,project,recovered,guard)
+    report=audit_project(project,engine=sys.modules[__name__],cancelled=cancelled)
+    replacement_paths=set(recovered.values())
+    clips=[clip for clip in project.clips if clip in replacement_paths]
+    if clips:
+        try:ffmpeg=executable("ffmpeg")
+        except (OSError,RuntimeError,ValueError) as error:
+            report.add("error","recovery_decode",str(error))
+        else:
+            for clip in clips:
+                stop()
+                try:local_scene_sample(clip,ffmpeg)
+                except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired) as error:
+                    report.add("error","recovery_decode",f"{clip.name}: {error}")
+                else:report.add("info","recovery_decode_ok",f"{clip.name}: đã đọc một khung đầu của clip nối lại.")
+    stop()
+    verify_recovered_project(path,folders,project,recovered,guard)
+    report.add("info","recovery_limit","Kiểm tra kỹ thuật không chứng minh đây là đúng nội dung nguồn cũ. Có thể mở bản nháp để sửa lỗi; hãy xem thử trước khi dựng.")
     return report
 
 
@@ -1595,7 +2326,7 @@ def save_command_project_dialog(parent,snapshot):
     return True
 
 
-def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng",require_check=False):
+def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=None,smoke=False,title="Xác nhận kế hoạch dựng",require_check=False,revise_transition=None,allow_draft_open=False,check_title="Kiểm tra kế hoạch theo lệnh"):
     """Scrollable review, with fixed actions even for 30 long file names."""
     import tkinter as tk
     from tkinter import ttk
@@ -1615,24 +2346,40 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
     cancel=ttk.Button(actions,text="Quay lại",command=window.destroy);cancel.pack(side="right",padx=(0,6))
     if require_check and check_task is None:
         window.destroy();raise ValueError("Thiếu tác vụ kiểm tra bắt buộc.")
+    if allow_draft_open and (require_check or revise_transition is not None):
+        window.destroy();raise ValueError("Không dùng chế độ mở bản nháp cho lệnh dựng bắt buộc kiểm tra.")
     if check_task is not None:
+        must_recheck=require_check
         if require_check:go.configure(state="disabled")
         check_status=tk.StringVar(value="Cần kiểm tra trước khi dựng" if require_check else "Chưa kiểm tra nhanh")
         status_label=ttk.Label(frame,textvariable=check_status,style="Muted.TLabel",wraplength=550)
         status_label.pack(side="bottom",fill="x",pady=(6,0))
         def checked(report):
             if report is None:
-                if require_check:go.configure(state="disabled")
+                if must_recheck:go.configure(state="disabled")
                 check_status.set("Kiểm tra chưa hoàn tất; có thể kiểm tra lại.")
                 return
             counts=report.counts()
-            go.configure(state="disabled" if counts["error"] else "normal")
-            check_status.set(f"{counts['error']} lỗi · {counts['warning']} cảnh báo. "+("Sửa lỗi và kiểm tra lại trước khi dựng." if counts["error"] else "Có thể tiếp tục; xem cảnh báo nếu có."))
+            go.configure(state="disabled" if counts["error"] and not allow_draft_open else "normal")
+            advice=("Có thể mở bản nháp để sửa lỗi; chưa nên dựng." if allow_draft_open else "Sửa lỗi và kiểm tra lại trước khi dựng.") if counts["error"] else "Có thể tiếp tục; xem cảnh báo nếu có."
+            check_status.set(f"{counts['error']} lỗi · {counts['warning']} cảnh báo. "+advice)
+        def apply_revision(parent,report):
+            nonlocal must_recheck
+            if revise_transition is None:return False
+            new_description=revise_transition(parent,report)
+            if new_description is None:return False
+            must_recheck=True
+            go.configure(state="disabled")
+            check_status.set("Đã đổi kế hoạch; cần kiểm tra lại trước khi dựng.")
+            body.configure(state="normal");body.delete("1.0","end")
+            body.insert("1.0",new_description);body.configure(state="disabled");body.yview_moveto(0)
+            return True
         def check():
             from quality_gui import open_quality
-            if require_check:
+            if must_recheck:
                 go.configure(state="disabled");check_status.set("Chưa hoàn tất kiểm tra bắt buộc.")
-            open_quality(window,UI_COLORS,check_task,title="Kiểm tra kế hoạch theo lệnh",smoke=smoke,on_report=checked)
+            open_quality(window,UI_COLORS,check_task,title=check_title,smoke=smoke,on_report=checked,
+                         on_apply_transition=apply_revision if revise_transition is not None else None)
         check_button=ttk.Button(actions,text="Kiểm tra nhanh",command=check);check_button.pack(side="left")
 
     review=ttk.Frame(frame);review.pack(fill="both",expand=True)
@@ -1660,10 +2407,19 @@ def confirm_assembly_plan(parent,mode,description,*,check_task=None,save_task=No
             from quality_check import Report
             report=Report("Kiểm tra");report.add("error","test","Tệp lỗi")
             checked(report)
-            if str(go.cget("state"))!="disabled":raise RuntimeError("Detected errors did not block confirmed rendering")
+            expected_state="normal" if allow_draft_open else "disabled"
+            if str(go.cget("state"))!=expected_state:raise RuntimeError("Report error handling did not match render/draft mode")
             report=Report("Kiểm tra");report.add("warning","test","Cảnh báo")
             checked(report)
             if str(go.cget("state"))!="normal":raise RuntimeError("Warnings blocked confirmed rendering")
+            if revise_transition is not None:
+                report.suggested_transition_ms=0
+                if not apply_revision(window,report) or str(go.cget("state"))!="disabled":
+                    raise RuntimeError("Revised command did not require a new check")
+                checked(None)
+                if str(go.cget("state"))!="disabled":raise RuntimeError("Incomplete recheck enabled revised command")
+                checked(Report("Kiểm tra lại"))
+                if str(go.cget("state"))!="normal":raise RuntimeError("Successful recheck did not enable revised command")
 
 
         window.destroy();return False
@@ -1701,7 +2457,7 @@ def choose_assembly_command(parent,initial,library_path,*,smoke=False):
     ttk.Button(row,text="Dùng mẫu",command=apply_template).pack(side="left",padx=(4,0))
     ttk.Label(frame,text="Câu lệnh (tối đa 500 ký tự)",style="Muted.TLabel").pack(anchor="w")
     text.pack(fill="both",expand=True,pady=(4,6));text.insert("1.0",initial)
-    ttk.Label(frame,text="Ví dụ: Ghép tất cả clip theo tên, chuyển cảnh 0,3 giây rồi xuất video MP4 dọc.\nDùng “nhập lời thoại từ thư mục” nếu bản thu nằm riêng.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
+    ttk.Label(frame,text="Ví dụ: Ghép tất cả clip theo tên, chuyển cảnh 0,3 giây rồi xuất video MP4 dọc.\nDùng “Dựng chuỗi Timeline: ...; xuất MP4” để dựng chuỗi đã kiểm tra.",wraplength=550,style="Muted.TLabel").pack(anchor="w")
     actions=ttk.Frame(frame);actions.pack(fill="x",pady=(8,0))
     def save():
         nonlocal saved
@@ -1734,6 +2490,88 @@ def choose_assembly_command(parent,initial,library_path,*,smoke=False):
         if text.get("1.0","end-1c")!=next(iter(BUILTIN_COMMANDS.values())):raise RuntimeError("Command template did not fill editor")
         window.destroy();return None
     parent.wait_window(window)
+    return result[0] if result else None
+
+
+
+def choose_mix_command(parent,initial,summary,*,smoke=False):
+    """Small, word-wrapped editor dedicated to settings-only commands."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    window=tk.Toplevel(parent);window.title("Chỉnh Timeline bằng lệnh");window.transient(parent)
+    window.geometry("560x300");window.minsize(420,285);window.configure(bg=UI_COLORS["bg"])
+    frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
+    label=ttk.Label(frame,text=summary,wraplength=510,style="Section.TLabel");label.pack(fill="x",anchor="w")
+    ttk.Label(frame,text="Nhập vị trí clip, chuyển cảnh hoặc mức âm lượng đích.",style="Muted.TLabel").pack(anchor="w",pady=(8,4))
+    actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
+    hint=ttk.Label(frame,text="Ví dụ: Đưa vị trí 3 về vị trí 1. Dùng “Chuỗi Timeline:” cho 2–6 lần đổi thứ tự; vị trí theo kết quả bước trước.",wraplength=510,style="Muted.TLabel")
+    hint.pack(side="bottom",fill="x",pady=(6,0))
+    body=ttk.Frame(frame);body.pack(fill="both",expand=True)
+    text=tk.Text(body,height=4,wrap="word",bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
+                 insertbackground=UI_COLORS["text"],relief="solid",borderwidth=1)
+    scroll=ttk.Scrollbar(body,orient="vertical",command=text.yview)
+    text.configure(yscrollcommand=scroll.set);scroll.pack(side="right",fill="y");text.pack(side="left",fill="both",expand=True)
+    text.insert("1.0",initial)
+    result=[]
+    def submit():
+        command=text.get("1.0","end-1c").strip()
+        if not command or len(command)>500:
+            messagebox.showwarning("Phối âm","Nhập 1–500 ký tự.",parent=window);return
+        result.append(command);window.destroy()
+    go=ttk.Button(actions,text="Xem thay đổi",command=submit,style="Primary.TButton");go.pack(side="right")
+    cancel=ttk.Button(actions,text="Hủy",command=window.destroy);cancel.pack(side="right",padx=4)
+    frame.bind("<Configure>",lambda e:(label.configure(wraplength=max(200,e.width-24)),hint.configure(wraplength=max(200,e.width-24))))
+    window.bind("<Escape>",lambda _e:window.destroy());window.update_idletasks();window.grab_set();text.focus_set()
+    if smoke:
+        window.update();window.update_idletasks()
+        if str(text.cget("wrap"))!="word" or not all(w.winfo_ismapped() for w in (go,cancel,scroll)):
+            window.destroy();raise RuntimeError("Mix command controls unavailable")
+        go.invoke()
+        if result!=[initial]:raise RuntimeError("Mix command editor changed input")
+        return result[0]
+    parent.wait_window(window)
+    return result[0] if result else None
+
+
+def choose_quick_local_command(parent,initial,*,smoke=False):
+    """Accessible command composer for narrow windows; only returns a draft."""
+    import tkinter as tk
+    from tkinter import ttk,messagebox
+    window=tk.Toplevel(parent);window.title("Lệnh Creative Studio");window.transient(parent)
+    window.geometry("600x350");window.minsize(440,300);window.configure(bg=UI_COLORS["bg"])
+    frame=ttk.Frame(window,padding=12);frame.pack(fill="both",expand=True)
+    heading=ttk.Label(frame,text="Nhập lệnh (tối đa 500 ký tự)",style="Section.TLabel")
+    heading.pack(anchor="w",pady=(0,5))
+    actions=ttk.Frame(frame);actions.pack(side="bottom",fill="x",pady=(8,0))
+    hint=ttk.Label(frame,text="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow\n"
+        "Hoàn thiện phim đã lưu · Xuất nháp hậu kỳ đã lưu\n"
+        "Mở lập cảnh · Tiếp tục hồ sơ phim · Mở dự án · Kiểm tra MP4\n"
+        "Xuất dự án đang mở · Mở nhật ký hậu kỳ · Chỉ chỉnh Timeline: …",
+        wraplength=540,style="Muted.TLabel",justify="left")
+    hint.pack(side="bottom",fill="x",pady=(6,0))
+    body=ttk.Frame(frame);body.pack(fill="both",expand=True)
+    text=tk.Text(body,height=4,width=1,wrap="word",bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
+                 insertbackground=UI_COLORS["text"],relief="solid",borderwidth=1)
+    scroll=ttk.Scrollbar(body,orient="vertical",command=text.yview)
+    text.configure(yscrollcommand=scroll.set);scroll.pack(side="right",fill="y");text.pack(side="left",fill="both",expand=True)
+    text.insert("1.0",initial)
+    result=[]
+    def submit():
+        draft=text.get("1.0","end-1c")
+        try:route,draft_body=route_quick_local_command(draft)
+        except ValueError as error:
+            messagebox.showwarning("Lệnh Creative Studio",str(error),parent=window);return
+        result.append((draft,route,draft_body));window.destroy()
+    go=ttk.Button(actions,text="Tiếp tục",command=submit,style="Primary.TButton");go.pack(side="right")
+    cancel=ttk.Button(actions,text="Hủy",command=window.destroy);cancel.pack(side="right",padx=4)
+    frame.bind("<Configure>",lambda e:hint.configure(wraplength=max(200,e.width-24)))
+    window.bind("<Escape>",lambda _e:window.destroy());window.update_idletasks();window.grab_set();text.focus_set()
+    if smoke:
+        window.geometry("440x300");window.update();window.update_idletasks()
+        if not all(w.winfo_ismapped() for w in (text,scroll,go,cancel)):
+            window.destroy();raise RuntimeError("Compact command composer controls unavailable")
+        go.invoke()
+    else:parent.wait_window(window)
     return result[0] if result else None
 
 
@@ -1810,7 +2648,7 @@ def gui(smoke=False):
     preview_image=tk.Label(image_holder,bg=UI_COLORS["field"],fg=UI_COLORS["muted"],text="Chưa có hình xem trước")
     preview_image.pack(fill="both",expand=True)
     ttk.Label(preview_panel,textvariable=preview_info,wraplength=300,style="Muted.TLabel").pack(anchor="w",pady=8)
-    preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None
+    preview_events=queue.Queue();preview_busy=False;preview_pending=None;preview_current=None;preview_thread=None
     last_movie=None;last_review=None
     preview_dirs=[]
     def layout_preview(width):
@@ -1838,7 +2676,7 @@ def gui(smoke=False):
     header=ttk.Frame(panel)
     header.pack(fill="x",pady=(0,6))
     ttk.Label(header,text="Công cụ",style="Section.TLabel").pack(side="left")
-    def planner():
+    def planner(*,initial_command=None,initial_recovery=False):
         try:
             from planner_gui import open_planner
             def import_clips(paths,new_ratio):
@@ -1849,10 +2687,24 @@ def gui(smoke=False):
                 ratio.set(new_ratio);reverse.set(False);manual_order.set(False);refresh()
                 set_status(f"Đã nhập {len(files)} clip theo thứ tự cảnh. Kiểm tra âm thanh/phụ đề rồi xuất MP4.","success")
                 return True
+            def linked_export(path,owner,guard,close_planner,workspace,folder,hint):
+                from planning_workspace import make_draft_project_guard
+                from quality_check import verify_linked_draft_export
+                try:
+                    if make_draft_project_guard(hint)!=guard:raise ProjectVerificationError("Liên kết nháp không khớp tệp đã chọn.")
+                    def recheck(project,cancelled):
+                        return verify_linked_draft_export(workspace,folder,hint,project,cancelled)
+                    return handoff_checked_draft_export(
+                        lambda:open_project_ui(path,owner=owner,journal_guard=guard),snapshot_project,close_planner,
+                        lambda source:checked_export_ui(expected_source=source,planning_check=recheck))
+                except (RuntimeError,OSError,ValueError,TypeError) as error:
+                    messagebox.showerror("Không tiếp tục xuất nháp",str(error),parent=root);return False
             from production_memory import audio_context
             open_planner(root,UI_COLORS,ratio.get(),on_clips=import_clips,
                          audio_hint=audio_context(mute.get(),audio.get(),dialogue,music_path.get()),
-                         on_editor_settings=apply_experience,on_play=open_local_video)
+                         on_editor_settings=apply_experience,on_play=open_local_video,on_open_project=lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard),
+                         on_checked_export=linked_export,initial_command=initial_command,initial_recovery=initial_recovery,
+                         lip_sync_settings=lip_sync_settings)
         except Exception as error:
             messagebox.showerror("Không mở được AI lập cảnh",str(error),parent=root)
     planner_button=ttk.Button(header,text="AI lập cảnh",command=planner)
@@ -1990,6 +2842,37 @@ def gui(smoke=False):
             set_status(f"Đã chọn giọng AI · nền gốc: {ambient_level.get()}%","success")
             return True
         open_voice_bridge(root,on_audio=use_audio,palette=UI_COLORS)
+    def local_voice_bridge(*,multi=False):
+        from local_voice_gui import open_local_voice
+        from local_dialogue_gui import open_local_dialogue
+        from local_voice_source import checked_srt_for_audio,file_signature
+        from vietnamese_voice_bridge import checked_movie_take
+        def use_audio(path,_text,*,srt=None):
+            if multi and srt is None:raise ValueError("Hội thoại nhiều vai cần SRT theo lượt.")
+            if dialogue:
+                messagebox.showwarning("Lồng tiếng theo cảnh","Đã có lời thoại từng cảnh; không thay bằng bản thu chung.",parent=root);return False
+            if srt and asr_model.get():
+                messagebox.showwarning("Phụ đề","Bỏ Whisper trước khi dùng SRT của Voice AI.",parent=root);return False
+            take=checked_movie_take(path,music_path.get())
+            sub=checked_srt_for_audio(take,srt) if srt else None
+            before=(audio.get(),subtitle_path.get(),asr_model.get(),music_path.get(),mute.get(),ambient_level.get(),voice_level.get(),dict(dialogue))
+            stamp=file_signature(take);sub_stamp=file_signature(sub) if sub else None
+            note="Dùng bản thu này làm lời thoại phim?\n"+take.name
+            if audio.get():note+="\nThay bản âm thanh chính đang chọn."
+            if sub:note+="\n"+("Thay SRT hiện tại bằng " if subtitle_path.get() else "Dùng SRT ")+sub.name
+            elif subtitle_path.get():note+="\nGiữ SRT hiện tại; kiểm tra lại mốc thời gian."
+            note+=f"\nGiữ mức nền gốc {ambient_level.get()}% và lời thoại {voice_level.get()}%."
+            if not messagebox.askyesno("Voice AI nội bộ",note,parent=root):return False
+            if before!=(audio.get(),subtitle_path.get(),asr_model.get(),music_path.get(),mute.get(),ambient_level.get(),voice_level.get(),dict(dialogue)):
+                raise ValueError("Thiết lập phim đã đổi. Chọn lại bản thu.")
+            if checked_movie_take(path,music_path.get())!=take or file_signature(take)!=stamp or (sub and (checked_srt_for_audio(take,srt)!=sub or file_signature(sub)!=sub_stamp)):
+                raise ValueError("Bản thu hoặc SRT đã đổi. Chọn lại.")
+            audio.set(str(take))
+            if sub:subtitle_path.set(str(sub))
+            mute.set(True);set_status("Đã chọn Voice AI nội bộ · giữ âm lượng đã chọn.","success")
+            return True
+        opener=open_local_dialogue if multi else open_local_voice
+        opener(root,on_audio=use_audio,palette=UI_COLORS)
     lip_sync_settings = {}  # Remember only within this application session.
     def lip_sync_dialog():
         from lip_sync_gui import open_lip_sync
@@ -1997,16 +2880,33 @@ def gui(smoke=False):
         if clip is None and len(files)==1:clip=files[0]
         take=""
         if clip in dialogue:
-            source,_=dialogue[clip]
+            source,scene_text=dialogue[clip]
+            if isinstance(scene_text,SceneDialogue):
+                messagebox.showwarning("Khẩu hình nhiều vai","Chưa hỗ trợ gán khẩu hình riêng từng nhân vật trong cùng cảnh. Không đưa toàn bộ hội thoại vào một khuôn mặt.",parent=root);return
             if isinstance(source,Path):take=str(source)
         elif len(files)==1:
             take=audio.get()
         open_lip_sync(root,video=str(clip or ""),voice=take,settings=lip_sync_settings)
+    def quick_voice():
+        from quick_voice_gui import open_quick_voice
+        try:
+            clip=selected_clip()
+            if clip is None and len(files)==1:clip=files[0]
+            open_quick_voice(root,initial_video=clip)
+        except Exception as error:messagebox.showerror("Thay giọng thoại nhanh",str(error),parent=root)
+    quick_button=ttk.Button(panel,text="Thay giọng thoại nhanh…",style="Primary.TButton",command=quick_voice)
+    quick_button.pack(fill="x",pady=(0,5))
+    ttk.Label(panel,text="Chuyên sâu · Tạo lời thoại",style="Muted.TLabel").pack(anchor="w",pady=(0,3))
+    voice_sources=ttk.Frame(panel);voice_sources.pack(fill="x",pady=(0,5))
+    local_bridge_button=ttk.Button(voice_sources,text="Voice AI nội bộ",command=local_voice_bridge)
+    local_bridge_button.pack(side="left")
+    bridge_button=ttk.Button(voice_sources,text="Giọng AI v4.0",command=voice_bridge)
+    bridge_button.pack(side="left",padx=6)
+    dialogue_bridge_button=ttk.Button(voice_sources,text="Hội thoại nhiều vai",command=lambda:local_voice_bridge(multi=True))
+    dialogue_bridge_button.pack(side="left")
     ai_row=ttk.Frame(panel);ai_row.pack(fill="x",pady=(0,5))
-    bridge_button=ttk.Button(ai_row,text="Giọng AI v4.0",command=voice_bridge)
-    bridge_button.pack(side="left")
     lip_button=ttk.Button(ai_row,text="Khẩu hình AI",command=lip_sync_dialog)
-    lip_button.pack(side="left",padx=6)
+    lip_button.pack(side="left",padx=(0,6))
     files = []
     dialogue = {}
     dialogue_label = tk.StringVar(value="Chưa có lời thoại")
@@ -2028,21 +2928,46 @@ def gui(smoke=False):
     events = queue.Queue()
     cancel = threading.Event()
     worker = None
-    controls = [planner_button,library_button,bridge_button,lip_button]
+    controls = [quick_button,planner_button,library_button,bridge_button,local_bridge_button,dialogue_bridge_button,lip_button]
     def quality_dialog(smoke=False):
         from quality_check import audit_project
         from quality_gui import open_quality
-        snapshot=EditProject(tuple(files),ratio.get(),mute.get(),reverse.get(),TRANSITIONS[transition.get()],
-            audio.get() or None,subtitle_path.get() or None,music_path.get() or None,music_volume.get(),
-            asr_model.get() or None,dict(dialogue),ambient_level.get(),voice_level.get(),manual_order.get())
+        snapshot=snapshot_project()
+        checked_inputs=None
         def review(cancel):
+            nonlocal checked_inputs
             from quality_lessons import append_reminders,lesson_path,load_lessons
+            before=None
+            try:before=command_input_manifest(snapshot)
+            except (OSError,ValueError):pass
             report=audit_project(snapshot,engine=sys.modules[__name__],cancelled=cancel)
+            if report.suggested_transition_ms is not None:
+                try:
+                    if before is None:raise ProjectVerificationError("Không đọc được trạng thái nguồn.")
+                    verify_command_inputs(snapshot,before)
+                except ProjectVerificationError as error:
+                    report.suggested_transition_ms=None
+                    report.add("warning","command_inputs",str(error)+" Hãy kiểm tra lại trước khi áp dụng gợi ý.")
+                else:checked_inputs=before
             try:
                 append_reminders(report,load_lessons(lesson_path()),bool(snapshot.audio or snapshot.dialogue or snapshot.music or not snapshot.mute))
             except (ValueError,OSError) as error:report.add("info","memory_unavailable","Không đọc được nhắc việc chất lượng: "+str(error))
             return report
-        open_quality(root,UI_COLORS,review,smoke=smoke)
+        def apply_transition(parent,report):
+            try:
+                new_ms=approved_transition_update(snapshot,snapshot_project(),checked_inputs,report.suggested_transition_ms)
+                label=next(k for k,v in TRANSITIONS.items() if v==new_ms)
+                if not messagebox.askyesno("Áp dụng chuyển cảnh",
+                    f"Đổi chuyển cảnh thành: {label}?\nChỉ đổi chuyển cảnh, không sửa nguồn. Mốc hình có thể đổi; cần kiểm tra lại lời thoại và SRT.",parent=parent):
+                    return False
+                approved_transition_update(snapshot,snapshot_project(),checked_inputs,new_ms)
+                transition.set(label)
+                set_status("Đã đổi chuyển cảnh. Hãy kiểm tra lại trước khi dựng.","success")
+                return True
+            except (ProjectVerificationError,OSError,ValueError) as error:
+                messagebox.showwarning("Chưa áp dụng gợi ý",str(error),parent=parent)
+                return False
+        open_quality(root,UI_COLORS,review,smoke=smoke,on_apply_transition=apply_transition)
     quality_button=ttk.Button(ai_row,text="Kiểm tra",command=quality_dialog)
     quality_button.pack(side="left");controls.append(quality_button)
     last_experience=None
@@ -2068,6 +2993,7 @@ def gui(smoke=False):
     experience_button.pack(side="left",padx=(6,0));controls.append(experience_button)
     project_name=tk.StringVar(value="Chưa lưu dự án")
     project_baseline=None
+    last_timeline_edit=None
     project_display="Chưa lưu dự án"
     project_row=ttk.Frame(panel);project_row.pack(fill="x",pady=(0,5))
     def snapshot_project():
@@ -2078,11 +3004,12 @@ def gui(smoke=False):
         label=("• Chưa lưu thay đổi" if project_has_unsaved_changes(snapshot_project(),project_baseline)
                else project_display)
         if project_name.get()!=label:project_name.set(label)
-    def save_project_ui():
+    def save_project_ui(owner=None):
+        owner=owner or root
         nonlocal project_baseline,project_display
         if not files:
-            messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=root);return False
-        path=filedialog.asksaveasfilename(parent=root,defaultextension=".cstudio.json",initialfile="Creative-Studio.cstudio.json",
+            messagebox.showwarning("Chưa có clip","Chọn ít nhất một clip trước khi lưu dự án.",parent=owner);return False
+        path=filedialog.asksaveasfilename(parent=owner,defaultextension=".cstudio.json",initialfile="Creative-Studio.cstudio.json",
             filetypes=[("Dự án Creative Studio","*.cstudio.json")])
         if not path:return False
         try:
@@ -2092,37 +3019,76 @@ def gui(smoke=False):
             update_project_indicator();set_status("Đã lưu thiết lập dự án: "+str(saved)+record_recent_project(saved),"success")
             return True
         except Exception as error:
-            messagebox.showerror("Không lưu được dự án",str(error),parent=root);return False
-    def confirm_unsaved():
+            messagebox.showerror("Không lưu được dự án",str(error),parent=owner);return False
+    def confirm_unsaved(owner=None):
+        owner=owner or root
         return allow_project_replacement(snapshot_project(),project_baseline,
             lambda:messagebox.askyesnocancel("Dự án chưa lưu",
                 "Thiết lập dựng phim đã thay đổi. Lưu một bản dự án mới trước khi tiếp tục?\n"
-                "Có: lưu bản mới. Không: bỏ thay đổi chưa lưu. Hủy: giữ dự án đang mở.",parent=root),
-            save_project_ui)
-    def open_project_ui():
-        nonlocal project_baseline,project_display
-        path=choose_recent_project(root,recent_projects_path())
-        if path is None:return
-        if not path:
-            path=filedialog.askopenfilename(parent=root,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
-        if not path:return
-        if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=root):return
+                "Có: lưu bản mới. Không: bỏ thay đổi chưa lưu. Hủy: giữ dự án đang mở.",parent=owner),
+            lambda:save_project_ui(owner))
+    def open_project_ui(path=None,*,owner=None,journal_guard=None):
+        nonlocal project_baseline,project_display,last_timeline_edit
+        owner=owner or root
+        if path is None:
+            path=choose_recent_project(owner,recent_projects_path())
+            if path is None:return False
+            if not path:path=filedialog.askopenfilename(parent=owner,filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+        if not path:return False
+        def verify_journal():
+            if journal_guard is None:return
+            from comfy_bridge import MovieRecoveryProjectGuard
+            from planning_workspace import PlanningDraftGuard
+            if not isinstance(journal_guard,(MovieRecoveryProjectGuard,PlanningDraftGuard)) or journal_guard.verify()!=Path(path):
+                raise ProjectVerificationError("Dự án không khớp nhật ký đã chọn.")
+        if not messagebox.askyesno("Mở dự án","Chỉ mở dự án bạn tin cậy. Phần mềm sẽ kiểm tra đường dẫn tệp/mô hình trên máy, không chạy AI. Nếu hợp lệ, thay thiết lập đang mở?",parent=owner):return False
         recovered={}
-        try:p=load_edit_project(path)
-        except MissingProjectMedia as error:
-            if not messagebox.askyesno("Thiếu tệp nguồn",str(error)+"\nChọn thư mục mới chứa đúng tên tệp? Chỉ tìm trực tiếp trong thư mục đã chọn.",parent=root):return
-            folder=filedialog.askdirectory(parent=root,title="Chọn thư mục nguồn mới")
-            if not folder:return
-            try:p=load_edit_project(path,recovery_folder=folder,recovered=recovered)
-            except Exception as recovery_error:
-                messagebox.showerror("Không phục hồi được (giữ nguyên dự án cũ)",str(recovery_error),parent=root);return
-            if recovered:
-                description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh nội dung.\nDự án gốc không bị thay đổi; lưu bản mới sau khi mở.\n\n"
-                description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
-                if not confirm_assembly_plan(root,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn"):return
-        except Exception as error:
-            messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=root);return
-        if not confirm_unsaved():return
+        recovery_folders=[]
+        while True:
+            try:
+                verify_journal()
+                p=load_edit_project(path,recovery_folders=recovery_folders,recovered=recovered)
+                verify_journal()
+                break
+            except MissingProjectMedia as error:
+                if len(recovery_folders)>=MAX_RECOVERY_FOLDERS:
+                    messagebox.showerror("Không phục hồi được",str(error)+"\nĐã chọn tối đa thư mục nguồn. Giữ nguyên dự án đang mở.",parent=owner);return False
+                if not messagebox.askyesno("Thiếu tệp nguồn",str(error)+
+                    f"\nChọn thêm thư mục chứa đúng tên tệp? ({len(recovery_folders)}/{MAX_RECOVERY_FOLDERS} thư mục đã chọn) Chỉ tìm trực tiếp trong thư mục đã chọn.",parent=owner):return False
+                folder=filedialog.askdirectory(parent=owner,title="Chọn thêm thư mục nguồn mới")
+                if not folder:return False
+                try:canonical=project_path(Path(folder).expanduser().absolute())
+                except (ValueError,OSError) as invalid:
+                    messagebox.showerror("Không đọc được thư mục",str(invalid),parent=owner);return False
+                if canonical in recovery_folders:
+                    messagebox.showwarning("Đã chọn thư mục","Thư mục này đã được tìm. Hãy chọn thư mục khác chứa tệp còn thiếu.",parent=owner)
+                    continue
+                recovery_folders.append(canonical)
+            except Exception as error:
+                messagebox.showerror("Không mở được dự án (giữ nguyên thiết lập cũ)",str(error),parent=owner);return False
+        if recovered:
+            try:recovery_guard=command_input_manifest(p)
+            except (OSError,ValueError) as error:
+                messagebox.showerror("Không xác minh được nguồn phục hồi",str(error),parent=owner);return False
+            description="Kiểm tra các đường dẫn thay thế bên dưới. Chỉ khớp tên tệp, chưa xác minh đúng nội dung nguồn cũ.\nCó thể kiểm tra kỹ thuật trước khi mở bản nháp; dữ liệu gốc không đổi. Lưu bản mới sau khi mở.\n\n"
+            description+="\n\n".join(f"{old}\n→ {new}" for old,new in recovered.items())
+            def review_recovery(cancel):
+                verify_journal()
+                report=audit_recovered_project(path,recovery_folders,p,recovered,recovery_guard,cancel)
+                verify_journal()
+                return report
+            if not confirm_assembly_plan(owner,"Mở bản phục hồi",description,title="Xác nhận phục hồi nguồn",
+                check_task=review_recovery,check_title="Kiểm tra nguồn phục hồi",allow_draft_open=True):return False
+        if not confirm_unsaved(owner):return False
+        try:
+            verify_journal()
+            if recovered:verify_recovered_project(path,recovery_folders,p,recovered,recovery_guard)
+            elif journal_guard is not None and load_edit_project(path)!=p:
+                raise ProjectVerificationError("Đường dẫn nguồn đã thay đổi trong lúc xác nhận; mở lại nhật ký.")
+            verify_journal()
+        except (RuntimeError,OSError,ValueError,TypeError) as error:
+            messagebox.showerror("Nguồn phục hồi đã thay đổi",str(error),parent=owner);return False
+        last_timeline_edit=None
         files[:]=p.clips;ratio.set(p.ratio);mute.set(p.mute);reverse.set(p.reverse);manual_order.set(p.manual_order)
         transition.set(next(k for k,v in TRANSITIONS.items() if v==p.transition_ms))
         audio.set(str(p.audio or ""));subtitle_path.set(str(p.subtitles or ""))
@@ -2136,7 +3102,10 @@ def gui(smoke=False):
         project_display="Đã mở: "+Path(path).name
         update_project_indicator();refresh()
         if recovered:set_status(f"Đã nối lại {len(recovered)} nguồn. Kiểm tra nội dung và lưu dự án mới trước khi đóng.","success")
+        elif journal_guard is not None:
+            set_status(f"Đã mở dự án phục hồi: {len(files)} clip. Dùng Xuất dự án đang mở để kiểm tra và xuất; kết quả lịch sử không cấp phép xuất."+record_recent_project(path),"success")
         else:set_status(f"Đã mở dự án: {len(files)} clip. Kiểm tra thiết lập rồi xuất MP4."+record_recent_project(path),"success")
+        return True
     open_project_button=ttk.Button(project_row,text="Mở dự án",command=open_project_ui);open_project_button.pack(side="left")
     save_project_button=ttk.Button(project_row,text="Lưu dự án mới",command=save_project_ui);save_project_button.pack(side="left",padx=6)
     project_label=ttk.Label(project_row,textvariable=project_name,style="Muted.TLabel",width=1)
@@ -2197,13 +3166,13 @@ def gui(smoke=False):
         try:open_local_video(last_movie)
         except Exception as error:messagebox.showerror("Không mở được phim",str(error),parent=root)
     def launch_preview():
-        nonlocal preview_busy,preview_pending
+        nonlocal preview_busy,preview_pending,preview_thread
         if preview_busy or preview_pending is None or (worker and worker.is_alive()):return
         path=preview_pending;preview_pending=None;preview_busy=True
         def task():
             try:preview_events.put((path,clip_preview(path),None))
             except Exception as error:preview_events.put((path,None,str(error)))
-        threading.Thread(target=task,daemon=True).start()
+        preview_thread=threading.Thread(target=task,daemon=True);preview_thread.start()
     def request_preview(*_):
         nonlocal preview_current,preview_pending
         path=selected_clip();preview_current=path;preview_pending=None
@@ -2261,11 +3230,13 @@ def gui(smoke=False):
         button.pack(side="left",padx=(0,4));controls.append(button)
     ttk.Label(order_row,textvariable=order_label,style="Muted.TLabel").pack(side="left",padx=4)
     def update_selection(incoming,mode):
+        nonlocal last_timeline_edit
         try:
             selected,kept,lost=update_clip_selection(files,incoming,dialogue,mode,preserve_order=manual_order.get())
             if lost and not messagebox.askyesno("Bỏ lời thoại",
                 f"{lost} cảnh bị bỏ khỏi danh sách sẽ mất thiết lập lời thoại. Các cảnh còn lại giữ nguyên. Tiếp tục?",parent=root):
                 return
+            if mode=="replace" or selected!=files:last_timeline_edit=None
             files[:]=selected
             if mode=="replace" or not files:manual_order.set(False)
             dialogue.clear();dialogue.update(kept)
@@ -2406,19 +3377,23 @@ def gui(smoke=False):
         if not files:
             messagebox.showwarning("Chưa có clip","Chọn clip video trước.");return
         window=tk.Toplevel(root);window.title("Lồng tiếng và phụ đề theo cảnh")
-        window.geometry("640x550");window.transient(root);window.grab_set()
+        window.geometry("720x580");window.transient(root);window.grab_set()
         body=ttk.Frame(window,padding=16);body.pack(fill="both",expand=True)
         working=dict(dialogue)
         paths=ordered_inputs(files,reverse.get(),preserve_order=manual_order.get())
         labels=[f"{i+1}. {p.name}" for i,p in enumerate(paths)]
         selected=tk.StringVar(value=labels[0])
         voice=tk.StringVar();line=tk.StringVar();count=tk.StringVar();speaker=tk.StringVar(value="0")
+        timed_caption=None
         ttk.Label(body,text="Chọn cảnh, giọng đọc và lời thoại tương ứng.",style="Section.TLabel",wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Chọn bản thu, Piper hoặc Giọng AI v4.0. Lưu từng cảnh; tiếng nền gốc theo mức đã chọn ở màn hình chính.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
+        ttk.Label(body,text="Chọn Voice AI nội bộ, Giọng AI v4.0, Piper hoặc bản thu. Lưu từng cảnh; tiếng nền gốc theo mức đã chọn ở màn hình chính.",wraplength=570,style="Muted.TLabel").pack(anchor="w",pady=6)
         combo=ttk.Combobox(body,textvariable=selected,values=labels,state="readonly");combo.pack(fill="x")
         def current():return paths[labels.index(selected.get())]
         def show_choice(v,t):
-            line.set(t)
+            nonlocal timed_caption
+            timed_caption=t if isinstance(t,SceneDialogue) else None
+            line.set(f"{len(t.cues)} mốc phụ đề · {t.end_ms/1000:.2f}s (bản thu nhiều vai)" if timed_caption else t)
+            entry.configure(state="readonly" if timed_caption else "normal")
             if isinstance(v,LocalVoice):
                 voice.set(str(v.model));speaker.set(str(v.speaker))
                 try:
@@ -2430,7 +3405,7 @@ def gui(smoke=False):
                 voice.set(str(v));speaker.set("0");speaker_box.configure(state="disabled",values=["0"])
         def draft():
             v=voice.get()
-            return (LocalVoice(Path(v),int(speaker.get())) if Path(v).suffix.lower()==".onnx" else v,line.get())
+            return (LocalVoice(Path(v),int(speaker.get())) if Path(v).suffix.lower()==".onnx" else v,timed_caption if timed_caption else line.get())
         def comparable(v,t):
             return (v if isinstance(v,LocalVoice) else str(v),t)
         def load_scene(*_):
@@ -2447,12 +3422,12 @@ def gui(smoke=False):
         combo.bind("<<ComboboxSelected>>",scene_changed)
         def pick_voice():
             path=filedialog.askopenfilename(parent=window,filetypes=[("Âm thanh","*.mp3 *.wav *.m4a *.aac *.flac *.ogg")])
-            if path:show_choice(path,line.get())
+            if path:show_choice(path,"" if timed_caption else line.get())
         def pick_model():
             path=filedialog.askopenfilename(parent=window,filetypes=[("Mô hình Piper","*.onnx")])
             if not path:return
             try:
-                model,_,_=vietnamese_model(path);piper_command();show_choice(LocalVoice(model),line.get())
+                model,_,_=vietnamese_model(path);piper_command();show_choice(LocalVoice(model),"" if timed_caption else line.get())
             except Exception as error:messagebox.showerror("Giọng cục bộ chưa sẵn sàng",str(error),parent=window)
         def pick_external_voice():
             from voice_bridge_gui import open_voice_bridge
@@ -2463,15 +3438,71 @@ def gui(smoke=False):
                 validated=validate_dialogue(paths,{target:(path,text)})[target]
                 show_choice(*validated)
                 return True
-            open_voice_bridge(window,on_audio=use_take,initial_text=line.get(),scene=True,palette=UI_COLORS)
+            open_voice_bridge(window,on_audio=use_take,initial_text="" if timed_caption else line.get(),scene=True,palette=UI_COLORS)
+        def pick_local_voice():
+            from local_voice_gui import open_local_voice
+            from local_voice_source import file_signature
+            target=current();before=draft()
+            def use_take(path,text):
+                if current()!=target or draft()!=before:raise ValueError("Cảnh hoặc bản nháp đã đổi. Chọn lại.")
+                validated=validate_dialogue(paths,{target:(path,text)})[target]
+                stamp=file_signature(path)
+                if not messagebox.askyesno("Voice AI nội bộ","Gán bản thu vào cảnh đang chọn? Bấm Lưu cảnh để giữ thiết lập.",parent=window):return False
+                if current()!=target or draft()!=before or file_signature(path)!=stamp:
+                    raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
+                show_choice(*validated)
+                return True
+            from local_dialogue_source import scene_dialogue_budget
+            budget=None
+            try:budget=scene_dialogue_budget(target,paths.index(target),len(paths),TRANSITIONS[transition.get()])
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+            open_local_voice(window,on_audio=use_take,initial_text="" if timed_caption else line.get(),scene=True,palette=UI_COLORS,scene_budget=budget)
+        def pick_scene_dialogue():
+            from local_dialogue_gui import open_local_dialogue
+            from scene_dialogue import from_srt
+            from quality_check import duration as media_duration
+            from local_voice_source import file_signature
+            target=current();before=draft();settings=(reverse.get(),manual_order.get(),transition.get())
+            def use_take(path,_text,*,srt=None):
+                if srt is None:raise ValueError("Thiếu SRT hội thoại.")
+                if current()!=target or draft()!=before or (reverse.get(),manual_order.get(),transition.get())!=settings:
+                    raise ValueError("Cảnh hoặc thiết lập đã đổi. Chọn lại.")
+                timed=from_srt(path,srt)
+                checked=validate_dialogue(paths,{target:(path,timed)})[target]
+                stamps=(file_signature(path),file_signature(srt),file_signature(target))
+                ffprobe=executable("ffprobe")
+                vid=probe(target,ffprobe);rec=probe(path,ffprobe)
+                length=media_duration(next(x for x in rec["streams"] if x.get("codec_type")=="audio"),rec)
+                clip_len=media_duration(next(x for x in vid["streams"] if x.get("codec_type")=="video" and not x.get("disposition",{}).get("attached_pic")),vid)
+                if length is None or clip_len is None:raise ValueError("Chưa xác định được thời lượng cảnh/bản thu.")
+                index=paths.index(target);fade=TRANSITIONS[settings[2]]/1000
+                available=clip_len-fade*((index>0)+(index<len(paths)-1))
+                if length>available+.033:raise ValueError(f"Bản thu {length:.2f}s dài hơn phần cảnh {available:.2f}s. Rút ngắn hội thoại hoặc giảm chuyển cảnh.")
+                timed.check_duration(round(length*1000),round(available*1000))
+                if not messagebox.askyesno("Hội thoại theo cảnh",f"Gán {len(timed.cues)} lượt thoại vào cảnh {index+1}?\nBản thu {length:.2f}s / phần cảnh {available:.2f}s.\nLời thoại cũ của cảnh sẽ được thay khi áp dụng.",parent=window):return False
+                if current()!=target or draft()!=before or (reverse.get(),manual_order.get(),transition.get())!=settings or stamps!=(file_signature(path),file_signature(srt),file_signature(target)) or from_srt(path,srt)!=timed:
+                    raise ValueError("Cảnh hoặc bản thu đã đổi. Chọn lại.")
+                show_choice(*checked)
+                return True
+            from local_dialogue_source import scene_dialogue_budget,make_scene_preview
+            scene_index=paths.index(target);fade_ms=TRANSITIONS[settings[2]]
+            budget=None;preview_spec=None
+            try:
+                budget=scene_dialogue_budget(target,scene_index,len(paths),fade_ms)
+                if budget is not None:preview_spec=make_scene_preview(target,scene_index,len(paths),fade_ms,ratio.get(),ambient_level.get(),voice_level.get())
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError):pass
+            open_local_dialogue(window,on_audio=use_take,palette=UI_COLORS,scene=True,scene_budget=budget,scene_preview=preview_spec)
         voice_row=ttk.Frame(body);voice_row.pack(fill="x",pady=(8,0))
         ttk.Button(voice_row,text="Chọn bản thu",command=pick_voice).pack(side="left")
         ttk.Button(voice_row,text="Piper",command=pick_model).pack(side="left",padx=6)
         ttk.Button(voice_row,text="Giọng AI v4.0",command=pick_external_voice).pack(side="left",padx=(0,6))
-        ttk.Label(voice_row,text="Mã giọng:").pack(side="left")
-        speaker_box=ttk.Combobox(voice_row,textvariable=speaker,values=["0"],state="disabled",width=5)
-        speaker_box.pack(side="left",padx=6)
+        ttk.Button(voice_row,text="Voice AI nội bộ",command=pick_local_voice).pack(side="left",padx=(0,6))
+        multi_row=ttk.Frame(body);multi_row.pack(fill="x",pady=(6,0))
+        ttk.Button(multi_row,text="Hội thoại nhiều vai cho cảnh…",command=pick_scene_dialogue).pack(side="left")
         saved_row=ttk.Frame(body);saved_row.pack(fill="x",pady=(8,0))
+        ttk.Label(saved_row,text="Mã Piper:").pack(side="right")
+        speaker_box=ttk.Combobox(saved_row,textvariable=speaker,values=["0"],state="disabled",width=5)
+        speaker_box.pack(side="right",padx=6)
         saved=tk.StringVar()
         try:
             profiles=load_voice_library(voice_library_path())
@@ -2481,11 +3512,11 @@ def gui(smoke=False):
         saved_box.pack(side="left",padx=(0,6))
         def use_saved():
             if saved.get() not in profiles:return
-            try:show_choice(checked_voice(profiles[saved.get()]),line.get())
+            try:show_choice(checked_voice(profiles[saved.get()]),"" if timed_caption else line.get())
             except Exception as error:messagebox.showerror("Giọng đã lưu không hợp lệ",str(error),parent=window)
         ttk.Button(saved_row,text="Dùng giọng đã lưu",command=use_saved).pack(side="left")
         ttk.Label(body,textvariable=voice,wraplength=570).pack(anchor="w")
-        ttk.Label(body,text="Lời thoại cần đọc (tối đa 160 ký tự; bỏ tên nhân vật nếu không đọc)",wraplength=570).pack(anchor="w",pady=(8,0))
+        ttk.Label(body,text="Lời thoại một vai (tối đa 160 ký tự) hoặc mốc hội thoại nhiều vai đã gán",wraplength=570).pack(anchor="w",pady=(8,0))
         entry=tk.Entry(body,textvariable=line,bg=c["field"],fg=c["text"],insertbackground=c["text"],font=("Segoe UI",11));entry.pack(fill="x",ipady=6)
         def store_scene():
             try:
@@ -2552,44 +3583,53 @@ def gui(smoke=False):
     music_slider,music_readout=volume_slider(music_row,music_volume,"Âm lượng",90)
     ttk.Label(music_row,textvariable=music_name,width=1,style="Muted.TLabel").pack(side="left",fill="x",expand=True,padx=6)
     controls.extend([music_button,music_clear])
-    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None):
+    def start(plan=None, *, preview=False, dialogue_override=None,media_override=None,output_override=None,command_source=None,input_guard=None,initial_output_name="Creative-Studio.mp4",resume_receipt=None,resume_evidence=None,expected_editor=None,planning_check=None,forbidden_output=None):
         nonlocal worker
-        if not files:
+        if worker and worker.is_alive():return
+        if expected_editor is not None and snapshot_project()!=expected_editor:
+            messagebox.showwarning("Dự án đã thay đổi","Kiểm tra lại dự án đang mở trước khi xuất.",parent=root);return
+        source=command_source if command_source is not None else snapshot_project()
+        selected_files=list(source.clips)
+        if not selected_files:
             messagebox.showwarning("Chưa có clip", "Hãy chọn clip trước.")
             return
-        fade_ms=plan.transition_ms if plan else TRANSITIONS[transition.get()]
-        if fade_ms and len(files)<2:
+        fade_ms=plan.transition_ms if plan else source.transition_ms
+        if fade_ms and len(selected_files)<2:
             messagebox.showwarning("Chuyển cảnh","Cần ít nhất 2 clip.");return
-        if fade_ms and not plan and not messagebox.askyesno("Xác nhận mờ chồng",f"Phim ngắn hơn {(len(files)-1)*fade_ms/1000:g} giây. Âm thanh mới và SRT cần khớp thời gian mới. Tiếp tục?"):
+        if fade_ms and not plan and not messagebox.askyesno("Xác nhận mờ chồng",f"Phim ngắn hơn {(len(selected_files)-1)*fade_ms/1000:g} giây. Âm thanh mới và SRT cần khớp thời gian mới. Tiếp tục?"):
             return
         dest = None
         if not preview:
             if output_override is not None:
-                try:dest=prepare_command_output(files,output_override,save_plan=bool(plan and plan.save_plan))
+                try:dest=prepare_command_output(selected_files,output_override,save_plan=bool(plan and plan.save_plan))
                 except (ValueError,OSError) as error:messagebox.showerror("Không chọn được nơi xuất",str(error),parent=root);return
             else:
-                dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile="Creative-Studio.mp4")
+                dest = filedialog.asksaveasfilename(defaultextension=".mp4", filetypes=[("MP4", "*.mp4")], initialfile=initial_output_name)
             if not dest:
                 return
+            if expected_editor is not None and snapshot_project()!=expected_editor:
+                messagebox.showwarning("Dự án đã thay đổi","Thiết lập đã đổi trong lúc chọn nơi xuất. Kiểm tra lại trước khi dựng.",parent=root);return
+            if forbidden_output is not None and Path(dest).resolve()==Path(forbidden_output).resolve():
+                messagebox.showwarning("Chọn tên mới","Không dùng lại đường dẫn MP4 của nhật ký cũ.",parent=root);return
             if Path(dest).exists():
                 messagebox.showwarning("Chọn tên mới", "Không ghi đè video đã có.")
                 return
         resolved=media_override if media_override is not None else {
-            "audio":(audio.get() or None) if not plan or plan.use_audio else None,
-            "subtitles":(subtitle_path.get() or None) if not plan or plan.use_subtitles else None,
-            "music":(music_path.get() or None) if not plan or plan.use_music else None}
-        values=(list(files),dest,plan.ratio if plan else ratio.get(),plan.mute if plan else mute.get(),
-                resolved["audio"],plan.reverse if plan else reverse.get())
+            "audio":source.audio if not plan or plan.use_audio else None,
+            "subtitles":source.subtitles if not plan or plan.use_subtitles else None,
+            "music":source.music if not plan or plan.use_music else None}
+        values=(selected_files,dest,plan.ratio if plan else source.ratio,plan.mute if plan else source.mute,
+                resolved["audio"],plan.reverse if plan else source.reverse)
         captions=resolved["subtitles"]
-        selected_dialogue=dict(dialogue if dialogue_override is None else dialogue_override)
-        selected_asr=(asr_model.get() or None) if not plan or plan.use_asr else None
+        selected_dialogue=dict((source.dialogue or {}) if dialogue_override is None else dialogue_override)
+        selected_asr=source.asr_model if not plan or plan.use_asr else None
         if selected_asr and (captions or selected_dialogue or (values[3] and not values[4])):
             messagebox.showwarning("Phụ đề tự động","Cần giữ âm thanh gốc hoặc chọn âm thanh mới; không dùng đồng thời SRT/lời thoại theo cảnh.");return
         selected_music=resolved["music"]
-        selected_volume=plan.music_volume if plan else music_volume.get()
-        selected_ambient=plan.ambient_volume if plan else ambient_level.get()
-        selected_voice=plan.voice_volume if plan else voice_level.get()
-        selected_manual_order=plan.preserve_order if plan else manual_order.get()
+        selected_volume=plan.music_volume if plan else source.music_volume
+        selected_ambient=plan.ambient_volume if plan else source.ambient_volume
+        selected_voice=plan.voice_volume if plan else source.voice_volume
+        selected_manual_order=plan.preserve_order if plan else source.manual_order
         if selected_dialogue and (values[4] or captions or not values[3]):
             messagebox.showwarning("Lồng tiếng theo cảnh","Tắt tiếng gốc và bỏ MP3/SRT chung, hoặc bỏ lời thoại theo cảnh.");return
         if preview:
@@ -2611,13 +3651,34 @@ def gui(smoke=False):
         stop_button.configure(state="normal")
         def task():
             saved_plan=None
+            history_warning=""
+            journal=encoded_receipt=None
             try:
+                project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue) if plan else None
+                guard=input_guard
+                if project is not None and guard is None:
+                    events.put(("status","Đang ghi nhận SHA-256 toàn bộ nguồn cho lệnh dựng…"))
+                    guard=command_input_manifest(project,full=True,cancelled=cancel)
+                def check_source():
+                    if guard is not None:verify_command_inputs(project,guard,cancel)
+                    if planning_check is not None:planning_check(project,cancel)
+                    if resume_receipt is not None:
+                        verify_saved_render_resume(resume_receipt)
+                        verify_saved_source_evidence(resume_receipt,resume_evidence)
+                if input_guard is not None or planning_check is not None:check_source()
                 if plan and plan.save_plan:
                     if cancel.is_set():raise RuntimeError("Đã dừng.")
-                    project=command_project_snapshot(plan,values[0],audio=values[4],subtitles=captions,music=selected_music,asr_model=selected_asr,dialogue=selected_dialogue)
-                    saved_plan=save_paired_command_project(values[1],project)
-                    events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"))
-                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order)
+                    saved_plan,history_warning=save_command_recovery(values[1],project)
+                    events.put(("status",f"Đã lưu kế hoạch: {saved_plan}"+history_warning))
+                if saved_plan is not None:check_source()
+                if saved_plan is not None and input_guard is not None:
+                    try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project,source_guard=guard,cancelled=cancel)
+                    except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được nhật ký chuẩn bị: "+str(error)
+                assembled = assemble(*values, progress=lambda s: events.put(("status", s)), cancelled=cancel,subtitles=captions,transition_ms=fade_ms,dialogue=selected_dialogue,music=selected_music,music_volume=selected_volume,asr_model=selected_asr,ambient_volume=selected_ambient,preview=preview,voice_volume=selected_voice,review_info=review_info,preserve_order=selected_manual_order,
+                    source_check=check_source if guard is not None or planning_check is not None else None)
+                if journal is not None:
+                    try:encoded_receipt=record_render_encoded(journal,assembled,used_settings["settings"],review_info)
+                    except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được mốc xuất: "+str(error)
                 baseline=None
                 if not preview:
                     try:
@@ -2630,11 +3691,15 @@ def gui(smoke=False):
                     try:
                         report=command_output_review(assembled,used_settings["settings"],review_info,cancel)
                         review_text=report.text();review_warning=bool(report.counts()["error"] or report.counts()["warning"])
+                        if not report.counts()["error"]:check_source()
+                        if encoded_receipt is not None and not cancel.is_set():
+                            try:record_render_review(encoded_receipt,report)
+                            except (OSError,ValueError,RuntimeError) as error:history_warning+="\nKhông lưu được mốc kiểm tra: "+str(error)
                     except Exception as error:
                         review_text="MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: "+str(error);review_warning=True
-                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[]),review_text,review_warning)))
+                events.put(("preview_done",str(assembled)) if preview else ("done",(str(assembled),used_settings,baseline,review_info.get("inputWarnings",[])+([history_warning.strip()] if history_warning else []),review_text,review_warning)))
             except Exception as e:
-                events.put(("error", str(e)+(f"\nKế hoạch đã lưu: {saved_plan}" if saved_plan else "")))
+                events.put(("error", str(e)+(f"\nKế hoạch đã lưu: {saved_plan}" if saved_plan else "")+history_warning))
         worker = threading.Thread(target=task, daemon=True)
         worker.start()
     ttk.Separator(footer,orient="horizontal").pack(fill="x",pady=(0,8))
@@ -2644,49 +3709,347 @@ def gui(smoke=False):
     start_button.pack(side="left")
     preview_button=ttk.Button(buttons,text="Xem thử phim",command=lambda:start(preview=True))
     preview_button.pack(side="left",padx=(8,0));controls.append(preview_button)
-    last_command=None
-    def command_dialog():
-        nonlocal last_command
-        if not files:
-            messagebox.showwarning("Chưa có clip","Chọn clip trước.");return
-        initial=last_command[1] if last_command and last_command[0]==tuple(files) else f"Dựng {len(files)} clip; xuất MP4"
+    last_commands={}
+    def command_dialog(from_folder=False,*,initial_command=None):
+        if worker and worker.is_alive():return
+        if from_folder or not files:
+            folder=filedialog.askdirectory(parent=root,title="Chọn thư mục riêng chứa clip cần dựng")
+            if not folder:return
+            try:source=folder_command_source(folder)
+            except (ValueError,OSError) as error:
+                messagebox.showerror("Không đọc được thư mục clip",str(error),parent=root);return
+            from_folder=True
+        else:source=snapshot_project()
+        base_source=source
+        source_files=source.clips
+        key=(from_folder,source_files)
+        initial=initial_command or last_commands.get(key)
+        if initial is None:
+            initial=("Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất"
+                     if from_folder else f"Dựng {len(source_files)} clip; xuất MP4")
         while True:
             command=choose_assembly_command(root,initial,voice_library_path().with_name("commands.json"))
             if command is None:return
             initial=command
             try:
-                plan=parse_command(command,len(files),ratio.get(),mute.get(),reverse.get(),bool(audio.get()),bool(subtitle_path.get()),TRANSITIONS[transition.get()],bool(music_path.get()),bool(asr_model.get()),preserve_order=manual_order.get(),music_volume=music_volume.get(),ambient_volume=ambient_level.get(),voice_volume=voice_level.get(),dialogue=bool(dialogue))
+                source=base_source
+                sequence_description=""
+                if is_timeline_render_command(command):
+                    plan,source,sequence_description=prepare_timeline_render_command(command,source)
+                else:plan=parse_project_command(command,source)
+                source_files=source.clips
+                source_dialogue=source.dialogue or {}
                 folder=None;script=None
-                if plan.piper_manifest and len(dialogue)<len(files):
-                    if not plan.choose_dialogue_script:script=default_piper_manifest(files)
+                if plan.piper_manifest and len(source_dialogue)<len(source_files):
+                    if not plan.choose_dialogue_script:script=default_piper_manifest(source_files)
                     if script is None:
                         script=filedialog.askopenfilename(parent=root,title="Chọn danh sách cảnh TXT",filetypes=[("TXT","*.txt")])
                         if not script:return
-                elif plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in files})>1) and len(dialogue)<len(files):
+                elif plan.auto_dialogue and (plan.choose_dialogue_folder or len({Path(p).parent for p in source_files})>1) and len(source_dialogue)<len(source_files):
                     folder=filedialog.askdirectory(parent=root,title="Chọn thư mục lời thoại cho các clip")
                     if not folder:return
-                effective_dialogue=resolve_command_dialogue(plan,files,dialogue,folder,script=script)
-                media=resolve_command_media(plan,files,audio=audio.get(),subtitles=subtitle_path.get(),music=music_path.get())
-                mode,description=describe_assembly_plan(plan,ordered_inputs(files,plan.reverse,preserve_order=plan.preserve_order),
-                    **media,asr_model=asr_model.get(),dialogue=effective_dialogue)
-                if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
-                output=resolve_command_output(plan,files)
-                if output is not None:
-                    description=f"Nơi xuất: {output}\n"+description
-                    if plan.save_plan:description=f"Kế hoạch: {paired_command_project(output)}\n"+description
-                snapshot=command_project_snapshot(plan,files,**media,asr_model=asr_model.get(),dialogue=effective_dialogue)
+                effective_dialogue=resolve_command_dialogue(plan,source_files,source_dialogue,folder,script=script)
+                media=resolve_command_media(plan,source_files,audio=source.audio,subtitles=source.subtitles,music=source.music)
+                output=resolve_command_output(plan,source_files)
+                def describe_current_plan(candidate):
+                    mode,description=describe_assembly_plan(candidate,ordered_inputs(source_files,candidate.reverse,preserve_order=candidate.preserve_order),
+                        **media,asr_model=source.asr_model,dialogue=effective_dialogue)
+                    if script is not None:description=f"Danh sách lời thoại: {Path(script).name}\n"+description
+                    if output is not None:
+                        description=f"Nơi xuất: {output}\n"+description
+                        if candidate.save_plan:description=f"Kế hoạch: {paired_command_project(output)}\n"+description
+                    if from_folder:
+                        description=f"Nguồn riêng: {source_files[0].parent}\nKhông thay đổi dự án đang mở.\n"+description
+                    return mode,sequence_description+description
+                mode,description=describe_current_plan(plan)
+                snapshot=command_project_snapshot(plan,source_files,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+                checked_inputs=None
+                repair_guard=None
+                revised=False
                 def review_command(cancel_event):
-                    return audit_command_plan(snapshot,cancel_event)
+                    nonlocal checked_inputs,repair_guard
+                    checked_snapshot=snapshot
+                    checked_inputs=repair_guard=None
+                    report,guard,can_repair=audit_command_with_repair_guard(checked_snapshot,cancel_event)
+                    if checked_snapshot is snapshot and not cancel_event.is_set():
+                        checked_inputs,repair_guard=guard,can_repair
+                    return report
+                def revise(parent,report):
+                    nonlocal plan,snapshot,checked_inputs,repair_guard,revised
+                    try:
+                        new_plan,new_snapshot=revised_command_transition(plan,snapshot,repair_guard,report.suggested_transition_ms)
+                        label=next(k for k,v in TRANSITIONS.items() if v==new_plan.transition_ms)
+                        if not messagebox.askyesno("Đổi kế hoạch theo lệnh",
+                            f"Đổi chuyển cảnh thành: {label}?\nChỉ sửa kế hoạch này, không sửa câu lệnh đã lưu hoặc dự án đang mở. Cần kiểm tra lại trước khi dựng.",parent=parent):
+                            return None
+                        new_plan,new_snapshot=revised_command_transition(plan,snapshot,repair_guard,report.suggested_transition_ms)
+                        _,updated_description=describe_current_plan(new_plan)
+                        plan,snapshot=new_plan,new_snapshot
+                        checked_inputs=repair_guard=None
+                        revised=True
+                        return updated_description
+                    except (ProjectVerificationError,OSError,ValueError) as error:
+                        messagebox.showwarning("Chưa đổi kế hoạch",str(error),parent=parent)
+                        return None
                 if plan.check_only:
                     from quality_gui import open_quality
                     open_quality(root,UI_COLORS,review_command,title="Kiểm tra dự án theo lệnh (không dựng)")
                     return
-                if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before):
-                    last_command=(tuple(files),command)
-                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output)
+                if confirm_assembly_plan(root,mode,description,check_task=review_command,save_task=lambda parent:save_command_project_dialog(parent,snapshot),require_check=plan.check_before,revise_transition=revise):
+                    if plan.check_before and checked_inputs is None:
+                        raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
+                    # Remember only the most recently confirmed command in each source mode.
+                    for old_key in list(last_commands):
+                        if old_key[0]==from_folder:del last_commands[old_key]
+                    if not revised:last_commands[key]=command
+                    start(plan,preview=plan.preview_only,dialogue_override=effective_dialogue,media_override=media,output_override=output,command_source=source,input_guard=checked_inputs)
                     return
             except Exception as error:messagebox.showerror("Không thực hiện lệnh",str(error),parent=root)
-    command_button=ttk.Button(buttons,text="Dựng theo lệnh",command=command_dialog)
+    def checked_export_ui(*,expected_source=None,planning_check=None):
+        """Explicit one-step export review; never fall back to another source."""
+        if worker and worker.is_alive():return
+        source=snapshot_project()
+        if expected_source is not None and source!=expected_source:
+            messagebox.showwarning("Dự án đã thay đổi","Không xuất nháp khác với dự án vừa mở.",parent=root);return
+        if not source.clips:
+            messagebox.showwarning("Chưa có clip","Mở dự án hoặc chọn clip trước khi xuất.",parent=root);return
+        try:
+            plan,project=prepare_checked_project_export(source)
+            media={"audio":project.audio,"subtitles":project.subtitles,"music":project.music}
+            mode,description=describe_assembly_plan(plan,ordered_inputs(project.clips,plan.reverse,preserve_order=plan.preserve_order),
+                **media,asr_model=project.asr_model,dialogue=project.dialogue)
+            description="XUẤT DỰ ÁN ĐANG MỞ — giữ nguyên các thiết lập hiện tại.\nChọn tên MP4 mới sau khi kiểm tra và xác nhận. Không đổi dự án hoặc clip nguồn.\n\n"+description
+            if planning_check is not None:
+                description="NHÁP GẮN HỒ SƠ PHIM — đối chiếu lại dấu duyệt, bộ cảnh và tệp nháp trước khi xuất.\n"+description
+            checked_inputs=None
+            def review(cancel_event):
+                nonlocal checked_inputs
+                checked_inputs=None
+                try:
+                    if planning_check is not None:planning_check(project,cancel_event)
+                    report,guard=audit_guarded_command(project,cancel_event)
+                    if guard is not None and not cancel_event.is_set() and not report.counts()["error"]:
+                        if planning_check is not None:planning_check(project,cancel_event)
+                        checked_inputs=guard
+                    return report
+                except (RuntimeError,OSError,ValueError,TypeError) as error:
+                    from quality_check import Report
+                    report=Report("Kiểm tra nháp hậu kỳ")
+                    report.add("error","linked_draft",str(error))
+                    return report
+            if not confirm_assembly_plan(root,mode,description,check_task=review,require_check=True,
+                    title="Kiểm tra và xuất dự án đang mở"):return
+            if checked_inputs is None:raise ProjectVerificationError("Chưa có kết quả kiểm tra nguồn hợp lệ.")
+            if snapshot_project()!=source:raise ProjectVerificationError("Dự án đã thay đổi sau khi kiểm tra; mở lại lệnh.")
+            start(plan,dialogue_override=project.dialogue,media_override=media,command_source=project,input_guard=checked_inputs,
+                  expected_editor=source,planning_check=planning_check)
+        except (RuntimeError,OSError,ValueError,TypeError) as error:
+            messagebox.showerror("Không xuất được dự án",str(error),parent=root)
+    # Both command entry points route into existing editors or confirmations;
+    # the launcher itself never sends a prompt to a model or starts rendering.
+    quick_command=ttk.Frame(preview_panel)
+    quick_command.pack(fill="x",pady=(0,8),before=image_holder)
+    ttk.Label(quick_command,text="Lệnh Creative Studio",style="Section.TLabel").pack(anchor="w",pady=(0,3))
+    quick_row=ttk.Frame(quick_command);quick_row.pack(fill="x")
+    quick_text=tk.StringVar()
+    quick_entry=ttk.Entry(quick_row,textvariable=quick_text,width=1)
+    quick_entry.pack(side="left",fill="x",expand=True)
+    def dispatch_quick_command(route,draft):
+        if worker and worker.is_alive():return
+        if route=="timeline":mix_command_dialog(initial_command=draft)
+        elif route=="undo":undo_timeline_command()
+        elif route=="planner":planner()
+        elif route=="planning":planner(initial_command=draft)
+        elif route=="planning_resume":planner(initial_recovery=True,initial_command=draft)
+        elif route=="open_project":open_project_ui()
+        elif route=="source_check":quality_dialog()
+        elif route=="movie_check":postflight_dialog()
+        elif route=="journal":recent_movie_recovery_ui()
+        elif route=="resume":resume_saved_render_ui()
+        elif route=="checked_export":checked_export_ui()
+        elif route=="render":command_dialog(initial_command=draft)
+    def open_quick_command():
+        if worker and worker.is_alive():return
+        try:route,draft=route_quick_local_command(quick_text.get())
+        except ValueError as error:
+            messagebox.showwarning("Lệnh Creative Studio",str(error),parent=root);return
+        dispatch_quick_command(route,draft)
+    def open_command_center():
+        if worker and worker.is_alive():return
+        selected=choose_quick_local_command(root,quick_text.get())
+        if selected is None:return
+        content,route,draft=selected
+        quick_text.set(content)
+        dispatch_quick_command(route,draft)
+    command_center_button=ttk.Button(toolbar,text="Lệnh",command=open_command_center)
+    command_center_button.pack(side="right",padx=(0,6))
+    controls.append(command_center_button)
+    quick_button=ttk.Button(quick_row,text="Tiếp tục",command=open_quick_command)
+    quick_button.pack(side="right",padx=(6,0))
+    def quick_enter(_event):
+        if not quick_button.instate(["disabled"]):open_quick_command()
+        return "break"
+    quick_entry.bind("<Return>",quick_enter)
+    controls.extend([quick_entry,quick_button])
+    def apply_timeline_draft(source,proposed):
+        for key,variable in (("ambient_volume",ambient_level),("voice_volume",voice_level),("music_volume",music_volume)):
+            if getattr(source,key)!=getattr(proposed,key):variable.set(getattr(proposed,key))
+        if source.transition_ms!=proposed.transition_ms:transition.set(next(k for k,v in TRANSITIONS.items() if v==proposed.transition_ms))
+        if any(getattr(source,key)!=getattr(proposed,key) for key in ("clips","reverse","manual_order")):
+            selected=selected_clip();files[:]=proposed.clips;manual_order.set(proposed.manual_order);reverse.set(proposed.reverse);refresh(selected)
+        update_project_indicator()
+    def undo_timeline_command():
+        from assembly_workflow import MIX_LABELS
+        nonlocal last_timeline_edit
+        if worker and worker.is_alive():return
+        current=snapshot_project();receipt=last_timeline_edit
+        try:
+            target=prepare_timeline_undo(receipt,current)
+            lines=[f"{MIX_LABELS[key]}: {getattr(current,key)}% → {getattr(target,key)}%" for key in MIX_LABELS if getattr(current,key)!=getattr(target,key)]
+            if current.transition_ms!=target.transition_ms:lines.append(f"Chuyển cảnh: {current.transition_ms}ms → {target.transition_ms}ms")
+            if any(getattr(current,key)!=getattr(target,key) for key in ("clips","reverse","manual_order")):
+                for label,p in (("Thứ tự hiện tại",current),("Thứ tự khôi phục",target)):
+                    lines.append(label+":")
+                    lines.extend(f"{i:02}. {clip.name}" for i,clip in enumerate(ordered_inputs(p.clips,p.reverse,preserve_order=p.manual_order),1))
+            lines.append("Chỉ hoàn tác lệnh Timeline gần nhất trong phiên; không sửa tệp nguồn, dự án đã lưu hoặc phim đã xuất. Kiểm tra lại trước khi dựng.")
+            if not confirm_assembly_plan(root,"Hoàn tác", "\n".join(lines),title="Xác nhận hoàn tác Timeline"):return
+            if (worker and worker.is_alive()) or last_timeline_edit is not receipt:raise ValueError("Lệnh Timeline đã thay đổi; hãy kiểm tra lại.")
+            target=prepare_timeline_undo(receipt,snapshot_project())
+        except (OSError,ValueError) as error:
+            messagebox.showwarning("Chưa hoàn tác",str(error),parent=root);return
+        apply_timeline_draft(current,target);last_timeline_edit=None
+        set_status("Đã hoàn tác lệnh Timeline gần nhất; không đổi nguồn hoặc bản đã lưu.","success")
+    def mix_command_dialog(*,initial_command=None):
+        from assembly_workflow import MIX_LABELS,fold
+        nonlocal last_timeline_edit
+        if worker and worker.is_alive():return
+        source=snapshot_project()
+        has_voice=bool(source.audio or source.dialogue);has_music=bool(source.music)
+        active=([k for k in MIX_LABELS if k!="music_volume"] if has_voice else [])+(["music_volume"] if has_music else [])
+        if not source.clips:
+            messagebox.showinfo("Thiết lập dựng","Chọn ít nhất một clip trước.",parent=root);return
+        parts=[f"{MIX_LABELS[k]} {getattr(source,k)}%" for k in active]
+        if len(source.clips)>=2 or source.transition_ms:
+            parts.append(f"chuyển cảnh {source.transition_ms}ms" if source.transition_ms else "không chuyển cảnh")
+        initial="; ".join(parts) or "Không chuyển cảnh"
+        summary="Mức hiện tại: "+initial
+        if initial_command is not None:initial=initial_command
+        while True:
+            command=choose_mix_command(root,initial,summary)
+            if command is None:return
+            initial=command
+            if fold(command).rstrip(".!?") in ("hoan tac lenh timeline","hoan tac timeline"):
+                undo_timeline_command();return
+            try:proposed,updates,old_order=plan_timeline_settings(command,source)
+            except (OSError,ValueError) as error:
+                messagebox.showwarning("Chưa áp dụng thiết lập",str(error),parent=root);continue
+            details="\n".join(f"{MIX_LABELS[k]}: {getattr(source,k)}% → {updates[k]}%" for k in active if k in updates)
+            if "transition_ms" in updates:
+                details+=("\n" if details else "")+f"Chuyển cảnh: {source.transition_ms}ms → {updates['transition_ms']}ms"
+            note="\n\nChỉ chỉnh thiết lập. Nguồn không đổi; 0% không xóa tệp. Nếu đổi thứ tự hoặc chuyển cảnh, hãy kiểm tra lại mốc lời thoại/SRT. Chưa dựng hoặc xuất phim. Áp dụng?"
+            if old_order:
+                before="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(old_order,1))
+                after="\n".join(f"{i:02}. {p.name}" for i,p in enumerate(proposed.clips,1))
+                intermediate=""
+                if "order_steps" in updates:
+                    intermediate="\n\nChuỗi thao tác (vị trí theo kết quả bước trước):\n"+"\n".join(
+                        f"Bước {i}: "+" → ".join(old_order[j].name for j in step) for i,step in enumerate(updates["order_steps"],1))
+                description=(details+"\n\n" if details else "")+"Thứ tự hiện tại:\n"+before+intermediate+"\n\nThứ tự mới:\n"+after+note
+                if not confirm_assembly_plan(root,"Áp dụng thiết lập",description,title="Xác nhận thứ tự Timeline"):return
+            elif not messagebox.askyesno("Xác nhận thiết lập dựng",details+note,parent=root):return
+            if (worker and worker.is_alive()) or snapshot_project()!=source:
+                messagebox.showwarning("Chưa áp dụng thiết lập","Dự án đã thay đổi. Mở lại lệnh và xác nhận mức mới.",parent=root);return
+            if old_order:
+                try:
+                    if plan_timeline_settings(command,source)!=(proposed,updates,old_order):raise ValueError("Thứ tự nguồn đã thay đổi.")
+                except (OSError,ValueError) as error:
+                    messagebox.showwarning("Chưa áp dụng thiết lập",str(error)+" Hãy kiểm tra lại danh sách.",parent=root);return
+            try:receipt=timeline_undo_receipt(source,proposed)
+            except ValueError as error:
+                messagebox.showwarning("Chưa áp dụng thiết lập",str(error),parent=root);return
+            apply_timeline_draft(source,proposed)
+            if receipt is not None:last_timeline_edit=receipt
+            set_status("Đã chỉnh thiết lập; giữ nguyên nguồn. Kiểm tra lại trước khi dựng.","success")
+            return
+    def resume_saved_render_ui():
+        if worker and worker.is_alive():return
+        path=choose_recent_project(root,recent_projects_path())
+        if path is None:return
+        if not path:path=filedialog.askopenfilename(parent=root,title="Chọn kế hoạch dựng đã lưu",filetypes=[("Dự án Creative Studio","*.cstudio.json")])
+        if not path:return
+        if not messagebox.askyesno("Tiếp tục bản dựng","Chỉ chọn kế hoạch cục bộ bạn tin cậy. Kiểm tra tệp MP4 cùng tên hoặc dựng lại từ bản kế hoạch; không thay dự án đang mở.",parent=root):return
+        try:
+            receipt=inspect_saved_render(path)
+            journal_status,_=render_journal_status(receipt)
+            if receipt.movie_identity is not None:
+                if messagebox.askyesno("Có MP4 cùng tên",f"{receipt.movie_path}\n{journal_status}\nChỉ kiểm tra kỹ thuật MP4 hiện có, không dựng hay ghi đè. Tiếp tục?",parent=root):
+                    from quality_gui import open_quality
+                    open_quality(root,UI_COLORS,lambda cancel:review_saved_render_movie(receipt,cancel),title="Kiểm tra MP4 đã có")
+                return
+            plan,source=saved_render_resume_plan(receipt)
+            clips=source.clips
+            media=resolve_command_media(plan,clips,audio=source.audio,subtitles=source.subtitles,music=source.music)
+            effective_dialogue=resolve_command_dialogue(plan,clips,source.dialogue)
+            mode,details=describe_assembly_plan(plan,ordered_inputs(clips,plan.reverse,preserve_order=plan.preserve_order),**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            snapshot=command_project_snapshot(plan,clips,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            guard=None;comparison=None
+            evidence=read_saved_source_evidence(receipt)
+            def check(cancel_event):
+                nonlocal guard,comparison
+                guard=comparison=None
+                report,checked,result=audit_saved_render_resume(receipt,snapshot,evidence,cancel_event)
+                if not cancel_event.is_set():guard,comparison=checked,result
+                return report
+            description=f"Không thấy MP4 cùng tên: {receipt.movie_path}\n{journal_status}\nDựng từ kế hoạch đã lưu {receipt.plan_path.name}. Kiểm tra lại nguồn, chọn tên MP4 mới và lưu kế hoạch mới. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở.\n\n"+details
+            if not confirm_assembly_plan(root,mode,description,check_task=check,require_check=True,title="Tiếp tục bản dựng đã lưu"):return
+            if guard is None or comparison is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
+            verify_saved_source_evidence(receipt,evidence)
+            if not confirm_saved_source_use(comparison,lambda notice:messagebox.askyesno("Xác nhận nguồn hiện tại",notice,parent=root)):return
+            start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
+                  initial_output_name="Creative-Studio-tiep-tuc.mp4",resume_receipt=receipt,resume_evidence=evidence)
+        except Exception as error:messagebox.showerror("Không tiếp tục được",str(error)+"\nNếu thiếu nguồn, dùng Mở dự án để nối lại tệp.",parent=root)
+    def resume_movie_run_ui(state):
+        if worker and worker.is_alive():return
+        from comfy_bridge import verify_movie_run_resume,audit_movie_run_resume
+        try:
+            source=verify_movie_run_resume(state)
+            plan=parse_project_command("Dựng tất cả clip; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất",source)
+            clips=source.clips
+            media=resolve_command_media(plan,clips,audio=source.audio,subtitles=source.subtitles,music=source.music)
+            effective_dialogue=resolve_command_dialogue(plan,clips,source.dialogue)
+            mode,details=describe_assembly_plan(plan,ordered_inputs(clips,plan.reverse,preserve_order=plan.preserve_order),**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            snapshot=command_project_snapshot(plan,clips,**media,asr_model=source.asr_model,dialogue=effective_dialogue)
+            guard=None;comparison=None
+            def check(cancel_event):
+                nonlocal guard,comparison
+                guard=comparison=None
+                report,checked,result=audit_movie_run_resume(state,snapshot,cancel_event)
+                if not cancel_event.is_set():guard,comparison=checked,result
+                return report
+            if not confirm_assembly_plan(root,mode,"Dựng phiên mới từ dự án trong nhật ký. Không phục hồi phần mã hóa dang dở, không thay dự án đang mở hoặc MP4 cũ.\n\n"+details,check_task=check,require_check=True,title="Dựng bản phục hồi mới"):return
+            if guard is None or comparison is None:raise ProjectVerificationError("Chưa kiểm tra nguồn thành công.")
+            verify_movie_run_resume(state,snapshot)
+            if not confirm_saved_source_use(comparison,lambda notice:messagebox.askyesno("Xác nhận nguồn hiện tại",notice,parent=root)):return
+            start(plan,dialogue_override=effective_dialogue,media_override=media,command_source=source,input_guard=guard,
+                  initial_output_name="Creative-Studio-phuc-hoi.mp4",forbidden_output=state["output"],
+                  planning_check=lambda project,cancel:verify_movie_run_resume(state,project))
+        except Exception as error:messagebox.showerror("Không dựng được bản phục hồi",str(error),parent=root)
+    def recent_movie_recovery_ui():
+        if worker and worker.is_alive():return
+        from quality_gui import open_recent_movie_recovery
+        open_recent_movie_recovery(root,UI_COLORS,recent_projects_path(),
+            lambda path,owner,guard:open_project_ui(path,owner=owner,journal_guard=guard),on_resume_run=resume_movie_run_ui)
+    command_button=ttk.Menubutton(buttons,text="Dựng theo lệnh")
+    command_menu=tk.Menu(command_button,tearoff=False,bg=UI_COLORS["panel"],fg=UI_COLORS["text"],
+        activebackground=UI_COLORS["selection"],activeforeground=UI_COLORS["text"])
+    command_menu.add_command(label="Từ dự án đang mở",command=command_dialog)
+    command_menu.add_command(label="Từ thư mục clip riêng…",command=lambda:command_dialog(True))
+    command_menu.add_command(label="Chỉ chỉnh Timeline…",command=mix_command_dialog)
+    command_menu.add_command(label="Hoàn tác lệnh Timeline…",command=undo_timeline_command)
+    command_menu.add_command(label="Tiếp tục bản dựng đã lưu…",command=resume_saved_render_ui)
+    command_menu.add_command(label="Nhật ký hậu kỳ gần đây…",command=recent_movie_recovery_ui)
+    command_menu.add_command(label="Kiểm tra và xuất dự án đang mở…",command=checked_export_ui)
+    command_button.configure(menu=command_menu)
     command_button.pack(side="left",padx=8);controls.append(command_button)
     stop_button = ttk.Button(buttons, text="Dừng", command=cancel.set, state="disabled", style="Stop.TButton")
     stop_button.pack(side="left", padx=8)
@@ -2807,6 +4170,7 @@ def gui(smoke=False):
         layout_preview(800)
         if preview_panel.grid_info():raise RuntimeError("Narrow preview layout crowds settings")
         root.geometry("800x520");root.update_idletasks();root.update()
+        if not command_center_button.winfo_ismapped():raise RuntimeError("Command center missing in narrow layout")
         verify_layout()
         toggle_list();root.update_idletasks()
         if not list_frame.winfo_ismapped() or not order_row.winfo_ismapped():raise RuntimeError("Clip list or order controls did not expand")
@@ -2814,6 +4178,10 @@ def gui(smoke=False):
         if list_frame.winfo_ismapped():raise RuntimeError("Clip list did not collapse")
         toggle_tools();root.update_idletasks()
         if scroll_host.winfo_ismapped() or not preview_panel.winfo_ismapped():raise RuntimeError("Collapsed controls should reveal preview")
+        if not quick_entry.winfo_ismapped() or not quick_button.winfo_ismapped():
+            raise RuntimeError("Quick command launcher not visible with preview")
+        if quick_button.winfo_rootx()+quick_button.winfo_width()>root.winfo_rootx()+root.winfo_width():
+            raise RuntimeError("Quick command launcher clipped")
         toggle_tools();root.update_idletasks();verify_layout()
         with tempfile.TemporaryDirectory() as test_dir:
             choose_assembly_command(root,"Dựng 2 clip",Path(test_dir)/"commands.json",smoke=True)
@@ -2824,29 +4192,393 @@ def gui(smoke=False):
             demo=parse_command("Dựng 30 clip; xem thử phim",30)
             mode,description=describe_assembly_plan(demo,[f"shot-{i:03d}-"+("long-name-"*10)+".mp4" for i in range(1,31)])
             save_clicked=[]
-            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True,require_check=True)
+            confirm_assembly_plan(root,mode,description,check_task=lambda _:None,save_task=lambda _:save_clicked.append(True),smoke=True,require_check=True,revise_transition=lambda _parent,_report:"Kế hoạch đã sửa")
             if save_clicked!=[True]:raise RuntimeError("Plan save callback did not run")
+            confirm_assembly_plan(root,"Mở bản phục hồi",description,check_task=lambda _:None,
+                                  smoke=True,allow_draft_open=True,check_title="Kiểm tra nguồn phục hồi")
+            # Exercise the actual menu callbacks, including cancellation and the
+            # confirmed worker arguments, while an unrelated edit is unsaved.
+            from unittest.mock import patch
+            engine=sys.modules[__name__]
+            before_journal=snapshot_project()
+            with patch.object(filedialog,"askdirectory",side_effect=AssertionError("Must not choose unrelated folder")),patch.object(messagebox,"showwarning") as warn,patch.object(engine,"assemble") as render:
+                command_menu.invoke(6)
+                warn.assert_called_once();render.assert_not_called()
+            with patch("quality_gui.open_recent_movie_recovery",return_value=False) as journal,patch.object(engine,"assemble",side_effect=AssertionError("Journal must not render")):
+                command_menu.invoke(5)
+                journal.assert_called_once()
+                if snapshot_project()!=before_journal:raise RuntimeError("Cancel journal changed editor")
+            separate=Path(test_dir).resolve()/"new-clips";separate.mkdir()
+            a=separate/"scene-2.mp4";b=separate/"scene-10.mp4"
+            for path in (a,b):path.write_bytes(b"fixture")
+            old=Path(test_dir).resolve()/"old.mp4";old.write_bytes(b"fixture")
+            files.append(old);ratio.set("16:9");audio.set(str(Path(test_dir)/"old.wav"));voice_level.set(61)
+            editor_before=snapshot_project()
+            draft="Dựng tất cả clip; xem thử phim"
+            quick_text.set(draft)
+            with patch.object(engine,"choose_assembly_command",return_value=None) as chooser,patch.object(engine,"assemble") as render:
+                quick_button.invoke()
+                chooser.assert_called_once();render.assert_not_called()
+                if chooser.call_args.args[1]!=draft:raise RuntimeError("Quick command draft not passed to editor")
+            if snapshot_project()!=editor_before or quick_text.get()!=draft:raise RuntimeError("Cancelled quick command changed project or lost draft")
+            production="Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow"
+            chosen=choose_quick_local_command(root,production,smoke=True)
+            if chosen!=(production,"planning",production.partition(":")[2].strip()):
+                raise RuntimeError("Command center did not preserve the production draft")
+            with patch.object(engine,"choose_quick_local_command",return_value=None) as chooser,patch("planner_gui.open_planner") as launch:
+                command_center_button.invoke();chooser.assert_called_once();launch.assert_not_called()
+            if quick_text.get()!=draft or snapshot_project()!=editor_before:raise RuntimeError("Cancelled command center changed state")
+            with patch.object(engine,"choose_quick_local_command",return_value=chosen),patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                command_center_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if launch.call_args.kwargs["initial_command"]!=chosen[2]:raise RuntimeError("Production draft not forwarded to planner")
+            if quick_text.get()!=production or snapshot_project()!=editor_before:raise RuntimeError("Production command changed editor state")
+            quick_text.set("Mở lập cảnh")
+            with patch("planner_gui.open_planner") as launch:
+                quick_button.invoke();launch.assert_called_once()
+                if launch.call_args.kwargs["initial_command"] is not None:raise RuntimeError("Plain planner route changed draft")
+            quick_text.set("Tiếp tục hồ sơ phim")
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if launch.call_args.kwargs["initial_recovery"] is not True or launch.call_args.kwargs["initial_command"] is not None:
+                    raise RuntimeError("Plain planning resume did not open checkpoint selection alone")
+            resume_command="Tiếp tục hồ sơ phim: Tiếp tục phim"
+            if choose_quick_local_command(root,resume_command,smoke=True)!=(resume_command,"planning_resume","Tiếp tục phim"):
+                raise RuntimeError("Resume command center did not preserve the production draft")
+            quick_text.set(resume_command)
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if launch.call_args.kwargs["initial_recovery"] is not True or launch.call_args.kwargs["initial_command"]!="Tiếp tục phim":
+                    raise RuntimeError("Resume production draft not forwarded to planner")
+            if snapshot_project()!=editor_before:raise RuntimeError("Resume command changed editor state")
+            quick_text.set("Xuất nháp hậu kỳ đã lưu")
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if (launch.call_args.kwargs["initial_recovery"] is not True or
+                    launch.call_args.kwargs["initial_command"]!="Xuất nháp hậu kỳ đã lưu" or
+                    not callable(launch.call_args.kwargs["on_checked_export"])):
+                    raise RuntimeError("Linked draft export did not route through recovery and progress")
+            finish_command="Hoàn thiện phim đã lưu"
+            if choose_quick_local_command(root,finish_command,smoke=True)!=(finish_command,"planning_resume","Hoàn thiện phim"):
+                raise RuntimeError("Completion command center did not preserve the recovery intent")
+            quick_text.set(finish_command)
+            with patch("planner_gui.open_planner") as launch,patch.object(engine,"assemble") as render:
+                quick_button.invoke();launch.assert_called_once();render.assert_not_called()
+                if (launch.call_args.kwargs["initial_recovery"] is not True or
+                    launch.call_args.kwargs["initial_command"]!="Hoàn thiện phim"):
+                    raise RuntimeError("Guided completion did not route through confirmed recovery")
+            for text in ("Mở dự án","Tiếp tục bản dựng đã lưu"):
+                quick_text.set(text)
+                with patch.object(engine,"choose_recent_project",return_value=None) as recent,patch.object(engine,"assemble") as render:
+                    quick_button.invoke();recent.assert_called_once();render.assert_not_called()
+            quick_text.set("Mở nhật ký hậu kỳ")
+            with patch("quality_gui.open_recent_movie_recovery") as journal:
+                quick_button.invoke();journal.assert_called_once()
+            quick_text.set("Kiểm tra kỹ thuật dự án")
+            with patch("quality_gui.open_quality") as check,patch.object(engine,"assemble") as render:
+                quick_button.invoke();check.assert_called_once();render.assert_not_called()
+            quick_text.set("Kiểm tra MP4")
+            with patch.object(filedialog,"askopenfilename",return_value="") as chooser,patch("quality_gui.open_quality") as check:
+                quick_button.invoke();chooser.assert_called_once();check.assert_not_called()
+            if snapshot_project()!=editor_before:raise RuntimeError("Cancelled or opened navigation changed editor")
+            quick_text.set("x"*501)
+            with patch.object(messagebox,"showwarning") as warn,patch.object(engine,"choose_assembly_command") as chooser:
+                quick_button.invoke();warn.assert_called_once();chooser.assert_not_called()
+            timeline_draft="Chỉ chỉnh Timeline: đặt giọng đọc 84%"
+            quick_text.set(timeline_draft)
+            with patch.object(engine,"choose_mix_command",return_value=None) as chooser,patch.object(engine,"choose_assembly_command") as assembly:
+                quick_button.invoke();chooser.assert_called_once();assembly.assert_not_called()
+                if chooser.call_args.args[1]!="đặt giọng đọc 84%":raise RuntimeError("Quick Timeline draft not passed to editor")
+            if snapshot_project()!=editor_before or quick_text.get()!=timeline_draft:raise RuntimeError("Cancelled quick Timeline changed project or lost draft")
+            with patch.object(engine,"choose_mix_command",return_value="đặt giọng đọc 84%"),patch.object(messagebox,"askyesno",return_value=True),patch.object(engine,"assemble") as render:
+                quick_button.invoke();render.assert_not_called()
+            from dataclasses import replace
+            if snapshot_project()!=replace(editor_before,voice_volume=84):raise RuntimeError("Quick Timeline changed unrelated settings")
+            quick_text.set("Hoàn tác lệnh Timeline")
+            with patch.object(engine,"confirm_assembly_plan",return_value=False) as confirm,patch.object(engine,"assemble") as render:
+                quick_button.invoke();confirm.assert_called_once();render.assert_not_called()
+            if snapshot_project()!=replace(editor_before,voice_volume=84):raise RuntimeError("Declined quick undo changed project")
+            with patch.object(engine,"confirm_assembly_plan",return_value=True) as confirm,patch.object(engine,"assemble") as render:
+                quick_button.invoke();confirm.assert_called_once();render.assert_not_called()
+            if snapshot_project()!=editor_before:raise RuntimeError("Confirmed quick undo failed")
+            quick_text.set("")
+            choose_mix_command(root,"Giảm giọng đọc xuống 45%","Mức hiện tại: Lời thoại 61%",smoke=True)
+            with patch.object(engine,"choose_mix_command",return_value="Giữ tiếng môi trường ở 37% và đặt giọng đọc 84%"),patch.object(messagebox,"askyesno",return_value=False),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=editor_before:raise RuntimeError("Declined mix command modified project")
+            with patch.object(engine,"choose_mix_command",side_effect=["Giọng đọc 70%; nhạc nền 20%",None]),patch.object(messagebox,"showwarning") as warn,patch.object(messagebox,"askyesno") as approve:
+                command_menu.invoke(2);warn.assert_called_once();approve.assert_not_called()
+            if snapshot_project()!=editor_before:raise RuntimeError("Invalid mix command changed sliders")
+            with patch.object(engine,"choose_mix_command",return_value="Giữ tiếng môi trường ở 37% và đặt giọng đọc 84%"),patch.object(messagebox,"askyesno",return_value=True) as approve,patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+                desc=approve.call_args.args[1]
+                if "25% → 37%" not in desc or "61% → 84%" not in desc:raise RuntimeError("Mix confirmation differs from selected values")
+            from dataclasses import replace
+            if snapshot_project()!=replace(editor_before,ambient_volume=37,voice_volume=84):
+                raise RuntimeError("Approved mix command changed unrelated project state")
+            ambient_level.set(editor_before.ambient_volume);voice_level.set(editor_before.voice_volume)
+            files.append(a);before_transition=snapshot_project()
+            with patch.object(engine,"choose_mix_command",return_value="Giảm chuyển cảnh xuống 0,2 giây và đặt giọng đọc 90%"),patch.object(messagebox,"askyesno",return_value=False),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=before_transition:raise RuntimeError("Declined transition command modified project")
+            with patch.object(engine,"choose_mix_command",return_value="Giảm chuyển cảnh xuống 0,2 giây và đặt giọng đọc 90%"),patch.object(messagebox,"askyesno",return_value=True) as approve,patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+                if "0ms → 200ms" not in approve.call_args.args[1]:raise RuntimeError("Transition confirmation missing")
+            if snapshot_project()!=replace(before_transition,transition_ms=200,voice_volume=90):raise RuntimeError("Settings command changed unrelated project state")
+            before_order=snapshot_project()
+            command="Đưa vị trí 2 về vị trí 1; đặt giọng đọc 80%"
+            with patch.object(engine,"choose_mix_command",return_value=command),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+                if "Thứ tự hiện tại:\n01. old.mp4\n02. scene-2.mp4" not in review.call_args.args[2] or "Thứ tự mới:\n01. scene-2.mp4\n02. old.mp4" not in review.call_args.args[2]:raise RuntimeError("Order command review missing")
+            if snapshot_project()!=before_order:raise RuntimeError("Declined order command changed project")
+            with patch.object(engine,"choose_mix_command",return_value=command),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=replace(before_order,clips=(a,old),manual_order=True,reverse=False,voice_volume=80):raise RuntimeError("Order command changed unrelated project state")
+            after_order=snapshot_project()
+            with patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(3);render.assert_not_called()
+                if "Thứ tự khôi phục:\n01. old.mp4\n02. scene-2.mp4" not in review.call_args.args[2]:raise RuntimeError("Undo review missing")
+            if snapshot_project()!=after_order:raise RuntimeError("Cancelled undo changed project")
+            voice_level.set(81)
+            with patch.object(messagebox,"showwarning") as warn,patch.object(engine,"confirm_assembly_plan") as review:
+                command_menu.invoke(3);warn.assert_called_once();review.assert_not_called()
+            if snapshot_project()!=replace(after_order,voice_volume=81):raise RuntimeError("Stale undo changed project")
+            voice_level.set(80)
+            with patch.object(engine,"choose_mix_command",return_value="Hoàn tác lệnh Timeline"),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=before_order:raise RuntimeError("Timeline undo did not restore exact draft")
+            with patch.object(messagebox,"showwarning") as warn:command_menu.invoke(3);warn.assert_called_once()
+            files.append(b);before_sequence=snapshot_project()
+            sequence="Chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; giọng đọc 85%"
+            with patch.object(engine,"choose_mix_command",return_value=sequence),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+                details=review.call_args.args[2]
+                if "Bước 1: scene-10.mp4 → old.mp4 → scene-2.mp4" not in details or "Bước 2: scene-10.mp4 → scene-2.mp4 → old.mp4" not in details:raise RuntimeError("Sequence review missing")
+            if snapshot_project()!=before_sequence:raise RuntimeError("Cancelled sequence changed project")
+            with patch.object(engine,"choose_mix_command",return_value=sequence),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(2);render.assert_not_called()
+            if snapshot_project()!=replace(before_sequence,clips=(b,a,old),manual_order=True,reverse=False,voice_volume=85):raise RuntimeError("Timeline sequence changed unrelated state")
+            with patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble") as render:
+                command_menu.invoke(3);render.assert_not_called()
+            if snapshot_project()!=before_sequence:raise RuntimeError("Sequence undo did not restore original draft")
+            render_sequence="Dựng chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; giọng đọc 85%; xuất MP4"
+            with patch.object(engine,"choose_assembly_command",side_effect=[render_sequence,None]),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(0);render.assert_not_called()
+                details=review.call_args.args[2]
+                if not review.call_args.kwargs["require_check"] or "Bước 2: scene-10.mp4 → scene-2.mp4 → old.mp4" not in details or "Lưu kế hoạch cạnh MP4" not in details:raise RuntimeError("Timeline export review missing")
+            if snapshot_project()!=before_sequence:raise RuntimeError("Cancelled Timeline export changed project")
+            # A declined sequence must not become the source of a subsequent normal command.
+            with patch.object(engine,"choose_assembly_command",side_effect=[render_sequence,"Dựng tất cả clip theo thứ tự hiện tại; xuất MP4",None]),patch.object(engine,"confirm_assembly_plan",return_value=False) as review:
+                command_menu.invoke(0)
+                if "01. old.mp4\n02. scene-2.mp4\n03. scene-10.mp4" not in review.call_args.args[2]:raise RuntimeError("Declined sequence leaked into next command")
+            if snapshot_project()!=before_sequence:raise RuntimeError("Timeline export changed editor")
+            files[:]=before_order.clips;manual_order.set(before_order.manual_order);reverse.set(before_order.reverse)
+            files.pop();transition.set(next(k for k,v in TRANSITIONS.items() if v==editor_before.transition_ms));voice_level.set(editor_before.voice_volume)
+            refresh()
+            with patch.object(filedialog,"askdirectory",return_value=""), patch.object(engine,"choose_assembly_command") as chooser:
+                command_menu.invoke(1);chooser.assert_not_called()
+            def fail_dialog(_title,message,**_kwargs):raise RuntimeError(message)
+            with patch.object(filedialog,"askdirectory",return_value=str(separate)), patch.object(messagebox,"showerror",side_effect=fail_dialog):
+                with patch.object(engine,"choose_assembly_command",side_effect=["Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất",None]), patch.object(engine,"confirm_assembly_plan",return_value=False) as review:
+                    command_menu.invoke(1)
+                    description=review.call_args.args[2]
+                    if (not review.call_args.kwargs["require_check"] or "Nguồn riêng" not in description or "9:16" not in description or "scene-2.mp4" not in description or "old.mp4" in description or "old.wav" in description):
+                        raise RuntimeError("Independent folder command review is incorrect")
+                    if (separate/"exports").exists():raise RuntimeError("Cancelled folder command created output")
+                with patch.object(engine,"choose_assembly_command",return_value="Dựng tất cả clip theo tên; xem thử phim"),patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(engine,"assemble",side_effect=lambda *args,**kwargs:args[1]) as render,patch.object(engine,"open_local_video") as open_movie:
+                    command_menu.invoke(1)
+                    if worker is None:raise RuntimeError("Folder command did not start worker")
+                    worker.join(timeout=10)
+                    if worker.is_alive():raise RuntimeError("Folder command worker stalled")
+                    poll()
+                    render.assert_called_once();open_movie.assert_called_once()
+                    if (render.call_args.args[0]!=[a,b] or render.call_args.args[2:6]!=("9:16",True,None,False) or render.call_args.kwargs["voice_volume"]!=100 or not render.call_args.kwargs["preview"]):
+                        raise RuntimeError("Folder command rendered unrelated editor settings")
+                # Exercise a revision through the actual command callback, then
+                # assert that only the freshly checked plan reaches the renderer.
+                from quality_check import Report
+                before_report=Report("Before",suggested_transition_ms=200)
+                before_report.add("error","dialogue_timing","Cảnh thử")
+                def revise_review(parent,mode,description,**kwargs):
+                    if "Mờ chồng 500ms" not in description:raise RuntimeError("Initial transition missing")
+                    report=kwargs["check_task"](threading.Event())
+                    updated=kwargs["revise_transition"](parent,report)
+                    if updated is None or "Mờ chồng 200ms" not in updated or "Cần hoàn tất kiểm tra" not in updated:
+                        raise RuntimeError("Revised command description missing")
+                    if kwargs["check_task"](threading.Event()).counts()["error"]:
+                        raise RuntimeError("Revised command recheck failed")
+                    return True
+                with patch.object(engine,"choose_assembly_command",return_value="Dựng tất cả clip theo tên; chuyển cảnh 500ms; xem thử phim"),patch.object(engine,"confirm_assembly_plan",side_effect=revise_review),patch.object(engine,"audit_command_plan",side_effect=[before_report,Report("After")]),patch.object(messagebox,"askyesno",return_value=True),patch.object(engine,"assemble",side_effect=lambda *args,**kwargs:args[1]) as render,patch.object(engine,"open_local_video"):
+                    command_menu.invoke(1)
+                    if worker is None:raise RuntimeError("Revised command did not start worker")
+                    worker.join(timeout=10)
+                    if worker.is_alive():raise RuntimeError("Revised command worker stalled")
+                    poll()
+                    render.assert_called_once()
+                    if render.call_args.kwargs["transition_ms"]!=200:raise RuntimeError("Renderer used old transition")
+            if snapshot_project()!=editor_before:raise RuntimeError("Folder workflow modified open project")
+            resume_plan=save_edit_project(Path(test_dir).resolve()/"resume.cstudio.json",EditProject((a,b),manual_order=True))
+            with patch.object(engine,"choose_recent_project",return_value=str(resume_plan)),patch.object(messagebox,"askyesno",return_value=True),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(4);render.assert_not_called()
+                if not review.call_args.kwargs["require_check"] or "Không thấy MP4 cùng tên" not in review.call_args.args[2]:raise RuntimeError("Missing resume check requirement")
+            candidate=resume_plan.with_name("resume.mp4");candidate.write_bytes(b"fixture")
+            with patch.object(engine,"choose_recent_project",return_value=str(resume_plan)),patch.object(messagebox,"askyesno",return_value=True),patch("quality_gui.open_quality") as review,patch.object(engine,"assemble") as render:
+                command_menu.invoke(4);render.assert_not_called();review.assert_called_once()
+            if snapshot_project()!=editor_before:raise RuntimeError("Saved render resume modified open editor")
+            files.clear();ratio.set("9:16");audio.set("");voice_level.set(100);update_project_indicator()
+            with patch.object(filedialog,"askdirectory",return_value=str(separate)),patch.object(engine,"choose_assembly_command",return_value=None) as chooser:
+                command_menu.invoke(0);chooser.assert_called_once()
+            if files or (separate/"exports").exists():raise RuntimeError("Empty editor folder fallback mutated state")
+            # Recover a project with sources split across two moved directories.
+            before_recovery=snapshot_project()
+            old_video=Path(test_dir).resolve()/"recovery-video";old_voice=Path(test_dir).resolve()/"recovery-voice"
+            old_video.mkdir();old_voice.mkdir()
+            moved_clip=old_video/"recovery.mp4";moved_voice=old_voice/"voice.wav"
+            moved_clip.write_bytes(b"fixture");moved_voice.write_bytes(b"fixture")
+            recovery_file=Path(test_dir).resolve()/"recover.cstudio.json"
+            save_edit_project(recovery_file,EditProject((moved_clip,),audio=moved_voice))
+            saved_bytes=recovery_file.read_bytes()
+            new_video=old_video.rename(old_video.with_name("new-video"))
+            new_voice=old_voice.rename(old_voice.with_name("new-voice"))
+            with patch.object(engine,"choose_recent_project",return_value=str(recovery_file)),patch.object(messagebox,"askyesno",return_value=True),patch.object(filedialog,"askdirectory",side_effect=[str(new_video),""]),patch.object(engine,"confirm_assembly_plan") as confirm:
+                open_project_ui();confirm.assert_not_called()
+            if snapshot_project()!=before_recovery:raise RuntimeError("Cancelled recovery changed open project")
+            with patch.object(engine,"choose_recent_project",return_value=str(recovery_file)),patch.object(messagebox,"askyesno",return_value=True),patch.object(filedialog,"askdirectory",side_effect=[str(new_video),str(new_voice)]),patch.object(engine,"confirm_assembly_plan",return_value=True) as confirm:
+                open_project_ui()
+                confirm.assert_called_once()
+                if "new-video" not in confirm.call_args.args[2] or "new-voice" not in confirm.call_args.args[2]:
+                    raise RuntimeError("Recovery confirmation did not list both source folders")
+            if files!=[new_video/moved_clip.name] or Path(audio.get())!=new_voice/moved_voice.name or recovery_file.read_bytes()!=saved_bytes:
+                raise RuntimeError("Multi-folder recovery did not restore expected sources")
+            direct_file=save_edit_project(Path(test_dir).resolve()/"direct.cstudio.json",EditProject((new_video/moved_clip.name,),ratio="16:9"))
+            before_direct=snapshot_project()
+            with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=False):
+                if open_project_ui(direct_file,owner=root):raise RuntimeError("Declined direct project open returned success")
+            if snapshot_project()!=before_direct:raise RuntimeError("Declined direct open modified current project")
+            with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=None):
+                if open_project_ui(direct_file,owner=root):raise RuntimeError("Cancelled unsaved changes prompt returned success")
+            if snapshot_project()!=before_direct:raise RuntimeError("Cancelled direct open modified current project")
+            with patch.object(engine,"choose_recent_project",side_effect=AssertionError("Direct recovery must not open chooser")),patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
+                if not open_project_ui(direct_file,owner=root):raise RuntimeError("Direct recovery project failed to open")
+            if files!=[new_video/moved_clip.name] or ratio.get()!="16:9" or audio.get():raise RuntimeError("Direct recovery restored wrong settings")
+            # A linked post-production draft is also bound to the exact saved bytes.
+            from planning_workspace import PlanningDraftGuard
+            import hashlib
+            direct_bytes=direct_file.read_bytes()
+            draft_guard=PlanningDraftGuard(direct_file,hashlib.sha256(direct_bytes).hexdigest())
+            ratio.set("9:16");before_linked_open=snapshot_project()
+            with patch.object(messagebox,"askyesno",return_value=False),patch.object(PlanningDraftGuard,"verify",side_effect=AssertionError("Unapproved draft access")):
+                if open_project_ui(direct_file,owner=root,journal_guard=draft_guard):raise RuntimeError("Declined linked draft reported success")
+            if snapshot_project()!=before_linked_open:raise RuntimeError("Declined linked draft replaced project")
+            def change_draft(*args,**kwargs):
+                direct_file.write_bytes(direct_bytes+b" ")
+                return False
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",side_effect=change_draft) as confirm,patch.object(messagebox,"showerror") as warning:
+                if open_project_ui(direct_file,owner=root,journal_guard=draft_guard):raise RuntimeError("Changed linked draft opened")
+                confirm.assert_called_once();warning.assert_called_once()
+            if snapshot_project()!=before_linked_open:raise RuntimeError("Changed linked draft replaced project")
+            direct_file.write_bytes(direct_bytes)
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
+                if not open_project_ui(direct_file,owner=root,journal_guard=draft_guard):raise RuntimeError("Exact linked draft failed to open")
+            if ratio.get()!="16:9":raise RuntimeError("Linked draft restored wrong settings")
+            checked_before=snapshot_project()
+            quick_text.set("Xuất dự án đang mở")
+            with patch.object(engine,"choose_assembly_command",side_effect=AssertionError("Preset must not ask for command again")),patch.object(engine,"confirm_assembly_plan",return_value=False) as review,patch.object(filedialog,"asksaveasfilename",side_effect=AssertionError("Unconfirmed export opened picker")),patch.object(engine,"assemble") as render:
+                quick_button.invoke()
+                if not review.call_args.kwargs["require_check"] or "Lưu kế hoạch cạnh MP4" not in review.call_args.args[2] or "Sau xuất:" not in review.call_args.args[2]:
+                    raise RuntimeError("Checked export disabled required steps")
+                review.assert_called_once();render.assert_not_called()
+            with patch.object(engine,"confirm_assembly_plan",return_value=True),patch.object(messagebox,"showerror") as error,patch.object(engine,"assemble") as render:
+                command_menu.invoke(6);error.assert_called_once();render.assert_not_called()
+            from quality_check import Report
+            def approve_checked_export(parent,mode,description,**kwargs):
+                report=kwargs["check_task"](threading.Event())
+                if report.counts()["error"]:raise RuntimeError("Fixture preflight failed")
+                return True
+            def valid_checked_export(project,cancel_event):
+                if project!=checked_before:raise RuntimeError("Export changed saved editor settings")
+                return Report("Fixture"),command_input_manifest(project)
+            with patch.object(engine,"confirm_assembly_plan",side_effect=approve_checked_export),patch.object(engine,"audit_guarded_command",side_effect=valid_checked_export),patch.object(filedialog,"asksaveasfilename",return_value="") as output,patch.object(engine,"assemble") as render:
+                quick_button.invoke();output.assert_called_once();render.assert_not_called()
+            # Mutating editor settings while the output picker is open must block.
+            def change_in_picker(**kwargs):
+                ratio.set("9:16")
+                return str(Path(test_dir)/"must-not-exist.mp4")
+            with patch.object(engine,"confirm_assembly_plan",side_effect=approve_checked_export),patch.object(engine,"audit_guarded_command",side_effect=valid_checked_export),patch.object(filedialog,"asksaveasfilename",side_effect=change_in_picker),patch.object(messagebox,"showwarning") as warn,patch.object(engine,"assemble") as render:
+                command_menu.invoke(6);warn.assert_called_once();render.assert_not_called()
+            ratio.set("16:9")
+            if snapshot_project()!=checked_before or (Path(test_dir)/"must-not-exist.mp4").exists():raise RuntimeError("Checked export changed project or wrote cancelled output")
+            # Open from the historical journal, not just from an unbound path.
+            from comfy_bridge import begin_movie_run,load_movie_run,movie_project_digest,make_movie_recovery_project_guard,record_movie_run_stage
+            journal_folder=Path(test_dir).resolve()/"journal-open";journal_folder.mkdir()
+            journal_project=save_edit_project(journal_folder/"film.cstudio.json",EditProject((new_video/moved_clip.name,),ratio="16:9"))
+            journal_path=begin_movie_run(journal_project,journal_folder/"movie.mp4",movie_project_digest(journal_project))
+            guard=make_movie_recovery_project_guard(load_movie_run(journal_path))
+            ratio.set("9:16");before_journal_open=snapshot_project()
+            def advance_journal(*args,**kwargs):
+                record_movie_run_stage(journal_path,"prepared")
+                return False
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",side_effect=advance_journal) as confirm,patch.object(messagebox,"showerror") as warning:
+                if open_project_ui(journal_project,owner=root,journal_guard=guard):raise RuntimeError("Changed journal opened stale project")
+                confirm.assert_called_once();warning.assert_called_once()
+            if snapshot_project()!=before_journal_open:raise RuntimeError("Stale journal replaced the open draft")
+            guard=make_movie_recovery_project_guard(load_movie_run(journal_path))
+            with patch.object(messagebox,"askyesno",return_value=True),patch.object(messagebox,"askyesnocancel",return_value=False),patch.object(engine,"record_recent_project",return_value=""):
+                if not open_project_ui(journal_project,owner=root,journal_guard=guard):raise RuntimeError("Fresh journal project failed to open")
+            if ratio.get()!="16:9" or "dự án phục hồi" not in status.get():raise RuntimeError("Recovery next-step guidance missing")
+            files.clear();audio.set("");ratio.set(before_recovery.ratio);ambient_level.set(before_recovery.ambient_volume)
+            project_baseline=None;project_display="Chưa lưu dự án";update_project_indicator();refresh()
+            # On Windows ffprobe may still hold a fixture open after refresh.
+            # Drain the actual preview thread before TemporaryDirectory deletes it.
+            if preview_thread is not None:
+                preview_thread.join(timeout=50)
+                if preview_thread.is_alive():raise RuntimeError("Preview worker did not release smoke media")
+            poll_preview()
+
         from voice_bridge_gui import open_voice_bridge
+        from quick_voice_gui import open_quick_voice
+        open_quick_voice(root,smoke=True)
+        from quick_timeline_gui import open_quick_timeline
+        from quick_voice import ClipInfo as TimelineClip,Turn as TimelineTurn
+        with tempfile.TemporaryDirectory(prefix="creative-timeline-smoke-") as timeline_folder:
+            audio=Path(timeline_folder)/"voice.wav";audio.write_bytes(b"fixture")
+            clip=TimelineClip(Path(timeline_folder)/"clip.mp4",8.,384000,"h264",720,1280,0.,"")
+            open_quick_timeline(root,clip,[TimelineTurn(1000,2500,"Lời thoại thử","Đinh","replace",replacement=audio)],
+                                lambda _:None,smoke=True)
         open_voice_bridge(root,smoke=True,palette=UI_COLORS)
+        from local_voice_gui import open_local_voice
+        open_local_voice(root,smoke=True,palette=UI_COLORS)
+        from local_dialogue_gui import open_local_dialogue
+        open_local_dialogue(root,smoke=True,palette=UI_COLORS,on_audio=lambda *_args,**_kwargs:True,scene=True,scene_budget=8)
         from lip_sync_gui import open_lip_sync
         open_lip_sync(root,smoke=True)
+        open_lip_sync(root,smoke=True,video="shot-001.mp4",voice="voice.wav",input_guard=lambda:None,on_import=lambda *_:True)
         modal=tk.Toplevel(root);modal.transient(root);modal.update_idletasks();modal.grab_set()
-        open_voice_bridge(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS)
+        open_voice_bridge(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS,character="Ninh")
         if modal.grab_current()!=modal:raise RuntimeError("Voice dialog did not restore parent modal")
+        open_local_voice(modal,smoke=True,scene=True,initial_text="Chào em",palette=UI_COLORS,character="Ninh")
+        if modal.grab_current()!=modal:raise RuntimeError("Local Voice AI did not restore parent modal")
+        open_local_dialogue(modal,smoke=True,palette=UI_COLORS)
+        if modal.grab_current()!=modal:raise RuntimeError("Dialogue workspace did not restore parent modal")
         modal.destroy()
         open_voice_library(smoke=True)
         quality_dialog(smoke=True)
         postflight_dialog(smoke=True)
         experience_dialog(smoke=True)
         from planner_gui import open_planner
-        opened=[]
-        open_planner(root,UI_COLORS,ratio.get(),smoke=True,on_play=opened.append)
+        opened=[];linked_calls=[]
+        def cancel_fixture_export(path,owner,guard,close_planner,workspace,folder,hint):
+            linked_calls.append((path,guard,folder,hint))
+            # The actual renderer is not needed to exercise the planner callback.
+            return False
+        open_planner(root,UI_COLORS,ratio.get(),smoke=True,on_play=opened.append,on_checked_export=cancel_fixture_export)
+        if len(linked_calls)!=1 or linked_calls[0][0]!=linked_calls[0][1].project or linked_calls[0][2].name!="draft-progress-fixture" or linked_calls[0][3]["sha256"]!=linked_calls[0][1].digest:
+            raise RuntimeError("Planner linked export confirmation did not preserve the exact handoff")
         if (len(opened)!=2 or opened[0].name!="shot-001.mp4" or opened[1].name!="shot-001.mp4"
                 or not opened[1].parent.name.startswith("creative-studio-backup-001-")):
             raise RuntimeError("Scene review or archive preview did not open selected clip")
         root.update_idletasks()
         root.update()
-        root.destroy()
+        destroy_window()
         return
     root.mainloop()
 
@@ -2857,11 +4589,26 @@ if __name__ == "__main__":
     for stream in (sys.stdout,sys.stderr):
         if hasattr(stream,"reconfigure"):
             stream.reconfigure(encoding="utf-8",errors="backslashreplace")
+    if len(sys.argv)>1 and sys.argv[1]=="check-resume":
+        resume_parser=argparse.ArgumentParser(description="Đối chiếu nguồn kế hoạch đã lưu mà không dựng hay ghi tệp.")
+        resume_parser.add_argument("project")
+        resume_args=resume_parser.parse_args(sys.argv[2:])
+        try:
+            receipt=inspect_saved_render(resume_args.project)
+            if receipt.movie_identity is not None:
+                resume_parser.exit(2,"MP4 cùng tên đã có; chỉ kiểm tra phim độc lập, không giả định nguồn khớp.\n")
+            evidence=read_saved_source_evidence(receipt)
+            report,guard,comparison=audit_saved_render_resume(receipt,receipt.project,evidence)
+            print(report.text())
+            raise SystemExit(0 if guard is not None and comparison is not None and comparison[0]=="match" else 2)
+        except (OSError,ValueError,RuntimeError) as error:resume_parser.exit(2,"Chưa xác minh được nguồn: "+str(error)+"\n")
     if len(sys.argv)>1 and sys.argv[1]=="render-project":
         project_parser=argparse.ArgumentParser(description="Dựng MP4 từ dự án Creative Studio Lite đã lưu.")
         project_parser.add_argument("project");project_parser.add_argument("--out",required=True)
+        project_parser.add_argument("--verify",action="store_true",help="Kiểm tra kỹ thuật trước và sau khi dựng.")
         project_args=project_parser.parse_args(sys.argv[2:])
-        try:render_edit_project(project_args.project,project_args.out)
+        try:render_edit_project(project_args.project,project_args.out,verify=project_args.verify)
+        except ProjectVerificationError as error:project_parser.exit(2,f"Lỗi kiểm tra dự án: {error}\n")
         except Exception as error:project_parser.exit(1,f"Lỗi dựng dự án: {error}\n")
         raise SystemExit(0)
     parser = argparse.ArgumentParser(description="Creative Studio Lite: dựng MP4 cục bộ")
@@ -2904,28 +4651,54 @@ if __name__ == "__main__":
             effective_dialogue=resolve_command_dialogue(plan,args.clips,folder=args.dialogue_folder,voice_profiles=profiles,script=args.dialogue_script)
             media=resolve_command_media(plan,args.clips,audio=args.audio,subtitles=args.subtitles,music=args.music)
             if plan.check_only and args.out:parser.error("Chỉ kiểm tra dự án không dùng --out.")
+            checked_inputs=None
+            project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
             if plan.check_only or plan.check_before:
-                project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
-                report=audit_command_plan(project)
+                report,checked_inputs=audit_guarded_command(project)
                 print(report.text())
                 if report.counts()["error"]:raise SystemExit(2)
                 if plan.check_only:raise SystemExit(0)
+                if checked_inputs is None:parser.exit(2,"Chưa có dấu kiểm tra nguồn; chưa xuất MP4.\n")
+            try:
+                guard=checked_inputs if checked_inputs is not None else command_input_manifest(project,full=True)
+                if checked_inputs is not None:verify_command_inputs(project,guard)
+            except (OSError,ValueError,ProjectVerificationError) as error:
+                parser.exit(2,"Chưa xuất MP4: "+str(error)+"\n")
             output=resolve_command_output(plan,args.clips,args.out)
             if output is None:parser.error("Cần --out hoặc lệnh lưu phim tự động.")
             if not args.out:output=prepare_command_output(args.clips,output,save_plan=plan.save_plan)
+            saved_plan=journal=encoded_receipt=None
             if plan.save_plan:
-                project=command_project_snapshot(plan,args.clips,**media,asr_model=args.asr_model,dialogue=effective_dialogue)
-                saved_plan=save_paired_command_project(output,project)
-                print(f"Kế hoạch đã lưu: {saved_plan}",flush=True)
+                saved_plan,history_warning=save_command_recovery(output,project)
+                print(f"Kế hoạch đã lưu: {saved_plan}"+history_warning,flush=True)
+            if saved_plan is not None:
+                try:verify_command_inputs(project,guard)
+                except ProjectVerificationError as error:parser.exit(2,"Chưa xuất MP4: "+str(error)+"\n")
+            if saved_plan is not None and checked_inputs is not None:
+                try:journal=begin_render_journal(saved_plan,plan.audit_after,expected_project=project,source_guard=guard)
+                except (OSError,ValueError,RuntimeError) as error:print("Không lưu được nhật ký chuẩn bị: "+str(error))
             review_info={}
-            movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info)
+            try:
+                movie=assemble(args.clips,output,plan.ratio,plan.mute,media["audio"],plan.reverse,subtitles=media["subtitles"],transition_ms=plan.transition_ms,music=media["music"],music_volume=plan.music_volume,asr_model=args.asr_model if plan.use_asr else None,ambient_volume=plan.ambient_volume,voice_volume=plan.voice_volume,preserve_order=plan.preserve_order,preview=plan.preview_only,dialogue=effective_dialogue,review_info=review_info,
+                    source_check=lambda:verify_command_inputs(project,guard))
+            except ProjectVerificationError as error:
+                parser.exit(2,"Chưa xuất MP4: "+str(error)+"\n")
             print(f"Phim đã lưu: {movie}")
-            if plan.audit_after:
+            if plan.audit_after or journal is not None:
                 from production_memory import snapshot
                 settings=snapshot(plan.ratio,plan.transition_ms,plan.mute,media["audio"],effective_dialogue,media["music"],plan.ambient_volume,plan.voice_volume,plan.music_volume)
-                try:report=command_output_review(movie,settings,review_info)
+            if journal is not None:
+                try:encoded_receipt=record_render_encoded(journal,movie,settings,review_info)
+                except (OSError,ValueError,RuntimeError) as error:print("Không lưu được mốc xuất: "+str(error))
+            if plan.audit_after:
+                try:
+                    report=command_output_review(movie,settings,review_info)
+                    if not report.counts()["error"]:verify_command_inputs(project,guard)
                 except Exception as error:parser.exit(2,f"MP4 đã lưu; kiểm tra sau xuất chưa hoàn tất: {error}\n")
                 print(report.text())
+                if encoded_receipt is not None:
+                    try:record_render_review(encoded_receipt,report)
+                    except (OSError,ValueError,RuntimeError) as error:print("Không lưu được mốc kiểm tra: "+str(error))
                 if report.counts()["error"]:raise SystemExit(2)
         else:
             assemble(args.clips, args.out, args.ratio, args.mute, args.audio, args.reverse,subtitles=args.subtitles,transition_ms=args.transition_ms,music=args.music,music_volume=args.music_volume,asr_model=args.asr_model,ambient_volume=args.ambient_volume,voice_volume=args.voice_volume)

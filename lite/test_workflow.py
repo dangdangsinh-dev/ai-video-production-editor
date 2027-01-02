@@ -7,6 +7,150 @@ from assembly_workflow import parse_command,read_subtitles
 from creative_studio_lite import assemble,probe
 
 class WorkflowTests(unittest.TestCase):
+    def test_quick_command_routes_only_explicit_local_intents(self):
+        from creative_studio_lite import route_quick_local_command
+        cases=(
+            ("",("render",None)),
+            ("  Dựng tất cả clip; xuất MP4  ",("render","Dựng tất cả clip; xuất MP4")),
+            ("Dựng chuỗi Timeline: Đưa vị trí 3 về 1; xuất MP4",("render","Dựng chuỗi Timeline: Đưa vị trí 3 về 1; xuất MP4")),
+            ("Chỉ chỉnh Timeline: đặt giọng đọc 84%",("timeline","đặt giọng đọc 84%")),
+            (" CHI CHINH TIMELINE : Chuỗi Timeline: đảo thứ tự hiện tại ",("timeline","Chuỗi Timeline: đảo thứ tự hiện tại")),
+            ("Hoàn tác lệnh Timeline!",("undo",None)),
+            ("hoan tac timeline",("undo",None)),
+            ("Hoàn tác Timeline; xuất MP4",("render","Hoàn tác Timeline; xuất MP4")),
+            ("Mở lập cảnh",("planner",None)),
+            ("mo ai lap canh!",("planner",None)),
+            ("Tiếp tục hồ sơ phim",("planning_resume",None)),
+            ("khoi phuc ban tu luu!",("planning_resume",None)),
+            ("Tiếp tục hồ sơ phim: Tiếp tục phim",("planning_resume","Tiếp tục phim")),
+            (" KHOI PHUC BAN TU LUU : Bước: Lập cảnh\nÝ tưởng: nhớ nhau ",("planning_resume","Bước: Lập cảnh\nÝ tưởng: nhớ nhau")),
+            ("Tiếp tục hồ sơ phim; xuất MP4",("render","Tiếp tục hồ sơ phim; xuất MP4")),
+            ("Mở dự án",("open_project",None)),
+            ("Kiểm tra kỹ thuật dự án",("source_check",None)),
+            ("Kiểm tra MP4",("movie_check",None)),
+            ("Mở nhật ký hậu kỳ",("journal",None)),
+            ("Tiếp tục bản dựng đã lưu",("resume",None)),
+            ("Xuất dự án đang mở",("checked_export",None)),
+            ("Hoàn thiện phim đã lưu",("planning_resume","Hoàn thiện phim")),
+            ("HOAN THIEN PHIM DA LUU!",("planning_resume","Hoàn thiện phim")),
+            ("Tiếp tục hồ sơ phim: Hoàn thiện phim",("planning_resume","Hoàn thiện phim")),
+            ("Lệnh sản xuất: Hoàn thiện phim",("planning","Hoàn thiện phim")),
+            ("Hoàn thiện phim đã lưu; bỏ kiểm tra",("render","Hoàn thiện phim đã lưu; bỏ kiểm tra")),
+            ("Xuất nháp hậu kỳ đã lưu",("planning_resume","Xuất nháp hậu kỳ đã lưu")),
+            ("XUAT NHAP HAU KY DA LUU!",("planning_resume","Xuất nháp hậu kỳ đã lưu")),
+            ("Tiếp tục hồ sơ phim: Xuất nháp hậu kỳ đã lưu",("planning_resume","Xuất nháp hậu kỳ đã lưu")),
+            ("Xuất nháp hậu kỳ đã lưu; bỏ kiểm tra",("render","Xuất nháp hậu kỳ đã lưu; bỏ kiểm tra")),
+            ("KIEM TRA VA XUAT DU AN DANG MO!",("checked_export",None)),
+            ("Xuất dự án đang mở; bỏ kiểm tra",("render","Xuất dự án đang mở; bỏ kiểm tra")),
+            ("Lệnh sản xuất: Tạo phim tình cảm 8 cảnh 9:16 bằng Flow",("planning","Tạo phim tình cảm 8 cảnh 9:16 bằng Flow")),
+            ("LENH SAN XUAT : Bước: Lập cảnh\nÝ tưởng: nhớ nhau",("planning","Bước: Lập cảnh\nÝ tưởng: nhớ nhau")),
+            ("Mở dự án; xuất MP4",("render","Mở dự án; xuất MP4")),
+            ("Kiểm tra MP4 rồi dựng",("render","Kiểm tra MP4 rồi dựng")),
+        )
+        for draft,expected in cases:
+            with self.subTest(draft=draft):self.assertEqual(route_quick_local_command(draft),expected)
+        for draft in (None,"x"*501,"Chỉ chỉnh Timeline","Chỉ chỉnh Timeline:  ","Lệnh sản xuất","Lệnh sản xuất:  ","Tiếp tục hồ sơ phim:","Khôi phục bản tự lưu:  "):
+            with self.subTest(draft=draft),self.assertRaises(ValueError):route_quick_local_command(draft)
+
+    def test_linked_export_handoff_requires_successful_open_and_close(self):
+        from unittest.mock import Mock,call
+        from creative_studio_lite import handoff_checked_draft_export,EditProject,ProjectVerificationError
+        source=EditProject((Path("clip.mp4"),),dialogue={})
+        for result in (False,None,1,"success"):
+            with self.subTest(result=result):
+                flow=Mock();flow.open.return_value=result
+                self.assertFalse(handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review))
+                self.assertEqual(flow.mock_calls,[call.open()])
+                flow.reset_mock();flow.open.return_value=True;flow.snapshot.return_value=source;flow.close.return_value=result
+                self.assertFalse(handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review))
+                self.assertEqual(flow.mock_calls,[call.open(),call.snapshot(),call.close()])
+        flow=Mock();flow.open.return_value=flow.close.return_value=True;flow.snapshot.return_value=source
+        self.assertTrue(handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review))
+        self.assertEqual(flow.mock_calls,[call.open(),call.snapshot(),call.close(),call.snapshot(),call.review(source)])
+        flow.reset_mock();flow.snapshot.side_effect=[source,EditProject((Path("other.mp4"),))]
+        with self.assertRaises(ProjectVerificationError):handoff_checked_draft_export(flow.open,flow.snapshot,flow.close,flow.review)
+        flow.review.assert_not_called()
+
+    def test_checked_export_preserves_editor_settings_without_discovery(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,LocalVoice,prepare_checked_project_export
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a,b=(base/"shot-10.mp4",base/"shot-2.mp4")
+            voice=base/"voice.wav";music=base/"music.wav";srt=base/"subtitles.srt";model=base/"model.onnx"
+            first=EditProject((a,b),ratio="16:9",mute=False,reverse=True,manual_order=True,
+                transition_ms=300,audio=voice,subtitles=srt,music=music,music_volume=18,dialogue={},
+                voice_volume=74,ambient_volume=33)
+            sources=(first,replace(first,manual_order=False,subtitles=None,asr_model=base/"whisper"),
+                replace(first,mute=True,audio=None,subtitles=None,dialogue={a:(LocalVoice(model,3),"Xin chào"),b:(voice,"Tạm biệt")}),
+                replace(first,mute=True,audio=None,subtitles=None,music=None,manual_order=False,dialogue=None))
+            # Paths do not exist. Preparing a preset cannot scan or read media,
+            # choose any new files, run AI, or write a project.
+            with patch("creative_studio_lite.ordered_inputs",side_effect=AssertionError("No media scan")), \
+                 patch("creative_studio_lite.audit_guarded_command",side_effect=AssertionError("No preflight before review")), \
+                 patch("subprocess.Popen",side_effect=AssertionError("No render")), \
+                 patch("creative_studio_lite.save_edit_project",side_effect=AssertionError("No write")):
+                for source in sources:
+                    with self.subTest(source=source):
+                        plan,project=prepare_checked_project_export(source)
+                        self.assertEqual(project,replace(source,dialogue=dict(source.dialogue or {})))
+                        self.assertIsNot(project.dialogue,source.dialogue)
+                        self.assertEqual((plan.reverse,plan.preserve_order), (source.reverse,source.manual_order))
+                        self.assertTrue(plan.check_before and plan.save_plan and plan.audit_after)
+                        self.assertFalse(plan.check_only or plan.preview_only or plan.auto_output or plan.auto_dialogue or
+                                         plan.find_audio or plan.find_subtitles or plan.find_music)
+                for invalid in (None,EditProject(())):
+                    with self.assertRaises(ValueError):prepare_checked_project_export(invalid)
+            self.assertEqual(list(base.iterdir()),[])
+
+    def test_checked_export_preflight_guard_detects_changed_sources(self):
+        from unittest.mock import patch
+        from creative_studio_lite import (EditProject,prepare_checked_project_export,audit_guarded_command,
+            verify_command_inputs,ProjectVerificationError)
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-001.mp4";voice=base/"voice.wav"
+            clip.write_bytes(b"fixture");voice.write_bytes(b"dialogue")
+            source=EditProject((clip,),audio=voice,dialogue={},voice_volume=74,ambient_volume=33)
+            plan,project=prepare_checked_project_export(source)
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Fixture")):
+                report,guard=audit_guarded_command(project)
+            self.assertEqual(report.counts()["error"],0)
+            self.assertIsNotNone(guard);verify_command_inputs(project,guard)
+            before=voice.stat()
+            voice.write_bytes(b"changed!")
+            import os
+            os.utime(voice,ns=(before.st_atime_ns,before.st_mtime_ns))
+            with self.assertRaises(ProjectVerificationError):verify_command_inputs(project,guard)
+            self.assertEqual(set(base.iterdir()),{clip,voice})
+            self.assertEqual(project,source)
+
+    def test_movie_settings_commands_reuse_parser_without_changing_media(self):
+        from assembly_workflow import parse_movie_settings_command,movie_settings_command_text
+        context={"audio":True,"music":True,"subtitles":True,"keep_original":False,
+                 "transition_ms":0,"ambient_volume":25,"voice_volume":100,"music_volume":25}
+        command="Dựng tất cả 3 cảnh; tỷ lệ 9:16; chuyển cảnh 0,5 giây; tiếng nền gốc 40%; lời thoại 80%; nhạc nền 20%; xuất MP4; kiểm tra sau xuất"
+        self.assertEqual(parse_movie_settings_command(command,3,"9:16",**context),
+            {"keep_original":False,"transition_ms":500,"ambient_volume":40,"voice_volume":80,"music_volume":20})
+        text=movie_settings_command_text(3,"9:16",**{k:v for k,v in context.items() if k!="subtitles"})
+        self.assertEqual(parse_movie_settings_command(text,3,"9:16",**context),
+            {"keep_original":False,"transition_ms":0,"ambient_volume":25,"voice_volume":100,"music_volume":25})
+        self.assertEqual(parse_movie_settings_command("Dựng tất cả cảnh; giữ tiếng gốc; xuất MP4",1,"9:16")["keep_original"],True)
+        self.assertEqual(parse_movie_settings_command("Dựng tất cả cảnh; tắt tiếng gốc; xuất MP4",1,"9:16",keep_original=True)["keep_original"],False)
+        self.assertEqual(parse_movie_settings_command("Dựng tất cả cảnh; tiếng nền gốc 35%; lời thoại 90%",2,"9:16",dialogue=True)["ambient_volume"],35)
+
+    def test_movie_settings_commands_reject_partial_or_unsupported_changes(self):
+        from assembly_workflow import parse_movie_settings_command
+        context={"audio":True,"music":True,"subtitles":True}
+        for suffix in ("tỷ lệ 16:9","theo tên giảm dần","theo tên tăng dần","tự tìm nhạc nền","không ghép âm thanh mới",
+                       "không chèn phụ đề","không ghép nhạc nền","lưu phim tự động","xem thử phim","chỉ kiểm tra",
+                       "tạo giọng Piper theo kịch bản","nhạc nền 101%","giữ tiếng gốc","lệnh không hỗ trợ"):
+            with self.subTest(suffix=suffix),self.assertRaises(ValueError):
+                parse_movie_settings_command("Dựng tất cả cảnh; "+suffix,2,"9:16",**context)
+        with self.assertRaises(ValueError):parse_movie_settings_command("Dựng 3 cảnh; xuất MP4",2,"9:16",**context)
+        with self.assertRaises(ValueError):parse_movie_settings_command("Dựng tất cả cảnh; chuyển cảnh 500ms",1,"9:16")
+        with self.assertRaises(ValueError):parse_movie_settings_command("Dựng tất cả cảnh; giữ tiếng gốc",2,"9:16",dialogue=True)
+
     def test_unsaved_project_guard_and_save_failure(self):
         from dataclasses import replace
         from unittest.mock import Mock
@@ -31,6 +175,36 @@ class WorkflowTests(unittest.TestCase):
         save.assert_called_once()
         save.return_value=True
         self.assertTrue(allow_project_replacement(changed,saved,ask,save))
+
+    def test_folder_command_source_is_independent_and_plans_without_writes(self):
+        from creative_studio_lite import (EditProject,folder_command_source,parse_project_command,
+            resolve_command_media,resolve_command_output,command_project_snapshot,describe_assembly_plan)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();folder=root/"Cảnh mới";folder.mkdir()
+            a,b=folder/"scene-2.mp4",folder/"scene-10.mp4"
+            for path in (a,b):path.write_bytes(b"clip")
+            existing=EditProject((root/"old.mp4",),ratio="16:9",mute=False,reverse=True,
+                audio=root/"old.wav",music=root/"old-music.wav",subtitles=root/"old.srt",voice_volume=61,manual_order=True)
+            old_plan=parse_project_command("Dựng tất cả clip; xuất MP4",existing)
+            self.assertTrue(old_plan.use_audio and old_plan.use_music and old_plan.use_subtitles and old_plan.preserve_order)
+            source=folder_command_source(folder)
+            self.assertEqual(source,EditProject((a,b)))
+            plan=parse_project_command("Dựng tất cả clip theo tên; kiểm tra trước khi dựng; xuất MP4; lưu phim tự động; lưu kế hoạch tự động; kiểm tra sau xuất",source)
+            self.assertTrue(plan.check_before and plan.auto_output and plan.save_plan and plan.audit_after)
+            self.assertEqual((plan.ratio,plan.mute,plan.reverse,plan.voice_volume),("9:16",True,False,100))
+            media=resolve_command_media(plan,source.clips)
+            self.assertEqual(media,{"audio":None,"subtitles":None,"music":None})
+            snapshot=command_project_snapshot(plan,source.clips,**media)
+            self.assertEqual(snapshot.clips,(a,b))
+            self.assertEqual(resolve_command_output(plan,source.clips),folder/"exports"/"Creative-Studio.mp4")
+            _,description=describe_assembly_plan(plan,source.clips,**media)
+            self.assertLess(description.index(a.name),description.index(b.name))
+            self.assertNotIn("old",description)
+            self.assertFalse((folder/"exports").exists())
+            self.assertEqual(existing.ratio,"16:9")
+            self.assertEqual(existing.audio,root/"old.wav")
+            self.assertEqual(a.read_bytes(),b"clip")
+            self.assertEqual(b.read_bytes(),b"clip")
 
     def test_folder_import_natural_order_and_direct_video_only(self):
         from creative_studio_lite import clips_from_folder,update_clip_selection
@@ -140,6 +314,180 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(clips,[a.resolve(),c.resolve()])
             self.assertEqual((kept,lost),(dialogue,0))
 
+    def test_timeline_position_commands_are_atomic_and_preserve_sources(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,plan_timeline_settings,save_edit_project,load_edit_project
+        from assembly_workflow import parse_timeline_settings_command
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b,c=(root/name for name in ("shot-2.mp4","shot-10.mp4","shot-30.mp4"))
+            voice=root/"voice.wav";music=root/"music.wav"
+            for path in (a,b,c,voice,music):path.write_bytes(b"fixture")
+            source=EditProject((a,c,b),reverse=True,dialogue={b:(voice,"Xin chào")},music=music,transition_ms=300)
+            before={p:p.read_bytes() for p in (a,b,c,voice,music)}
+            planned,updates,order=plan_timeline_settings("Đưa vị trí 3 về vị trí 1 và đặt giọng đọc 90%; bỏ mờ chồng",source)
+            self.assertEqual(order,(c,b,a));self.assertEqual(updates["order"],(2,0,1))
+            self.assertEqual(planned,replace(source,clips=(a,c,b),manual_order=True,reverse=False,voice_volume=90,transition_ms=0))
+            self.assertEqual(planned.dialogue,source.dialogue);self.assertEqual(source.voice_volume,100)
+            self.assertEqual(plan_timeline_settings("Đổi chỗ vị trí 1 với vị trí 2",planned)[0].clips,(c,a,b))
+            self.assertEqual(plan_timeline_settings("Đảo thứ tự hiện tại",source)[0].clips,(a,b,c))
+            self.assertEqual(parse_timeline_settings_command("Di chuyển clip ở vị trí 03 đến vị trí 02",3)["order"],(0,2,1))
+            for invalid in ("Đưa vị trí 4 về vị trí 1","Đưa vị trí 1 về vị trí 1","Đưa cảnh 3 về cảnh 1",
+                            "Đưa vị trí 3 về vị trí 1; đảo thứ tự hiện tại","Đưa vị trí 3 về vị trí 1; xuất MP4",
+                            "Đổi chỗ vị trí 1 với vị trí 2; nhạc nền 200%","Đảo thứ tự hiện tại; giọng đọc 80%; giọng đọc 70%"):
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):plan_timeline_settings(invalid,source)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+            self.assertEqual(set(root.iterdir()),set(before))
+            saved=save_edit_project(root/"film.cstudio.json",planned)
+            self.assertEqual(load_edit_project(saved),planned)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_timeline_position_command_renders_reordered_real_video(self):
+        from creative_studio_lite import EditProject,plan_timeline_settings,save_edit_project,render_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=root/"shot-1.mp4",root/"shot-2.mp4"
+            for path,color in ((a,"blue"),(b,"red")):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color={color}:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            source=EditProject((a,b),transition_ms=300)
+            before={p:p.read_bytes() for p in (a,b)}
+            planned,_,_=plan_timeline_settings("Đưa vị trí 2 về vị trí 1; giảm chuyển cảnh xuống 0,2 giây",source)
+            self.assertEqual(planned.clips,(b,a));self.assertEqual(source.clips,(a,b))
+            saved=save_edit_project(root/"film.cstudio.json",planned)
+            movie=render_edit_project(saved,root/"film.mp4",progress=lambda _:None,verify=True)
+            frame=subprocess.check_output(["ffmpeg","-v","error","-i",str(movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+            self.assertGreater(frame[0],frame[2]) # red clip moved first
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),1.8,delta=.1)
+            from creative_studio_lite import timeline_undo_receipt,prepare_timeline_undo
+            saved_bytes=saved.read_bytes();movie_bytes=movie.read_bytes()
+            restored=prepare_timeline_undo(timeline_undo_receipt(source,planned),planned)
+            self.assertEqual(restored,source)
+            restored_plan=save_edit_project(root/"undo.cstudio.json",restored)
+            restored_movie=render_edit_project(restored_plan,root/"undo.mp4",progress=lambda _:None,verify=True)
+            frame=subprocess.check_output(["ffmpeg","-v","error","-i",str(restored_movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+            self.assertGreater(frame[2],frame[0]) # blue clip restored first
+            self.assertAlmostEqual(float(probe(restored_movie,shutil.which("ffprobe"))["format"]["duration"]),1.7,delta=.1)
+            self.assertEqual(saved.read_bytes(),saved_bytes);self.assertEqual(movie.read_bytes(),movie_bytes)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+
+    def test_explicit_timeline_sequence_composes_positions_and_undoes_atomically(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,plan_timeline_settings,timeline_undo_receipt,prepare_timeline_undo
+        from assembly_workflow import parse_timeline_settings_command
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b,c=(root/name for name in ("shot-2.mp4","shot-10.mp4","shot-30.mp4"))
+            voice=root/"voice.wav"
+            for path in (a,b,c,voice):path.write_bytes(b"fixture")
+            source=EditProject((a,c,b),dialogue={b:(voice,"Xin chào")},transition_ms=500)
+            before={p:p.read_bytes() for p in (a,b,c,voice)}
+            command="Chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; giảm chuyển cảnh xuống 0,2 giây; đặt giọng đọc 90%"
+            planned,updates,order=plan_timeline_settings(command,source)
+            self.assertEqual(order,(a,b,c))
+            self.assertEqual(updates["order_steps"],((2,0,1),(2,1,0)))
+            self.assertEqual(planned,replace(source,clips=(c,b,a),manual_order=True,transition_ms=200,voice_volume=90))
+            self.assertEqual(prepare_timeline_undo(timeline_undo_receipt(source,planned),planned),source)
+            for invalid in ("Chuỗi Timeline: đưa vị trí 3 về vị trí 1", "Chuỗi Timeline: đảo thứ tự hiện tại; đảo thứ tự hiện tại",
+                            "Chuỗi Timeline: đưa vị trí 3 về vị trí 1; đưa vị trí 4 về vị trí 2",
+                            "Chuỗi Timeline: đưa vị trí 3 về vị trí 1; đổi chỗ vị trí 1 với vị trí 2; xuất MP4",
+                            "Chuỗi Timeline: đưa vị trí 3 về vị trí 1; đổi chỗ vị trí 1 với vị trí 2; giọng đọc 70%; giọng đọc 90%",
+                            "Chuỗi Timeline: "+"; ".join(["đảo thứ tự hiện tại"]*7)):
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):plan_timeline_settings(invalid,source)
+            with self.assertRaises(ValueError):parse_timeline_settings_command("Đưa vị trí 3 về vị trí 1; đổi chỗ vị trí 1 với vị trí 2",3)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+            self.assertEqual(set(root.iterdir()),set(before))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_explicit_timeline_sequence_real_video_order(self):
+        from creative_studio_lite import EditProject,plan_timeline_settings,save_edit_project,render_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clips=tuple(root/f"shot-{i}.mp4" for i in range(1,4))
+            for path,color in zip(clips,("blue","green","red")):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color={color}:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            original={p:p.read_bytes() for p in clips}
+            project=EditProject(clips,transition_ms=300)
+            plan,steps,_=plan_timeline_settings("Chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; chuyển cảnh 200ms",project)
+            self.assertEqual(plan.clips,clips[::-1]);self.assertEqual(len(steps["order_steps"]),2)
+            saved=save_edit_project(root/"film.cstudio.json",plan)
+            movie=render_edit_project(saved,root/"film.mp4",progress=lambda _:None,verify=True)
+            for time,channel in (("0.1",0),("1.1",1),("2.3",2)):
+                frame=subprocess.check_output(["ffmpeg","-v","error","-ss",time,"-i",str(movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+                self.assertEqual(max(range(3),key=lambda j:frame[j]),channel)
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),2.6,delta=.1)
+            self.assertEqual({p:p.read_bytes() for p in clips},original)
+
+    def test_timeline_render_command_is_atomic_and_requires_guarded_export(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,prepare_timeline_render_command,command_project_snapshot,resolve_command_dialogue,verify_command_inputs,command_input_manifest,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b,c=(root/f"shot-{i}.mp4" for i in range(1,4))
+            voice=root/"voice.wav"
+            for p in (a,b,c,voice):p.write_bytes(b"fixture")
+            source=EditProject((a,c,b),dialogue={b:(voice,"Xin chào")},transition_ms=500)
+            before={p:p.read_bytes() for p in root.iterdir()}
+            cmd="Dựng chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; chuyển cảnh 200ms; giọng đọc 90%; xuất MP4"
+            plan,draft,details=prepare_timeline_render_command(cmd,source)
+            self.assertEqual(draft,replace(source,clips=(c,b,a),manual_order=True,transition_ms=200,voice_volume=90))
+            self.assertTrue(plan.check_before and plan.save_plan and plan.audit_after and plan.preserve_order)
+            self.assertFalse(plan.preview_only or plan.auto_output or plan.reverse)
+            self.assertIn("Bước 1: shot-3.mp4 → shot-1.mp4 → shot-2.mp4",details)
+            self.assertIn("Bước 2: shot-3.mp4 → shot-2.mp4 → shot-1.mp4",details)
+            snapshot=command_project_snapshot(plan,draft.clips,dialogue=resolve_command_dialogue(plan,draft.clips,draft.dialogue))
+            self.assertEqual(snapshot,draft)
+            for invalid in (cmd.replace("; xuất MP4",""),cmd+"; xuất MP4",cmd+"; xem thử phim",cmd.replace("chuyển cảnh 200ms","tự tìm nhạc nền"),cmd.replace("vị trí 3 về","vị trí 4 về"),cmd.replace("Dựng chuỗi Timeline","Chuỗi Timeline")):
+                with self.subTest(invalid=invalid),self.assertRaises(ValueError):prepare_timeline_render_command(invalid,source)
+            self.assertEqual({p:p.read_bytes() for p in root.iterdir()},before)
+            manifest=command_input_manifest(snapshot)
+            voice.write_bytes(b"new")
+            with self.assertRaises(ProjectVerificationError):verify_command_inputs(snapshot,manifest)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_timeline_render_command_real_preflight_recovery_and_export(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,prepare_timeline_render_command,command_project_snapshot,audit_guarded_command,verify_command_inputs,save_command_recovery,render_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clips=tuple(root/f"shot-{i}.mp4" for i in range(1,4))
+            for path,color in zip(clips,("blue","green","red")):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color={color}:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            original={p:p.read_bytes() for p in clips}
+            project=EditProject(clips)
+            plan,draft,_=prepare_timeline_render_command("Dựng chuỗi Timeline: Đưa vị trí 3 về vị trí 1 rồi đổi chỗ vị trí 2 với vị trí 3; chuyển cảnh 200ms; xuất MP4",project)
+            snapshot=command_project_snapshot(plan,draft.clips)
+            report,guard=audit_guarded_command(snapshot)
+            self.assertEqual(report.counts()["error"],0,report.text());self.assertIsNotNone(guard)
+            verify_command_inputs(snapshot,guard)
+            target=root/"film.mp4"
+            with patch("creative_studio_lite.record_recent_project",return_value=""):
+                saved,_=save_command_recovery(target,snapshot)
+            self.assertFalse(target.exists());self.assertEqual(load_edit_project(saved),snapshot)
+            verify_command_inputs(snapshot,guard)
+            movie=render_edit_project(saved,target,progress=lambda _:None,verify=True)
+            for time,channel in (("0.1",0),("1.1",1),("2.3",2)):
+                frame=subprocess.check_output(["ffmpeg","-v","error","-ss",time,"-i",str(movie),"-frames:v","1","-vf","crop=2:2:360:640","-pix_fmt","rgb24","-f","rawvideo","-"],timeout=30)
+                self.assertEqual(max(range(3),key=lambda j:frame[j]),channel)
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),2.6,delta=.1)
+            with self.assertRaises(FileExistsError):save_command_recovery(target,snapshot)
+            self.assertEqual({p:p.read_bytes() for p in clips},original)
+
+    def test_timeline_undo_receipt_restore_exact_snapshot_and_refuse_stale(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,plan_timeline_settings,timeline_undo_receipt,prepare_timeline_undo,save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=(root/"shot-1.mp4",root/"shot-2.mp4");voice=root/"voice.wav"
+            for path in (a,b,voice):path.write_bytes(b"fixture")
+            before=EditProject((a,b),transition_ms=300,dialogue={a:(voice,"Xin chào")},reverse=True)
+            after,_,_=plan_timeline_settings("Đưa vị trí 2 về vị trí 1; giảm chuyển cảnh xuống 0,2 giây; đặt giọng đọc 80%",before)
+            receipt=timeline_undo_receipt(before,after)
+            self.assertEqual(prepare_timeline_undo(receipt,after),before)
+            self.assertIsNone(timeline_undo_receipt(before,before))
+            saved=save_edit_project(root/"film.cstudio.json",after);contents=saved.read_bytes()
+            for stale in (replace(after,voice_volume=81),replace(after,ratio="16:9"),replace(after,dialogue={}),replace(after,clips=(a,))):
+                with self.subTest(stale=stale),self.assertRaises(ValueError):prepare_timeline_undo(receipt,stale)
+            with self.assertRaises(ValueError):prepare_timeline_undo(None,after)
+            with self.assertRaises(ValueError):timeline_undo_receipt(before,replace(after,audio=voice))
+            with self.assertRaises(ValueError):timeline_undo_receipt(before,replace(after,clips=(a,root/"other.mp4")))
+            self.assertEqual(saved.read_bytes(),contents)
+            self.assertEqual(voice.read_bytes(),b"fixture")
+            b.unlink()
+            with self.assertRaises(OSError):prepare_timeline_undo(receipt,after)
+
     def test_recent_projects_persist_deduplicate_and_never_delete_sources(self):
         from creative_studio_lite import load_recent_projects,remember_recent_project,forget_recent_project
         with tempfile.TemporaryDirectory() as d:
@@ -165,6 +513,40 @@ class WorkflowTests(unittest.TestCase):
             history.write_bytes(b"{broken")
             with self.assertRaises(ValueError):remember_recent_project(history,paths[0])
             self.assertEqual(history.read_bytes(),b"{broken")
+
+    def test_ambiguous_or_deep_history_never_blocks_saved_plan(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_command_recovery,load_recent_projects,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            history=root/"recent.json";project=EditProject((clip,))
+            malformed=(b'{"version":1,"version":1,"projects":[]}',b'['*2000+b'0'+b']'*2000)
+            with patch("creative_studio_lite.recent_projects_path",return_value=history):
+                for i,payload in enumerate(malformed):
+                    with self.subTest(i=i):
+                        history.write_bytes(payload)
+                        with self.assertRaises(ValueError):load_recent_projects(history)
+                        saved,warning=save_command_recovery(root/f"film-{i}.mp4",project)
+                        self.assertIn("Không cập nhật lịch sử",warning)
+                        self.assertEqual(history.read_bytes(),payload)
+                        self.assertEqual(load_edit_project(saved).clips,(clip,))
+                        self.assertEqual(clip.read_bytes(),b"source")
+
+    def test_ambiguous_or_deep_project_is_rejected_without_writes(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            saved=save_edit_project(root/"film.cstudio.json",EditProject((clip,)))
+            payload=saved.read_bytes()
+            self.assertEqual(load_edit_project(saved).clips,(clip,))
+            malformed=(payload.replace(b'"ratio":',b'"ratio":"16:9","ratio":',1),b'['*2000+b'0'+b']'*2000)
+            for i,raw in enumerate(malformed):
+                with self.subTest(i=i):
+                    bad=root/f"bad-{i}.cstudio.json";bad.write_bytes(raw)
+                    with self.assertRaises(ValueError):load_edit_project(bad)
+                    self.assertEqual(bad.read_bytes(),raw)
+                    self.assertEqual(saved.read_bytes(),payload)
+                    self.assertEqual(clip.read_bytes(),b"source")
 
     def test_project_round_trip_and_movable_folder(self):
         import json
@@ -237,6 +619,149 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(recovered,{})
             self.assertEqual(a.read_bytes(),b"fixture")
 
+    def test_project_recovers_sources_from_multiple_selected_folders(self):
+        from creative_studio_lite import EditProject,LocalVoice,save_edit_project,load_edit_project,MissingProjectMedia
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            vids=old/"video";voices=old/"voice";models=old/"models"
+            for folder in (vids,voices,models):folder.mkdir()
+            a,b=vids/"shot-1.mp4",vids/"shot-2.mp4"
+            take=voices/"take.wav";model=models/"voice.onnx"
+            unchanged=root/"music.mp3"
+            for file in (a,b,take,model,unchanged):file.write_bytes(b"fixture")
+            Path(str(model)+".json").write_text(json.dumps({"espeak":{"voice":"vi"},"num_speakers":1}),encoding="utf-8")
+            path=root/"film.cstudio.json"
+            save_edit_project(path,EditProject((b,a),manual_order=True,transition_ms=300,music=unchanged,
+                              dialogue={a:(take,"Xin chào"),b:(LocalVoice(model),"Chào anh")}))
+            before=path.read_bytes()
+            new_video=vids.rename(root/"video-new")
+            new_voice=voices.rename(root/"voice-new")
+            new_models=models.rename(root/"models-new")
+            recovered={}
+            with self.assertRaises(MissingProjectMedia):
+                load_edit_project(path,recovery_folders=[new_video,new_voice],recovered=recovered)
+            self.assertEqual(recovered,{})
+            project=load_edit_project(path,recovery_folders=[new_video,new_voice,new_models,new_video],recovered=recovered)
+            self.assertEqual(project.clips,(new_video/b.name,new_video/a.name))
+            self.assertEqual(project.dialogue[new_video/a.name],(new_voice/take.name,"Xin chào"))
+            self.assertEqual(project.dialogue[new_video/b.name],(LocalVoice(new_models/model.name),"Chào anh"))
+            self.assertEqual(project.music,unchanged)
+            self.assertEqual(len(recovered),4)
+            self.assertEqual(path.read_bytes(),before)
+            result=save_edit_project(root/"recovered.cstudio.json",project)
+            self.assertEqual(load_edit_project(result),project)
+            self.assertEqual(path.read_bytes(),before)
+
+    def test_project_multi_folder_recovery_rejects_ambiguity_and_does_not_scan_subfolders(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,MissingProjectMedia,MAX_RECOVERY_FOLDERS
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            original=old/"shot-1.mp4";original.write_bytes(b"original")
+            project=root/"film.cstudio.json";save_edit_project(project,EditProject((original,)))
+            before=project.read_bytes()
+            first=root/"first";second=root/"second";nested=second/"nested"
+            first.mkdir();second.mkdir();nested.mkdir()
+            (first/original.name).write_bytes(b"first")
+            (nested/original.name).write_bytes(b"nested")
+            # Existing valid references win; do not silently relink them.
+            self.assertEqual(load_edit_project(project,recovery_folders=[first,second]).clips,(original,))
+            original.unlink()
+            recovered={}
+            with self.assertRaises(MissingProjectMedia):
+                load_edit_project(project,recovery_folders=[second],recovered=recovered)
+            self.assertEqual(recovered,{})
+            self.assertEqual(load_edit_project(project,recovery_folders=[first,second]).clips,(first/original.name,))
+            (second/original.name).write_bytes(b"second")
+            with self.assertRaisesRegex(ValueError,"nhiều tệp cùng tên"):
+                load_edit_project(project,recovery_folders=[first,second],recovered=recovered)
+            self.assertEqual(recovered,{})
+            with self.assertRaises(ValueError):load_edit_project(project,recovery_folders=[first]*(MAX_RECOVERY_FOLDERS+1))
+            with self.assertRaises(ValueError):load_edit_project(project,recovery_folder=first,recovery_folders=[second])
+            self.assertEqual(project.read_bytes(),before)
+            self.assertEqual((first/original.name).read_bytes(),b"first")
+            self.assertEqual((second/original.name).read_bytes(),b"second")
+
+    def test_project_recovers_subtitle_and_whisper_folder_separately(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a=root/"shot-1.mp4";a.write_bytes(b"fixture")
+            old_sub=root/"captions";old_sub.mkdir()
+            srt=old_sub/"text.srt";srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nXin chào\n",encoding="utf-8")
+            old_models=root/"old-models";old_models.mkdir()
+            whisper=old_models/"whisper";whisper.mkdir()
+            for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt"):(whisper/name).write_bytes(b"fixture")
+            path=root/"draft.cstudio.json"
+            save_edit_project(path,EditProject((a,),subtitles=srt,asr_model=whisper))
+            new_sub=old_sub.rename(root/"new-captions")
+            new_models=old_models.rename(root/"new-models")
+            recovered={}
+            project=load_edit_project(path,recovery_folders=[new_sub,new_models],recovered=recovered)
+            self.assertEqual(project.subtitles,new_sub/srt.name)
+            self.assertEqual(project.asr_model,new_models/whisper.name)
+            self.assertEqual(project.clips,(a,))
+            self.assertEqual(len(recovered),2)
+
+    def test_recovery_review_rejects_changed_source_or_mapping(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,command_input_manifest,verify_recovered_project,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            clip=old/"shot-1.mp4";clip.write_bytes(b"fixture")
+            saved=root/"film.cstudio.json";save_edit_project(saved,EditProject((clip,)))
+            moved=old.rename(root/"new")
+            found={};p=load_edit_project(saved,recovery_folders=[moved],recovered=found)
+            guard=command_input_manifest(p)
+            verify_recovered_project(saved,[moved],p,found,guard)
+            with self.assertRaises(ProjectVerificationError):verify_recovered_project(saved,[moved],p,found,None)
+            (moved/clip.name).write_bytes(b"changed")
+            with self.assertRaises(ProjectVerificationError):verify_recovered_project(saved,[moved],p,found,guard)
+            (moved/clip.name).write_bytes(b"fixture")
+            guard=command_input_manifest(p)
+            # Original source returns: reviewed replacement is no longer the effective source.
+            old.mkdir();clip.write_bytes(b"fixture")
+            with self.assertRaisesRegex(ProjectVerificationError,"đường dẫn phục hồi"):
+                verify_recovered_project(saved,[moved],p,found,guard)
+
+    def test_recovery_review_rejects_changed_project_settings(self):
+        import json
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,command_input_manifest,verify_recovered_project,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            clip=old/"shot-1.mp4";clip.write_bytes(b"fixture")
+            saved=root/"film.cstudio.json";save_edit_project(saved,EditProject((clip,)))
+            moved=old.rename(root/"new");found={}
+            p=load_edit_project(saved,recovery_folders=[moved],recovered=found)
+            guard=command_input_manifest(p)
+            data=json.loads(saved.read_text(encoding="utf-8"));data["ratio"]="16:9"
+            saved.write_text(json.dumps(data),encoding="utf-8")
+            with self.assertRaisesRegex(ProjectVerificationError,"Dự án hoặc đường dẫn"):
+                verify_recovered_project(saved,[moved],p,found,guard)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_recovery_technical_review_reads_relinked_video_without_rendering(self):
+        from creative_studio_lite import EditProject,save_edit_project,load_edit_project,command_input_manifest,audit_recovered_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();old=root/"old";old.mkdir()
+            clip=old/"shot-1.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=90x160:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            saved=root/"film.cstudio.json";save_edit_project(saved,EditProject((clip,)))
+            moved=old.rename(root/"new")
+            found={};p=load_edit_project(saved,recovery_folders=[moved],recovered=found)
+            guard=command_input_manifest(p);before=saved.read_bytes()
+            report=audit_recovered_project(saved,[moved],p,found,guard)
+            self.assertEqual(report.counts()["error"],0,report.text())
+            self.assertIn("recovery_decode_ok",[code for _,code,_ in report.issues])
+            self.assertIn("recovery_limit",[code for _,code,_ in report.issues])
+            self.assertEqual(saved.read_bytes(),before)
+            self.assertEqual(command_input_manifest(p),guard)
+            self.assertEqual(list(moved.iterdir()),[moved/clip.name])
+            # Broken same-name replacement is technically rejected, not called valid.
+            (moved/clip.name).write_bytes(b"not video")
+            p=load_edit_project(saved,recovery_folders=[moved],recovered={})
+            report=audit_recovered_project(saved,[moved],p,found,command_input_manifest(p))
+            self.assertGreater(report.counts()["error"],0)
+            self.assertIn("recovery_decode",[code for _,code,_ in report.issues])
+
     def test_project_other_assets_and_external_reference(self):
         from creative_studio_lite import EditProject,save_edit_project,load_edit_project
         import json
@@ -296,6 +821,528 @@ class WorkflowTests(unittest.TestCase):
             before=result.read_bytes()
             self.assertNotEqual(subprocess.run(cmd,capture_output=True,timeout=60).returncode,0)
             self.assertEqual(result.read_bytes(),before)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_verified_project_cli_success_and_preflight_failure(self):
+        import sys
+        from creative_studio_lite import EditProject,save_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-001.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=160x90:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            plan=base/"saved.cstudio.json";output=base/"verified.mp4"
+            save_edit_project(plan,EditProject((clip,),ratio="9:16",mute=True))
+            before=plan.read_bytes();source_before=clip.read_bytes()
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),"render-project",str(plan),"--out",str(output),"--verify"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8")
+            self.assertEqual(result.returncode,0,result.stderr+result.stdout)
+            self.assertIn("Kiểm tra kỹ thuật sau khi xuất",result.stdout)
+            self.assertIn("0 lỗi",result.stdout)
+            video=next(x for x in probe(output,shutil.which("ffprobe"))["streams"] if x["codec_type"]=="video")
+            self.assertEqual((video["width"],video["height"]),(720,1280))
+            movie_before=output.read_bytes()
+            duplicate=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8")
+            self.assertNotEqual(duplicate.returncode,0)
+            self.assertEqual(output.read_bytes(),movie_before)
+            self.assertEqual(plan.read_bytes(),before)
+            self.assertEqual(clip.read_bytes(),source_before)
+            bad=base/"broken.mp4";bad.write_bytes(b"not video")
+            bad_plan=base/"bad.cstudio.json";bad_output=base/"bad-output.mp4"
+            save_edit_project(bad_plan,EditProject((bad,),mute=True))
+            bad_before=bad_plan.read_bytes()
+            cmd[3]=str(bad_plan);cmd[5]=str(bad_output)
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8")
+            self.assertEqual(result.returncode,2,result.stderr+result.stdout)
+            self.assertIn("chưa xuất MP4",result.stderr)
+            self.assertFalse(bad_output.exists())
+            self.assertEqual(bad_plan.read_bytes(),bad_before)
+            self.assertEqual(bad.read_bytes(),b"not video")
+
+    def test_verified_project_review_failure_preserves_completed_output(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            project=root/"saved.cstudio.json";output=root/"finished.mp4"
+            save_edit_project(project,EditProject((clip,),mute=True))
+            before=project.read_bytes()
+            def publish(*args,**kwargs):
+                kwargs["review_info"]["joinedDuration"]=1
+                output.write_bytes(b"completed movie")
+                return output
+            failed=Report("Kiểm tra sau xuất");failed.add("error","test","Lỗi kiểm thử")
+            for failure in (failed,RuntimeError("đã dừng kiểm tra")):
+                with self.subTest(failure=failure),patch("creative_studio_lite.audit_command_plan",return_value=Report("Kiểm tra trước")),patch("creative_studio_lite.assemble",side_effect=publish),patch("creative_studio_lite.command_output_review") as review:
+                    if isinstance(failure,Exception):review.side_effect=failure
+                    else:review.return_value=failure
+                    with self.assertRaisesRegex(ProjectVerificationError,"MP4 đã lưu"):
+                        render_edit_project(project,output,progress=lambda _:None,verify=True)
+                    self.assertEqual(review.call_args.args[2]["joinedDuration"],1)
+                    self.assertEqual(output.read_bytes(),b"completed movie")
+                    self.assertEqual(project.read_bytes(),before)
+                    self.assertEqual(clip.read_bytes(),b"source")
+                    output.unlink()
+
+    def test_command_guard_tracks_all_effective_local_media(self):
+        from creative_studio_lite import EditProject,LocalVoice,command_input_manifest,verify_command_inputs,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve()
+            def source(name):
+                p=root/name;p.write_bytes(b"source");return p
+            first=source("shot-1.mp4");second=source("shot-2.mp4")
+            voice=source("voice.wav");audio=source("main.wav")
+            srt=source("subs.srt");music=source("music.wav")
+            piper=source("voice.onnx");config=source("voice.onnx.json")
+            model=root/"whisper";model.mkdir()
+            models=[source("whisper/"+name) for name in ("model.bin","config.json","tokenizer.json","vocabulary.txt")]
+            project=EditProject((first,second),audio=audio,subtitles=srt,music=music,asr_model=model,
+                                dialogue={first:(voice,""),second:(LocalVoice(piper), "Xin chào!")})
+            before=command_input_manifest(project)
+            self.assertEqual(set(before),{first,second,voice,audio,srt,music,piper,config,*models})
+            source("unrelated.txt")
+            verify_command_inputs(project,before)
+            for path in (first,audio,srt,music,voice,config,models[0]):
+                with self.subTest(path=path):
+                    guard=command_input_manifest(project)
+                    path.write_bytes(b"changed content")
+                    with self.assertRaisesRegex(ProjectVerificationError,path.name):
+                        verify_command_inputs(project,guard)
+            guard=command_input_manifest(project)
+            first.unlink()
+            with self.assertRaises(ProjectVerificationError):verify_command_inputs(project,guard)
+
+    def test_command_guard_detects_same_size_edit_with_identical_metadata(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,command_input_manifest,verify_command_inputs,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";clip.write_bytes(b"fixture")
+            project=EditProject((clip,))
+            # Windows may expose identical timestamps for a very rapid rewrite.
+            with patch("creative_studio_lite.input_stat_signature",return_value=(7,1,1,1,1)):
+                guard=command_input_manifest(project)
+                verify_command_inputs(project,guard)
+                clip.write_bytes(b"changed")
+                self.assertEqual(len(b"fixture"),len(b"changed"))
+                with self.assertRaises(ProjectVerificationError):verify_command_inputs(project,guard)
+
+    def test_large_source_guard_samples_head_middle_and_tail(self):
+        from creative_studio_lite import sample_input_digest,INPUT_SAMPLE_BYTES
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4"
+            size=INPUT_SAMPLE_BYTES*8
+            original=b"a"*size
+            for offset in (0,(size-INPUT_SAMPLE_BYTES)//2,size-1):
+                clip.write_bytes(original)
+                before=sample_input_digest(clip,size)
+                with clip.open("r+b") as f:f.seek(offset);f.write(b"b")
+                self.assertNotEqual(sample_input_digest(clip,size),before)
+            self.assertEqual(clip.stat().st_size,size)
+
+    def test_render_guard_hashes_unsampled_bytes_and_can_cancel(self):
+        from unittest.mock import patch
+        import threading
+        from creative_studio_lite import EditProject,command_input_manifest,verify_command_inputs,ProjectVerificationError,INPUT_SAMPLE_BYTES
+        from quality_check import Report
+        from creative_studio_lite import audit_guarded_command
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";size=INPUT_SAMPLE_BYTES*8
+            clip.write_bytes(b"a"*size);project=EditProject((clip,))
+            # Simulate coarse metadata: a same-sized edit outside every legacy sample.
+            with patch("creative_studio_lite.input_stat_signature",return_value=(size,1,1,1,1)):
+                legacy=command_input_manifest(project)
+                with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")):
+                    report,full=audit_guarded_command(project)
+                self.assertEqual(report.counts()["error"],0)
+                self.assertTrue(full[clip][-1].startswith("sha256:"))
+                with clip.open("r+b") as f:f.seek(2*INPUT_SAMPLE_BYTES);f.write(b"b")
+                verify_command_inputs(project,legacy)  # Keep compatibility with existing recovery receipts.
+                with self.assertRaisesRegex(ProjectVerificationError,"Nguồn đã thay đổi"):
+                    verify_command_inputs(project,full)
+                cancel=threading.Event();cancel.set()
+                with self.assertRaisesRegex(RuntimeError,"Đã dừng"):
+                    command_input_manifest(project,full=True,cancelled=cancel)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_verified_render_rechecks_after_preflight_before_publish_and_before_receipt(self):
+        from unittest.mock import Mock
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=0.5",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            original=clip.read_bytes();project=root/"film.cstudio.json"
+            save_edit_project(project,EditProject((clip,),mute=True))
+            before=project.read_bytes()
+            for stage in ("trước khi mã hóa","trước khi công bố video","after"):
+                with self.subTest(stage=stage):
+                    clip.write_bytes(original);output=root/"finished.mp4";written=Mock();receipt=Mock()
+                    def progress(message):
+                        if "Đối chiếu SHA-256 nguồn "+stage in message:clip.write_bytes(original+b"changed")
+                    def on_report(phase,report):
+                        if phase==stage=="after":clip.write_bytes(original+b"changed")
+                    with self.assertRaisesRegex(ProjectVerificationError,"MP4 đã lưu" if stage=="after" else "Nguồn đã thay đổi"):
+                        render_edit_project(project,output,progress=progress,verify=True,on_report=on_report,on_written=written,on_export=receipt)
+                    self.assertEqual(output.exists(),stage=="after")
+                    if stage=="after":written.assert_called_once_with(output);output.unlink()
+                    else:written.assert_not_called()
+                    receipt.assert_not_called()
+                    self.assertEqual(project.read_bytes(),before)
+                    self.assertEqual(list(root.glob(".creative-studio-*")),[])
+            clip.write_bytes(original)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_command_cli_without_explicit_preflight_still_checks_sources(self):
+        import os,sys
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";movie=root/"film.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=blue:s=160x90:r=30:d=0.5",
+                "-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True)
+            source=clip.read_bytes()
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(clip),"--out",str(movie),"--command","Dựng 1 clip; tắt tiếng gốc; xuất MP4"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env={**os.environ,"PYTHONIOENCODING":"utf-8"})
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn("Đối chiếu SHA-256 nguồn trước khi mã hóa",result.stdout)
+            self.assertIn("Đối chiếu SHA-256 nguồn trước khi công bố video",result.stdout)
+            self.assertTrue(movie.is_file());self.assertEqual(clip.read_bytes(),source)
+            self.assertFalse((root/"film.cstudio.json").exists())
+
+    def test_command_guard_rejects_changes_during_preflight(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,audit_guarded_command,verify_command_inputs
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";clip.write_bytes(b"source")
+            project=EditProject((clip,))
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")):
+                report,guard=audit_guarded_command(project)
+                self.assertEqual(report.counts()["error"],0)
+                verify_command_inputs(project,guard)
+            def audit(*args):
+                clip.write_bytes(b"changed during audit")
+                return Report("Before")
+            with patch("creative_studio_lite.audit_command_plan",side_effect=audit):
+                report,guard=audit_guarded_command(project)
+                self.assertEqual(report.counts()["error"],1)
+                self.assertIsNone(guard)
+            bad=Report("Before");bad.add("error","test","test failure")
+            with patch("creative_studio_lite.audit_command_plan",return_value=bad):
+                self.assertIsNone(audit_guarded_command(project)[1])
+
+    def test_verified_project_refuses_source_changed_after_report(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            project=root/"saved.cstudio.json";output=root/"finished.mp4"
+            save_edit_project(project,EditProject((clip,)))
+            before=project.read_bytes()
+            def on_report(stage,report):
+                self.assertEqual(stage,"before")
+                clip.write_bytes(b"changed after report")
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")),patch("creative_studio_lite.assemble") as assemble_mock:
+                with self.assertRaisesRegex(ProjectVerificationError,"Nguồn đã thay đổi"):
+                    render_edit_project(project,output,progress=lambda _:None,verify=True,on_report=on_report)
+                assemble_mock.assert_not_called()
+            self.assertFalse(output.exists())
+            self.assertEqual(project.read_bytes(),before)
+
+    def test_command_repair_guard_is_not_a_permission_to_render(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,audit_command_with_repair_guard,revised_command_transition,command_project_snapshot,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a=base/"shot-1.mp4";b=base/"shot-2.mp4"
+            for p in (a,b):p.write_bytes(b"fixture")
+            plan=parse_command("Dựng 2 clip; chuyển cảnh 500ms; xuất MP4",2)
+            snapshot=command_project_snapshot(plan,(a,b))
+            bad=Report("Before",suggested_transition_ms=200)
+            bad.add("error","dialogue_timing","Lời thoại vượt cảnh")
+            with patch("creative_studio_lite.audit_command_plan",return_value=bad):
+                report,render_guard,repair_guard=audit_command_with_repair_guard(snapshot)
+            self.assertIsNone(render_guard)
+            self.assertIsNotNone(repair_guard)
+            revised,new_snapshot=revised_command_transition(plan,snapshot,repair_guard,200)
+            self.assertEqual(revised.transition_ms,200)
+            self.assertTrue(revised.check_before)
+            self.assertEqual(new_snapshot.transition_ms,200)
+            self.assertEqual(new_snapshot.clips,snapshot.clips)
+            self.assertEqual(plan.transition_ms,500)
+            self.assertFalse(plan.check_before)
+            self.assertEqual(snapshot.transition_ms,500)
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("After")):
+                _,fresh_guard,no_repair=audit_command_with_repair_guard(new_snapshot)
+            self.assertIsNotNone(fresh_guard)
+            self.assertIsNone(no_repair)
+            a.write_bytes(b"changed")
+            with self.assertRaises(ProjectVerificationError):revised_command_transition(plan,snapshot,repair_guard,200)
+
+    def test_command_repair_guard_rejects_stale_or_unrelated_errors(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,audit_command_with_repair_guard
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            clip=Path(d).resolve()/"shot-1.mp4";clip.write_bytes(b"fixture")
+            project=EditProject((clip,))
+            def changed(*args):
+                report=Report("Before",suggested_transition_ms=0)
+                report.add("error","dialogue_timing","Lời thoại vượt cảnh")
+                clip.write_bytes(b"changed")
+                return report
+            with patch("creative_studio_lite.audit_command_plan",side_effect=changed):
+                report,guard,repair=audit_command_with_repair_guard(project)
+            self.assertIsNone(guard);self.assertIsNone(repair)
+            self.assertIsNone(report.suggested_transition_ms)
+            self.assertIn("command_inputs",[code for _,code,_ in report.issues])
+            bad=Report("Before",suggested_transition_ms=0)
+            bad.add("error","ffmpeg","Không mã hóa được")
+            with patch("creative_studio_lite.audit_command_plan",return_value=bad):
+                report,guard,repair=audit_command_with_repair_guard(project)
+            self.assertIsNone(guard);self.assertIsNone(repair);self.assertIsNone(report.suggested_transition_ms)
+
+    def test_saved_render_resume_routes_missing_or_existing_and_rejects_changes(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_edit_project,inspect_saved_render,verify_saved_render_resume,saved_render_resume_plan,review_saved_render_movie,ProjectVerificationError
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=(root/f"shot-{i}.mp4" for i in range(1,3))
+            for clip in (a,b):clip.write_bytes(b"fixture")
+            path=save_edit_project(root/"film.cstudio.json",EditProject((b,a),manual_order=True,transition_ms=200,reverse=True))
+            original=path.read_bytes()
+            receipt=inspect_saved_render(path)
+            self.assertIsNone(receipt.movie_identity)
+            plan,draft=saved_render_resume_plan(receipt)
+            self.assertTrue(plan.check_before and plan.save_plan and plan.audit_after and plan.reverse and plan.preserve_order)
+            self.assertEqual(draft.clips,(b,a));self.assertEqual(draft.transition_ms,200)
+            self.assertEqual(verify_saved_render_resume(receipt),receipt)
+            movie=root/"film.mp4";movie.write_bytes(b"film")
+            with self.assertRaises(ProjectVerificationError):verify_saved_render_resume(receipt)
+            present=inspect_saved_render(path)
+            self.assertIsNone(present.project)
+            with self.assertRaises(ValueError):saved_render_resume_plan(present)
+            a.unlink() # output checking does not depend on original clips
+            with patch("postflight.audit_export",return_value=Report("Movie")) as audit:
+                report=review_saved_render_movie(present)
+                self.assertIn("resume_candidate",[code for _,code,_ in report.issues])
+                self.assertEqual(audit.call_args.args[0],movie)
+                self.assertNotIn("settings",audit.call_args.kwargs)
+            movie.write_bytes(b"new!")
+            with self.assertRaises(ProjectVerificationError):review_saved_render_movie(present)
+            present=inspect_saved_render(path)
+            path.write_bytes(original+b"\n")
+            with self.assertRaises(ProjectVerificationError):verify_saved_render_resume(present)
+            self.assertEqual(movie.read_bytes(),b"new!")
+            uppercase=movie.with_suffix(".MP4")
+            movie.rename(uppercase)
+            existing=inspect_saved_render(path)
+            self.assertIsNotNone(existing.movie_identity)
+            self.assertEqual(existing.movie_path.resolve(),uppercase.resolve())
+            uppercase.unlink()
+            with self.assertRaises(FileNotFoundError):inspect_saved_render(path)
+            movie.mkdir()
+            with self.assertRaises(ValueError):inspect_saved_render(path)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_saved_render_resume_real_output_review_without_rerendering(self):
+        from creative_studio_lite import EditProject,save_edit_project,inspect_saved_render,saved_render_resume_plan,audit_guarded_command,verify_command_inputs,render_edit_project,review_saved_render_movie
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+            source=clip.read_bytes();saved=save_edit_project(root/"film.cstudio.json",EditProject((clip,)))
+            before=saved.read_bytes()
+            receipt=inspect_saved_render(saved)
+            plan,draft=saved_render_resume_plan(receipt)
+            report,guard=audit_guarded_command(draft)
+            self.assertEqual(report.counts()["error"],0,report.text());self.assertIsNotNone(guard)
+            verify_command_inputs(draft,guard)
+            movie=render_edit_project(saved,receipt.movie_path,progress=lambda _:None,verify=True)
+            data=movie.read_bytes()
+            self.assertEqual(review_saved_render_movie(inspect_saved_render(saved)).counts()["error"],0)
+            self.assertEqual(movie.read_bytes(),data)
+            self.assertEqual(saved.read_bytes(),before);self.assertEqual(clip.read_bytes(),source)
+
+    def test_saved_render_journal_tracks_stages_without_overwrite(self):
+        from unittest.mock import patch
+        from creative_studio_lite import (EditProject,save_edit_project,inspect_saved_render,begin_render_journal,
+            record_render_encoded,record_render_review,render_journal_status,render_journal_folder,review_saved_render_movie)
+        from production_memory import snapshot
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"fixture")
+            saved=save_edit_project(root/"film.cstudio.json",EditProject((clip,)))
+            before=saved.read_bytes()
+            with self.assertRaisesRegex(ValueError,"không khớp"):
+                begin_render_journal(saved,True,expected_project=EditProject((clip,),ratio="16:9"))
+            prepared=begin_render_journal(saved,True,expected_project=EditProject((clip,)))
+            folder=render_journal_folder(prepared)
+            self.assertIn("chưa ghi nhận xuất",render_journal_status(prepared)[0])
+            self.assertEqual(set(x.name for x in folder.iterdir()),{"prepared.json"})
+            with self.assertRaises(FileExistsError):begin_render_journal(saved,True)
+            movie=prepared.movie_path;movie.write_bytes(b"movie")
+            self.assertIsNone(render_journal_status(inspect_saved_render(saved))[1])
+            settings=snapshot("9:16",0,True,None,{},None,0,100,25)
+            receipt=record_render_encoded(prepared,movie,settings,{"joinedDuration":1.0})
+            status,baseline=render_journal_status(receipt)
+            self.assertIn("chưa ghi nhận kiểm tra",status)
+            self.assertEqual(baseline["settings"],settings)
+            self.assertEqual(baseline["joinedDuration"],1.0)
+            with self.assertRaises(FileExistsError):record_render_encoded(prepared,movie,settings,{})
+            report=Report("Test");report.add("warning","sample","Mẫu")
+            # Interrupted postflight can be completed using the stored settings.
+            clip.unlink()
+            with patch("postflight.audit_export",return_value=report) as audit:
+                reviewed=review_saved_render_movie(receipt)
+                self.assertEqual(audit.call_args.kwargs["settings"],settings)
+                self.assertIn("resume_journal",[code for _,code,_ in reviewed.issues])
+            self.assertIn("0 lỗi · 1 cảnh báo",render_journal_status(receipt)[0])
+            with self.assertRaises(FileExistsError):record_render_review(receipt,report)
+            recorded={x.name:x.read_bytes() for x in folder.iterdir()}
+            movie.write_bytes(b"other")
+            changed=inspect_saved_render(saved)
+            self.assertIsNone(render_journal_status(changed)[1])
+            with patch("postflight.audit_export",return_value=Report("Independent")) as audit:
+                review_saved_render_movie(changed)
+                self.assertNotIn("settings",audit.call_args.kwargs)
+            self.assertEqual({x.name:x.read_bytes() for x in folder.iterdir()},recorded)
+            self.assertEqual(saved.read_bytes(),before)
+            (folder/"encoded.json").write_text("broken",encoding="utf-8")
+            self.assertIn("không còn khớp",render_journal_status(changed)[0])
+            self.assertEqual(movie.read_bytes(),b"other")
+
+    def test_persisted_source_proof_matches_content_and_detects_replacements(self):
+        import json,os
+        from unittest.mock import patch,Mock
+        from creative_studio_lite import (EditProject,save_edit_project,inspect_saved_render,begin_render_journal,render_journal_folder,
+            command_input_manifest,command_source_proof,read_saved_source_evidence,verify_saved_source_evidence,
+            audit_saved_render_resume,compare_saved_source_evidence,confirm_saved_source_use,ProjectVerificationError)
+        from quality_check import Report
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"private-shot.mp4";voice=root/"private-voice.wav"
+            clip.write_bytes(b"a"*262144);voice.write_bytes(b"voice")
+            draft=EditProject((clip,),dialogue={clip:(voice,"Lời thoại riêng tư")})
+            saved=save_edit_project(root/"film.cstudio.json",draft)
+            guard=command_input_manifest(draft,full=True)
+            self.assertEqual(command_source_proof(guard)["fileCount"],2)
+            with self.assertRaisesRegex(ValueError,"lấy mẫu"):
+                begin_render_journal(saved,True,source_guard=command_input_manifest(draft))
+            self.assertFalse(render_journal_folder(inspect_saved_render(saved)).exists())
+            prepared=begin_render_journal(saved,True,expected_project=draft,source_guard=guard)
+            marker=render_journal_folder(prepared)/"prepared.json";raw=marker.read_bytes();data=json.loads(raw)
+            self.assertEqual(data["version"],2);self.assertEqual(data["sourceProof"],command_source_proof(guard))
+            for secret in (clip.name,voice.name,"Lời thoại riêng tư",str(root)):
+                self.assertNotIn(secret,raw.decode("utf-8"))
+            with patch("creative_studio_lite.command_input_manifest",side_effect=AssertionError("Must not read media")):
+                evidence=read_saved_source_evidence(prepared)
+            self.assertEqual(evidence.state,"recorded")
+            # Metadata-only edits do not change the aggregate content proof.
+            st=clip.stat();os.utime(clip,ns=(st.st_atime_ns,st.st_mtime_ns+2_000_000_000))
+            with patch("creative_studio_lite.audit_command_plan",return_value=Report("Before")):
+                reopened=inspect_saved_render(saved)
+                report,new_guard,comparison=audit_saved_render_resume(reopened,reopened.project,evidence)
+                self.assertEqual(comparison[0],"match");self.assertNotEqual(new_guard,guard)
+                ask=Mock(return_value=False);self.assertTrue(confirm_saved_source_use(comparison,ask));ask.assert_not_called()
+                with clip.open("r+b") as f:f.seek(65536);f.write(b"b")
+                report,new_guard,comparison=audit_saved_render_resume(reopened,reopened.project,evidence)
+                self.assertEqual(comparison[0],"changed");self.assertTrue(any(level=="warning" and code=="resume_sources" for level,code,_ in report.issues))
+                self.assertFalse(confirm_saved_source_use(comparison,ask));ask.assert_called_once()
+                ask.return_value=True;self.assertTrue(confirm_saved_source_use(comparison,ask))
+            self.assertEqual(marker.read_bytes(),raw);self.assertFalse(prepared.movie_path.exists())
+            stale_path=save_edit_project(root/"stale.cstudio.json",draft)
+            with self.assertRaisesRegex(ProjectVerificationError,"Nguồn đã thay đổi"):
+                begin_render_journal(stale_path,True,expected_project=draft,source_guard=guard)
+            self.assertFalse(render_journal_folder(inspect_saved_render(stale_path)).exists())
+            data["sourceProof"]["sha256"]="0"*64;marker.write_text(json.dumps(data),encoding="utf-8")
+            with self.assertRaisesRegex(ProjectVerificationError,"đã đổi"):verify_saved_source_evidence(prepared,evidence)
+            marker.write_text("broken",encoding="utf-8")
+            invalid=read_saved_source_evidence(prepared)
+            self.assertEqual(invalid.state,"invalid");self.assertEqual(compare_saved_source_evidence(invalid,new_guard)[0],"unverified")
+            legacy_path=save_edit_project(root/"legacy.cstudio.json",draft)
+            legacy=begin_render_journal(legacy_path,True)
+            legacy_evidence=read_saved_source_evidence(legacy)
+            self.assertEqual(legacy_evidence.state,"legacy");self.assertEqual(compare_saved_source_evidence(legacy_evidence,new_guard)[0],"unverified")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_cli_check_resume_is_read_only_and_refuses_changed_sources(self):
+        import os,sys
+        from creative_studio_lite import EditProject,save_edit_project,begin_render_journal,command_input_manifest,render_journal_folder
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-f","lavfi","-i","color=blue:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+            draft=EditProject((clip,));saved=save_edit_project(root/"film.cstudio.json",draft)
+            receipt=begin_render_journal(saved,True,expected_project=draft,source_guard=command_input_manifest(draft,full=True))
+            marker=render_journal_folder(receipt)/"prepared.json";before=(saved.read_bytes(),marker.read_bytes())
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),"check-resume",str(saved)]
+            env={**os.environ,"PYTHONIOENCODING":"utf-8"}
+            match=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertEqual(match.returncode,0,match.stdout+match.stderr);self.assertIn("khớp dấu lần chuẩn bị trước",match.stdout)
+            clip.write_bytes(clip.read_bytes()+b"changed")
+            changed=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertEqual(changed.returncode,2,changed.stdout+changed.stderr);self.assertIn("không khớp dấu SHA-256",changed.stdout)
+            self.assertFalse(receipt.movie_path.exists());self.assertEqual((saved.read_bytes(),marker.read_bytes()),before)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_saved_render_journal_cli_real_pipeline(self):
+        import os,sys
+        from creative_studio_lite import inspect_saved_render,render_journal_status,render_journal_folder,read_saved_source_evidence
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4"
+            subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=blue:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(clip)],check=True,timeout=30)
+            source=clip.read_bytes();home=root/"profile";home.mkdir()
+            env={**os.environ,"HOME":str(home),"USERPROFILE":str(home),"LOCALAPPDATA":str(home)}
+            movie=root/"film.mp4"
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(clip),"--out",str(movie),"--command",
+                 "Dựng 1 clip; tắt tiếng gốc; kiểm tra trước khi dựng; xuất MP4; lưu kế hoạch tự động; kiểm tra sau xuất"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertEqual(result.returncode,0,result.stdout+"\n"+result.stderr)
+            receipt=inspect_saved_render(root/"film.cstudio.json")
+            status,encoded=render_journal_status(receipt)
+            self.assertIn("đã xuất và kiểm tra MP4, 0 lỗi",status)
+            self.assertEqual(encoded["settings"]["ratio"],"9:16")
+            self.assertEqual(set(p.name for p in render_journal_folder(receipt).iterdir()),{"prepared.json","encoded.json","reviewed.json"})
+            self.assertEqual(read_saved_source_evidence(receipt).state,"recorded")
+            self.assertEqual(clip.read_bytes(),source)
+            self.assertTrue(movie.is_file())
+
+    def test_command_recovery_history_failure_is_nonfatal(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,save_command_recovery,load_recent_projects,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clip=root/"shot-1.mp4";clip.write_bytes(b"source")
+            history=root/"recent.json";project=EditProject((clip,),mute=True)
+            with patch("creative_studio_lite.recent_projects_path",return_value=history):
+                saved,warning=save_command_recovery(root/"film.mp4",project)
+                self.assertEqual(warning,"")
+                self.assertEqual(load_recent_projects(history),[saved])
+                self.assertEqual(load_edit_project(saved).clips,(clip,))
+                with self.assertRaises(FileExistsError):save_command_recovery(root/"film.mp4",project)
+                self.assertEqual(load_recent_projects(history),[saved])
+                history.write_bytes(b"broken history")
+                second,warning=save_command_recovery(root/"film2.mp4",project)
+                self.assertIn("Không cập nhật lịch sử",warning)
+                self.assertEqual(history.read_bytes(),b"broken history")
+                self.assertEqual(load_edit_project(second).clips,(clip,))
+                self.assertFalse((root/"film2.mp4").exists())
+                self.assertEqual(clip.read_bytes(),b"source")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_command_failed_render_keeps_recoverable_plan_in_history(self):
+        import os,sys
+        from creative_studio_lite import load_recent_projects,load_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();source=root/"shot-1.mp4";source.write_bytes(b"invalid video")
+            home=root/"profile";home.mkdir()
+            env={**os.environ,"HOME":str(home),"USERPROFILE":str(home),"LOCALAPPDATA":str(home)}
+            history=(home/"CreativeStudioLite" if os.name=="nt" else home/".creative-studio-lite"/"data")/"recent-projects.json"
+            output=root/"film.mp4"
+            cmd=[sys.executable,str(Path(__file__).with_name("creative_studio_lite.py").resolve()),str(source),"--out",str(output),"--command","Dựng 1 clip; tắt âm thanh gốc; xuất MP4; lưu kế hoạch tự động"]
+            result=subprocess.run(cmd,capture_output=True,timeout=60,encoding="utf-8",env=env)
+            self.assertNotEqual(result.returncode,0)
+            saved=root/"film.cstudio.json"
+            self.assertIn("Kế hoạch đã lưu",result.stdout)
+            self.assertEqual(load_recent_projects(history),[saved])
+            self.assertEqual(load_edit_project(saved).clips,(source,))
+            self.assertFalse(output.exists())
+            self.assertEqual(source.read_bytes(),b"invalid video")
 
     def test_command(self):
         plan=parse_command("Dựng 5 clip theo tên; tắt âm thanh gốc; tỷ lệ 9:16; chèn phụ đề; xuất MP4",5,audio=True,subtitles=True)
@@ -821,6 +1868,92 @@ with wave.open(a.f,'wb') as out:
             with self.assertRaises(ValueError):parse_command("Dựng 2 clip; "+command,2)
         with self.assertRaises(ValueError):parse_command("Dựng 2 clip",2,voice_volume=True)
 
+    def test_natural_mixing_absolute_targets_and_unicode(self):
+        import unicodedata
+        from assembly_workflow import parse_mix_command
+        natural="Hãy giảm nhạc nền xuống còn 20%, giữ tiếng môi trường ở mức 35% và đặt giọng đọc 90 phần trăm nhé."
+        expected={"music_volume":20,"ambient_volume":35,"voice_volume":90}
+        for command in (natural,unicodedata.normalize("NFD",natural)):
+            self.assertEqual(parse_mix_command(command,has_voice=True,has_music=True),expected)
+            plan=parse_command("Dựng 2 clip; "+unicodedata.normalize("NFC",command).removesuffix(" nhé.")+"; xem thử phim",2,audio=True,music=True)
+            self.assertEqual({key:getattr(plan,key) for key in expected},expected)
+            self.assertTrue(plan.preview_only and plan.use_audio and plan.use_music)
+        self.assertEqual(parse_mix_command("Tắt nhạc nền; tăng âm lượng lời thoại lên 100%",has_voice=True,has_music=True),{"music_volume":0,"voice_volume":100})
+        self.assertEqual(parse_mix_command("Chỉnh nền gốc về mức 18%",has_voice=True),{"ambient_volume":18})
+        self.assertTrue(parse_command("Dựng 2 clip; tắt nhạc nền",2,music=True).use_music)
+        self.assertEqual(parse_command("Dựng 2 clip; tắt nhạc nền",2,music=True).music_volume,0)
+
+    def test_mixing_rejects_relative_ambiguous_or_inactive_sources(self):
+        from assembly_workflow import parse_mix_command
+        for bad in ("giảm nhạc nền 20%","tăng lời thoại thêm 10%","giữ tiếng mưa 30%",
+                    "nhạc nền 101%","nhạc nền -10%","nhạc nền 10,5%","nhạc nền 20%; nhạc nền 30%",
+                    "giọng đọc 65%; lời thoại 40%","giọng đọc 70%; xuất MP4","giọng đọc 70%; xóa nguồn",
+                    "tắt tiếng gốc","tỷ lệ 9:16"," ; ", "nhạc nền 20%;"+"x"*500):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                parse_mix_command(bad,has_voice=True,has_music=True)
+        for command,context in (("tắt nhạc nền",{"has_voice":True}),
+                                ("lời thoại 90%",{"has_music":True}),
+                                ("tiếng nền gốc 30%",{})):
+            with self.subTest(command=command),self.assertRaises(ValueError):
+                parse_mix_command(command,**context)
+        with self.assertRaises(ValueError):
+            parse_command("Dựng 2 clip; giảm nhạc nền xuống 20%; không chèn nhạc nền",2,music=True)
+
+    def test_natural_transition_settings_and_mixer_without_render(self):
+        from assembly_workflow import parse_edit_settings_command,parse_movie_settings_command
+        for phrase,expected in (("Giảm chuyển cảnh xuống 0,2 giây",200),("Tăng thời lượng mờ chồng lên 500 ms",500),
+                                ("Đặt chuyển cảnh về mức 300ms",300),("Bỏ mờ chồng",0),("chuyen canh nhe",300)):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(parse_edit_settings_command(phrase,2),{"transition_ms":expected})
+                self.assertEqual(parse_command("Dựng 2 clip; "+phrase+"; xuất MP4",2).transition_ms,expected)
+        phrase="Giảm chuyển cảnh xuống 0,2 giây và đặt giọng đọc 90%; tắt nhạc nền"
+        updates=parse_edit_settings_command(phrase,2,has_voice=True,has_music=True)
+        self.assertEqual(updates,{"transition_ms":200,"voice_volume":90,"music_volume":0})
+        actual=parse_movie_settings_command(phrase,2,"9:16",audio=True,music=True,transition_ms=500,ambient_volume=37)
+        self.assertEqual(actual,{"keep_original":False,"transition_ms":200,"voice_volume":90,"music_volume":0,"ambient_volume":37})
+        self.assertEqual(parse_edit_settings_command("Bỏ chuyển cảnh",1),{"transition_ms":0})
+
+    def test_natural_transition_settings_reject_entire_ambiguous_request(self):
+        from assembly_workflow import parse_edit_settings_command
+        for phrase in ("giảm chuyển cảnh 0,2 giây","tăng chuyển cảnh lên 0,4 giây","chuyển cảnh 100ms",
+                       "bỏ mờ chồng; chuyển cảnh 200ms","chỉnh giọng đọc 90%; xuất MP4",
+                       "bỏ mờ chồng; tự tìm nhạc nền","đặt chuyển cảnh về 200ms; đặt giọng đọc 20%; giọng đọc 30%"):
+            with self.subTest(phrase=phrase),self.assertRaises(ValueError):
+                parse_edit_settings_command(phrase,2,has_voice=True,has_music=True)
+        for count,phrase in ((1,"chuyển cảnh 300ms"),(0,"bỏ mờ chồng"),(2,"nhạc nền 20%; bỏ mờ chồng")):
+            with self.subTest(count=count,phrase=phrase),self.assertRaises(ValueError):parse_edit_settings_command(phrase,count)
+        with self.assertRaises(ValueError):parse_command("Dựng 2 clip; giảm chuyển cảnh xuống 200ms; bỏ mờ chồng",2)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_natural_transition_settings_real_mp4(self):
+        from dataclasses import replace
+        from assembly_workflow import parse_edit_settings_command
+        from creative_studio_lite import EditProject,save_edit_project,render_edit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clips=(root/"shot-1.mp4",root/"shot-2.mp4")
+            for path in clips:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=72x128:r=30:d=1","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            srt=root/"film.srt";srt.write_text("1\n00:00:01,300 --> 00:00:01,700\nKiểm thử\n",encoding="utf-8")
+            source=EditProject(clips,transition_ms=500,subtitles=srt)
+            before={p:p.read_bytes() for p in (*clips,srt)}
+            updates=parse_edit_settings_command("Giảm chuyển cảnh xuống 0,2 giây",2)
+            revised=replace(source,**updates)
+            self.assertEqual(source.transition_ms,500);self.assertEqual(revised.transition_ms,200)
+            self.assertEqual(set(root.iterdir()),set(before))
+            saved=save_edit_project(root/"film.cstudio.json",revised)
+            movie=render_edit_project(saved,root/"film.mp4",progress=lambda _:None,verify=True)
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),1.8,delta=.1)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+
+    def test_mix_only_movie_command_preserves_controls(self):
+        from assembly_workflow import parse_movie_settings_command
+        current=dict(audio=True,music=True,subtitles=True,transition_ms=300,ambient_volume=27,voice_volume=83,music_volume=45)
+        result=parse_movie_settings_command("Giảm nhạc nền xuống 17% và tắt giọng đọc",3,"9:16",**current)
+        self.assertEqual(result,{"keep_original":False,"transition_ms":300,"ambient_volume":27,"voice_volume":0,"music_volume":17})
+        with self.assertRaises(ValueError):parse_movie_settings_command("Tắt nhạc nền; xuất MP4",3,"9:16",**current)
+        with self.assertRaises(ValueError):parse_movie_settings_command("Tắt nhạc nền",3,"9:16")
+        self.assertEqual(parse_movie_settings_command("Giữ tiếng nền gốc ở 35%",2,"9:16",dialogue=True)["ambient_volume"],35)
+
     def test_music_command(self):
         self.assertTrue(parse_command("Dựng 2 clip; chèn nhạc nền",2,music=True).use_music)
         self.assertFalse(parse_command("Dựng 2 clip; không chèn nhạc nền",2,music=True).use_music)
@@ -1077,6 +2210,293 @@ class QualityTests(unittest.TestCase):
         with self.assertRaises(ValueError):report.text("unknown")
         report=Report("Chỉ cảnh báo");report.add("warning","timing","Cảnh báo")
         self.assertIn("Không có mục thuộc loại đã chọn",report.text("error"))
+
+    def test_timeline_respects_actual_render_order_and_overlap(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,c=(base/name for name in ("shot-1.mp4","shot-2.mp4","shot-10.mp4"))
+            durations={a:8,b:5,c:6}
+            for p in durations:p.write_bytes(b"fixture")
+            calls=[]
+            def inspect(path):
+                calls.append(path)
+                return {"streams":[{"codec_type":"video","duration":str(durations[path]),"width":720,"height":1280}]}
+            for manual,reverse,order in ((False,False,(a,b,c)),(False,True,(c,b,a)),
+                                         (True,False,(c,a,b)),(True,True,(b,a,c))):
+                with self.subTest(manual=manual,reverse=reverse):
+                    calls.clear()
+                    report=audit_project(EditProject((c,a,b),reverse=reverse,manual_order=manual,transition_ms=300),inspect=inspect)
+                    self.assertEqual(tuple(e.clip for e in report.timeline),order)
+                    self.assertEqual(calls,list(order))  # No extra media probes.
+                    self.assertAlmostEqual(report.timeline[0].start,0)
+                    self.assertAlmostEqual(report.timeline[-1].end,18.4)
+                    for i,e in enumerate(report.timeline):
+                        self.assertAlmostEqual(e.speech_start,e.start+(.3 if i else 0))
+                        self.assertAlmostEqual(e.speech_end,e.end-(.3 if i<2 else 0))
+                        if i:self.assertAlmostEqual(report.timeline[i-1].end-e.start,.3)
+                    self.assertIn("00:18.40",report.text("timeline"))
+                    self.assertIn("Timeline ước tính",report.text())
+                    self.assertNotIn("Timeline ước tính",report.text("error"))
+            for p in durations:self.assertEqual(p.read_bytes(),b"fixture")
+
+    def test_timeline_refuses_partial_or_invalid_estimates(self):
+        from quality_check import estimate_timeline,Report
+        a,b=Path("shot-1.mp4"),Path("shot-2.mp4")
+        for durations,fade in (({a:5},0),({a:5,b:None},0),({a:5,b:float("nan")},0),
+                               ({a:5,b:float("inf")},0),({a:5,b:0},0),({a:5,b:.5},300),
+                               ({a:5,b:5},123),({a:5,b:1e308},0)):
+            with self.subTest(durations=durations,fade=fade):
+                self.assertEqual(estimate_timeline((a,b),durations,fade),())
+        timeline=estimate_timeline((a,b),{a:5,b:8},0)
+        self.assertEqual((timeline[1].start,timeline[1].end,timeline[1].speech_start,timeline[1].speech_end),(5,13,5,13))
+        self.assertEqual(estimate_timeline((a,),{a:5},300),())
+        self.assertIn("Chưa đủ thời lượng",Report("Kiểm tra",timeline=()).text())
+        self.assertNotIn("Timeline",Report("Báo cáo khác").text())
+
+    def test_timeline_shows_srt_coverage_and_main_audio_length(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,voice=(base/name for name in ("shot-1.mp4","shot-2.mp4","voice.wav"))
+            for p in (a,b,voice):p.write_bytes(b"fixture")
+            srt=base/"sub.srt"
+            times=[("00:00:00,000","00:00:01,000"),("00:00:07,000","00:00:07,700"),
+                   ("00:00:07,800","00:00:08,100"),("00:00:08,000","00:00:09,000"),
+                   ("00:00:15,700","00:00:16,000")]
+            srt.write_text("\n\n".join(f"{i}\n{start} --> {end}\nNội dung thử" for i,(start,end) in enumerate(times,1)),encoding="utf-8")
+            before=srt.read_bytes()
+            normalized,end,cues=read_subtitles(srt,include_intervals=True)
+            self.assertEqual(read_subtitles(srt),(normalized,end))
+            self.assertEqual(cues[2],(7.8,8.1))
+            self.assertEqual(len(cues),5)
+            probes=[]
+            def inspect(path):
+                probes.append(path)
+                if path==voice:return {"streams":[{"codec_type":"audio","duration":"14"}]}
+                return {"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            report=audit_project(EditProject((a,b),transition_ms=300,audio=voice,subtitles=srt),inspect=inspect)
+            self.assertEqual([e.subtitle_count for e in report.timeline],[3,2])
+            self.assertEqual(probes,[a,b,voice])
+            timeline=report.text("timeline")
+            self.assertIn("Âm thanh chính: 14.00s · còn dư khoảng 1.70s",timeline)
+            self.assertIn("SRT: 5 mục · 1 mục kết thúc ngoài phim",timeline)
+            self.assertNotIn("Nội dung thử",timeline)
+            self.assertEqual(srt.read_bytes(),before)
+            self.assertIn("srt_end",[code for _,code,_ in report.issues])
+
+    def test_subtitle_boundaries_distinguish_edges_fades_cuts_and_overruns(self):
+        from quality_check import estimate_timeline,subtitle_boundary_notes
+        a,b=Path("a.mp4"),Path("b.mp4")
+        fade=estimate_timeline((a,b),{a:8,b:8},300)
+        cues=((0,7.7),(7.7,7.8),(7.9,8),(8,9),(15.6,15.7),(15.7,16))
+        notes="\n".join(subtitle_boundary_notes(fade,cues))
+        self.assertIn("mờ chồng 7.700–8.000s: 2 mục (2, 3)",notes)
+        self.assertIn("Vượt cuối phim (15.700s): 1 mục (6)",notes)
+        cut=estimate_timeline((a,b),{a:8,b:8},0)
+        notes="\n".join(subtitle_boundary_notes(cut,((1,8),(7.9,8.1),(8,9))))
+        self.assertIn("điểm cắt 8.000s: 1 mục (2)",notes)
+        self.assertNotIn("Vượt cuối phim",notes)
+        self.assertIn("không có mục giao",subtitle_boundary_notes(cut,((1,8),(8,9)))[0])
+        self.assertEqual(subtitle_boundary_notes((),cues),())
+        crowded="\n".join(subtitle_boundary_notes(fade,((7.8,7.9),)*12))
+        self.assertIn("12 mục (1, 2, 3, 4, 5, 6, 7, 8, +4 mục khác)",crowded)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_subtitle_boundary_report_with_real_video_metadata(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();clips=(root/"shot-2.mp4",root/"shot-1.mp4")
+            for path in clips:
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","color=black:s=72x128:r=30:d=2","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            srt=root/"film.srt"
+            srt.write_text("9\n00:00:01,600 --> 00:00:01,800\nNội dung gốc\n\n99\n00:00:03,600 --> 00:00:03,900\nDòng thứ hai\n",encoding="utf-8")
+            before={p:p.read_bytes() for p in (*clips,srt)}
+            project=EditProject(clips,transition_ms=300,subtitles=srt,manual_order=True)
+            report=audit_project(project)
+            self.assertEqual(tuple(e.clip for e in report.timeline),clips)
+            result=report.text("timeline")
+            self.assertIn("Cảnh 1 → 2, mờ chồng 1.700–2.000s: 1 mục (1)",result)
+            self.assertIn("Vượt cuối phim (3.700s): 1 mục (2)",result)
+            self.assertNotIn("Nội dung gốc",result)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+            self.assertEqual(set(root.iterdir()),set(before))
+
+    def test_timeline_records_dialogue_fit_without_generating_audio(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,short,long=(base/name for name in ("shot-1.mp4","shot-2.mp4","short.wav","long.wav"))
+            for p in (a,b,short,long):p.write_bytes(b"fixture")
+            def inspect(path):
+                if path in (short,long):return {"streams":[{"codec_type":"audio","duration":"6" if path==short else "9.5"}]}
+                return {"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            report=audit_project(EditProject((a,b),transition_ms=300,dialogue={a:(short,"Chào em"),b:(long,"Chào anh")}),inspect=inspect)
+            self.assertIn("còn dư khoảng 1.70s",report.timeline[0].voice_note)
+            self.assertIn("vượt khoảng 1.80s",report.timeline[1].voice_note)
+            self.assertEqual([code for _,code,_ in report.issues].count("dialogue_timing"),1)
+            self.assertIn("Lời thoại: 9.50s",report.text("timeline"))
+            self.assertNotIn("Chào anh",report.text("timeline"))
+            self.assertIsNone(report.timeline[0].subtitle_count)
+
+    def test_timeline_does_not_invent_uncreated_voice_or_subtitles(self):
+        from unittest.mock import patch
+        from creative_studio_lite import EditProject,LocalVoice
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();clip=base/"shot-1.mp4";clip.write_bytes(b"fixture")
+            voice=LocalVoice(base/"model.onnx")
+            inspect=lambda _:{"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            with patch("creative_studio_lite.checked_voice",return_value=voice),patch("creative_studio_lite.piper_command",return_value=["piper"]),patch("creative_studio_lite.synthesize_piper") as synth:
+                report=audit_project(EditProject((clip,),dialogue={clip:(voice,"Chào em")}),inspect=inspect)
+                synth.assert_not_called()
+            self.assertIn("Piper: chưa tạo âm thanh",report.text("timeline"))
+            self.assertIsNone(report.timeline[0].subtitle_count)
+            model=base/"whisper";model.mkdir()
+            with patch("creative_studio_lite.checked_asr_model",return_value=model),patch("creative_studio_lite.asr_worker_command",return_value=["python"]),patch("creative_studio_lite.recognize_captions") as recognize:
+                report=audit_project(EditProject((clip,),mute=False,asr_model=model),inspect=inspect)
+                recognize.assert_not_called()
+            self.assertIn("Whisper: chưa nhận dạng",report.text("timeline"))
+            srt=base/"bad.srt";srt.write_text("invalid",encoding="utf-8")
+            report=audit_project(EditProject((clip,),subtitles=srt),inspect=inspect)
+            self.assertIn("srt",[code for _,code,_ in report.issues])
+            self.assertIsNone(report.timeline[0].subtitle_count)
+            self.assertNotIn("SRT xuất hiện",report.text("timeline"))
+
+    def test_timing_repair_when_current_overlap_is_too_long(self):
+        from quality_check import timing_repair_plan,estimate_timeline,Report
+        a,b=Path("a.mp4"),Path("b.mp4");clips=(a,b);durations={a:.8,b:2}
+        self.assertEqual(estimate_timeline(clips,durations,500),())
+        notes,choice=timing_repair_plan(clips,durations,500,{}, {})
+        self.assertEqual(choice,300)
+        report=Report("Kiểm tra",timeline=(),timeline_notes=notes)
+        self.assertIn("Chưa đủ thời lượng hợp lệ",report.text("timeline"))
+        self.assertIn("Thử chọn mờ chồng 0.3 giây",report.text("timeline"))
+        self.assertEqual(timing_repair_plan(clips,durations,500,{}, {"Phụ đề SRT":2.55})[1],200)
+        self.assertEqual(timing_repair_plan(clips,durations,500,{a:.75},{})[1],0)
+        notes,choice=timing_repair_plan(clips,durations,500,{}, {"Phụ đề SRT":3})
+        self.assertIsNone(choice);self.assertIn("cần thêm khoảng 0.20s"," ".join(notes))
+        self.assertIsNone(timing_repair_plan(clips,durations,500,{a:.75},{},incomplete=True)[1])
+        self.assertEqual(timing_repair_plan(clips,{a:.8},500,{},{}),((),None))
+        self.assertEqual(timing_repair_plan(clips,durations,100,{},{}),((),None))
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),"FFmpeg required")
+    def test_short_transition_guard_recheck_and_real_mp4(self):
+        from dataclasses import replace
+        from creative_studio_lite import (EditProject,audit_command_with_repair_guard,
+            approved_transition_update,save_edit_project,render_edit_project)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d).resolve();a,b=(root/"shot-1.mp4",root/"shot-2.mp4")
+            for path,length in ((a,.8),(b,2)):
+                subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i",f"color=black:s=72x128:r=30:d={length}","-c:v","libx264","-pix_fmt","yuv420p",str(path)],check=True,timeout=30)
+            srt=root/"film.srt";srt.write_text("1\n00:00:02,350 --> 00:00:02,550\nKiểm thử\n",encoding="utf-8")
+            project=EditProject((a,b),transition_ms=500,subtitles=srt)
+            before={p:p.read_bytes() for p in (a,b,srt)}
+            report,render_guard,repair_guard=audit_command_with_repair_guard(project)
+            self.assertIn("short_transition",[code for _,code,_ in report.issues])
+            self.assertTrue(report.counts()["error"]);self.assertIsNone(render_guard)
+            self.assertIsNotNone(repair_guard);self.assertEqual(report.suggested_transition_ms,200)
+            self.assertIn("Thử chọn mờ chồng 0.2 giây",report.text("timeline"))
+            self.assertEqual(set(root.iterdir()),set(before))
+            new=replace(project,transition_ms=approved_transition_update(project,project,repair_guard,200))
+            fresh,guard,repair=audit_command_with_repair_guard(new)
+            self.assertEqual(fresh.counts()["error"],0);self.assertIsNotNone(guard);self.assertIsNone(repair)
+            saved=save_edit_project(root/"film.cstudio.json",new)
+            movie=render_edit_project(saved,root/"film.mp4",progress=lambda _:None,verify=True)
+            self.assertAlmostEqual(float(probe(movie,shutil.which("ffprobe"))["format"]["duration"]),2.6,delta=.12)
+            self.assertEqual({p:p.read_bytes() for p in before},before)
+            self.assertEqual(project.transition_ms,500)
+            # Missing or invalid SRT must not produce an actionable repair.
+            srt.write_text("invalid",encoding="utf-8")
+            bad,guard,repair=audit_command_with_repair_guard(project)
+            self.assertIn("srt",[code for _,code,_ in bad.issues]);self.assertIsNone(bad.suggested_transition_ms)
+            self.assertIsNone(guard);self.assertIsNone(repair)
+
+    def test_timing_repair_selects_largest_feasible_overlap(self):
+        from quality_check import timing_repair_suggestions
+        a,b,c=map(Path,("shot-1.mp4","shot-2.mp4","shot-3.mp4"))
+        durations={a:8,b:8,c:8}
+        def suggest(scene,full=None,fade=500,**kwargs):
+            return "\n".join(timing_repair_suggestions((a,b,c),durations,fade,scene,full or {},**kwargs))
+        self.assertIn("mờ chồng 0.3 giây",suggest({b:7.3}))
+        self.assertIn("mờ chồng 0.2 giây",suggest({b:7.5}))
+        self.assertIn("không mờ chồng",suggest({b:7.9}))
+        # A good first-scene fit isn't sufficient if the middle scene uses two fades.
+        self.assertIn("mờ chồng 0.2 giây",suggest({a:7.6,b:7.5}))
+        self.assertIn("không mờ chồng",suggest({},{"Âm thanh chính":23.7,"Phụ đề SRT":23.9}))
+        self.assertEqual(suggest({a:6}),"")
+        self.assertIn("chưa có thời lượng",suggest({b:7.5},incomplete=True))
+        self.assertEqual(durations,{a:8,b:8,c:8})
+
+    def test_timing_repair_explains_when_reducing_overlap_is_insufficient(self):
+        from quality_check import timing_repair_suggestions
+        a,b=map(Path,("shot-1.mp4","shot-2.mp4"))
+        durations={a:8,b:8}
+        text="\n".join(timing_repair_suggestions((a,b),durations,300,{b:9.5},{"Phụ đề SRT":17.255}))
+        self.assertIn("Ngay cả khi không mờ chồng",text)
+        self.assertIn("Lời thoại cảnh 2: cần thêm khoảng 1.50s",text)
+        self.assertIn("Phụ đề SRT: cần thêm khoảng 1.26s",text)
+        self.assertIn("dùng bản thu ngắn hơn",text)
+        self.assertIn("điều chỉnh mốc phụ đề",text)
+        self.assertNotIn("Thử chọn",text)
+        self.assertEqual(timing_repair_suggestions((a,b),{a:8},300,{a:9},{}),())
+
+    def test_timing_repair_is_included_in_audit_without_changing_project(self):
+        from creative_studio_lite import EditProject
+        from quality_check import audit_project
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve()
+            a,b,c,voice=(base/name for name in ("shot-1.mp4","shot-2.mp4","shot-3.mp4","voice.wav"))
+            for p in (a,b,c,voice):p.write_bytes(b"fixture")
+            project=EditProject((a,b,c),transition_ms=500,dialogue={b:(voice,"Chào em")})
+            probes=[]
+            def inspect(path):
+                probes.append(path)
+                if path==voice:return {"streams":[{"codec_type":"audio","duration":"7.5"}]}
+                return {"streams":[{"codec_type":"video","duration":"8","width":720,"height":1280}]}
+            report=audit_project(project,inspect=inspect)
+            self.assertIn("Thử chọn mờ chồng 0.2 giây",report.text("timeline"))
+            self.assertIn("Gợi ý xử lý thời lượng",report.text())
+            self.assertEqual(report.suggested_transition_ms,200)
+            self.assertIn("dialogue_timing",[code for _,code,_ in report.issues])
+            self.assertEqual(project.transition_ms,500)
+            self.assertEqual(probes,[a,b,c,voice])
+            for p in (a,b,c,voice):self.assertEqual(p.read_bytes(),b"fixture")
+
+    def test_transition_recommendation_is_structured_and_refuses_incomplete_sources(self):
+        from quality_check import timing_repair_plan
+        a,b,c=map(Path,("shot-1.mp4","shot-2.mp4","shot-3.mp4"))
+        durations={a:8,b:8,c:8}
+        notes,choice=timing_repair_plan((a,b,c),durations,500,{b:7.5},{})
+        self.assertEqual(choice,200)
+        self.assertIn("0.2 giây"," ".join(notes))
+        self.assertEqual(timing_repair_plan((a,b,c),durations,500,{b:7.9},{})[1],0)
+        self.assertIsNone(timing_repair_plan((a,b,c),durations,500,{b:7.5},{},incomplete=True)[1])
+        self.assertIsNone(timing_repair_plan((a,b,c),durations,500,{b:9.5},{})[1])
+        self.assertIsNone(timing_repair_plan((a,b,c),durations,500,{b:6},{})[1])
+
+    def test_approved_transition_update_revalidates_exact_snapshot(self):
+        from dataclasses import replace
+        from creative_studio_lite import EditProject,command_input_manifest,approved_transition_update,ProjectVerificationError
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d).resolve();a=base/"shot-1.mp4";b=base/"shot-2.mp4"
+            for p in (a,b):p.write_bytes(b"fixture")
+            project=EditProject((a,b),transition_ms=500)
+            guard=command_input_manifest(project)
+            self.assertEqual(approved_transition_update(project,project,guard,200),200)
+            self.assertEqual(approved_transition_update(project,project,guard,0),0)
+            for invalid in (None,False,500,700,100):
+                with self.subTest(invalid=invalid):
+                    with self.assertRaises(ProjectVerificationError):approved_transition_update(project,project,guard,invalid)
+            with self.assertRaises(ProjectVerificationError):approved_transition_update(project,replace(project,reverse=True),guard,200)
+            with self.assertRaises(ProjectVerificationError):approved_transition_update(project,project,None,200)
+            a.write_bytes(b"changed")
+            with self.assertRaises(ProjectVerificationError):approved_transition_update(project,project,guard,200)
+            self.assertEqual(project.transition_ms,500)
 
     def test_project_review(self):
         from creative_studio_lite import EditProject

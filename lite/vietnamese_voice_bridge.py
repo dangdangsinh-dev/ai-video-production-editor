@@ -7,6 +7,7 @@ from pathlib import Path
 import math
 import os
 import tempfile
+import unicodedata
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -136,20 +137,109 @@ def load_voice_preferences(path):
 
 def save_voice_preferences(path, preferences):
     prefs = checked_preferences(preferences.voice, preferences.mode, preferences.format, preferences.speed)
+    _save_voice_json(path, {"version":1,"voice":prefs.voice,"mode":prefs.mode,"format":prefs.format,"speed":prefs.speed})
+
+
+def _save_voice_json(path, data):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".voice-bridge-", suffix=".tmp", delete=False) as handle:
             temporary = Path(handle.name)
-            json.dump({"version": 1, "voice": prefs.voice, "mode": prefs.mode, "format": prefs.format,
-                       "speed": prefs.speed}, handle, ensure_ascii=False)
+            json.dump(data, handle, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+MAX_CHARACTER_VOICES=64
+MAX_CHARACTER_VOICE_BYTES=128*1024
+
+
+def character_voice_preferences_path():
+    return voice_preferences_path(True).with_name("voice-bridge-characters.json")
+
+
+def checked_character_name(name):
+    if not isinstance(name,str):
+        raise ValueError("Chọn tên nhân vật.")
+    name=unicodedata.normalize("NFC",name.strip())
+    if not 1<=len(name)<=80 or any(ord(c)<32 or c=="|" for c in name) or len(name.splitlines())!=1:
+        raise ValueError("Tên nhân vật không hợp lệ.")
+    return name
+
+
+def character_voice_key(name):
+    key=unicodedata.normalize("NFC",checked_character_name(name).casefold())
+    if len(key)>80:raise ValueError("Tên nhân vật quá dài sau chuẩn hóa.")
+    return key
+
+
+def scene_character_names(shot,memory=None):
+    """Offer explicitly named cast, or project memory if the scene has no named cast."""
+    def names(values):
+        result=[];seen=set()
+        for value in values:
+            try:label=checked_character_name(value);key=character_voice_key(label)
+            except ValueError:continue
+            if key not in seen:seen.add(key);result.append(label)
+        return tuple(result)
+    cast=shot.get("characters",[]) if isinstance(shot,dict) else []
+    result=names(cast) if isinstance(cast,list) else ()
+    if result:return result
+    profiles=memory.get("characters",[]) if isinstance(memory,dict) else []
+    return names(p.get("name") for p in profiles if isinstance(p,dict)) if isinstance(profiles,list) else ()
+
+
+def load_character_voice_preferences(path):
+    """Never silently discard a damaged profile library or send its contents to AI."""
+    path=Path(path)
+    try:
+        with path.open("rb") as handle:raw=handle.read(MAX_CHARACTER_VOICE_BYTES+1)
+    except FileNotFoundError:
+        if path.is_symlink():raise ValueError("Tệp giọng nhân vật liên kết đến vị trí không tồn tại.")
+        return {}
+    if len(raw)>MAX_CHARACTER_VOICE_BYTES:raise ValueError("Thư viện giọng nhân vật quá lớn.")
+    def unique(pairs):
+        result={}
+        for key,value in pairs:
+            if key in result:raise ValueError("Trùng trường trong thư viện giọng nhân vật.")
+            result[key]=value
+        return result
+    try:data=json.loads(raw.decode("utf-8"),object_pairs_hook=unique)
+    except (UnicodeError,json.JSONDecodeError) as error:raise ValueError("Thư viện giọng nhân vật không đọc được.") from error
+    if (not isinstance(data,dict) or set(data)!={"version","profiles"} or type(data["version"]) is not int or data["version"]!=1
+            or not isinstance(data["profiles"],dict) or len(data["profiles"])>MAX_CHARACTER_VOICES):
+        raise ValueError("Thư viện giọng nhân vật không đúng định dạng.")
+    profiles={}
+    for key,value in data["profiles"].items():
+        if character_voice_key(key)!=key or not isinstance(value,dict) or set(value)!={"voice","mode","format","speed"}:
+            raise ValueError("Hồ sơ giọng nhân vật không hợp lệ.")
+        try:profiles[key]=checked_preferences(value["voice"],value["mode"],value["format"],value["speed"])
+        except (OverflowError,TypeError) as error:raise ValueError("Thiết lập giọng nhân vật không hợp lệ.") from error
+    return profiles
+
+
+def save_character_voice_preferences(path,name,preferences,*,expected=None):
+    """Update one explicitly selected name, preserving other profiles and rejecting a stale choice."""
+    key=character_voice_key(name)
+    if not isinstance(preferences,VoicePreferences):raise ValueError("Thiết lập giọng không hợp lệ.")
+    prefs=checked_preferences(preferences.voice,preferences.mode,preferences.format,preferences.speed)
+    profiles=load_character_voice_preferences(path)
+    if profiles.get(key)!=expected:raise ValueError("Giọng đã lưu của nhân vật đã đổi. Mở lại cầu nối trước khi lưu.")
+    if key not in profiles and len(profiles)>=MAX_CHARACTER_VOICES:
+        raise ValueError("Thư viện giọng nhân vật đã đủ 64 mục.")
+    profiles[key]=prefs
+    payload={"version":1,"profiles":{key:{"voice":v.voice,"mode":v.mode,"format":v.format,"speed":v.speed}
+        for key,v in profiles.items()}}
+    if len(json.dumps(payload,ensure_ascii=False).encode("utf-8"))>MAX_CHARACTER_VOICE_BYTES:
+        raise ValueError("Thư viện giọng nhân vật quá lớn.")
+    _save_voice_json(path,payload)
+    return prefs
 
 def checked_scene_text(text):
     text = text.strip()
@@ -213,6 +303,33 @@ def create_voice_take(dest, *, scene=False, **options):
     clean["text"] = checked_scene_text(options["text"]) if scene else options["text"].strip()
     saved = synthesize_to_file(dest, **clean)
     return VoiceTake(saved, clean["text"])
+
+
+def checked_movie_take(path, music=None):
+    """Select an existing, nonempty bridge output without contacting the engine.
+
+    Full stream/duration and mix verification remains in the movie preflight.
+    Reject using the same physical file for both narration and background.
+    """
+    take = Path(path).expanduser().resolve(strict=True)
+    if not take.is_file() or take.suffix.lower() not in (".wav", ".mp3"):
+        raise ValueError("Chọn bản thu WAV/MP3 đã lưu trên máy.")
+    size = take.stat().st_size
+    if not 0 < size <= MAX_AUDIO:
+        raise ValueError("Bản thu trống hoặc vượt quá giới hạn cầu nối.")
+    with take.open("rb") as handle:
+        header = handle.read(12)
+    if take.suffix.lower() == ".wav":
+        valid = len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE"
+    else:
+        valid = len(header) >= 3 and (header[:3] == b"ID3" or (header[0] == 255 and header[1] & 224 == 224))
+    if not valid:
+        raise ValueError("Bản thu không có định dạng âm thanh hợp lệ.")
+    if music:
+        background = Path(music).expanduser().resolve()
+        if background == take or (background.is_file() and background.samefile(take)):
+            raise ValueError("Bản thu và nhạc nền phải là hai tệp khác nhau.")
+    return take
 
 
 def _checked_filename(name):

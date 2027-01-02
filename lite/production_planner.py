@@ -30,12 +30,20 @@ def _fold(text):
     text=unicodedata.normalize("NFD",text.casefold()).replace("đ","d")
     return " ".join(re.sub(r"[^a-z0-9]+"," ", "".join(c for c in text if not unicodedata.combining(c))).split())
 
-def suggest_skill(idea, skills):
+def skill_suggestion(idea, skills):
+    """Explain local keyword matching without claiming model-based classification."""
     text=" "+_fold(idea[:50000])+" "
-    scores=[(sum(len(_fold(k).split()) for k in s["keywords"] if " "+_fold(k)+" " in text), s["id"]) for s in skills]
-    top=max(score for score,_ in scores)
-    winners=[id_ for score,id_ in scores if score==top]
-    return winners[0] if top and len(winners)==1 else "general"
+    matches=[(s["id"],tuple(k for k in s["keywords"] if " "+_fold(k)+" " in text)) for s in skills]
+    scores=[(sum(len(_fold(k).split()) for k in keys),id_,keys) for id_,keys in matches]
+    top=max(score for score,_,_ in scores)
+    winners=[(id_,keys) for score,id_,keys in scores if score==top]
+    if top and len(winners)==1:
+        return {"skill_id":winners[0][0],"keywords":winners[0][1],"ambiguous":False}
+    return {"skill_id":"general","keywords":(),"ambiguous":bool(top)}
+
+
+def suggest_skill(idea, skills):
+    return skill_suggestion(idea,skills)["skill_id"]
 
 def _local_name(name):
     return isinstance(name,str) and len(name)<=160 and MODEL_NAME.fullmatch(name) and not re.search(r"(?:^|[:/._-])cloud(?:$|[:/._-])",name,re.I)
